@@ -180,6 +180,12 @@ job code; credential lifetime and scope remain explicit provisioning policy.
 
 ## Verification standard
 
+All tests run as the current unprivileged user. The test workflow must not
+request administrator authentication, run as root, create system accounts,
+or install system services. A property that cannot be exercised within
+those permissions remains unverified; privileges must not be expanded to
+obtain a passing result.
+
 Every `crabapple.confinement.*`, `crabapple.isolation.*` and
 `crabapple.lifecycle.*` rule requires `/test/e2e` assertions against real
 macOS VMs on Apple silicon. Run the installed, signed headless service under

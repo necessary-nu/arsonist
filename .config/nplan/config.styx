@@ -2,8 +2,8 @@ platforms (
     {
         platform "rust"
         files (
-            Cargo.toml Cargo.lock crates/**/Cargo.toml
-            src/**/*.rs crates/**/*.rs examples/**/*.rs tests/**/*.rs
+            Cargo.toml Cargo.lock crates/bao-ssh-agent/Cargo.toml
+            src/**/*.rs crates/bao-ssh-agent/**/*.rs examples/**/*.rs tests/**/*.rs
             config.example.toml kernel/Dockerfile
         )
         checks {
@@ -16,6 +16,22 @@ platforms (
             }
             test {
                 cmd "if [ \"$(uname -s)\" = Darwin ]; then set -- docker run --rm -v \"$PWD:/src\" -w /src -v arsonist-check-rustup:/usr/local/rustup rust:1; fi; \"$@\" cargo test --workspace"
+            }
+        }
+    }
+    {
+        platform "rust/macos"
+        files (crates/crabapple-probe/Cargo.toml crates/crabapple-probe/Cargo.lock crates/crabapple-probe/src/**/*.rs)
+        checks {
+            format {
+                cmd "cargo fmt --manifest-path crates/crabapple-probe/Cargo.toml --check"
+                fix "cargo fmt --manifest-path crates/crabapple-probe/Cargo.toml"
+            }
+            lint {
+                cmd "test \"$(uname -s)\" = Darwin && test \"$(uname -m)\" = arm64 && cargo clippy --manifest-path crates/crabapple-probe/Cargo.toml --locked --all-targets -- -D warnings"
+            }
+            test {
+                cmd "test \"$(uname -s)\" = Darwin && test \"$(uname -m)\" = arm64 && cargo test --manifest-path crates/crabapple-probe/Cargo.toml --locked"
             }
         }
     }

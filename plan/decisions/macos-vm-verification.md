@@ -28,6 +28,11 @@ consequences {
 
 ## Rationale
 
+Tests run without elevated privileges. They must not request administrator
+authentication, execute as root, create system accounts or install system
+services. Validation uses the current unprivileged identity. Properties
+requiring unavailable privileges remain explicitly unverified.
+
 The operator requires actual macOS guest evidence for confinement, cross-job
 isolation and teardown. Tests must exercise the installed headless executable,
 its real identity and grants, sibling VMs, sequential jobs and failure paths.

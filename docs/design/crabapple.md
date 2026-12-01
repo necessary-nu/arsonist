@@ -4,6 +4,9 @@ Crabapple is a small Apple VM executor used by Arsonist for disposable macOS
 CI guests. It uses Virtualization.framework on Apple silicon. It does not
 attempt Firecracker API compatibility or reproduce Linux's guest boot path.
 The [requirements](../spec/crabapple.md) describe the observable contract.
+The executor and confinement probe use Rust with `objc2` bindings to Apple's
+Objective-C framework APIs. Signing and an application bundle are required;
+a separate language runtime or bridge is not.
 
 ## Responsibilities
 
@@ -36,13 +39,16 @@ guest bootstrap and cache filesystem handling. Preserve Firecracker's
 observable behavior as those seams are introduced. A new macOS guest
 bootstrap is needed; Linux PID 1 and initramfs are not portable mechanisms.
 
-## First unresolved decision: confinement
+## Confinement feasibility
 
 The first planned deliverable is a written, reproducible result showing
 whether the installed headless executor can boot a real macOS VM under the
-proposed restrictions. Separate slot users plus App Sandbox are the initial
-candidate. Their exact grants, container paths and framework-helper access
-remain unproven. There is no assertion here that this reproduces the Linux
+proposed restrictions. The unprivileged Rust probe now demonstrates headless
+macOS boot and bidirectional guest traffic with App Sandbox and virtualization
+as its only entitlements. Its [recorded findings](../../plan/decisions/macos-confinement.md)
+describe container-local image paths, descriptor inheritance and persistent
+writable state. Separate slot users, service supervision and complete
+framework-helper containment remain unverified. There is no assertion here that this reproduces the Linux
 Firecracker/jailer stack's chroot, namespaces, seccomp and cgroup controls.
 
 The experiment must boot and communicate successfully, then attempt the
@@ -82,8 +88,7 @@ must still implement and test the macOS enforcement path.
 - The supported macOS host/guest matrix and precise headless confinement grants.
 - The guest bootstrap/control transport. Validate it for macOS guests;
   a generic virtio-socket API is not evidence that a selected guest supports it.
-- The Rust/Objective-C binding boundary or a small Swift bridge, with signing
-  and packaging requirements. Language choice does not change policy ownership.
+- The production Rust binding boundary, release signing and service packaging.
 - Cache format, reset mechanics, cloning fallback, and accounting for disk use.
 - Host-wide admission and resource enforcement. VM CPU and memory settings do
   not by themselves establish limits on executor overhead or framework helpers.
