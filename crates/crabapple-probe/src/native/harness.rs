@@ -37,19 +37,19 @@ impl Drop for Fixture {
     }
 }
 
-struct Options {
+pub(super) struct Options {
     executable: PathBuf,
-    output: PathBuf,
+    pub output: PathBuf,
     sandbox: bool,
     directory: Option<String>,
     config: Option<PathBuf>,
-    seconds: u64,
+    pub seconds: u64,
     inherited: bool,
     residue: Option<String>,
 }
 
 impl Options {
-    fn parse(args: Vec<String>) -> Result<Self> {
+    pub(super) fn parse(args: Vec<String>) -> Result<Self> {
         let mut args = args.into_iter();
         let executable = args.next().context("missing executable")?;
         let mut output = None;
@@ -157,8 +157,24 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
         .read_line(&mut ready)?;
     ensure!(ready.trim() == "ready", "signal canary did not start");
     let original = File::open(&forbidden_files[0])?;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes to a valid rlimit; it does not raise the launchd job's limits.
+    ensure!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0,
+        "read descriptor limit: {}",
+        std::io::Error::last_os_error()
+    );
+    ensure!(
+        limit.rlim_cur >= 64,
+        "descriptor limit too low for the confinement fixture"
+    );
+    let canary_floor = (limit.rlim_cur - 1).min(400) as i32;
     // SAFETY: fcntl duplicates this live file. The result is checked before taking ownership.
-    let raw_canary = unsafe { libc::fcntl(original.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 400) };
+    let raw_canary =
+        unsafe { libc::fcntl(original.as_raw_fd(), libc::F_DUPFD_CLOEXEC, canary_floor) };
     ensure!(
         raw_canary >= 0,
         "dup canary: {}",
@@ -289,7 +305,12 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
         residue: options.residue.is_some(),
     };
     let problems = failures(status.code(), &events, &peer.counts, &checks);
+    // SAFETY: Identity queries have no preconditions and do not change process credentials.
+    let (uid, euid, parent_pid) = unsafe { (libc::getuid(), libc::geteuid(), libc::getppid()) };
     let result = json!({"executable": options.executable, "exit_code": status.code(),
+        "supervisor": {"uid": uid, "euid": euid, "pid": std::process::id(), "parent_pid": parent_pid,
+            "launchd_service": std::env::var("XPC_SERVICE_NAME").ok(), "descriptor_limit": limit.rlim_cur,
+            "canary_descriptor": canary.as_raw_fd()},
         "elapsed_seconds": started.elapsed().as_secs_f64(), "events": events, "packets": peer.counts,
         "stderr": stderr, "checks": checks, "failures": problems, "passed": problems.is_empty()});
     if let Some(parent) = options

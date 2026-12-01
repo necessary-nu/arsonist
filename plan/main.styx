@@ -252,6 +252,7 @@ children (
                 title "Validate headless macOS confinement and choose its grants"
                 kind @docs
                 deps (crabapple.spec)
+                sealed true
                 log (
                     {
                         at 2026-12-01T17:09:41.685156Z
@@ -286,6 +287,28 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "Rust replacement validated on macOS 27.2 arm64 as UID/eUID 501. Native fmt/clippy and five unit tests pass. Signed control, deliberate descriptor-leak check, and 60-second App Sandbox macOS boot all pass; boot observed one DHCP ACK, ten guest ARP replies, ten ICMP replies and explicit stopped state 0. Disposable disk/NVRAM clones and synthetic residue were removed after exit. Findings and reproduction commands are in macos-confinement.md. Keep this node Doing: actual slot identity, service supervision, helper containment and production resource/cleanup boundary remain unverified."
+                    }
+
+                    {
+                        at 2026-12-01T21:18:29.206066Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Next experiment: run the existing Rust harness as a temporary Background launchd job in user/<current uid>, then validate the signed sandboxed macOS worker and unload that job. No root, administrator prompt, account creation, system-domain job or persistent LaunchAgents installation. Record user-domain service evidence separately from unverified system-service and dedicated-slot behavior."
+                    }
+
+                    {
+                        at 2026-12-01T21:52:43.214672Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+
+                    {
+                        at 2026-12-01T21:52:59.700814Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "The earlier note kept feasibility open for production verification that belongs to dependent implementation nodes. Headless real-guest execution passes directly and through a temporary current-user launchd job with the two minimal entitlements. Feasibility is complete; production confinement/isolation/lifecycle requirements remain uncovered. Operator directs work to the Rust executor now; stop expanding the experiment."
+                        after_done true
                     }
                 )
             }

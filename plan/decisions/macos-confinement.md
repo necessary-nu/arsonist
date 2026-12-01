@@ -1,7 +1,8 @@
 ---
 id [dec:ars:macos-confinement]
-epitome "Evaluate separate slot identities and App Sandbox for the headless executor."
-state @tentative
+epitome "Use App Sandbox, private slot state and supplied descriptors for the Rust executor."
+state @decided
+decided_at "2026-12-01T21:36:57Z"
 category @property
 establishes ([arch:ars:crabapple] [arch:ars:apple-adapter])
 author "brendan@necessary.nu"
@@ -23,11 +24,12 @@ not request administrator authentication, create accounts or install system
 services. Dedicated-account and system-service behavior remains unverified
 by this experiment.
 
-An executor compromise must not expose host credentials, sibling slots or
-an independent network path. Separate unprivileged slot users and App Sandbox
-are the initial candidate, not an accepted jailer equivalent. Validate the
-installed, signed service with real macOS guests and explicit forbidden-access
-probes before selecting its grants or building dependent production paths.
+Select App Sandbox plus the virtualization entitlement for the signed Rust
+executor, with private container-local boot resources and explicitly supplied
+control and network descriptors. Arsonist owns slot identities, descriptor
+allowlisting, network enforcement and disposal. Separate unprivileged slot
+users are the host integration design; their production enforcement still
+requires the confinement task's real-guest tests.
 
 Record the result and resource boundary in this decision. A failure to boot
 under the candidate restrictions requires revisiting the mechanism, not
@@ -87,7 +89,7 @@ expected a Cocoa permission error from the disk attachment. The check now
 records the framework's actual error and independently requires a direct file
 access denial; ENOTSUP alone is insufficient evidence.
 
-## Candidate grants and remaining work
+## Selected grants and remaining work
 
 The observed minimum is the two entitlements above, boot resources inside the
 application container, and an explicitly supplied network descriptor. Arsonist
@@ -96,8 +98,8 @@ infer that passing a disk descriptor grants the URL-based APIs access.
 
 The launch boundary needs a descriptor allowlist. It must account for every
 writable location in the sandbox container, including temporary and library
-state, before reusing a slot. Separate slot identities remain a candidate for
-separating containers and same-identity processes; they were not created or
+state, before reusing a slot. Separate slot identities will separate
+containers and same-identity processes; they were not created or
 tested here. App Sandbox alone does not establish per-job freshness.
 
 Normal runtime access to system libraries and Apple framework services is
@@ -106,8 +108,19 @@ the disk image controller connection; it did not enumerate or prove containment
 of every helper or service. No production service supervision, CPU/memory
 accounting, forced-death cleanup, credential revocation, simultaneous sibling
 VMs or full cross-job isolation was tested. Those requirements remain open.
-This decision remains tentative until the actual launch boundary is verified
-within the unprivileged-testing constraint.
+The feasibility decision does not satisfy those production requirements.
+They remain assigned to `crabapple.host-adapter`, `crabapple.confinement`,
+`crabapple.lifecycle` and `crabapple.isolation`; their existing dependencies
+require the executor to be implemented first.
+
+A subsequent run used a temporary Background launchd job in `user/501`.
+The supervisor's parent PID was 1 and its service identity matched the job.
+The signed sandboxed worker booted the real guest, received ten ARP and ten
+ICMP replies, stopped with state 0, and the job was unloaded. The launchd
+descriptor limit was 256; the canary fixture now respects that existing limit.
+No system job or account was installed. This establishes user-domain launch
+feasibility, not boot-time system-service behavior. The `service` subcommand
+repeats the existing `run` checks through this temporary user-domain job.
 
 ## Reproduction
 
