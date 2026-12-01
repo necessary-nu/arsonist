@@ -32,6 +32,7 @@ const GUEST_CID: u32 = 3;
 const HOSTNAME_MAX: usize = 63;
 
 /// `<host>-<slot>`, which is also the agent's name in Buildkite.
+// [spec:ars:sem:runtime.slots.hostname]
 pub fn guest_hostname(host: &str, slot: &str) -> String {
     let host: String = host
         .split('.')
@@ -52,6 +53,7 @@ pub fn guest_hostname(host: &str, slot: &str) -> String {
     format!("{host}-{slot}")
 }
 
+// [spec:ars:syn:runtime.boot.kernel-command-line]
 pub fn boot_args(addr: &SlotAddress, hostname: &str, dns: &[Ipv4Addr], extra: &str) -> String {
     let dns0 = dns.first().map(|d| d.to_string()).unwrap_or_default();
     let dns1 = dns.get(1).map(|d| d.to_string()).unwrap_or_default();
@@ -81,6 +83,9 @@ pub fn boot_args(addr: &SlotAddress, hostname: &str, dns: &[Ipv4Addr], extra: &s
 }
 
 /// `vsock`: give the guest a vsock device, for the host's ssh agent.
+// [spec:ars:def:runtime.boot.machine]
+// [spec:ars:req:runtime.boot.discard]
+// [spec:ars:req:runtime.guest.ssh-agent]
 pub fn firecracker_config(pool: &Pool, addr: &SlotAddress, boot_args: &str, vsock: bool) -> Value {
     let writable = |id: &str, path: &str, cache_type: &str| {
         let mut drive = json!({
@@ -157,6 +162,7 @@ tags = ["queue=linux"]
         .unwrap()
     }
 
+    // [spec:ars:sem:runtime.slots.hostname/test]
     #[test]
     fn guest_hostnames_are_one_valid_label() {
         assert_eq!(
@@ -169,6 +175,7 @@ tags = ["queue=linux"]
         assert!(long.ends_with("-linux-large-12"));
     }
 
+    // [spec:ars:syn:runtime.boot.kernel-command-line/test]
     #[test]
     fn the_kernel_configures_the_network_itself() {
         let addr = config().network.subnet.slot(1).unwrap();
@@ -190,6 +197,9 @@ tags = ["queue=linux"]
         assert!(!args.contains("init="), "the initramfs's /init is the init");
     }
 
+    // [spec:ars:def:runtime.boot.machine/test]
+    // [spec:ars:req:runtime.boot.discard/test]
+    // [spec:ars:req:runtime.guest.ssh-agent/test]
     #[test]
     fn the_vm_boots_the_initramfs_with_the_image_read_only() {
         let c = config();
@@ -228,6 +238,7 @@ tags = ["queue=linux"]
         assert!(vm.get("vsock").is_none(), "no ssh agent, no vsock");
     }
 
+    // [spec:ars:req:runtime.guest.ssh-agent/test]
     #[test]
     fn the_ssh_agent_is_reached_through_a_socket_in_the_jail() {
         let c = config();
@@ -240,6 +251,7 @@ tags = ["queue=linux"]
         assert_eq!(jail::vsock_listener(1022), "v.sock_1022");
     }
 
+    // [spec:ars:req:runtime.boot.discard/test]
     #[test]
     fn discard_is_only_asked_of_the_sync_engine() {
         let mut c = config();

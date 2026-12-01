@@ -19,6 +19,8 @@ pub fn slot_unit(slot: &str) -> String {
     format!("arsonist@{slot}.service")
 }
 
+// [spec:ars:def:host.operations.slot-unit]
+// [spec:ars:sem:host.operations.image-timer]
 pub fn render_units(exe: &Path, config: &Path) -> Vec<(&'static str, String)> {
     let run = |args: &str| format!("{} --config {} {args}", exe.display(), config.display());
     let header = "# Written by `arsonist install`; run it again after changing the config.\n";
@@ -126,6 +128,7 @@ fn enabled_slots() -> Result<Vec<String>> {
 /// Write the units, then make the enabled slots exactly the configured
 /// ones. Slots that went away stop without waiting here, since a graceful
 /// stop lasts as long as the job in it.
+// [spec:ars:req:host.operations.reconcile]
 pub fn install(config: &Config) -> Result<()> {
     let exe = std::env::current_exe()?;
     let config_path = fs::canonicalize(&config.path)?;
@@ -166,6 +169,7 @@ pub fn install(config: &Config) -> Result<()> {
 mod tests {
     use super::*;
 
+    // [spec:ars:def:host.operations.slot-unit/test]
     #[test]
     fn units_run_this_binary_with_the_hosts_config() {
         let units = render_units(

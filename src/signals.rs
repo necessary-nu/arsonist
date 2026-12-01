@@ -62,6 +62,7 @@ impl Signals {
 /// A child inherits its parent's signal mask, and std's `Command` leaves it
 /// as it is, so a child started after [`Signals::block`] would never see
 /// those signals: an agent would ignore the SIGTERM that lets it finish.
+// [spec:ars:req:runtime.guest.drain]
 pub fn unblocked(cmd: &mut Command) -> &mut Command {
     // SAFETY: sigprocmask is async-signal-safe, so fine between fork and exec.
     unsafe { cmd.pre_exec(|| SigSet::empty().thread_set_mask().map_err(io::Error::from)) }
@@ -79,6 +80,7 @@ mod tests {
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
+    // [spec:ars:req:runtime.guest.drain/test]
     #[test]
     fn children_start_with_nothing_blocked() {
         let _signals = Signals::block(&[Signal::SIGUSR2]).unwrap();

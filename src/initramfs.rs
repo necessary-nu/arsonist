@@ -42,6 +42,7 @@ impl<W: Write> Cpio<W> {
         self.put(&[0; 3][..n])
     }
 
+    // [spec:ars:syn:runtime.boot.newc]
     fn entry(
         &mut self,
         name: &str,
@@ -87,6 +88,7 @@ impl<W: Write> Cpio<W> {
 
     /// Copy a host file or directory tree in as `name`, keeping permissions
     /// and symlinks. Everything is owned by root.
+    // [spec:ars:req:runtime.boot.host-files]
     pub fn copy_from_host(&mut self, host: &Path, name: &str) -> Result<()> {
         let meta =
             std::fs::symlink_metadata(host).with_context(|| format!("{}", host.display()))?;
@@ -127,6 +129,7 @@ impl<W: Write> Cpio<W> {
         Ok(())
     }
 
+    // [spec:ars:syn:runtime.boot.newc]
     pub fn finish(mut self) -> io::Result<W> {
         self.entry("TRAILER!!!", 0, 0, (0, 0), &[])?;
         self.out.flush()?;
@@ -135,6 +138,7 @@ impl<W: Write> Cpio<W> {
 }
 
 /// The whole initramfs for one boot.
+// [spec:ars:req:runtime.boot]
 pub fn write(out: impl Write, init: &[u8], config: &GuestConfig, files: &[&Path]) -> Result<()> {
     let mut cpio = Cpio::new(out);
     cpio.dir("dev", 0o755)?;
@@ -188,6 +192,7 @@ mod tests {
         }
     }
 
+    // [spec:ars:syn:runtime.boot.newc/test]
     #[test]
     fn the_archive_is_newc_with_everything_aligned() {
         let mut buf = vec![];
@@ -208,6 +213,7 @@ mod tests {
         );
     }
 
+    // [spec:ars:req:runtime.boot.host-files/test]
     #[test]
     fn host_trees_come_in_whole() {
         let dir = std::env::temp_dir().join(format!("arsonist-cpio-{}", std::process::id()));

@@ -18,6 +18,7 @@ use crate::openbao::Transit;
 
 /// Where the key is, which signs for the agent: OpenBao's transit engine,
 /// or in tests, memory. Called from a blocking thread.
+// [spec:ars:req:security.agent]
 pub trait KeyStore: Send + Sync + 'static {
     /// The key's latest version, and that version's Ed25519 public key.
     fn latest(&self) -> Result<(u64, [u8; 32])>;
@@ -42,6 +43,7 @@ impl KeyStore for Transit {
 }
 
 /// The key as an `authorized_keys` line, to register with a git host.
+// [spec:ars:def:security.agent.identity]
 pub fn public_key(store: &dyn KeyStore) -> Result<String> {
     let (version, public_key) = store.latest()?;
     let key = KeyData::Ed25519(Ed25519PublicKey(public_key));
@@ -77,6 +79,7 @@ impl Agent {
         }
     }
 
+    // [spec:ars:req:security.agent.versioned-signing]
     async fn latest(&self) -> Result<(u64, KeyData), AgentError> {
         let cached = *self.latest.lock().unwrap_or_else(|e| e.into_inner());
         let (version, public_key) = match cached {
@@ -95,8 +98,10 @@ impl Agent {
     }
 }
 
+// [spec:ars:req:security.agent.refusals]
 #[async_trait]
 impl Session for Agent {
+    // [spec:ars:def:security.agent.identity]
     async fn request_identities(&mut self) -> Result<Vec<Identity>, AgentError> {
         let (version, key) = self.latest().await?;
         Ok(vec![Identity {
@@ -105,6 +110,8 @@ impl Session for Agent {
         }])
     }
 
+    // [spec:ars:req:security.agent]
+    // [spec:ars:req:security.agent.versioned-signing]
     async fn sign(&mut self, request: SignRequest) -> Result<Signature, AgentError> {
         let (version, key) = self.latest().await?;
         if request.credential.key_data() != &key {
@@ -159,6 +166,7 @@ pub struct Background {
 #[cfg(unix)]
 pub struct Serving(JoinHandle<()>);
 
+// [spec:ars:sem:security.agent.listener-lifetime]
 #[cfg(unix)]
 impl Drop for Serving {
     fn drop(&mut self) {
@@ -312,6 +320,8 @@ mod tests {
         }
     }
 
+    // [spec:ars:req:security.agent/test]
+    // [spec:ars:def:security.agent.identity/test]
     #[test]
     fn it_offers_the_one_key_and_signs_with_it() {
         let served = serve(Memory::at(1));
@@ -328,6 +338,7 @@ mod tests {
         Memory::key(1).verify(data, &signature).unwrap();
     }
 
+    // [spec:ars:req:security.agent.versioned-signing/test]
     #[test]
     fn a_rotation_while_it_runs_changes_nothing_it_offers() {
         let store = Memory::at(1);
@@ -348,6 +359,7 @@ mod tests {
         assert!(client.sign(sign_request(Memory::key(2), b"data")).is_err());
     }
 
+    // [spec:ars:req:security.agent.versioned-signing/test]
     #[test]
     fn it_signs_with_no_other_key() {
         let served = serve(Memory::at(1));
@@ -355,6 +367,7 @@ mod tests {
         assert!(client.sign(sign_request(Memory::key(7), b"data")).is_err());
     }
 
+    // [spec:ars:req:security.agent.refusals/test]
     #[test]
     fn it_refuses_what_it_does_not_do_and_keeps_answering() {
         let served = serve(Memory::at(1));
@@ -364,6 +377,7 @@ mod tests {
         assert_eq!(client.request_identities().unwrap().len(), 1);
     }
 
+    // [spec:ars:req:security.agent.refusals/test]
     #[test]
     fn openbao_out_of_reach_is_a_refusal_not_a_hang() {
         let served = serve(Arc::new(Unreachable));
@@ -372,6 +386,7 @@ mod tests {
         assert!(client.sign(sign_request(Memory::key(1), b"data")).is_err());
     }
 
+    // [spec:ars:sem:security.agent.listener-lifetime/test]
     #[test]
     fn it_stops_listening_when_dropped() {
         let mut served = serve(Memory::at(1));
@@ -391,6 +406,7 @@ mod tests {
         );
     }
 
+    // [spec:ars:def:security.agent.identity/test]
     #[test]
     fn the_public_key_is_an_authorized_keys_line() {
         let line = public_key(&*Memory::at(3)).unwrap();

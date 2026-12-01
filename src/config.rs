@@ -16,6 +16,7 @@ pub const KERNEL_IMAGE: &str = "ghcr.io/necessary-nu/arsonist-kernel:latest";
 const MAX_POOL_NAME: usize = 32;
 const MAX_VCPUS: u32 = 32;
 
+// [spec:ars:req:host.config]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -175,6 +176,7 @@ impl Default for Cache {
 /// The ssh agent each guest gets. Its one key is an Ed25519 key in
 /// OpenBao's transit engine, and the host signs with it for the guest, so
 /// neither the key nor any OpenBao credential is ever in a VM.
+// [spec:ars:def:host.config.ssh-agent]
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SshAgent {
@@ -234,6 +236,7 @@ pub enum IoEngine {
     Async,
 }
 
+// [spec:ars:syn:host.config.pool-table]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pool {
@@ -342,11 +345,13 @@ impl<'de> Deserialize<'de> for Size {
 }
 
 /// Firecracker takes 1 or an even number of vCPUs, at most 32.
+// [spec:ars:req:host.config.vm-size]
 pub fn default_vcpus(host_cpus: u32) -> u32 {
     let n = host_cpus.min(MAX_VCPUS);
     if n <= 1 { 1 } else { n - n % 2 }
 }
 
+// [spec:ars:syn:host.config.pool-table]
 fn valid_pool_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_POOL_NAME
@@ -358,6 +363,7 @@ fn valid_pool_name(name: &str) -> bool {
         })
 }
 
+// [spec:ars:syn:host.config.guest-path]
 fn check_guest_path(path: &str, what: &str) -> Result<()> {
     if !path.starts_with('/') || path == "/" || path.split('/').any(|c| c == ".." || c == ".") {
         bail!("{what}: {path:?} must be an absolute path below /, without . or ..");
@@ -389,6 +395,10 @@ impl Config {
         Config::parse(&text, path, cpus)
     }
 
+    // [spec:ars:syn:host.config.pool-table]
+    // [spec:ars:def:host.config.slot-identity]
+    // [spec:ars:req:host.config.capacity]
+    // [spec:ars:req:host.config.vm-size]
     fn validate(&mut self, host_cpus: u32) -> Result<()> {
         if self.pools.is_empty() {
             bail!("no [pools.<name>] tables");
@@ -471,6 +481,7 @@ impl Config {
         })
     }
 
+    // [spec:ars:def:host.config.slot-identity]
     pub fn slot_uid(&self, slot: &Slot) -> u32 {
         self.uid_base + slot.index
     }
@@ -511,6 +522,7 @@ cache = "500G"
 tags = ["queue=linux", "size=large"]
 "#;
 
+    // [spec:ars:def:host.config.slot-identity/test]
     #[test]
     fn slots_number_across_pools_in_file_order() {
         let c = parse(MINIMAL).unwrap();
@@ -527,6 +539,7 @@ tags = ["queue=linux", "size=large"]
         );
     }
 
+    // [spec:ars:req:host.config/test]
     #[test]
     fn defaults_fill_everything_outside_the_pools() {
         let c = parse(MINIMAL).unwrap();
@@ -564,6 +577,7 @@ tags = ["queue=linux", "size=large"]
         assert!(Size::parse("lots").is_err());
     }
 
+    // [spec:ars:req:host.config.vm-size/test]
     #[test]
     fn vcpus_must_suit_firecracker() {
         assert_eq!(default_vcpus(1), 1);
@@ -573,6 +587,9 @@ tags = ["queue=linux", "size=large"]
         assert!(format!("{:#}", parse(&odd).unwrap_err()).contains("even number"));
     }
 
+    // [spec:ars:syn:host.config.pool-table/test]
+    // [spec:ars:req:host.config.capacity/test]
+    // [spec:ars:syn:host.config.guest-path/test]
     #[test]
     fn mistakes_are_refused() {
         let typo = MINIMAL.replace("count = 2", "count = 2\ncuont = 3");
@@ -587,6 +604,7 @@ tags = ["queue=linux", "size=large"]
         assert!(format!("{:#}", parse(&small_subnet).unwrap_err()).contains("room for 2 slots"));
     }
 
+    // [spec:ars:def:host.config.ssh-agent/test]
     #[test]
     fn the_ssh_agent_is_off_until_configured() {
         assert!(parse(MINIMAL).unwrap().ssh_agent.is_none());

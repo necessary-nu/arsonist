@@ -18,6 +18,7 @@ const APT_PACKAGES: &[&str] = &["e2fsprogs", "erofs-utils", "iproute2", "nftable
 const EXAMPLE_CONFIG: &str = include_str!("../config.example.toml");
 
 /// Install what a host needs, and an example config if there is none.
+// [spec:ars:req:host.operations.setup]
 pub fn setup(config_path: &Path) -> Result<()> {
     if std::env::consts::OS != "linux" || std::env::consts::ARCH != "x86_64" {
         bail!("arsonist hosts are x86_64 Linux");
@@ -66,6 +67,7 @@ fn unit_state(slot: &str) -> String {
         .unwrap_or_else(|_| "unknown".into())
 }
 
+// [spec:ars:req:host.operations]
 pub fn status(config: &Config) -> Result<()> {
     let kernel = images::current_version(&images::kernel_dir(config))?;
     println!(
@@ -114,6 +116,7 @@ pub fn status(config: &Config) -> Result<()> {
 }
 
 /// Store a registry password, read from stdin, in the auth file.
+// [spec:ars:req:host.operations.registry-login]
 pub fn login(auth_file: &Path, registry: &str, username: &str) -> Result<()> {
     let mut password = String::new();
     std::io::stdin().read_to_string(&mut password)?;

@@ -83,6 +83,7 @@ impl<W: Write> TarWriter<W> {
         Ok(())
     }
 
+    // [spec:ars:def:images.layers.pax]
     fn header_block(
         &mut self,
         h: &Header,
@@ -187,6 +188,7 @@ mod tests {
         }
     }
 
+    // [spec:ars:def:images.layers.pax/test]
     #[test]
     fn what_ustar_cannot_hold_goes_into_pax() {
         let long_path = "d/".repeat(70) + "file";

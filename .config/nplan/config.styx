@@ -1,0 +1,34 @@
+platforms (
+    {
+        platform "rust"
+        files (
+            Cargo.toml Cargo.lock crates/**/Cargo.toml
+            src/**/*.rs crates/**/*.rs examples/**/*.rs tests/**/*.rs
+            config.example.toml kernel/Dockerfile
+        )
+        checks {
+            format {
+                cmd "if [ \"$(uname -s)\" = Darwin ]; then set -- docker run --rm -v \"$PWD:/src\" -w /src -v arsonist-check-rustup:/usr/local/rustup rust:1; fi; \"$@\" cargo fmt --all --check"
+                fix "if [ \"$(uname -s)\" = Darwin ]; then set -- docker run --rm -v \"$PWD:/src\" -w /src -v arsonist-check-rustup:/usr/local/rustup rust:1; fi; \"$@\" cargo fmt --all"
+            }
+            lint {
+                cmd "if [ \"$(uname -s)\" = Darwin ]; then set -- docker run --rm -v \"$PWD:/src\" -w /src -v arsonist-check-rustup:/usr/local/rustup rust:1; fi; \"$@\" cargo clippy --workspace --all-targets -- -D warnings"
+            }
+            test {
+                cmd "if [ \"$(uname -s)\" = Darwin ]; then set -- docker run --rm -v \"$PWD:/src\" -w /src -v arsonist-check-rustup:/usr/local/rustup rust:1; fi; \"$@\" cargo test --workspace"
+            }
+        }
+    }
+)
+
+annotations {
+    mode @both
+}
+
+commit {
+    type-prefix "required"
+}
+
+adoption {
+    scope "maintenance"
+}

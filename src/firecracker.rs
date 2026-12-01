@@ -18,6 +18,7 @@ const ARCH: &str = "x86_64";
 
 /// Ask the guest to finish up, as Ctrl-Alt-Del on its keyboard. True if
 /// Firecracker took the request.
+// [spec:ars:req:runtime.slots.stop]
 pub fn send_ctrl_alt_del(api_socket: &Path) -> bool {
     let attempt = || -> std::io::Result<bool> {
         let mut s = UnixStream::connect(api_socket)?;
@@ -45,6 +46,7 @@ fn installed_version(bin: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+// [spec:ars:req:runtime.boot.firecracker-release]
 pub fn install(bin_dir: &Path) -> Result<()> {
     if installed_version(&bin_dir.join("firecracker")).is_some_and(|v| v.contains(VERSION)) {
         info!("Firecracker {VERSION} is already installed");
@@ -99,6 +101,7 @@ pub fn install(bin_dir: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    // [spec:ars:req:runtime.boot.firecracker-release/test]
     #[test]
     fn the_kernel_is_configured_for_the_installed_firecracker() {
         let dockerfile = include_str!("../kernel/Dockerfile");

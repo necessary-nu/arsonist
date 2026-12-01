@@ -81,6 +81,7 @@ JSON
 boot first 0
 boot stopped 1
 e2fsck -fn cache.ext4 >/dev/null && echo "--- cache disk is clean ---"
+# [spec:ars:req:runtime.guest.ssh-agent/test/e2e]
 grep -q "ssh agent at .*: 256 SHA256:.* qemu-test-key" first.log &&
   echo "--- the guest reached the host's ssh agent ---"
 INNER

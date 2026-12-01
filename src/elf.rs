@@ -26,6 +26,7 @@ pub fn needs_interpreter(elf: &[u8]) -> Result<bool> {
     Ok(false)
 }
 
+// [spec:ars:req:runtime.boot.static-init]
 pub fn check_static(elf: &[u8]) -> Result<()> {
     if needs_interpreter(elf)? {
         bail!(
@@ -40,6 +41,7 @@ pub fn check_static(elf: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
 
+    // [spec:ars:req:runtime.boot.static-init/test]
     #[test]
     fn the_test_binary_itself_is_read() {
         let me = std::fs::read("/proc/self/exe").unwrap();
@@ -47,6 +49,7 @@ mod tests {
         assert_eq!(dynamic, cfg!(target_env = "gnu"));
     }
 
+    // [spec:ars:req:runtime.boot.static-init/test]
     #[test]
     fn non_elf_is_refused() {
         assert!(needs_interpreter(b"#!/bin/sh\n").is_err());

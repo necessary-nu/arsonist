@@ -34,6 +34,10 @@ bao-ssh-agent --approle-file /etc/bao-ssh-agent.json serve --socket …
 Without `--approle-file` it uses the token in `BAO_TOKEN`, such as a
 person's from `bao login`.
 
+It checks OpenBao's certificate against the system's trust store, so an
+OpenBao whose certificate comes from a private CA works once that CA is
+installed on the machine.
+
 ## Setting up OpenBao
 
 The key, made in OpenBao so it has never been anywhere else, and an AppRole

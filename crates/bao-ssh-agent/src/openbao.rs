@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use ureq::Body;
 use ureq::http::Response;
+use ureq::tls::{RootCerts, TlsConfig};
 
 /// How the agent knows itself to OpenBao.
 #[derive(Debug, Clone, PartialEq)]
@@ -92,6 +93,13 @@ impl OpenBao {
     pub fn new(address: &str, login: Login) -> Result<OpenBao> {
         check_address(address)?;
         let config = ureq::Agent::config_builder()
+            // The system's trust store, so an OpenBao behind a private CA
+            // installed on the machine is trusted without further options.
+            .tls_config(
+                TlsConfig::builder()
+                    .root_certs(RootCerts::PlatformVerifier)
+                    .build(),
+            )
             .http_status_as_error(false)
             .user_agent(concat!("bao-ssh-agent/", env!("CARGO_PKG_VERSION")))
             .timeout_global(Some(Duration::from_secs(30)))

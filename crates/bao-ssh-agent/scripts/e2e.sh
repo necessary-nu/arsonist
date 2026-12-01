@@ -58,6 +58,7 @@ login
 
 # Every token the AppRole logins issued, gone: the agent's next call is
 # refused, and it has to log in again.
+# [spec:ars:req:security.transit.refused-token/test/e2e]
 api PUT sys/leases/revoke-prefix/auth/approle/login
 login
 

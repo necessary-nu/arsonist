@@ -1,0 +1,21 @@
+sites (
+    {path crates/bao-ssh-agent/src/openbao.rs, symbol OpenBao::call, spec (
+        [spec:ars:req:security.transit]
+        [spec:ars:req:security.transit.refused-token]
+    )}
+    {path crates/bao-ssh-agent/src/openbao.rs, symbol OpenBao::new, spec (
+        [spec:ars:req:security.transit.platform-trust]
+    )}
+    {path crates/bao-ssh-agent/src/openbao.rs, symbol OpenBao::token, spec (
+        [spec:ars:sem:security.transit.approle-lease]
+    )}
+    {path crates/bao-ssh-agent/src/openbao.rs, symbol "Transit::latest and Transit::sign", spec (
+        [spec:ars:req:security.transit.transit-key]
+    )}
+    {path crates/bao-ssh-agent/src/openbao.rs, symbol check_address, spec (
+        [spec:ars:syn:security.transit.address]
+    )}
+    {path crates/bao-ssh-agent/src/openbao.rs, symbol credentials_only_travel_over_tls_or_to_this_machine, spec (
+        [spec:ars:syn:security.transit.address/test]
+    )}
+)

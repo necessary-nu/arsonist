@@ -21,6 +21,7 @@ pub struct Subnet {
     prefix: u8,
 }
 
+// [spec:ars:def:host.network.slot-link]
 impl FromStr for Subnet {
     type Err = anyhow::Error;
 
@@ -67,6 +68,7 @@ pub struct SlotAddress {
 impl Subnet {
     /// Slot `index` gets the `index`th /30: host side .1, guest .2.
     /// Point-to-point links keep the guests off each other's segment.
+    // [spec:ars:def:host.network.slot-link]
     pub fn slot(&self, index: u32) -> Result<SlotAddress> {
         let size = 1u64 << (32 - self.prefix);
         let block = u64::from(self.base) + u64::from(index) * 4;
@@ -93,6 +95,7 @@ impl Subnet {
 /// each other, not the host, and not other networks the host is on, such as
 /// a tailnet it would otherwise let them into as itself. Nothing reaches a
 /// guest but replies. Replaced whole every time, so it never accumulates.
+// [spec:ars:req:host.network.forwarding]
 pub fn nft_ruleset(subnet: Subnet, uplink: &str) -> String {
     format!(
         r#"table ip {NFT_TABLE}
@@ -128,6 +131,7 @@ fn default_route_interface(routes: &str) -> Option<&str> {
     })
 }
 
+// [spec:ars:sem:host.network.uplink]
 pub fn uplink(configured: Option<&str>) -> Result<String> {
     if let Some(uplink) = configured {
         return Ok(uplink.to_string());
@@ -169,6 +173,7 @@ fn has_docker_user_chain() -> bool {
         .succeeds()
 }
 
+// [spec:ars:req:host.network.rule-lifecycle]
 pub fn network_up(subnet: Subnet, configured_uplink: Option<&str>) -> Result<()> {
     let uplink = uplink(configured_uplink)?;
     std::fs::write("/proc/sys/net/ipv4/ip_forward", "1\n").context("enabling IPv4 forwarding")?;
@@ -195,6 +200,7 @@ pub fn network_up(subnet: Subnet, configured_uplink: Option<&str>) -> Result<()>
     Ok(())
 }
 
+// [spec:ars:req:host.network.rule-lifecycle]
 pub fn network_down() -> Result<()> {
     Cmd::new("nft")
         .args(["delete", "table", "ip", NFT_TABLE])
@@ -218,6 +224,7 @@ pub fn network_down() -> Result<()> {
 }
 
 /// Recreate the slot's tap, owned by its jail uid so Firecracker can open it.
+// [spec:ars:req:host.network]
 pub fn tap_up(addr: &SlotAddress, uid: u32) -> Result<()> {
     tap_down(addr)?;
     Cmd::new("ip")
@@ -239,6 +246,7 @@ pub fn tap_up(addr: &SlotAddress, uid: u32) -> Result<()> {
     Ok(())
 }
 
+// [spec:ars:req:host.network]
 pub fn tap_down(addr: &SlotAddress) -> Result<()> {
     if Cmd::new("ip").args(["link", "show", &addr.tap]).succeeds() {
         Cmd::new("ip").args(["link", "del", &addr.tap]).run()?;
@@ -249,6 +257,7 @@ pub fn tap_down(addr: &SlotAddress) -> Result<()> {
 /// The first two IPv4 nameservers in a resolv.conf that a guest can reach
 /// through the uplink: not loopback (the host's own stub resolver), and not
 /// shared address space (100.64.0.0/10, where Tailscale's MagicDNS lives).
+// [spec:ars:sem:host.network.host-resolvers]
 fn upstream_nameservers(resolv_conf: &str) -> Vec<Ipv4Addr> {
     resolv_conf
         .lines()
@@ -270,6 +279,7 @@ fn is_shared(ip: Ipv4Addr) -> bool {
 }
 
 /// The host's upstream resolvers, which the guests reach through the NAT.
+// [spec:ars:sem:host.network.host-resolvers]
 pub fn host_resolvers() -> Result<Vec<Ipv4Addr>> {
     for file in ["/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"] {
         if let Ok(text) = std::fs::read_to_string(file) {
@@ -286,6 +296,7 @@ pub fn host_resolvers() -> Result<Vec<Ipv4Addr>> {
 mod tests {
     use super::*;
 
+    // [spec:ars:def:host.network.slot-link/test]
     #[test]
     fn each_slot_gets_its_own_slash_30() {
         let subnet: Subnet = "172.30.0.0/16".parse().unwrap();
@@ -305,6 +316,7 @@ mod tests {
         assert_eq!(far.tap, "arsonist100");
     }
 
+    // [spec:ars:def:host.network.slot-link/test]
     #[test]
     fn subnets_must_fit_and_align() {
         let small: Subnet = "10.9.0.0/29".parse().unwrap();
@@ -321,6 +333,7 @@ mod tests {
         assert!(last.tap.len() <= 15, "{}", last.tap);
     }
 
+    // [spec:ars:req:host.network.forwarding/test]
     #[test]
     fn guests_only_go_out_through_the_uplink() {
         let rules = nft_ruleset("172.30.0.0/16".parse().unwrap(), "vmbr0");
@@ -330,6 +343,7 @@ mod tests {
         assert!(rules.contains(r#"ip saddr 172.30.0.0/16 oifname "vmbr0" masquerade"#));
     }
 
+    // [spec:ars:sem:host.network.uplink/test]
     #[test]
     fn the_uplink_is_the_default_routes_interface() {
         let routes = "default via 144.76.103.129 dev vmbr0 proto kernel onlink \n";
@@ -337,6 +351,7 @@ mod tests {
         assert_eq!(default_route_interface("10.0.0.0/8 dev eth1\n"), None);
     }
 
+    // [spec:ars:sem:host.network.host-resolvers/test]
     #[test]
     fn resolvers_guests_cannot_reach_are_skipped() {
         let conf = "nameserver 127.0.0.53\nnameserver 100.100.100.100\nnameserver 192.168.1.1\n# x\nnameserver ::1\nnameserver 1.1.1.1\nnameserver 8.8.8.8\n";

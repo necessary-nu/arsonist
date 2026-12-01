@@ -188,6 +188,32 @@ agent's token.
 The binary must be static: the initramfs holds nothing else, so the guest
 has no libc to load. `arsonist slot run` refuses a dynamically linked build.
 
+## Planning and specifications
+
+The repository tracks its contracts in [`docs/spec`](docs/spec) and work in
+[`plan/main.styx`](plan/main.styx), using nplan with the `ars` rule namespace.
+Implementation annotations identify the code responsible for a rule. Test
+annotations identify relevant assertions; they do not prove that every part
+of a rule is tested or that a VM integration test has been run.
+
+Use `nplan next` for ready work, `nplan spec status` for coverage, and
+`nplan audit` before reconciling with `nplan sync`. Commit tracked work through
+`nplan commit` so the plan and validation evidence stay together.
+
+`nplan check` runs formatting, Clippy and workspace tests. On Linux it uses
+the installed Rust toolchain. On macOS it uses the existing Docker runtime
+and the `rust:1` image. Prepare its check toolchain once:
+
+```sh
+docker run --rm -v arsonist-check-rustup:/usr/local/rustup rust:1 rustup component add clippy rustfmt
+nplan check
+```
+
+The QEMU guest and OpenBao integration scripts remain separate checks.
+Crabapple confinement, cross-job isolation and teardown requirements require
+`/test/e2e` evidence from real macOS VMs; unit tests or Linux guests do not
+satisfy that criterion.
+
 ## Licence
 
 EUPL-1.2. See [LICENSE](LICENSE).

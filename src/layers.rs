@@ -77,6 +77,7 @@ impl<R: BufRead> Read for Zstd<R> {
 }
 
 /// A layer blob as its uncompressed tar, whatever it was compressed with.
+// [spec:ars:sem:images.layers.compression]
 pub fn open_layer(path: &Path) -> Result<Box<dyn Read>> {
     let mut file = BufReader::with_capacity(
         1 << 20,
@@ -97,6 +98,7 @@ pub fn open_layer(path: &Path) -> Result<Box<dyn Read>> {
 }
 
 /// `./a//b/` → `a/b`. None for paths climbing out with `..`.
+// [spec:ars:syn:images.layers.paths]
 fn normalize(raw: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(raw.len());
     for part in raw.split(|&b| b == b'/') {
@@ -164,6 +166,8 @@ enum Info {
     },
 }
 
+// [spec:ars:syn:images.layers.paths]
+// [spec:ars:sem:images.layers.whiteouts]
 fn read_info(entry: &mut tar::Entry<impl Read>, layer: &Path) -> Result<Info> {
     let raw = entry.path_bytes();
     let path = normalize(&raw)
@@ -307,6 +311,8 @@ impl Hidden {
     }
 }
 
+// [spec:ars:sem:images.layers.precedence]
+// [spec:ars:req:images.layers.hardlinks]
 fn plan_layer(infos: &[Info], hidden: &Hidden, layer: &Path) -> Vec<Action> {
     let mut last: HashMap<&[u8], usize> = HashMap::new();
     for (i, info) in infos.iter().enumerate() {
@@ -370,6 +376,9 @@ fn entries_of(layer: &Path) -> Result<tar::Archive<Box<dyn Read>>> {
 }
 
 /// The first pass. `layers` are the blobs, base layer first.
+// [spec:ars:req:images.layers]
+// [spec:ars:sem:images.layers.precedence]
+// [spec:ars:sem:images.layers.whiteouts]
 pub fn plan(layers: &[PathBuf]) -> Result<Plan> {
     let mut hidden = Hidden::default();
     let mut per_layer = vec![];
@@ -461,6 +470,7 @@ fn write_dir<W: Write>(out: &mut TarWriter<W>, path: &[u8], meta: &DirMeta) -> i
     )
 }
 
+// [spec:ars:def:images.layers.pax]
 fn pax_records(entry: &mut tar::Entry<impl Read>) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     let mut out = vec![];
     if let Some(exts) = entry.pax_extensions()? {
@@ -512,6 +522,8 @@ pub fn extract(
 }
 
 /// The second pass: write the final filesystem as one tar stream.
+// [spec:ars:req:images.layers]
+// [spec:ars:req:images.layers.parents]
 pub fn write_tar(layers: &[PathBuf], plan: &Plan, out: impl Write) -> Result<()> {
     let mut tar_out = TarWriter::new(out);
     let mut dirs_written: HashSet<Vec<u8>> = HashSet::new();
@@ -734,6 +746,9 @@ mod tests {
             .collect()
     }
 
+    // [spec:ars:req:images.layers/test]
+    // [spec:ars:sem:images.layers.precedence/test]
+    // [spec:ars:req:images.layers.parents/test]
     #[test]
     fn higher_layers_win_and_parents_come_first() {
         let out = flatten(&[
@@ -759,6 +774,8 @@ mod tests {
         );
     }
 
+    // [spec:ars:req:images.layers/test]
+    // [spec:ars:req:images.layers.parents/test]
     #[test]
     fn parents_no_layer_lists_are_made_up() {
         let out = flatten(&[&[E::File("usr/local/bin/tool", "t")]]);
@@ -773,6 +790,7 @@ mod tests {
         );
     }
 
+    // [spec:ars:sem:images.layers.whiteouts/test]
     #[test]
     fn whiteouts_delete_paths_and_everything_below_them() {
         let out = flatten(&[
@@ -788,6 +806,7 @@ mod tests {
         assert_eq!(out, l(&[("a", "dir"), ("c", "3")]));
     }
 
+    // [spec:ars:sem:images.layers.whiteouts/test]
     #[test]
     fn opaque_directories_hide_lower_contents_only() {
         let out = flatten(&[
@@ -806,6 +825,7 @@ mod tests {
         assert_eq!(out, l(&[("d", "dir"), ("d/new", "3")]));
     }
 
+    // [spec:ars:sem:images.layers.precedence/test]
     #[test]
     fn a_file_replacing_a_directory_hides_its_old_contents() {
         let out = flatten(&[
@@ -816,6 +836,7 @@ mod tests {
         assert_eq!(out, l(&[("a", "dir"), ("a/y", "2")]));
     }
 
+    // [spec:ars:sem:images.layers.whiteouts/test]
     #[test]
     fn a_deletion_in_between_survives_a_recreated_directory() {
         let out = flatten(&[
@@ -826,6 +847,7 @@ mod tests {
         assert_eq!(out, l(&[("a", "dir")]));
     }
 
+    // [spec:ars:req:images.layers.hardlinks/test]
     #[test]
     fn hard_links_keep_contents_a_higher_layer_replaced() {
         let out = flatten(&[
@@ -852,6 +874,8 @@ mod tests {
         );
     }
 
+    // [spec:ars:syn:images.layers.paths/test]
+    // [spec:ars:sem:images.layers.precedence/test]
     #[test]
     fn symlinks_and_duplicates_within_a_layer() {
         let out = flatten(&[&[
@@ -862,6 +886,7 @@ mod tests {
         assert_eq!(out, l(&[("s", "-> ../../etc/passwd"), ("f", "second")]));
     }
 
+    // [spec:ars:sem:images.layers.compression/test]
     #[test]
     fn zstd_with_several_frames_and_a_skippable_one() {
         let body = b"hello, ".to_vec();
@@ -883,6 +908,7 @@ mod tests {
         assert_eq!(out, "hello, world");
     }
 
+    // [spec:ars:syn:images.layers.paths/test]
     #[test]
     fn paths_are_normalized_and_escapes_refused() {
         assert_eq!(normalize(b"./a//b/").unwrap(), b"a/b");

@@ -25,6 +25,7 @@ pub const KERNEL_FILE: &str = "vmlinux";
 pub const ROOTFS_FILE: &str = "rootfs.erofs";
 pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
+// [spec:ars:def:images.versions.directory]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Meta {
     /// `registry/repository@sha256:…`
@@ -45,6 +46,7 @@ pub fn kernel_dir(config: &Config) -> PathBuf {
 }
 
 /// One directory per configured ref, tag included, digest left out.
+// [spec:ars:def:images.versions.directory]
 pub fn image_dir(config: &Config, image: &str) -> PathBuf {
     let without_digest = image.split('@').next().unwrap_or(image);
     let name: String = without_digest
@@ -78,6 +80,7 @@ pub fn current_version(dir: &Path) -> Result<Option<Version>> {
     }))
 }
 
+// [spec:ars:req:images.versions]
 fn set_current(dir: &Path, name: &str) -> Result<()> {
     let next = dir.join("current.next");
     let _ = fs::remove_file(&next);
@@ -88,6 +91,7 @@ fn set_current(dir: &Path, name: &str) -> Result<()> {
 
 /// A running VM holds hard links to its files in its jail, so removing the
 /// version it booted from does not pull the disk out from under it.
+// [spec:ars:req:images.versions.retention]
 fn prune(dir: &Path) -> Result<()> {
     let current = fs::read_link(dir.join("current"))?;
     let mut versions: Vec<(SystemTime, String)> = vec![];
@@ -126,6 +130,7 @@ type Build<'a> = &'a mut dyn FnMut(&mut Client, &Reference, &Resolved, &Path) ->
 
 /// Point `dir/current` at the conversion of the digest `image` resolves to,
 /// converting it first if it is new. Returns whether `current` moved.
+// [spec:ars:req:images.versions]
 fn update(client: &mut Client, dir: &Path, image: &str, build: Build) -> Result<bool> {
     let reference = Reference::parse(image)?;
     let resolved = client.resolve(&reference)?;
@@ -194,6 +199,7 @@ fn check_platform(r: &Reference, config: &registry::ImageConfig) -> Result<()> {
     Ok(())
 }
 
+// [spec:ars:sem:images.versions.environment]
 pub fn parse_env(entries: &[String]) -> Vec<(String, String)> {
     entries
         .iter()
@@ -203,6 +209,7 @@ pub fn parse_env(entries: &[String]) -> Vec<(String, String)> {
         .collect()
 }
 
+// [spec:ars:req:images.versions.kernel]
 fn build_kernel(
     client: &mut Client,
     r: &Reference,
@@ -260,6 +267,7 @@ pub fn make_erofs(
     Ok(())
 }
 
+// [spec:ars:req:images.versions.rootfs]
 fn build_image(
     client: &mut Client,
     r: &Reference,
@@ -307,6 +315,7 @@ fn build_image(
 
 /// Bring the kernel and every pool's image up to date. A failure on one
 /// leaves the others to be tried, and the whole run fails at the end.
+// [spec:ars:req:images.versions.refresh]
 pub fn update_all(config: &Config) -> Result<()> {
     fs::create_dir_all(&config.state_dir)?;
     fs::set_permissions(&config.state_dir, fs::Permissions::from_mode(0o711))?;
@@ -351,6 +360,7 @@ pub fn update_all(config: &Config) -> Result<()> {
 
 /// `arsonist image export`: the flattened image as a tar, for looking at
 /// what a guest would get.
+// [spec:ars:sem:images.versions.export]
 pub fn export(auth_file: &Path, image: &str, out: impl Write) -> Result<()> {
     let r = Reference::parse(image)?;
     let mut client = Client::new(Credentials::load(auth_file)?);
@@ -372,6 +382,7 @@ pub fn export(auth_file: &Path, image: &str, out: impl Write) -> Result<()> {
 mod tests {
     use super::*;
 
+    // [spec:ars:sem:images.versions.environment/test]
     #[test]
     fn image_env_is_split_at_the_first_equals() {
         let env = parse_env(&[
@@ -391,6 +402,7 @@ mod tests {
         );
     }
 
+    // [spec:ars:def:images.versions.directory/test]
     #[test]
     fn each_configured_ref_gets_its_own_directory() {
         let config = Config::parse(

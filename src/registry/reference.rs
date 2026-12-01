@@ -11,6 +11,7 @@ pub struct Reference {
     pub digest: Option<String>,
 }
 
+// [spec:ars:syn:images.registry.reference]
 pub fn valid_digest(digest: &str) -> bool {
     digest.strip_prefix("sha256:").is_some_and(|hex| {
         hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -18,6 +19,8 @@ pub fn valid_digest(digest: &str) -> bool {
 }
 
 impl Reference {
+    // [spec:ars:syn:images.registry.reference]
+    // [spec:ars:sem:images.registry.selector]
     pub fn parse(text: &str) -> Result<Reference> {
         let (rest, digest) = match text.split_once('@') {
             Some((rest, digest)) => {
@@ -93,6 +96,7 @@ impl Reference {
     }
 
     /// What to ask the registry for: the digest if pinned, else the tag.
+    // [spec:ars:sem:images.registry.selector]
     pub fn manifest_reference(&self) -> &str {
         self.digest
             .as_deref()
@@ -101,6 +105,7 @@ impl Reference {
     }
 
     /// The same image, pinned: `registry/repository@digest`.
+    // [spec:ars:sem:images.registry.selector]
     pub fn pinned(&self, digest: &str) -> String {
         format!("{}@{digest}", self.name())
     }
@@ -130,6 +135,8 @@ mod tests {
 
     const D: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+    // [spec:ars:syn:images.registry.reference/test]
+    // [spec:ars:sem:images.registry.selector/test]
     #[test]
     fn references_parse_as_docker_reads_them() {
         assert_eq!(
@@ -179,6 +186,7 @@ mod tests {
         assert_eq!(parts("index.docker.io/library/debian").0, "docker.io");
     }
 
+    // [spec:ars:sem:images.registry.selector/test]
     #[test]
     fn manifests_are_fetched_by_digest_when_pinned() {
         let r = Reference::parse(&format!("ghcr.io/a/b:t@{D}")).unwrap();
@@ -195,6 +203,7 @@ mod tests {
         assert_eq!(r.to_string(), format!("ghcr.io/a/b:t@{D}"));
     }
 
+    // [spec:ars:syn:images.registry.reference/test]
     #[test]
     fn bad_references_are_refused() {
         assert!(Reference::parse("ghcr.io/Divvun/x").is_err());

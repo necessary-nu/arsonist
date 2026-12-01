@@ -53,6 +53,7 @@ const DRIVE_WAIT: Duration = Duration::from_secs(10);
 const DOCKERD_WAIT: Duration = Duration::from_secs(60);
 const DOCKERD_STOP_WAIT: Duration = Duration::from_secs(20);
 
+// [spec:ars:sem:runtime.guest.reset]
 pub fn main() -> ! {
     log::init_guest();
     match std::panic::catch_unwind(run) {
@@ -129,6 +130,7 @@ fn identify(dev: &Path) -> Option<String> {
     None
 }
 
+// [spec:ars:req:runtime.guest.drive-discovery]
 fn find_drives() -> Result<Drives> {
     let deadline = Instant::now() + DRIVE_WAIT;
     loop {
@@ -185,6 +187,8 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 
 /// Build the root (the image under a scratch overlay) and switch into it,
 /// taking the host's files along in a tmpfs at /run.
+// [spec:ars:req:runtime.guest.root]
+// [spec:ars:req:runtime.boot.discard]
 fn enter_root(config: &GuestConfig, drives: &Drives) -> Result<()> {
     let discard = if config.discard { "discard" } else { "" };
     for dir in ["/lower", "/scratch", NEW_ROOT] {
@@ -248,6 +252,8 @@ fn enter_root(config: &GuestConfig, drives: &Drives) -> Result<()> {
 
 /// What a container runtime would have set up, and the network names the
 /// kernel's `ip=` configuration does not write anywhere.
+// [spec:ars:req:runtime.guest.root]
+// [spec:ars:def:runtime.guest.identity]
 fn set_up_system(config: &GuestConfig) -> Result<()> {
     mkdir("/sys/fs/cgroup")?;
     mnt(
@@ -313,6 +319,8 @@ fn set_up_system(config: &GuestConfig) -> Result<()> {
     Ok(())
 }
 
+// [spec:ars:sem:runtime.guest.bindings]
+// [spec:ars:req:runtime.boot.discard]
 fn mount_cache(config: &GuestConfig, drives: &Drives) -> Result<()> {
     let discard = if config.discard { "discard" } else { "" };
     mkdir(CACHE_MOUNT)?;
@@ -332,6 +340,7 @@ fn mount_cache(config: &GuestConfig, drives: &Drives) -> Result<()> {
     Ok(())
 }
 
+// [spec:ars:sem:runtime.guest.bindings]
 fn bind_files(config: &GuestConfig) -> Result<()> {
     for (i, guest) in config.files.iter().enumerate() {
         let src = Path::new(FILES_DIR).join(i.to_string());
@@ -352,6 +361,7 @@ fn bind_files(config: &GuestConfig) -> Result<()> {
 /// Listen at [`SSH_AUTH_SOCK`] and carry each connection to the host's
 /// agent over vsock. Init's threads outlive the agent's processes, which
 /// the wind-down kills, and end with the VM.
+// [spec:ars:req:runtime.guest.ssh-agent]
 fn bridge_ssh_agent() -> Result<()> {
     let listener = UnixListener::bind(SSH_AUTH_SOCK)
         .with_context(|| format!("listening at {SSH_AUTH_SOCK}"))?;
@@ -372,6 +382,7 @@ fn bridge_ssh_agent() -> Result<()> {
     Ok(())
 }
 
+// [spec:ars:req:runtime.guest.ssh-agent]
 fn carry_to_host(client: UnixStream) -> Result<()> {
     let host = socket(
         AddressFamily::Vsock,
@@ -399,6 +410,7 @@ fn carry_to_host(client: UnixStream) -> Result<()> {
 
 /// Docker's defaults for a container's environment, then the image's, the
 /// pool's and the agent's, each overriding the ones before.
+// [spec:ars:req:runtime.guest]
 fn environment(config: &GuestConfig) -> HashMap<String, String> {
     let mut env: HashMap<String, String> = [
         ("PATH", DEFAULT_PATH),
@@ -530,6 +542,7 @@ fn start_dockerd(
 }
 
 /// Stop everything left, so the cache disk can be put away cleanly.
+// [spec:ars:sem:runtime.guest.reset]
 fn wind_down(signals: &Signals, children: &mut Children, stopping: &mut bool) -> Result<()> {
     if let Some(pid) = children.dockerd {
         children.dockerd_stopping = true;
@@ -560,6 +573,9 @@ fn wind_down(signals: &Signals, children: &mut Children, stopping: &mut bool) ->
     Ok(())
 }
 
+// [spec:ars:req:runtime.guest]
+// [spec:ars:req:runtime.guest.drain]
+// [spec:ars:def:runtime.guest.identity]
 fn run() -> Result<()> {
     // Without this Ctrl-Alt-Del resets the VM on the spot, killing the job,
     // instead of reaching PID 1 as SIGINT.

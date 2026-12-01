@@ -1,0 +1,373 @@
+schema_version 7
+
+last_sync_at 2026-12-01T16:53:39.250912Z
+
+rule_versions (
+    {id host.config, version 0}
+    {id host.config.capacity, version 0}
+    {id host.config.guest-path, version 0}
+    {id host.config.pool-table, version 0}
+    {id host.config.slot-identity, version 0}
+    {id host.config.ssh-agent, version 0}
+    {id host.config.vm-size, version 0}
+    {id host.network, version 0}
+    {id host.network.forwarding, version 0}
+    {id host.network.host-resolvers, version 0}
+    {id host.network.rule-lifecycle, version 0}
+    {id host.network.slot-link, version 0}
+    {id host.network.uplink, version 0}
+    {id host.operations, version 0}
+    {id host.operations.image-timer, version 0}
+    {id host.operations.reconcile, version 0}
+    {id host.operations.registry-login, version 0}
+    {id host.operations.setup, version 0}
+    {id host.operations.slot-unit, version 0}
+    {id images.layers, version 0}
+    {id images.layers.compression, version 0}
+    {id images.layers.hardlinks, version 0}
+    {id images.layers.parents, version 0}
+    {id images.layers.paths, version 0}
+    {id images.layers.pax, version 0}
+    {id images.layers.precedence, version 0}
+    {id images.layers.whiteouts, version 0}
+    {id images.registry, version 0}
+    {id images.registry.challenge, version 0}
+    {id images.registry.credentials, version 0}
+    {id images.registry.integrity, version 0}
+    {id images.registry.reference, version 0}
+    {id images.registry.selector, version 0}
+    {id images.versions, version 0}
+    {id images.versions.directory, version 0}
+    {id images.versions.environment, version 0}
+    {id images.versions.export, version 0}
+    {id images.versions.kernel, version 0}
+    {id images.versions.refresh, version 0}
+    {id images.versions.retention, version 0}
+    {id images.versions.rootfs, version 0}
+    {id runtime.boot, version 0}
+    {id runtime.boot.discard, version 0}
+    {id runtime.boot.firecracker-release, version 0}
+    {id runtime.boot.host-files, version 0}
+    {id runtime.boot.kernel-command-line, version 0}
+    {id runtime.boot.machine, version 0}
+    {id runtime.boot.newc, version 0}
+    {id runtime.boot.static-init, version 0}
+    {id runtime.guest, version 0}
+    {id runtime.guest.bindings, version 0}
+    {id runtime.guest.drain, version 0}
+    {id runtime.guest.drive-discovery, version 0}
+    {id runtime.guest.identity, version 0}
+    {id runtime.guest.reset, version 0}
+    {id runtime.guest.root, version 0}
+    {id runtime.guest.ssh-agent, version 0}
+    {id runtime.slots, version 0}
+    {id runtime.slots.cache, version 0}
+    {id runtime.slots.hostname, version 0}
+    {id runtime.slots.jail, version 0}
+    {id runtime.slots.ready-artifacts, version 0}
+    {id runtime.slots.reload, version 0}
+    {id runtime.slots.retry, version 0}
+    {id runtime.slots.stop, version 0}
+    {id security.agent, version 0}
+    {id security.agent.identity, version 0}
+    {id security.agent.listener-lifetime, version 0}
+    {id security.agent.refusals, version 0}
+    {id security.agent.versioned-signing, version 0}
+    {id security.transit, version 0}
+    {id security.transit.address, version 0}
+    {id security.transit.approle-lease, version 0}
+    {id security.transit.platform-trust, version 0}
+    {id security.transit.refused-token, version 0}
+    {id security.transit.transit-key, version 0}
+)
+
+derived_priorities (
+    {id host.config, priority 1, derived_at 2026-12-01T16:51:00.867298Z}
+    {id host.network, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
+    {id host.operations, priority 3, derived_at 2026-12-01T16:51:00.867298Z}
+    {id images.layers, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
+    {id images.registry, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
+    {id images.versions, priority 2, derived_at 2026-12-01T16:51:00.867298Z}
+    {id runtime.boot, priority 2, derived_at 2026-12-01T16:51:00.867298Z}
+    {id runtime.guest, priority 3, derived_at 2026-12-01T16:51:00.867298Z}
+    {id runtime.slots, priority 3, derived_at 2026-12-01T16:51:00.867298Z}
+    {id security.agent, priority 1, derived_at 2026-12-01T16:51:00.867298Z}
+    {id security.transit, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
+)
+
+impl_evidence (
+    {id images.registry, covered_rules (
+        images.registry
+        images.registry.challenge
+        images.registry.credentials
+        images.registry.integrity
+        images.registry.reference
+        images.registry.selector
+    ), covered_claims (
+        {impl_name main, rule images.registry}
+        {impl_name main, rule images.registry.challenge}
+        {impl_name main, rule images.registry.credentials}
+        {impl_name main, rule images.registry.integrity}
+        {impl_name main, rule images.registry.reference}
+        {impl_name main, rule images.registry.selector}
+    ), rule_versions_seen (
+        {id images.registry, version 0}
+        {id images.registry.challenge, version 0}
+        {id images.registry.credentials, version 0}
+        {id images.registry.integrity, version 0}
+        {id images.registry.reference, version 0}
+        {id images.registry.selector, version 0}
+    )}
+    {id images.layers, covered_rules (
+        images.layers
+        images.layers.compression
+        images.layers.hardlinks
+        images.layers.parents
+        images.layers.paths
+        images.layers.pax
+        images.layers.precedence
+        images.layers.whiteouts
+    ), covered_claims (
+        {impl_name main, rule images.layers}
+        {impl_name main, rule images.layers.compression}
+        {impl_name main, rule images.layers.hardlinks}
+        {impl_name main, rule images.layers.parents}
+        {impl_name main, rule images.layers.paths}
+        {impl_name main, rule images.layers.pax}
+        {impl_name main, rule images.layers.precedence}
+        {impl_name main, rule images.layers.whiteouts}
+    ), rule_versions_seen (
+        {id images.layers, version 0}
+        {id images.layers.compression, version 0}
+        {id images.layers.hardlinks, version 0}
+        {id images.layers.parents, version 0}
+        {id images.layers.paths, version 0}
+        {id images.layers.pax, version 0}
+        {id images.layers.precedence, version 0}
+        {id images.layers.whiteouts, version 0}
+    )}
+    {id images.versions, covered_rules (
+        images.versions
+        images.versions.directory
+        images.versions.environment
+        images.versions.export
+        images.versions.kernel
+        images.versions.refresh
+        images.versions.retention
+        images.versions.rootfs
+    ), covered_claims (
+        {impl_name main, rule images.versions}
+        {impl_name main, rule images.versions.directory}
+        {impl_name main, rule images.versions.environment}
+        {impl_name main, rule images.versions.export}
+        {impl_name main, rule images.versions.kernel}
+        {impl_name main, rule images.versions.refresh}
+        {impl_name main, rule images.versions.retention}
+        {impl_name main, rule images.versions.rootfs}
+    ), rule_versions_seen (
+        {id images.versions, version 0}
+        {id images.versions.directory, version 0}
+        {id images.versions.environment, version 0}
+        {id images.versions.export, version 0}
+        {id images.versions.kernel, version 0}
+        {id images.versions.refresh, version 0}
+        {id images.versions.retention, version 0}
+        {id images.versions.rootfs, version 0}
+    )}
+    {id host.network, covered_rules (
+        host.network
+        host.network.forwarding
+        host.network.host-resolvers
+        host.network.rule-lifecycle
+        host.network.slot-link
+        host.network.uplink
+    ), covered_claims (
+        {impl_name main, rule host.network}
+        {impl_name main, rule host.network.forwarding}
+        {impl_name main, rule host.network.host-resolvers}
+        {impl_name main, rule host.network.rule-lifecycle}
+        {impl_name main, rule host.network.slot-link}
+        {impl_name main, rule host.network.uplink}
+    ), rule_versions_seen (
+        {id host.network, version 0}
+        {id host.network.forwarding, version 0}
+        {id host.network.host-resolvers, version 0}
+        {id host.network.rule-lifecycle, version 0}
+        {id host.network.slot-link, version 0}
+        {id host.network.uplink, version 0}
+    )}
+    {id host.config, covered_rules (
+        host.config
+        host.config.capacity
+        host.config.guest-path
+        host.config.pool-table
+        host.config.slot-identity
+        host.config.ssh-agent
+        host.config.vm-size
+    ), covered_claims (
+        {impl_name main, rule host.config}
+        {impl_name main, rule host.config.capacity}
+        {impl_name main, rule host.config.guest-path}
+        {impl_name main, rule host.config.pool-table}
+        {impl_name main, rule host.config.slot-identity}
+        {impl_name main, rule host.config.ssh-agent}
+        {impl_name main, rule host.config.vm-size}
+    ), rule_versions_seen (
+        {id host.config, version 0}
+        {id host.config.capacity, version 0}
+        {id host.config.guest-path, version 0}
+        {id host.config.pool-table, version 0}
+        {id host.config.slot-identity, version 0}
+        {id host.config.ssh-agent, version 0}
+        {id host.config.vm-size, version 0}
+    )}
+    {id host.operations, covered_rules (
+        host.operations
+        host.operations.image-timer
+        host.operations.reconcile
+        host.operations.registry-login
+        host.operations.setup
+        host.operations.slot-unit
+    ), covered_claims (
+        {impl_name main, rule host.operations}
+        {impl_name main, rule host.operations.image-timer}
+        {impl_name main, rule host.operations.reconcile}
+        {impl_name main, rule host.operations.registry-login}
+        {impl_name main, rule host.operations.setup}
+        {impl_name main, rule host.operations.slot-unit}
+    ), rule_versions_seen (
+        {id host.operations, version 0}
+        {id host.operations.image-timer, version 0}
+        {id host.operations.reconcile, version 0}
+        {id host.operations.registry-login, version 0}
+        {id host.operations.setup, version 0}
+        {id host.operations.slot-unit, version 0}
+    )}
+    {id security.transit, covered_rules (
+        security.transit
+        security.transit.address
+        security.transit.approle-lease
+        security.transit.platform-trust
+        security.transit.refused-token
+        security.transit.transit-key
+    ), covered_claims (
+        {impl_name main, rule security.transit}
+        {impl_name main, rule security.transit.address}
+        {impl_name main, rule security.transit.approle-lease}
+        {impl_name main, rule security.transit.platform-trust}
+        {impl_name main, rule security.transit.refused-token}
+        {impl_name main, rule security.transit.transit-key}
+    ), rule_versions_seen (
+        {id security.transit, version 0}
+        {id security.transit.address, version 0}
+        {id security.transit.approle-lease, version 0}
+        {id security.transit.platform-trust, version 0}
+        {id security.transit.refused-token, version 0}
+        {id security.transit.transit-key, version 0}
+    )}
+    {id security.agent, covered_rules (
+        security.agent
+        security.agent.identity
+        security.agent.listener-lifetime
+        security.agent.refusals
+        security.agent.versioned-signing
+    ), covered_claims (
+        {impl_name main, rule security.agent}
+        {impl_name main, rule security.agent.identity}
+        {impl_name main, rule security.agent.listener-lifetime}
+        {impl_name main, rule security.agent.refusals}
+        {impl_name main, rule security.agent.versioned-signing}
+    ), rule_versions_seen (
+        {id security.agent, version 0}
+        {id security.agent.identity, version 0}
+        {id security.agent.listener-lifetime, version 0}
+        {id security.agent.refusals, version 0}
+        {id security.agent.versioned-signing, version 0}
+    )}
+    {id runtime.boot, covered_rules (
+        runtime.boot
+        runtime.boot.discard
+        runtime.boot.firecracker-release
+        runtime.boot.host-files
+        runtime.boot.kernel-command-line
+        runtime.boot.machine
+        runtime.boot.newc
+        runtime.boot.static-init
+    ), covered_claims (
+        {impl_name main, rule runtime.boot}
+        {impl_name main, rule runtime.boot.discard}
+        {impl_name main, rule runtime.boot.firecracker-release}
+        {impl_name main, rule runtime.boot.host-files}
+        {impl_name main, rule runtime.boot.kernel-command-line}
+        {impl_name main, rule runtime.boot.machine}
+        {impl_name main, rule runtime.boot.newc}
+        {impl_name main, rule runtime.boot.static-init}
+    ), rule_versions_seen (
+        {id runtime.boot, version 0}
+        {id runtime.boot.discard, version 0}
+        {id runtime.boot.firecracker-release, version 0}
+        {id runtime.boot.host-files, version 0}
+        {id runtime.boot.kernel-command-line, version 0}
+        {id runtime.boot.machine, version 0}
+        {id runtime.boot.newc, version 0}
+        {id runtime.boot.static-init, version 0}
+    )}
+    {id runtime.guest, covered_rules (
+        runtime.guest
+        runtime.guest.bindings
+        runtime.guest.drain
+        runtime.guest.drive-discovery
+        runtime.guest.identity
+        runtime.guest.reset
+        runtime.guest.root
+        runtime.guest.ssh-agent
+    ), covered_claims (
+        {impl_name main, rule runtime.guest}
+        {impl_name main, rule runtime.guest.bindings}
+        {impl_name main, rule runtime.guest.drain}
+        {impl_name main, rule runtime.guest.drive-discovery}
+        {impl_name main, rule runtime.guest.identity}
+        {impl_name main, rule runtime.guest.reset}
+        {impl_name main, rule runtime.guest.root}
+        {impl_name main, rule runtime.guest.ssh-agent}
+    ), rule_versions_seen (
+        {id runtime.guest, version 0}
+        {id runtime.guest.bindings, version 0}
+        {id runtime.guest.drain, version 0}
+        {id runtime.guest.drive-discovery, version 0}
+        {id runtime.guest.identity, version 0}
+        {id runtime.guest.reset, version 0}
+        {id runtime.guest.root, version 0}
+        {id runtime.guest.ssh-agent, version 0}
+    )}
+    {id runtime.slots, covered_rules (
+        runtime.slots
+        runtime.slots.cache
+        runtime.slots.hostname
+        runtime.slots.jail
+        runtime.slots.ready-artifacts
+        runtime.slots.reload
+        runtime.slots.retry
+        runtime.slots.stop
+    ), covered_claims (
+        {impl_name main, rule runtime.slots}
+        {impl_name main, rule runtime.slots.cache}
+        {impl_name main, rule runtime.slots.hostname}
+        {impl_name main, rule runtime.slots.jail}
+        {impl_name main, rule runtime.slots.ready-artifacts}
+        {impl_name main, rule runtime.slots.reload}
+        {impl_name main, rule runtime.slots.retry}
+        {impl_name main, rule runtime.slots.stop}
+    ), rule_versions_seen (
+        {id runtime.slots, version 0}
+        {id runtime.slots.cache, version 0}
+        {id runtime.slots.hostname, version 0}
+        {id runtime.slots.jail, version 0}
+        {id runtime.slots.ready-artifacts, version 0}
+        {id runtime.slots.reload, version 0}
+        {id runtime.slots.retry, version 0}
+        {id runtime.slots.stop, version 0}
+    )}
+)
+
+onboarding {kind @adopt, phase 10}

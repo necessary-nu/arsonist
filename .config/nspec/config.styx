@@ -1,0 +1,15 @@
+specs ({
+    name ars,
+    include (docs/spec/**/*.md),
+    impls ({
+        name main
+        languages (@rust)
+        include (src/**/*.rs crates/**/src/**/*.rs examples/**/*.rs)
+        test_include (tests/**/*.rs crates/**/tests/**/*.rs scripts/qemu-boot.sh crates/bao-ssh-agent/scripts/e2e.sh)
+    }),
+    verify_required (
+        {pattern crabapple.confinement.*, facet /test/e2e}
+        {pattern crabapple.isolation.*, facet /test/e2e}
+        {pattern crabapple.lifecycle.*, facet /test/e2e}
+    )
+})

@@ -93,6 +93,7 @@ pub fn ext4_usage(file: &Path) -> Result<(u64, u64)> {
 }
 
 /// Why the slot's cache disk has to be made afresh, or None to keep it.
+// [spec:ars:sem:runtime.slots.cache]
 fn cache_reset_reason(config: &Config, slot: &Slot, image: &Version) -> Result<Option<String>> {
     let paths = cache_paths(config, slot);
     let Ok(meta) = fs::metadata(&paths.disk) else {
@@ -139,6 +140,7 @@ fn prepare_cache(config: &Config, slot: &Slot, image: &Version) -> Result<()> {
     Ok(())
 }
 
+// [spec:ars:sem:runtime.slots.cache]
 pub fn reset_cache(config: &Config, slot: &Slot) -> Result<()> {
     let paths = cache_paths(config, slot);
     match fs::remove_file(&paths.disk) {
@@ -169,6 +171,8 @@ struct Boot {
     ssh_agent: Option<Serving>,
 }
 
+// [spec:ars:req:runtime.slots]
+// [spec:ars:req:runtime.boot.discard]
 fn guest_config(
     config: &Config,
     slot: &Slot,
@@ -222,6 +226,8 @@ fn guest_config(
     })
 }
 
+// [spec:ars:req:runtime.slots.jail]
+// [spec:ars:req:runtime.guest.ssh-agent]
 fn prepare_boot(
     config: &Config,
     slot: &Slot,
@@ -355,6 +361,9 @@ impl ExeWatch {
 ///
 /// The config is read again before every boot, so an edit applies from the
 /// slot's next job, as a new image does.
+// [spec:ars:sem:runtime.slots.reload]
+// [spec:ars:sem:runtime.slots.retry]
+// [spec:ars:req:runtime.slots.stop]
 pub fn run(config_path: &Path, slot_name: &str) -> Result<()> {
     let init = fs::read("/proc/self/exe").context("reading this binary to boot guests with")?;
     elf::check_static(&init)?;
@@ -465,6 +474,7 @@ pub fn run(config_path: &Path, slot_name: &str) -> Result<()> {
 
 /// Wait for Firecracker to exit, relaying stop requests to the guest.
 /// Returns whether it exited cleanly.
+// [spec:ars:req:runtime.slots.stop]
 fn supervise(
     mut child: Child,
     boot: &Boot,
@@ -519,6 +529,7 @@ fn sleep(signals: &Signals, duration: Duration, stopping: &mut bool) -> Result<(
     }
 }
 
+// [spec:ars:req:runtime.slots.ready-artifacts]
 fn wait_for_versions(
     config: &Config,
     slot: &Slot,

@@ -1,0 +1,54 @@
+elements (
+    {
+        id [arch:ars:images]
+        name "Image distribution and publication"
+        kind @subsystem
+        lifecycle @active
+        exposes (src/registry/ src/layers.rs src/tarball.rs src/images.rs)
+        owns ([spec:ars:req:images.registry] [spec:ars:req:images.layers] [spec:ars:req:images.versions])
+        depends_on ([arch:ars:configuration])
+    }
+    {
+        id [arch:ars:configuration]
+        name "Pool configuration and slot inventory"
+        kind @module
+        lifecycle @active
+        exposes (src/config.rs)
+        owns ([spec:ars:req:host.config])
+        depends_on ([arch:ars:network] [arch:ars:signing])
+    }
+    {
+        id [arch:ars:network]
+        name "Linux slot networking"
+        kind @boundary
+        lifecycle @active
+        exposes (src/net.rs)
+        owns ([spec:ars:req:host.network])
+    }
+    {
+        id [arch:ars:signing]
+        name "Host OpenBao SSH signing service"
+        kind @boundary
+        lifecycle @active
+        exposes (crates/bao-ssh-agent/src/)
+        owns ([spec:ars:req:security.transit] [spec:ars:req:security.agent])
+    }
+    {
+        id [arch:ars:linux-runtime]
+        name "Linux boot and guest execution"
+        kind @subsystem
+        lifecycle @active
+        exposes (src/vm.rs src/firecracker.rs src/initramfs.rs src/elf.rs src/protocol.rs src/guest.rs src/signals.rs)
+        owns ([spec:ars:req:runtime.boot] [spec:ars:req:runtime.guest])
+        depends_on ([arch:ars:configuration] [arch:ars:network])
+    }
+    {
+        id [arch:ars:control]
+        name "Arsonist host and slot supervision"
+        kind @subsystem
+        lifecycle @active
+        exposes (src/slot.rs src/host.rs src/systemd.rs src/main.rs)
+        owns ([spec:ars:req:runtime.slots] [spec:ars:req:host.operations])
+        depends_on ([arch:ars:images] [arch:ars:linux-runtime] [arch:ars:signing] [arch:ars:network])
+    }
+)

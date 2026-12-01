@@ -1,0 +1,58 @@
+generated_at 2026-12-01T16:35:53.074694Z
+
+seal e77c9da0fc2368fe
+
+files (
+    {path Cargo.toml, code_loc 31, function_count 0, max_cyclomatic 0, duplicate_memberships 0}
+    {path README.md, code_loc 0, function_count 0, max_cyclomatic 0, duplicate_memberships 0}
+    {path config.example.toml, code_loc 29, function_count 0, max_cyclomatic 0, duplicate_memberships 0}
+    {path crates/bao-ssh-agent/Cargo.toml, code_loc 19, function_count 0, max_cyclomatic 0, duplicate_memberships 0}
+    {path crates/bao-ssh-agent/README.md, code_loc 0, function_count 0, max_cyclomatic 0, duplicate_memberships 0}
+    {path crates/bao-ssh-agent/scripts/e2e.sh, code_loc 51, function_count 0, max_cyclomatic 0, duplicate_memberships 0}
+    {path crates/bao-ssh-agent/src/agent.rs, code_loc 324, function_count 34, max_cyclomatic 3, duplicate_memberships 2}
+    {path crates/bao-ssh-agent/src/lib.rs, code_loc 6, function_count 0, max_cyclomatic 0, duplicate_memberships 0}
+    {path crates/bao-ssh-agent/src/main.rs, code_loc 121, function_count 6, max_cyclomatic 5, duplicate_memberships 0}
+    {path crates/bao-ssh-agent/src/openbao.rs, code_loc 246, function_count 14, max_cyclomatic 11, duplicate_memberships 1}
+    {path examples/initramfs.rs, code_loc 16, function_count 1, max_cyclomatic 1, duplicate_memberships 0}
+    {path kernel/Dockerfile, code_loc 31, function_count 0, max_cyclomatic 0, duplicate_memberships 0}
+    {path plan/main.styx, code_loc 6, function_count 0, max_cyclomatic 0, duplicate_memberships 0}
+    {path scripts/qemu-boot.sh, code_loc 73, function_count 0, max_cyclomatic 0, duplicate_memberships 0}
+    {path scripts/qemu/Dockerfile, code_loc 4, function_count 0, max_cyclomatic 0, duplicate_memberships 0}
+    {path scripts/qemu/fake-buildkite-agent, code_loc 23, function_count 0, max_cyclomatic 0, duplicate_memberships 0}
+    {path src/cmd.rs, code_loc 97, function_count 7, max_cyclomatic 5, duplicate_memberships 0}
+    {path src/config.rs, code_loc 509, function_count 40, max_cyclomatic 20, duplicate_memberships 1}
+    {path src/elf.rs, code_loc 44, function_count 4, max_cyclomatic 7, duplicate_memberships 0}
+    {path src/firecracker.rs, code_loc 98, function_count 4, max_cyclomatic 5, duplicate_memberships 0}
+    {path src/guest.rs, code_loc 565, function_count 24, max_cyclomatic 10, duplicate_memberships 1}
+    {path src/host.rs, code_loc 138, function_count 4, max_cyclomatic 8, duplicate_memberships 0}
+    {path src/images.rs, code_loc 368, function_count 16, max_cyclomatic 9, duplicate_memberships 1}
+    {path src/initramfs.rs, code_loc 224, function_count 13, max_cyclomatic 5, duplicate_memberships 0}
+    {path src/layers.rs, code_loc 797, function_count 32, max_cyclomatic 25, duplicate_memberships 11}
+    {path src/lib.rs, code_loc 18, function_count 0, max_cyclomatic 0, duplicate_memberships 0}
+    {path src/log.rs, code_loc 57, function_count 6, max_cyclomatic 5, duplicate_memberships 0}
+    {path src/main.rs, code_loc 146, function_count 5, max_cyclomatic 16, duplicate_memberships 0}
+    {path src/net.rs, code_loc 303, function_count 22, max_cyclomatic 5, duplicate_memberships 0}
+    {path src/protocol.rs, code_loc 29, function_count 1, max_cyclomatic 1, duplicate_memberships 0}
+    {path src/registry/auth.rs, code_loc 186, function_count 10, max_cyclomatic 12, duplicate_memberships 0}
+    {path src/registry/mod.rs, code_loc 300, function_count 11, max_cyclomatic 10, duplicate_memberships 0}
+    {path src/registry/reference.rs, code_loc 185, function_count 11, max_cyclomatic 23, duplicate_memberships 1}
+    {path src/signals.rs, code_loc 74, function_count 6, max_cyclomatic 6, duplicate_memberships 0}
+    {path src/slot.rs, code_loc 495, function_count 16, max_cyclomatic 21, duplicate_memberships 1}
+    {path src/systemd.rs, code_loc 177, function_count 5, max_cyclomatic 6, duplicate_memberships 0}
+    {path src/tarball.rs, code_loc 217, function_count 11, max_cyclomatic 10, duplicate_memberships 0}
+    {path src/vm.rs, code_loc 219, function_count 10, max_cyclomatic 3, duplicate_memberships 0}
+)
+
+directories (
+    {path "", test_ratio_milli 0}
+    {path crates/bao-ssh-agent, test_ratio_milli 0}
+    {path crates/bao-ssh-agent/scripts, test_ratio_milli 0}
+    {path crates/bao-ssh-agent/src, test_ratio_milli 351}
+    {path examples, test_ratio_milli 0}
+    {path kernel, test_ratio_milli 0}
+    {path plan, test_ratio_milli 0}
+    {path scripts, test_ratio_milli 0}
+    {path scripts/qemu, test_ratio_milli 0}
+    {path src, test_ratio_milli 216}
+    {path src/registry, test_ratio_milli 220}
+)

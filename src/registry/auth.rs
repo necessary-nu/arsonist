@@ -56,6 +56,7 @@ fn registry_of_key(key: &str) -> String {
 }
 
 impl Credentials {
+    // [spec:ars:def:images.registry.credentials]
     pub fn parse(json: &str) -> Result<Credentials> {
         let config: DockerConfig = serde_json::from_str(json)?;
         let mut creds = HashMap::new();
@@ -84,6 +85,7 @@ impl Credentials {
     }
 
     /// The file's credentials, or none if there is no file.
+    // [spec:ars:def:images.registry.credentials]
     pub fn load(path: &Path) -> Result<Credentials> {
         match std::fs::read_to_string(path) {
             Ok(text) => Credentials::parse(&text).with_context(|| format!("{}", path.display())),
@@ -185,6 +187,7 @@ mod tests {
         );
     }
 
+    // [spec:ars:def:images.registry.credentials/test]
     #[test]
     fn docker_config_credentials_are_found_by_registry() {
         let creds = Credentials::parse(

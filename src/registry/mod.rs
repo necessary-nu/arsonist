@@ -127,6 +127,7 @@ impl Client {
     }
 
     /// GET a registry URL, answering one authentication challenge.
+    // [spec:ars:req:images.registry.challenge]
     fn get(&mut self, r: &Reference, url: &str, accept: Option<&str>) -> Result<Response<Body>> {
         let key = format!("{}/{}", r.api_host(), r.repository);
         let mut challenged = false;
@@ -179,6 +180,7 @@ impl Client {
         }
     }
 
+    // [spec:ars:req:images.registry.challenge]
     fn authorize(&self, r: &Reference, challenge: &Challenge) -> Result<String> {
         let cred = self.creds.get(&r.registry);
         match challenge.scheme.as_str() {
@@ -234,6 +236,7 @@ impl Client {
         }
     }
 
+    // [spec:ars:req:images.registry.integrity]
     fn manifest_bytes(&mut self, r: &Reference, reference: &str) -> Result<(Vec<u8>, String)> {
         let url = format!(
             "https://{}/v2/{}/manifests/{reference}",
@@ -255,6 +258,7 @@ impl Client {
     }
 
     /// Resolve `r` to its manifest for [`OS`]/[`ARCHITECTURE`].
+    // [spec:ars:req:images.registry]
     pub fn resolve(&mut self, r: &Reference) -> Result<Resolved> {
         let (bytes, digest) = self.manifest_bytes(r, r.manifest_reference())?;
         let value: serde_json::Value =
@@ -290,6 +294,7 @@ impl Client {
         )
     }
 
+    // [spec:ars:req:images.registry.integrity]
     pub fn image_config(&mut self, r: &Reference, manifest: &Manifest) -> Result<ImageConfig> {
         let url = Self::blob_url(r, &manifest.config.digest);
         let mut resp = self.get(r, &url, None)?;
@@ -304,6 +309,7 @@ impl Client {
     }
 
     /// Download a blob to `path`, checking its size and digest.
+    // [spec:ars:req:images.registry.integrity]
     pub fn blob_to_file(&mut self, r: &Reference, blob: &Descriptor, path: &Path) -> Result<()> {
         let url = Self::blob_url(r, &blob.digest);
         let resp = self.get(r, &url, None)?;
