@@ -1,8 +1,28 @@
 schema_version 7
 
-last_sync_at 2026-12-01T16:58:00.70506Z
+last_sync_at 2026-12-01T17:03:01.207257Z
 
 rule_versions (
+    {id crabapple.boundary, version 0}
+    {id crabapple.confinement.identity, version 0}
+    {id crabapple.confinement.resources, version 0}
+    {id crabapple.executor.config, version 0}
+    {id crabapple.executor.control, version 0}
+    {id crabapple.executor.process, version 0}
+    {id crabapple.guest.job, version 0}
+    {id crabapple.guest.protocol, version 0}
+    {id crabapple.host.compatibility, version 0}
+    {id crabapple.host.platform, version 0}
+    {id crabapple.host.service, version 0}
+    {id crabapple.images.bundle, version 0}
+    {id crabapple.images.clone, version 0}
+    {id crabapple.isolation.cache, version 0}
+    {id crabapple.isolation.freshness, version 0}
+    {id crabapple.isolation.network, version 0}
+    {id crabapple.isolation.signing, version 0}
+    {id crabapple.lifecycle.dispose, version 0}
+    {id crabapple.lifecycle.drain, version 0}
+    {id crabapple.lifecycle.recovery, version 0}
     {id host.config, version 0}
     {id host.config.capacity, version 0}
     {id host.config.guest-path, version 0}
@@ -82,6 +102,18 @@ rule_versions (
 )
 
 derived_priorities (
+    {id crabapple.acceptance, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
+    {id crabapple.confinement, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
+    {id crabapple.confinement-design, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
+    {id crabapple.credentials, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
+    {id crabapple.executor, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
+    {id crabapple.guest, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
+    {id crabapple.host-adapter, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
+    {id crabapple.images, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
+    {id crabapple.isolation, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
+    {id crabapple.lifecycle, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
+    {id crabapple.network, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
+    {id crabapple.spec, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
     {id host.config, priority 1, derived_at 2026-12-01T16:51:00.867298Z}
     {id host.network, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
     {id host.operations, priority 3, derived_at 2026-12-01T16:51:00.867298Z}
@@ -93,6 +125,10 @@ derived_priorities (
     {id runtime.slots, priority 3, derived_at 2026-12-01T16:51:00.867298Z}
     {id security.agent, priority 1, derived_at 2026-12-01T16:51:00.867298Z}
     {id security.transit, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
+)
+
+assertions (
+    {id crabapple.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-01T17:03:01.158018Z}
 )
 
 impl_evidence (

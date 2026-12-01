@@ -192,6 +192,7 @@ has no libc to load. `arsonist slot run` refuses a dynamically linked build.
 
 The repository tracks its contracts in [`docs/spec`](docs/spec) and work in
 [`plan/main.styx`](plan/main.styx), using nplan with the `ars` rule namespace.
+The planned Apple backend is specified in [`docs/spec/crabapple.md`](docs/spec/crabapple.md).
 Implementation annotations identify the code responsible for a rule. Test
 annotations identify relevant assertions; they do not prove that every part
 of a rule is tested or that a VM integration test has been run.

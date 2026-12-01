@@ -50,5 +50,51 @@ elements (
         exposes (src/slot.rs src/host.rs src/systemd.rs src/main.rs)
         owns ([spec:ars:req:runtime.slots] [spec:ars:req:host.operations])
         depends_on ([arch:ars:images] [arch:ars:linux-runtime] [arch:ars:signing] [arch:ars:network])
+        decisions ([dec:ars:macos-backend])
+    }
+    {
+        id [arch:ars:crabapple]
+        name "Confined Apple VM executor"
+        kind @boundary
+        lifecycle @provisional
+        owns (
+            [spec:ars:req:crabapple.executor.process]
+            [spec:ars:req:crabapple.executor.config]
+            [spec:ars:req:crabapple.executor.control]
+            [spec:ars:req:crabapple.confinement.identity]
+            [spec:ars:req:crabapple.confinement.resources]
+        )
+        decisions ([dec:ars:macos-backend] [dec:ars:macos-confinement] [dec:ars:macos-vm-verification])
+    }
+    {
+        id [arch:ars:apple-adapter]
+        name "Arsonist macOS platform adapters"
+        kind @subsystem
+        lifecycle @provisional
+        owns (
+            [spec:ars:req:crabapple.boundary]
+            [spec:ars:req:crabapple.host.platform]
+            [spec:ars:req:crabapple.host.compatibility]
+            [spec:ars:req:crabapple.host.service]
+            [spec:ars:req:crabapple.images.bundle]
+            [spec:ars:req:crabapple.images.clone]
+            [spec:ars:req:crabapple.isolation.network]
+            [spec:ars:req:crabapple.isolation.freshness]
+            [spec:ars:req:crabapple.isolation.signing]
+            [spec:ars:req:crabapple.isolation.cache]
+            [spec:ars:req:crabapple.lifecycle.drain]
+            [spec:ars:req:crabapple.lifecycle.recovery]
+            [spec:ars:req:crabapple.lifecycle.dispose]
+        )
+        depends_on ([arch:ars:control] [arch:ars:images] [arch:ars:signing] [arch:ars:crabapple] [arch:ars:macos-guest])
+        decisions ([dec:ars:macos-backend] [dec:ars:macos-confinement] [dec:ars:macos-vm-verification])
+    }
+    {
+        id [arch:ars:macos-guest]
+        name "macOS CI guest bootstrap"
+        kind @service
+        lifecycle @provisional
+        owns ([spec:ars:req:crabapple.guest.protocol] [spec:ars:req:crabapple.guest.job])
+        decisions ([dec:ars:macos-backend] [dec:ars:macos-vm-verification])
     }
 )

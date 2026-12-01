@@ -225,4 +225,123 @@ children (
             }
         )
     }
+
+    {
+        id crabapple
+        title "macOS guests through Arsonist's Apple backend"
+        kind @feat
+        children (
+            {
+                id crabapple.spec
+                title "Define the Apple backend boundary and verification criteria"
+                kind @docs
+                deps (runtime.slots host.operations security.agent)
+                sealed true
+                log (
+                    {
+                        at 2026-12-01T17:03:01.158018Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id crabapple.confinement-design
+                title "Validate headless macOS confinement and choose its grants"
+                kind @docs
+                deps (crabapple.spec)
+            }
+
+            {
+                id crabapple.host-adapter
+                title "Separate platform operations and install macOS slot services"
+                kind @refactor
+                implements {
+                    main ([spec:ars:req:crabapple.boundary] [spec:ars:req:crabapple.host.platform] [spec:ars:req:crabapple.host.service])
+                }
+                deps (crabapple.confinement-design)
+            }
+
+            {
+                id crabapple.executor
+                title "Implement one-process Apple VM execution and control"
+                implements {
+                    main ([spec:ars:req:crabapple.executor.process] [spec:ars:req:crabapple.executor.config] [spec:ars:req:crabapple.executor.control])
+                }
+                deps (crabapple.confinement-design)
+            }
+
+            {
+                id crabapple.images
+                title "Provision compatible macOS image generations and private boots"
+                implements {
+                    main ([spec:ars:req:crabapple.images.bundle] [spec:ars:req:crabapple.images.clone] [spec:ars:req:crabapple.host.compatibility])
+                }
+                deps (crabapple.host-adapter crabapple.executor)
+            }
+
+            {
+                id crabapple.guest
+                title "Bootstrap an authenticated macOS guest and one CI worker"
+                implements {
+                    main ([spec:ars:req:crabapple.guest.protocol] [spec:ars:req:crabapple.guest.job])
+                }
+                deps (crabapple.images crabapple.executor)
+            }
+
+            {
+                id crabapple.confinement
+                title "Enforce and verify executor identity and resource confinement"
+                implements {
+                    main ([spec:ars:req:crabapple.confinement.identity] [spec:ars:req:crabapple.confinement.resources])
+                }
+                deps (crabapple.host-adapter crabapple.executor crabapple.images)
+            }
+
+            {
+                id crabapple.network
+                title "Enforce Arsonist network policy for macOS guests"
+                implements {
+                    main ([spec:ars:req:crabapple.isolation.network])
+                }
+                deps (crabapple.guest crabapple.host-adapter)
+            }
+
+            {
+                id crabapple.credentials
+                title "Bind signing grants to a boot and revoke open channels"
+                implements {
+                    main ([spec:ars:req:crabapple.isolation.signing])
+                }
+                deps (crabapple.guest crabapple.confinement security.agent)
+            }
+
+            {
+                id crabapple.lifecycle
+                title "Drain, terminate and reconcile every Apple boot"
+                implements {
+                    main ([spec:ars:req:crabapple.lifecycle.drain] [spec:ars:req:crabapple.lifecycle.recovery] [spec:ars:req:crabapple.lifecycle.dispose])
+                }
+                deps (crabapple.confinement crabapple.network crabapple.credentials)
+            }
+
+            {
+                id crabapple.isolation
+                title "Verify fresh job state and explicit cache persistence"
+                implements {
+                    main ([spec:ars:req:crabapple.isolation.freshness] [spec:ars:req:crabapple.isolation.cache])
+                }
+                deps (crabapple.lifecycle)
+            }
+
+            {
+                id crabapple.acceptance
+                title "Exercise macOS CI pools and preserve Linux behavior"
+                kind @test
+                deps (crabapple.isolation)
+            }
+        )
+    }
 )

@@ -1,0 +1,110 @@
+# Crabapple design and implementation order
+
+Crabapple is a small Apple VM executor used by Arsonist for disposable macOS
+CI guests. It uses Virtualization.framework on Apple silicon. It does not
+attempt Firecracker API compatibility or reproduce Linux's guest boot path.
+The [requirements](../spec/crabapple.md) describe the observable contract.
+
+## Responsibilities
+
+| Concern | Arsonist | Crabapple |
+| --- | --- | --- |
+| Images | Provision, validate, publish and pin generations; create per-boot resources | Open the supplied boot resources |
+| Compatibility | Supported host/guest policy and image selection | Framework validation of the concrete VM configuration |
+| Job lifecycle | Slot ownership, retries, readiness, drain, cleanup and recovery; Buildkite dispatches jobs | One VM's start, stop, state and terminal result |
+| Networking | Address allocation, egress policy and isolation enforcement | Attach the supplied endpoint |
+| Credentials | Guest bootstrap grants and the OpenBao signing broker | Carry only the explicitly assigned guest channel |
+| Host containment | Prepare identities, grants, launch and supervision | Operate under the established policy |
+| macOS guest | Provision and configure its bootstrap component | Expose the VM devices required by that component |
+
+```mermaid
+flowchart LR
+    A[Arsonist slot supervisor] --> I[Prepared macOS boot resources]
+    A --> N[Arsonist network enforcement]
+    A --> B[Host credential broker]
+    A --> C[Confined Crabapple process]
+    I --> C
+    N --> C
+    C --> V[Virtualization.framework macOS VM]
+    V --> G[macOS guest bootstrap and one CI job]
+```
+
+The existing registry, generation publication, slot policy and signing code
+are reuse candidates. Linux-specific operations move behind platform
+interfaces: image conversion, network setup, service management, VM launch,
+guest bootstrap and cache filesystem handling. Preserve Firecracker's
+observable behavior as those seams are introduced. A new macOS guest
+bootstrap is needed; Linux PID 1 and initramfs are not portable mechanisms.
+
+## First unresolved decision: confinement
+
+The first planned deliverable is a written, reproducible result showing
+whether the installed headless executor can boot a real macOS VM under the
+proposed restrictions. Separate slot users plus App Sandbox are the initial
+candidate. Their exact grants, container paths and framework-helper access
+remain unproven. There is no assertion here that this reproduces the Linux
+Firecracker/jailer stack's chroot, namespaces, seccomp and cgroup controls.
+
+The experiment must boot and communicate successfully, then attempt the
+forbidden actions under the same signed executable identity and restrictions.
+It must establish how disk URLs and auxiliary storage are granted without
+interactive file pickers; merely receiving a descriptor does not prove that
+all framework APIs can use it. Document permitted system resources, file
+access, process access, network access and writable sandbox/container state.
+Do not silently expand privileges to make the experiment pass.
+
+Apple documents virtualization permission independently from App Sandbox;
+the virtualization entitlement can be present without enabling App Sandbox.
+App Sandbox restricts resources through its own policy and entitlements.
+These are separate parts of the design. See Apple's
+[virtualization entitlement guide](https://developer.apple.com/documentation/virtualization/adding-the-virtualization-entitlement-to-your-project)
+and [App Sandbox documentation](https://developer.apple.com/documentation/security/app-sandbox).
+
+## Apple-specific inputs
+
+The hardware model, machine identifier and auxiliary storage are separate
+parts of a Mac VM's platform state. The image pipeline must preserve a valid
+combination. Each VM needs a distinct machine identifier and private auxiliary
+storage; the exact clone procedure must be demonstrated on the supported
+guest images. Apple describes this in
+[VZMacPlatformConfiguration](https://developer.apple.com/documentation/virtualization/vzmacplatformconfiguration)
+and its [macOS VM sample](https://developer.apple.com/documentation/virtualization/running-macos-in-a-virtual-machine-on-apple-silicon).
+
+An Arsonist-supplied connected datagram socket is the initial network
+attachment candidate. Apple's
+[VZFileHandleNetworkDeviceAttachment](https://developer.apple.com/documentation/virtualization/vzfilehandlenetworkdeviceattachment)
+provides a data-link attachment using that socket and does not require the
+`com.apple.vm.networking` entitlement. This is a device connection; Arsonist
+must still implement and test the macOS enforcement path.
+
+## Decisions that remain open
+
+- The supported macOS host/guest matrix and precise headless confinement grants.
+- The guest bootstrap/control transport. Validate it for macOS guests;
+  a generic virtio-socket API is not evidence that a selected guest supports it.
+- The Rust/Objective-C binding boundary or a small Swift bridge, with signing
+  and packaging requirements. Language choice does not change policy ownership.
+- Cache format, reset mechanics, cloning fallback, and accounting for disk use.
+- Host-wide admission and resource enforcement. VM CPU and memory settings do
+  not by themselves establish limits on executor overhead or framework helpers.
+
+Boot identity is a protocol requirement from the start. A reusable slot name
+or PID is insufficient for credentials, readiness and cleanup. It identifies
+an operation; it does not authenticate its sender. Host-issued authority or
+an equivalent trusted endpoint binding must authenticate the boot's channels.
+Readiness is
+separate from VM start; agent completion is separate from VM termination.
+
+## Planned order
+
+The dependency graph starts with confinement feasibility. That result enables
+the platform adapter and minimal executor. Image and guest adapters build on
+those seams; network and process confinement are then validated in the real
+launch environment. Lifecycle recovery and cross-job isolation depend on all
+those resources being present. Production slot integration depends on their
+verified cleanup behavior. The graph in `plan/main.styx`, rather than this
+prose, determines the current ready work.
+
+Record startup-to-guest-ready latency, memory overhead, clone and cleanup
+costs during hardware validation. No Firecracker-equivalent startup latency
+or resource budget is promised without measurement.
