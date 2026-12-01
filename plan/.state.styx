@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-01T16:53:39.250912Z
+last_sync_at 2026-12-01T16:58:00.70506Z
 
 rule_versions (
     {id host.config, version 0}
@@ -96,27 +96,74 @@ derived_priorities (
 )
 
 impl_evidence (
-    {id images.registry, covered_rules (
-        images.registry
-        images.registry.challenge
-        images.registry.credentials
-        images.registry.integrity
-        images.registry.reference
-        images.registry.selector
+    {id host.config, covered_rules (
+        host.config
+        host.config.capacity
+        host.config.guest-path
+        host.config.pool-table
+        host.config.slot-identity
+        host.config.ssh-agent
+        host.config.vm-size
     ), covered_claims (
-        {impl_name main, rule images.registry}
-        {impl_name main, rule images.registry.challenge}
-        {impl_name main, rule images.registry.credentials}
-        {impl_name main, rule images.registry.integrity}
-        {impl_name main, rule images.registry.reference}
-        {impl_name main, rule images.registry.selector}
+        {impl_name main, rule host.config}
+        {impl_name main, rule host.config.capacity}
+        {impl_name main, rule host.config.guest-path}
+        {impl_name main, rule host.config.pool-table}
+        {impl_name main, rule host.config.slot-identity}
+        {impl_name main, rule host.config.ssh-agent}
+        {impl_name main, rule host.config.vm-size}
     ), rule_versions_seen (
-        {id images.registry, version 0}
-        {id images.registry.challenge, version 0}
-        {id images.registry.credentials, version 0}
-        {id images.registry.integrity, version 0}
-        {id images.registry.reference, version 0}
-        {id images.registry.selector, version 0}
+        {id host.config, version 0}
+        {id host.config.capacity, version 0}
+        {id host.config.guest-path, version 0}
+        {id host.config.pool-table, version 0}
+        {id host.config.slot-identity, version 0}
+        {id host.config.ssh-agent, version 0}
+        {id host.config.vm-size, version 0}
+    )}
+    {id host.network, covered_rules (
+        host.network
+        host.network.forwarding
+        host.network.host-resolvers
+        host.network.rule-lifecycle
+        host.network.slot-link
+        host.network.uplink
+    ), covered_claims (
+        {impl_name main, rule host.network}
+        {impl_name main, rule host.network.forwarding}
+        {impl_name main, rule host.network.host-resolvers}
+        {impl_name main, rule host.network.rule-lifecycle}
+        {impl_name main, rule host.network.slot-link}
+        {impl_name main, rule host.network.uplink}
+    ), rule_versions_seen (
+        {id host.network, version 0}
+        {id host.network.forwarding, version 0}
+        {id host.network.host-resolvers, version 0}
+        {id host.network.rule-lifecycle, version 0}
+        {id host.network.slot-link, version 0}
+        {id host.network.uplink, version 0}
+    )}
+    {id host.operations, covered_rules (
+        host.operations
+        host.operations.image-timer
+        host.operations.reconcile
+        host.operations.registry-login
+        host.operations.setup
+        host.operations.slot-unit
+    ), covered_claims (
+        {impl_name main, rule host.operations}
+        {impl_name main, rule host.operations.image-timer}
+        {impl_name main, rule host.operations.reconcile}
+        {impl_name main, rule host.operations.registry-login}
+        {impl_name main, rule host.operations.setup}
+        {impl_name main, rule host.operations.slot-unit}
+    ), rule_versions_seen (
+        {id host.operations, version 0}
+        {id host.operations.image-timer, version 0}
+        {id host.operations.reconcile, version 0}
+        {id host.operations.registry-login, version 0}
+        {id host.operations.setup, version 0}
+        {id host.operations.slot-unit, version 0}
     )}
     {id images.layers, covered_rules (
         images.layers
@@ -146,6 +193,28 @@ impl_evidence (
         {id images.layers.precedence, version 0}
         {id images.layers.whiteouts, version 0}
     )}
+    {id images.registry, covered_rules (
+        images.registry
+        images.registry.challenge
+        images.registry.credentials
+        images.registry.integrity
+        images.registry.reference
+        images.registry.selector
+    ), covered_claims (
+        {impl_name main, rule images.registry}
+        {impl_name main, rule images.registry.challenge}
+        {impl_name main, rule images.registry.credentials}
+        {impl_name main, rule images.registry.integrity}
+        {impl_name main, rule images.registry.reference}
+        {impl_name main, rule images.registry.selector}
+    ), rule_versions_seen (
+        {id images.registry, version 0}
+        {id images.registry.challenge, version 0}
+        {id images.registry.credentials, version 0}
+        {id images.registry.integrity, version 0}
+        {id images.registry.reference, version 0}
+        {id images.registry.selector, version 0}
+    )}
     {id images.versions, covered_rules (
         images.versions
         images.versions.directory
@@ -173,116 +242,6 @@ impl_evidence (
         {id images.versions.refresh, version 0}
         {id images.versions.retention, version 0}
         {id images.versions.rootfs, version 0}
-    )}
-    {id host.network, covered_rules (
-        host.network
-        host.network.forwarding
-        host.network.host-resolvers
-        host.network.rule-lifecycle
-        host.network.slot-link
-        host.network.uplink
-    ), covered_claims (
-        {impl_name main, rule host.network}
-        {impl_name main, rule host.network.forwarding}
-        {impl_name main, rule host.network.host-resolvers}
-        {impl_name main, rule host.network.rule-lifecycle}
-        {impl_name main, rule host.network.slot-link}
-        {impl_name main, rule host.network.uplink}
-    ), rule_versions_seen (
-        {id host.network, version 0}
-        {id host.network.forwarding, version 0}
-        {id host.network.host-resolvers, version 0}
-        {id host.network.rule-lifecycle, version 0}
-        {id host.network.slot-link, version 0}
-        {id host.network.uplink, version 0}
-    )}
-    {id host.config, covered_rules (
-        host.config
-        host.config.capacity
-        host.config.guest-path
-        host.config.pool-table
-        host.config.slot-identity
-        host.config.ssh-agent
-        host.config.vm-size
-    ), covered_claims (
-        {impl_name main, rule host.config}
-        {impl_name main, rule host.config.capacity}
-        {impl_name main, rule host.config.guest-path}
-        {impl_name main, rule host.config.pool-table}
-        {impl_name main, rule host.config.slot-identity}
-        {impl_name main, rule host.config.ssh-agent}
-        {impl_name main, rule host.config.vm-size}
-    ), rule_versions_seen (
-        {id host.config, version 0}
-        {id host.config.capacity, version 0}
-        {id host.config.guest-path, version 0}
-        {id host.config.pool-table, version 0}
-        {id host.config.slot-identity, version 0}
-        {id host.config.ssh-agent, version 0}
-        {id host.config.vm-size, version 0}
-    )}
-    {id host.operations, covered_rules (
-        host.operations
-        host.operations.image-timer
-        host.operations.reconcile
-        host.operations.registry-login
-        host.operations.setup
-        host.operations.slot-unit
-    ), covered_claims (
-        {impl_name main, rule host.operations}
-        {impl_name main, rule host.operations.image-timer}
-        {impl_name main, rule host.operations.reconcile}
-        {impl_name main, rule host.operations.registry-login}
-        {impl_name main, rule host.operations.setup}
-        {impl_name main, rule host.operations.slot-unit}
-    ), rule_versions_seen (
-        {id host.operations, version 0}
-        {id host.operations.image-timer, version 0}
-        {id host.operations.reconcile, version 0}
-        {id host.operations.registry-login, version 0}
-        {id host.operations.setup, version 0}
-        {id host.operations.slot-unit, version 0}
-    )}
-    {id security.transit, covered_rules (
-        security.transit
-        security.transit.address
-        security.transit.approle-lease
-        security.transit.platform-trust
-        security.transit.refused-token
-        security.transit.transit-key
-    ), covered_claims (
-        {impl_name main, rule security.transit}
-        {impl_name main, rule security.transit.address}
-        {impl_name main, rule security.transit.approle-lease}
-        {impl_name main, rule security.transit.platform-trust}
-        {impl_name main, rule security.transit.refused-token}
-        {impl_name main, rule security.transit.transit-key}
-    ), rule_versions_seen (
-        {id security.transit, version 0}
-        {id security.transit.address, version 0}
-        {id security.transit.approle-lease, version 0}
-        {id security.transit.platform-trust, version 0}
-        {id security.transit.refused-token, version 0}
-        {id security.transit.transit-key, version 0}
-    )}
-    {id security.agent, covered_rules (
-        security.agent
-        security.agent.identity
-        security.agent.listener-lifetime
-        security.agent.refusals
-        security.agent.versioned-signing
-    ), covered_claims (
-        {impl_name main, rule security.agent}
-        {impl_name main, rule security.agent.identity}
-        {impl_name main, rule security.agent.listener-lifetime}
-        {impl_name main, rule security.agent.refusals}
-        {impl_name main, rule security.agent.versioned-signing}
-    ), rule_versions_seen (
-        {id security.agent, version 0}
-        {id security.agent.identity, version 0}
-        {id security.agent.listener-lifetime, version 0}
-        {id security.agent.refusals, version 0}
-        {id security.agent.versioned-signing, version 0}
     )}
     {id runtime.boot, covered_rules (
         runtime.boot
@@ -368,6 +327,47 @@ impl_evidence (
         {id runtime.slots.retry, version 0}
         {id runtime.slots.stop, version 0}
     )}
+    {id security.agent, covered_rules (
+        security.agent
+        security.agent.identity
+        security.agent.listener-lifetime
+        security.agent.refusals
+        security.agent.versioned-signing
+    ), covered_claims (
+        {impl_name main, rule security.agent}
+        {impl_name main, rule security.agent.identity}
+        {impl_name main, rule security.agent.listener-lifetime}
+        {impl_name main, rule security.agent.refusals}
+        {impl_name main, rule security.agent.versioned-signing}
+    ), rule_versions_seen (
+        {id security.agent, version 0}
+        {id security.agent.identity, version 0}
+        {id security.agent.listener-lifetime, version 0}
+        {id security.agent.refusals, version 0}
+        {id security.agent.versioned-signing, version 0}
+    )}
+    {id security.transit, covered_rules (
+        security.transit
+        security.transit.address
+        security.transit.approle-lease
+        security.transit.platform-trust
+        security.transit.refused-token
+        security.transit.transit-key
+    ), covered_claims (
+        {impl_name main, rule security.transit}
+        {impl_name main, rule security.transit.address}
+        {impl_name main, rule security.transit.approle-lease}
+        {impl_name main, rule security.transit.platform-trust}
+        {impl_name main, rule security.transit.refused-token}
+        {impl_name main, rule security.transit.transit-key}
+    ), rule_versions_seen (
+        {id security.transit, version 0}
+        {id security.transit.address, version 0}
+        {id security.transit.approle-lease, version 0}
+        {id security.transit.platform-trust, version 0}
+        {id security.transit.refused-token, version 0}
+        {id security.transit.transit-key, version 0}
+    )}
 )
 
-onboarding {kind @adopt, phase 10}
+onboarding {kind @adopt, phase 11}

@@ -10,14 +10,18 @@ under four containers, and six architectural elements.
 All 76 rules have implementation evidence. Forty-two have relevant test
 annotations; these links identify assertions, not exhaustive verification.
 The maintenance adoption gates passed with 100% implementation coverage and
-11.68 rules per thousand lines across 6,507 counted lines.
+11.67 rules per thousand lines across 6,511 counted lines.
 
 Validation passed: formatting, Clippy with warnings denied, all 52 Rust
 workspace tests, specification validation, plan lint, reconciliation audit,
 and whitespace checks. The independent review compared contracts and test
 claims against source. The QEMU guest and OpenBao end-to-end harnesses were
 inspected and linked where they assert behavior, but were not executed as
-part of adoption. No completeness-gate exceptions were taken.
+part of adoption. All adoption completeness gates passed. The operator
+approved a `tests-missing` exception for final delivery of the existing Linux
+baseline: 34 contracts have no test annotation. This records the existing
+verification gaps without claiming new test coverage or weakening future
+Crabapple verification requirements.
 
 ## Verification gaps
 
