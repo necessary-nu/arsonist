@@ -16,6 +16,7 @@ use crate::{
 
 mod sparse;
 
+// [spec:ars:req:crabapple.images.bundle]
 pub(in crate::images) fn build(
     client: &mut Client,
     reference: &Reference,

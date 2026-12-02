@@ -5,6 +5,14 @@ mod auth;
 mod platform;
 mod reference;
 
+#[cfg(all(
+    test,
+    feature = "macos-vm-tests",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+pub(crate) mod fixture;
+
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};

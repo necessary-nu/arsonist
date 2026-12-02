@@ -27,6 +27,7 @@ pub(super) fn update(client: &mut Client, dir: &Path, image: &str, build: Build)
 }
 
 // [spec:ars:req:images.versions]
+// [spec:ars:req:crabapple.images.bundle]
 fn publish(
     dir: &Path,
     pinned: &str,

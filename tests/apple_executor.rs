@@ -106,6 +106,7 @@ tags = ["queue=macos"]
 
 // [spec:ars:req:crabapple.boundary/test/integration]
 // [spec:ars:req:crabapple.host.service/test/integration]
+// [spec:ars:req:crabapple.images.clone/test/integration]
 #[test]
 fn host_prepares_and_controls_a_real_signed_executor() {
     let uid = nix::unistd::getuid();

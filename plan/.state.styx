@@ -431,6 +431,19 @@ impl_evidence (
         {id security.transit.refused-token, version 0}
         {id security.transit.transit-key, version 0}
     )}
+    {id crabapple.images, covered_rules (
+        crabapple.host.compatibility
+        crabapple.images.bundle
+        crabapple.images.clone
+    ), covered_claims (
+        {impl_name main, rule crabapple.host.compatibility}
+        {impl_name main, rule crabapple.images.bundle}
+        {impl_name main, rule crabapple.images.clone}
+    ), rule_versions_seen (
+        {id crabapple.host.compatibility, version 0}
+        {id crabapple.images.bundle, version 0}
+        {id crabapple.images.clone, version 0}
+    )}
 )
 
 onboarding {kind @adopt, phase 11}

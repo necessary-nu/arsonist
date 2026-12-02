@@ -75,6 +75,7 @@ mod tests {
         }
     }
 
+    // [spec:ars:req:crabapple.host.compatibility/test]
     #[test]
     fn minimum_host_version_uses_numeric_components() {
         let image = metadata();

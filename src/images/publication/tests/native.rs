@@ -1,5 +1,5 @@
 use std::{
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -16,6 +16,8 @@ use objc2_foundation::NSProcessInfo;
 
 use super::*;
 
+// [spec:ars:req:crabapple.images.bundle/test/integration]
+// [spec:ars:req:crabapple.host.compatibility/test/integration]
 #[test]
 fn published_macos_generation_boots_without_mutating_sources() {
     let uid = nix::unistd::getuid();
@@ -29,40 +31,66 @@ fn published_macos_generation_boots_without_mutating_sources() {
     let input: serde_json::Value =
         serde_json::from_slice(&fs::read(source.join("config.json")).unwrap()).unwrap();
     let host = NSProcessInfo::processInfo().operatingSystemVersion();
-    let mut meta = metadata(1);
-    meta.macos = Some(crate::images::macos::Metadata {
+    let metadata = crate::images::macos::Metadata {
         format_version: 1,
         hardware_model: input["hardwareModel"].as_str().unwrap().into(),
         minimum_host_version: format!(
             "{}.{}.{}",
             host.majorVersion, host.minorVersion, host.patchVersion
         ),
-    });
+    };
     let originals: Vec<_> = ["disk.img", "nvram.bin"]
         .map(|name| (name, fingerprint(&source.join(name))))
         .into();
-    publish(
+    let archive = if let Some(path) = std::env::var_os("CRABAPPLE_TEST_BUNDLE") {
+        PathBuf::from(path)
+    } else {
+        let archive = fixture.0.join("macos.tar.gz");
+        eprintln!("packing disposable OCI layer from the read-only source");
+        pack(&source, &metadata, &archive);
+        archive
+    };
+    eprintln!("serving and downloading the OCI bundle over loopback TLS");
+    let mut registry = crate::registry::fixture::Registry::new(&archive);
+    let error = update(
+        &mut registry.client,
         &image_dir,
-        &pinned(1),
-        &digest(1),
-        Platform::MacosArm64,
-        |dir| {
-            for name in ["disk.img", "nvram.bin"] {
-                assert!(
-                    Command::new("/bin/cp")
-                        .arg("-c")
-                        .arg(source.join(name))
-                        .arg(dir.join(name))
-                        .status()?
-                        .success()
-                );
-                fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o444))?;
-            }
-            Ok(meta)
-        },
+        &registry.image,
+        &mut crate::images::macos::build,
     )
-    .unwrap();
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("bytes"), "{error:#}");
+    assert!(current_version(&image_dir).unwrap().is_none());
+    registry.corrupt_layer.store(false, Ordering::Release);
+    assert!(
+        update(
+            &mut registry.client,
+            &image_dir,
+            &registry.image,
+            &mut crate::images::macos::build
+        )
+        .unwrap()
+    );
+    assert_eq!(registry.downloads.load(Ordering::Acquire), 2);
+    assert!(
+        !update(
+            &mut registry.client,
+            &image_dir,
+            &registry.image,
+            &mut crate::images::macos::build
+        )
+        .unwrap()
+    );
+    assert_eq!(registry.downloads.load(Ordering::Acquire), 2);
     let version = current_version(&image_dir).unwrap().unwrap();
+    assert_eq!(version.meta.image, registry.pinned);
+    assert_eq!(
+        version.meta.env,
+        [("IMAGE_SOURCE".into(), "registry-fixture".into())]
+    );
+    assert_eq!(version.meta.macos.as_ref(), Some(&metadata));
+    drop(registry);
+    eprintln!("booting the downloaded, published macOS generation");
     assert_eq!(
         fs::metadata(version.dir.join(META))
             .unwrap()
@@ -125,6 +153,33 @@ tags = ["queue=macos"]
     for (name, stamp) in preserved {
         assert_eq!(fingerprint(&version.dir.join(name)), stamp);
     }
+}
+
+fn pack(source: &Path, metadata: &crate::images::macos::Metadata, output: &Path) {
+    let mut compressor = Command::new("/usr/bin/gzip")
+        .args(["-1", "-c"])
+        .stdin(Stdio::piped())
+        .stdout(File::create(output).unwrap())
+        .spawn()
+        .unwrap();
+    let mut archive = tar::Builder::new(compressor.stdin.take().unwrap());
+    archive.sparse(false);
+    let bytes = serde_json::to_vec(metadata).unwrap();
+    let mut header = tar::Header::new_ustar();
+    header.set_mode(0o444);
+    header.set_size(bytes.len() as u64);
+    header.set_cksum();
+    archive
+        .append_data(&mut header, "macos.json", bytes.as_slice())
+        .unwrap();
+    for name in ["disk.img", "nvram.bin"] {
+        archive
+            .append_path_with_name(source.join(name), name)
+            .unwrap();
+    }
+    archive.finish().unwrap();
+    drop(archive);
+    assert!(compressor.wait().unwrap().success());
 }
 
 fn fingerprint(path: &Path) -> (u64, u64, i64, i64, i64, i64) {

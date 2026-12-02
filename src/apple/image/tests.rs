@@ -36,6 +36,8 @@ fn version() -> Version {
     Version { dir, meta }
 }
 
+// [spec:ars:req:crabapple.images.bundle/test]
+// [spec:ars:req:crabapple.host.compatibility/test]
 #[test]
 fn pinned_generation_survives_publication_cleanup() {
     let version = version();
@@ -53,6 +55,7 @@ fn pinned_generation_survives_publication_cleanup() {
     );
 }
 
+// [spec:ars:req:crabapple.images.bundle/test]
 #[test]
 fn generation_requires_complete_immutable_files() {
     let version = version();

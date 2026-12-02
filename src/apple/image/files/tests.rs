@@ -20,6 +20,7 @@ fn temporary() -> PathBuf {
     path
 }
 
+// [spec:ars:req:crabapple.images.clone/test]
 #[test]
 fn copy_fallback_preserves_sparse_contents_and_source_position() {
     let path = temporary();
@@ -51,6 +52,7 @@ fn copy_fallback_preserves_sparse_contents_and_source_position() {
     fs::remove_dir_all(path).unwrap();
 }
 
+// [spec:ars:req:crabapple.images.clone/test]
 #[test]
 fn clones_are_private_independent_and_never_overwrite() {
     let path = temporary();

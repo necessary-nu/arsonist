@@ -22,6 +22,7 @@ pub struct Machine {
 }
 
 impl Machine {
+    // [spec:ars:req:crabapple.host.compatibility]
     pub fn new(launch: &Launch, network: OwnedFd) -> Result<Self> {
         launch.validate()?;
         let directory = std::fs::symlink_metadata(&launch.directory)?;

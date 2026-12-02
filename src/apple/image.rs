@@ -22,6 +22,7 @@ pub struct Generation {
 }
 
 impl Generation {
+    // [spec:ars:req:crabapple.images.bundle]
     pub fn open(version: &Version) -> Result<Self> {
         let directory = files::directory(&version.dir)?;
         let directory_metadata = directory.metadata()?;
@@ -53,6 +54,7 @@ impl Generation {
         })
     }
 
+    // [spec:ars:req:crabapple.host.compatibility]
     pub fn check_host(&self) -> Result<()> {
         let metadata = self
             .metadata
@@ -90,6 +92,7 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    // [spec:ars:req:crabapple.images.clone]
     pub fn for_slot(config: &Config, slot: &Slot, generation: &Generation) -> Result<Self> {
         ensure!(
             config.backend == Backend::Crabapple,

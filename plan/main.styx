@@ -454,6 +454,21 @@ children (
                     main ([spec:ars:req:crabapple.images.bundle] [spec:ars:req:crabapple.images.clone] [spec:ars:req:crabapple.host.compatibility])
                 }
                 deps (crabapple.host-adapter crabapple.executor)
+                log (
+                    {
+                        at 2026-12-02T17:57:07.424043Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-02T18:44:15.824903Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Full optimized OCI acceptance passed on macOS 27.2 (26B123), Apple silicon, UID/eUID 501: one test, 264.15 seconds. The loopback TLS registry selected darwin/arm64, rejected a corrupted layer without publication, downloaded and published the complete 24.8 GB compressed bundle, reused the current generation without another blob download, and booted its private disk/NVRAM through the signed executor. Real guest DHCP, explicit stopped state, successful executor reaping, private-boot disposal, and unchanged source/template fingerprints all passed. Executor SHA-256: 0dee7eaf2ab16b6069addd65bca0ea37c31e78d9ef8decfa9c2afc6466180ff2; entitlements are App Sandbox and virtualization only. Native fmt/Clippy/unit checks and Linux cross-compilation pass. Exact guest OS build and a compatibility matrix remain unverified. The initial debug run was deliberately terminated before publication or VM creation after profiling unoptimized decompression; an earlier optimized run's final output was unavailable, so this recorded repeat supplies the acceptance result. No privileged tests, system accounts or system services were used."
+                    }
+                )
             }
 
             {

@@ -185,8 +185,8 @@ guest also reaches an ssh agent on the host over vsock, which needs
 server and logs in to sshd with it, before and after OpenBao revokes the
 agent's token.
 
-The binary must be static: the initramfs holds nothing else, so the guest
-has no libc to load. `arsonist slot run` refuses a dynamically linked build.
+The Linux binary must be static: the initramfs holds nothing else, so the guest
+has no libc to load. Firecracker slot execution refuses a dynamically linked build.
 
 ## Planning and specifications
 
@@ -201,12 +201,10 @@ Use `nplan next` for ready work, `nplan spec status` for coverage, and
 `nplan audit` before reconciling with `nplan sync`. Commit tracked work through
 `nplan commit` so the plan and validation evidence stay together.
 
-`nplan check` runs formatting, Clippy and workspace tests. On Linux it uses
-the installed Rust toolchain. On macOS it uses the existing Docker runtime
-and the `rust:1` image. Prepare its check toolchain once:
+`nplan check` runs formatting, Clippy and workspace tests using the installed
+Rust toolchain on Linux and macOS:
 
 ```sh
-docker run --rm -v arsonist-check-rustup:/usr/local/rustup rust:1 rustup component add clippy rustfmt
 nplan check
 ```
 
@@ -214,6 +212,24 @@ The QEMU guest and OpenBao integration scripts remain separate checks.
 Crabapple confinement, cross-job isolation and teardown requirements require
 `/test/e2e` evidence from real macOS VMs; unit tests or Linux guests do not
 satisfy that criterion.
+
+The macOS host commands and OCI bundle format are documented in
+[`docs/design/crabapple.md`](docs/design/crabapple.md), with configuration in
+[`config.macos.example.toml`](config.macos.example.toml). Real macOS VM tests
+are opt-in through `macos-vm-tests` and require `CRABAPPLE_EXECUTABLE` and
+`CRABAPPLE_TEST_IMAGE`. They run as the current unprivileged user; they never
+create system accounts or install system services.
+
+Run the complete OCI download/publication/boot test with optimized decompression:
+
+```sh
+cargo test --release --locked --features macos-vm-tests --lib images::publication::tests::native -- --nocapture
+```
+
+That test packages the source image into a disposable OCI layer. Set
+`CRABAPPLE_TEST_BUNDLE` to reuse a fixture bundle made from the same source
+image and host metadata; the registry download, integrity checks, publication,
+and VM boot still run.
 
 ## Licence
 
