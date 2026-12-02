@@ -66,6 +66,10 @@ pub struct SlotAddress {
 }
 
 impl Subnet {
+    pub fn contains(&self, address: Ipv4Addr) -> bool {
+        u32::from(address) & (u32::MAX << (32 - self.prefix)) == self.base
+    }
+
     /// Slot `index` gets the `index`th /30: host side .1, guest .2.
     /// Point-to-point links keep the guests off each other's segment.
     // [spec:ars:def:host.network.slot-link]
@@ -324,6 +328,11 @@ mod tests {
     #[test]
     fn subnets_must_fit_and_align() {
         let small: Subnet = "10.9.0.0/29".parse().unwrap();
+        for last in 0..=7 {
+            assert!(small.contains(Ipv4Addr::new(10, 9, 0, last)));
+        }
+        assert!(!small.contains(Ipv4Addr::new(10, 9, 0, 8)));
+        assert!(!small.contains(Ipv4Addr::new(10, 8, 255, 255)));
         assert!(small.slot(1).is_ok());
         assert!(format!("{:#}", small.slot(2).unwrap_err()).contains("room for 2 slots"));
         assert!("10.9.0.1/24".parse::<Subnet>().is_err());

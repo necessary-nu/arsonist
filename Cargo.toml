@@ -32,6 +32,7 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 crabapple = { path = "crates/crabapple" }
+nix = { version = "0.32.0", features = ["net"] }
 objc2 = "0.6.4"
 objc2-core-foundation = "0.3.2"
 objc2-foundation = "0.3.2"

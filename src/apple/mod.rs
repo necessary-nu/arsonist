@@ -3,6 +3,7 @@ pub mod executor;
 pub mod guest;
 pub mod image;
 pub mod link;
+pub mod network;
 mod permissions;
 pub mod runtime;
 pub mod session;

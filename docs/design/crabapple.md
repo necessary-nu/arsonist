@@ -226,6 +226,31 @@ data directory fixed this without changing the guest's UID. Real Buildkite
 execution, complete cache policy and system-service behavior remain unverified
 by this controlled-agent fixture.
 
+## Egress socket boundary
+
+The macOS uplink connector uses the existing `network.uplink` and
+`network.subnet` configuration. An unset uplink selects the default IPv4
+route's interface once. Each connection checks that the same interface still
+exists and has an active IPv4 address, and reads all host IPv4 addresses before
+admitting the destination. Host addresses, interface broadcasts, the complete
+guest subnet, loopback, link-local, multicast and reserved address ranges are
+denied. Private unicast destinations remain eligible through the chosen uplink.
+
+The connector creates only TCP and UDP IPv4 sockets. It sets and reads back
+`IP_BOUND_IF` before connecting, with no unbound fallback. Apple's
+[IPv4 socket implementation](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/netinet/ip_output.c)
+defines this option as restricting outgoing traffic to the selected interface.
+Descriptors are nonblocking and close on exec. TCP connection completion still
+needs to be checked by the forwarding loop. UDP uses a connected socket, so
+responses must come from the flow's destination.
+
+Native tests exercise bound TCP and UDP sockets on loopback without privilege,
+including rejection of datagrams from another peer and invalid interface
+bindings. Packet forwarding, DNS configuration and real-guest egress validation
+remain to be integrated; the existing private link still admits only DHCP and
+bootstrap traffic. These connector tests do not establish the executor's
+framework-helper confinement.
+
 ## Host commands and upgrades
 
 On Apple silicon macOS, `arsonist setup` writes the native example from

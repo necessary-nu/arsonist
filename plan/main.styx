@@ -639,6 +639,21 @@ children (
                     main ([spec:ars:req:crabapple.isolation.network])
                 }
                 deps (crabapple.guest crabapple.host-adapter)
+                log (
+                    {
+                        at 2026-12-02T23:45:14.632483Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-02T23:51:12.849474Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Implement the outbound socket boundary first: reuse network.uplink and network.subnet; select and pin the interface; deny current host addresses, all guest /30s, broadcasts and nonunicast ranges before opening an IPv4 TCP/UDP connection. Set and read back IP_BOUND_IF before connect; never fall back to an unbound socket. Six unprivileged native tests pass, including actual bound TCP/UDP transfer and rejection of an unrelated UDP peer. Forwarding and DNS integration and real-guest policy acceptance remain open. No network requirement coverage is claimed, and the independent framework NAT confinement failure remains open."
+                    }
+                )
             }
 
             {
