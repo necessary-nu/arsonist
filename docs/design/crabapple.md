@@ -103,7 +103,7 @@ overlapping destinations, set-ID permissions and unsupported objects fail
 bootstrap. Targets must be writable by the guest user and on the bootstrap
 state filesystem, and cannot replace the bootstrap executable or its state.
 Interrupted delivery leaves the boot consumed and does not launch an agent.
-Pool cache configuration and the guest signing channel remain unsupported.
+The guest signing channel remains unsupported.
 
 The executor can attach an explicitly requested `cache.img` alongside the boot
 disk. Both images must be private, nonempty regular files under the prepared
@@ -142,8 +142,26 @@ Only then does it remove the lease record. A conflicting destination can be
 resolved and reclaim retried; changed identities remain quarantined. Handoff
 requires the store and boot directory to reside on the same filesystem.
 
-Pool caching remains disabled until the lease is integrated with supervisor
-recovery, reset policy and manual reset. The opt-in fixture creates a
+Configured pool caches use a supervisor-owned store under
+`state_dir/macos-cache/<slot>`. The supervisor prepares or reuses its APFS
+generation, supplies its UUID for guest admission, leases the disk to the boot,
+and reclaims it before disposing private boot state. Image and size changes
+use the shared cache policy. Guest admission failures create a durable reset
+request before stopping the VM. `arsonist slot reset-cache <slot>` also records
+a request, including while a job is active; replacement happens at the next
+safe preparation.
+
+Each reset request has a unique file, so a request arriving during preparation
+remains pending for the following boot. Publication records the old and new
+directory identities before replacing the current generation. A restart can
+finish a journaled swap and cleanup, including interrupted request consumption.
+The store refuses unresolved leases, changed resources and unfinished creation
+without a publication journal. Those cases require reconciliation; they do not
+authorize destroying an uncertain boot or an attached image. Store locks and
+lease records have separate lifetimes: a process exit releases the lock but
+retains the unresolved lease.
+
+The opt-in fixture creates a
 512 MiB cache, writes through a configured cache path in one guest and reads
 the retained value through the same path in another fresh guest. This requires
 the host's `diskutil image` command and checks cache identity by volume UUID.
@@ -181,7 +199,11 @@ retain the stopped private disk for diagnosis. Two further fresh guests exercise
 a low fullness threshold and a missing assigned volume. Both must request a
 reset before credentials are read; their token-file paths deliberately do not
 exist. The test stops and reaps all four VMs and returns each cache lease before
-disposal. This fixture is not the real Buildkite
+disposal. It also exercises five boots through the actual slot runtime: a
+successful job, fullness rejection and automatic replacement, then a manual
+reset during an active boot and replacement at the following boot. These controlled
+agents complete after readiness, verify cache write/read through the configured
+path, and check lease return and slot ownership release. This fixture is not the real Buildkite
 agent or proof of a working CI job.
 
 On macOS 27.2 (26B123), a macOS 26.3 (25D125) guest with a fresh machine

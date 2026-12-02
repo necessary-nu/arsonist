@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::cmd::Cmd;
 
 pub mod lease;
+pub mod store;
 
 /// Create a new APFS cache with a guest-writable data directory. Existing caches are never mounted.
 pub fn create(path: &Path, bytes: u64, volume_name: &str) -> Result<String> {

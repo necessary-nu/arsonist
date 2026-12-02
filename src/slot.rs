@@ -133,11 +133,16 @@ fn prepare_cache(config: &Config, slot: &Slot, image: &Version) -> Result<()> {
 
 // [spec:ars:sem:runtime.slots.cache]
 pub fn reset_cache(config: &Config, slot: &Slot) -> Result<()> {
-    anyhow::ensure!(
-        config.backend == crate::backend::Backend::Firecracker,
-        "macOS cache reset is unavailable until the Apple cache adapter is configured"
-    );
     config.backend.check_host()?;
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if config.backend == crate::backend::Backend::Crabapple {
+        crate::apple::cache::store::request_reset(&config.state_dir, &slot.name)?;
+        info!(
+            "{} will replace its macOS cache at the next boot",
+            slot.name
+        );
+        return Ok(());
+    }
     let paths = cache_paths(config, slot);
     match fs::remove_file(&paths.disk) {
         Ok(()) => info!(

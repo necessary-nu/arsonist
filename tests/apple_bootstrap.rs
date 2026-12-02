@@ -22,6 +22,8 @@ use arsonist::{
 };
 use crabapple::protocol::{Action, State};
 
+mod apple_cache_runtime;
+
 fn fingerprint(path: &Path) -> (u64, u64, i64, i64) {
     let m = fs::metadata(path).unwrap();
     (m.ino(), m.len(), m.mtime(), m.mtime_nsec())
@@ -251,6 +253,13 @@ tags = ["queue=synthetic"]
         result?;
         lease.reclaim()?;
         boot.discard()?;
+    }
+    apple_cache_runtime::exercise(&mut config, &executable)?;
+    for (name, before) in ["disk.img", "nvram.bin"].into_iter().zip(originals) {
+        ensure!(
+            fingerprint(&source.join(name)) == before,
+            "source image changed during supervisor exercise"
+        );
     }
     fs::remove_dir_all(root)?;
     Ok(())

@@ -14,6 +14,7 @@ use crate::{
 };
 
 use super::{
+    cache::{lease::Lease, store::Store},
     executor::Executor,
     image::{Generation, Prepared},
     link::Link,
@@ -42,20 +43,47 @@ impl supervisor::Runtime for AppleRuntime {
             return Ok(None);
         };
         let generation = Generation::open(&version)?;
-        let settings = Settings::new(config, slot, &generation.metadata, None)?;
+        let cached = if config.cache.paths.is_empty() {
+            None
+        } else {
+            let mut store = Store::open(&config.state_dir, &slot.name)?;
+            let policy = crate::slot::cache::Policy::new(config, slot, &generation.metadata.image);
+            let cache = store.prepare(&policy)?;
+            Some((store, cache))
+        };
+        let settings = Settings::new(
+            config,
+            slot,
+            &generation.metadata,
+            cached.as_ref().map(|(_, cache)| cache.volume_uuid.as_str()),
+        )?;
         let (link, worker) = Link::new(config.network.subnet.slot(slot.index)?)?;
         let mut ownership = Ownership::reserve(&config.state_dir, &slot.name)?;
-        let prepared = Prepared::for_slot(config, slot, &generation)
+        let mut prepared = Prepared::for_slot(config, slot, &generation)
             .context("boot preparation failed; retained ownership requires reconciliation")?;
         if let Err(error) = ownership.bind(&prepared.launch.boot_id, &prepared.launch.directory) {
             prepared.discard()?;
             ownership.release()?;
             return Err(error);
         }
+        let cache = if let Some((store, cache)) = cached {
+            let lease = Lease::acquire(
+                &cache.directory,
+                &prepared.launch.boot_id,
+                &prepared.launch.directory,
+                prepared.uid,
+            )
+            .context("cache handoff failed; retained boot ownership requires reconciliation")?;
+            prepared.launch.cache = true;
+            Some(Cached { store, lease })
+        } else {
+            None
+        };
         let session = Session::new(prepared.launch.boot_id.clone(), settings.cache_inspection());
         Ok(Some(Boot {
             prepared: Some(prepared),
             ownership,
+            cache,
             link: Some(link),
             worker: Some(worker),
             settings,
@@ -77,6 +105,7 @@ impl supervisor::Runtime for AppleRuntime {
 pub struct Boot {
     prepared: Option<Prepared>,
     ownership: Ownership,
+    cache: Option<Cached>,
     link: Option<Link>,
     worker: Option<UnixDatagram>,
     settings: Settings,
@@ -91,6 +120,11 @@ pub struct Boot {
     startup_timeout: Duration,
     startup_deadline: Option<Instant>,
     stop_deadline: Option<Instant>,
+}
+
+struct Cached {
+    store: Store,
+    lease: Lease,
 }
 
 impl Boot {
@@ -181,7 +215,15 @@ impl supervisor::Boot for Boot {
                     self.prepared.as_ref().expect("live boot").launch.boot_id
                 );
             }
-            if self.session.completed().is_some() {
+            if let Some(reason) = self.session.cache_reset() {
+                self.cache
+                    .as_ref()
+                    .context("cache reset without a cache lease")?
+                    .store
+                    .request_reset()?;
+                info!("requesting cache replacement before the next boot: {reason}");
+                self.stop_vm()?;
+            } else if self.session.completed().is_some() {
                 self.stop_vm()?;
             }
         }
@@ -240,10 +282,14 @@ impl supervisor::Boot for Boot {
         }
         self.worker.take();
         self.link.take();
+        if let Some(cache) = &mut self.cache {
+            cache.lease.reclaim()?;
+        }
         if let Some(prepared) = &self.prepared {
             prepared.discard()?;
         }
         self.prepared.take();
+        self.cache.take();
         self.ownership.release()?;
         self.disposed = true;
         Ok(())

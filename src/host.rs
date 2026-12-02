@@ -250,7 +250,7 @@ mod tests {
         let cache = crate::slot::cache_paths(&config, slot).disk;
         fs::create_dir(cache.parent().unwrap()).unwrap();
         fs::write(&cache, b"unrelated Linux cache").unwrap();
-        assert!(crate::slot::reset_cache(&config, slot).is_err());
+        crate::slot::reset_cache(&config, slot).unwrap();
         assert_eq!(fs::read(&cache).unwrap(), b"unrelated Linux cache");
         let network = &config.network;
         let address = network.subnet.slot(0).unwrap();

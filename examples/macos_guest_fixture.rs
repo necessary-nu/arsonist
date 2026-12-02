@@ -75,9 +75,11 @@ if [ "${FIXTURE_CACHE_STAGE-unset}" != unset ]; then
     test -d "$cache"
     test -L "$cache"
     test "$(/usr/bin/stat -Lf %d "$cache")" != "$(/usr/bin/stat -f %d "$FIXTURE_ROOT")"
-    /usr/sbin/diskutil info "$FIXTURE_CACHE_UUID"
-    uuid=$(/usr/sbin/diskutil info -plist "$FIXTURE_CACHE_UUID" | /usr/bin/plutil -extract VolumeUUID raw -o - -)
-    test "$uuid" = "$FIXTURE_CACHE_UUID"
+    if [ "${FIXTURE_CACHE_UUID-unset}" != unset ]; then
+        /usr/sbin/diskutil info "$FIXTURE_CACHE_UUID"
+        uuid=$(/usr/sbin/diskutil info -plist "$FIXTURE_CACHE_UUID" | /usr/bin/plutil -extract VolumeUUID raw -o - -)
+        test "$uuid" = "$FIXTURE_CACHE_UUID"
+    fi
     if [ "$FIXTURE_CACHE_STAGE" = write ]; then
         test ! -e "$cache/persisted"
         printf 'retained cache state\n' > "$cache/persisted"
@@ -103,6 +105,7 @@ while [ "$#" -gt 0 ]; do
 done
 export BUILDKITE_AGENT_IDS=synthetic-guest-agent
 "$hooks/agent-startup"
+if [ "${FIXTURE_AUTO_COMPLETE-unset}" = yes ]; then exit 0; fi
 while :; do /bin/sleep 0.1; done
 "#,
     )?;
