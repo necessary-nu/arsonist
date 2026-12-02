@@ -13,17 +13,23 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
+mod resources;
+pub use resources::verify;
+
 const CANARY: &str = "inherited-descriptor-canary";
 pub(super) const ENV_CANARY: &str = "ARSONIST_EXECUTOR_HOST_ENV_CANARY";
+pub(super) const INPUT: &str = "ARSONIST_TEST_CONFINEMENT_INPUT";
 
 pub fn seed_environment() -> Option<ExitStatus> {
     if std::env::var(ENV_CANARY).as_deref() == Ok("synthetic host secret") {
         return None;
     }
+    let fixture = resources::Fixture::new();
     Some(
         Command::new(std::env::current_exe().unwrap())
             .args(std::env::args_os().skip(1))
             .env(ENV_CANARY, "synthetic host secret")
+            .env(INPUT, &fixture.manifest)
             .status()
             .unwrap(),
     )

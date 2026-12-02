@@ -149,6 +149,32 @@ impl Prepared {
                 files::clone_disk(file, &directory.file, name, uid, user.gid.as_raw())?;
             }
             files::assign(&directory.file, uid, user.gid.as_raw())?;
+            #[cfg(feature = "macos-vm-tests")]
+            if let Some(input) = std::env::var_os("ARSONIST_TEST_CONFINEMENT_INPUT") {
+                use std::io::Write;
+                ensure!(
+                    !current.is_root() && current.as_raw() == uid,
+                    "test fixtures require the current unprivileged user"
+                );
+                let mut bytes = vec![];
+                File::open(input)?.take(65537).read_to_end(&mut bytes)?;
+                ensure!(
+                    bytes.len() <= 65536,
+                    "confinement fixture exceeds its bound"
+                );
+                let mut output = files::open_at(
+                    &directory.file,
+                    c"confinement-test.json",
+                    libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+                )?;
+                output.write_all(&bytes)?;
+                files::open_at(
+                    &directory.file,
+                    c"confinement-allowed.img",
+                    libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+                )?
+                .set_len(1024 * 1024)?;
+            }
             // SAFETY: The new immutable machine identity is serialized on the thread that creates it.
             let machine_identifier =
                 unsafe { VZMacMachineIdentifier::new().dataRepresentation().to_vec() };

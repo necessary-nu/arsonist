@@ -19,6 +19,8 @@ use std::{
 
 pub struct Machine {
     vm: Retained<VZVirtualMachine>,
+    #[cfg(feature = "vm-tests")]
+    test_directory: std::path::PathBuf,
 }
 
 impl Machine {
@@ -47,6 +49,8 @@ impl Machine {
                 "{name} must be a private, nonempty regular file without hard links"
             );
         }
+        #[cfg(feature = "vm-tests")]
+        crate::confinement_test::record(&launch.directory, "before_vm")?;
         let handle = NSFileHandle::initWithFileDescriptor_closeOnDealloc(
             NSFileHandle::alloc(),
             network.into_raw_fd(),
@@ -141,13 +145,18 @@ impl Machine {
                 .map_err(|e| anyhow!(e.to_string()))?;
             Ok(Self {
                 vm: VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config),
+                #[cfg(feature = "vm-tests")]
+                test_directory: launch.directory.clone(),
             })
         }
     }
 
     pub fn start(&mut self) -> Result<()> {
         // SAFETY: Machine is created and used exclusively on the main thread/queue.
-        completion(|block| unsafe { self.vm.startWithCompletionHandler(block) })
+        completion(|block| unsafe { self.vm.startWithCompletionHandler(block) })?;
+        #[cfg(feature = "vm-tests")]
+        crate::confinement_test::record(&self.test_directory, "running")?;
+        Ok(())
     }
 
     pub fn stop(&mut self) -> Result<()> {

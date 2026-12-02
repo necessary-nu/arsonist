@@ -41,7 +41,8 @@ pub fn exercise(path: &Path) {
     assert_eq!(services.jobs.len(), 1);
     assert_eq!(services.domain, format!("user/{uid}"));
     services.jobs[0].plist["EnvironmentVariables"] = serde_json::json!({
-        super::apple_confinement::ENV_CANARY: "synthetic host secret"
+        super::apple_confinement::ENV_CANARY: "synthetic host secret",
+        super::apple_confinement::INPUT: std::env::var(super::apple_confinement::INPUT).unwrap(),
     });
     let label = services.jobs[0].label.clone();
     let target = format!("{}/{}", services.domain, label);
@@ -71,6 +72,7 @@ pub fn exercise(path: &Path) {
         &config.crabapple.as_ref().unwrap().executable,
         supervisor,
     );
+    let access = super::apple_confinement::verify(&directory);
     let published = fs::read(&plist).unwrap();
     let original = services.jobs[0].plist.clone();
     services.jobs[0].plist["Umask"] = 18.into();
@@ -110,4 +112,5 @@ pub fn exercise(path: &Path) {
     );
     drop(guard);
     confinement.unwrap();
+    access.unwrap();
 }

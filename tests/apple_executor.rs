@@ -165,6 +165,7 @@ fn host_prepares_and_controls_a_real_signed_executor() {
         .wait_for(State::Running, Duration::from_secs(40))
         .unwrap();
     let confinement = apple_confinement::inspect(&executable, std::process::id() as i32);
+    let access = apple_confinement::verify(&boot.launch.directory);
     let deadline = Instant::now() + Duration::from_secs(90);
     while link.statistics.dhcp_acks == 0 {
         assert!(
@@ -189,6 +190,7 @@ fn host_prepares_and_controls_a_real_signed_executor() {
     next.discard().unwrap();
     drop(canary);
     confinement.unwrap();
+    access.unwrap();
     exercise_slot_runtime(&mut config);
     exercise_slot_cli(&config);
     apple_service::exercise(&config.state_dir.join("config.toml"));

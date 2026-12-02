@@ -220,6 +220,26 @@ are opt-in through `macos-vm-tests` and require `CRABAPPLE_EXECUTABLE` and
 `CRABAPPLE_TEST_IMAGE`. They run as the current unprivileged user; they never
 create system accounts or install system services.
 
+The host/executor acceptance test uses an executor built with its `vm-tests`
+feature. Package that executable with the normal signing identifier and the
+normal App Sandbox/virtualization entitlements:
+
+```sh
+cargo build --manifest-path crates/crabapple/Cargo.toml --locked --features vm-tests
+sh crates/crabapple/package.sh crates/crabapple/target/debug/crabapple /path/to/Crabapple.app
+CRABAPPLE_EXECUTABLE=/path/to/Crabapple.app/Contents/MacOS/crabapple \
+CRABAPPLE_TEST_IMAGE=/path/to/prepared-macos-image \
+cargo test --locked --features macos-vm-tests --test apple_executor -- --nocapture
+```
+
+The test exercises actual file, process, network and framework disk-access
+denials inside that executor before and during VM execution, directly and
+through a temporary current-user launchd service. Synthetic files, a disposable
+process and loopback listeners supply positive controls. Missing instrumentation
+fails the test. The additional code and fixture-copying path are excluded from
+normal builds. These assertions cover the attempted operations; separate-slot
+accounts and complete framework-helper containment remain unverified.
+
 Run the complete OCI download/publication/boot test with optimized decompression:
 
 ```sh
