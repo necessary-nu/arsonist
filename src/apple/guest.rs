@@ -11,7 +11,13 @@ use super::session::protocol::{
     GuestEvent, GuestMessage, HostCommand, HostMessage, Job, MAX_FRAME, VERSION,
 };
 
+mod agent;
+mod hooks;
+mod run;
 mod state;
+
+pub use hooks::notify_ready;
+pub use run::run;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {

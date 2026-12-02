@@ -49,9 +49,11 @@ impl Settings {
                 "invalid macOS job environment"
             );
             ensure!(
-                !key.starts_with("BUILDKITE_AGENT_SPAWN")
+                !key.starts_with("ARSONIST_BOOTSTRAP_")
+                    && !key.starts_with("BUILDKITE_AGENT_SPAWN")
                     && !key.starts_with("BUILDKITE_AGENT_DISCONNECT")
-                    && key != "BUILDKITE_AGENT_CONFIG",
+                    && key != "BUILDKITE_AGENT_CONFIG"
+                    && key != "BUILDKITE_ADDITIONAL_HOOKS_PATHS",
                 "{key} overrides managed one-job operation"
             );
         }
@@ -63,11 +65,12 @@ impl Settings {
             ensure!(
                 !arg.contains('\0')
                     && flag != "--"
-                    && flag != "-c"
+                    && !flag.starts_with("-c")
                     && flag != "--config"
                     && !flag.starts_with("--spawn")
                     && !flag.starts_with("--disconnect")
-                    && flag != "--reflect-exit-status",
+                    && flag != "--reflect-exit-status"
+                    && flag != "--additional-hooks-paths",
                 "buildkite.args contains an override of managed one-job operation"
             );
             agent.push(arg.clone());

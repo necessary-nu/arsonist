@@ -206,6 +206,8 @@ fn job_settings_reject_worker_overrides_and_unsupported_inputs() {
         "--",
         "--config=/tmp/agent.cfg",
         "-c",
+        "-c/tmp/agent.cfg",
+        "--additional-hooks-paths=/tmp/hooks",
     ] {
         config.buildkite.args = vec![arg.into()];
         assert!(
@@ -214,11 +216,16 @@ fn job_settings_reject_worker_overrides_and_unsupported_inputs() {
         );
     }
     config.buildkite.args.clear();
-    config.pools[0]
-        .env
-        .insert("BUILDKITE_AGENT_SPAWN".into(), "2".into());
-    assert!(settings::Settings::new(&config, &config.slots[0], &image).is_err());
-    config.pools[0].env.clear();
+    for key in [
+        "BUILDKITE_AGENT_SPAWN",
+        "BUILDKITE_ADDITIONAL_HOOKS_PATHS",
+        "ARSONIST_BOOTSTRAP_TOKEN",
+        "ARSONIST_BOOTSTRAP_SOCKET",
+    ] {
+        config.pools[0].env.insert(key.into(), "override".into());
+        assert!(settings::Settings::new(&config, &config.slots[0], &image).is_err());
+        config.pools[0].env.clear();
+    }
     config.cache.paths.push("/cache".into());
     assert!(settings::Settings::new(&config, &config.slots[0], &image).is_err());
 }

@@ -1,0 +1,244 @@
+#![cfg(all(target_os = "macos", target_arch = "aarch64"))]
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{BufRead, BufReader, Write},
+    net::{Ipv4Addr, TcpListener, TcpStream},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use arsonist::apple::session::protocol::{
+    GuestEvent, GuestMessage, HostCommand, HostMessage, Job, VERSION,
+};
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::Pid,
+};
+
+struct Process(Child);
+impl Process {
+    fn finish(&mut self, success: bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                assert_eq!(status.success(), success, "{status}");
+                return;
+            }
+            assert!(Instant::now() < deadline, "bootstrap did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+impl Drop for Process {
+    fn drop(&mut self) {
+        if self.0.try_wait().unwrap().is_none() {
+            let _ = kill(Pid::from_raw(self.0.id() as i32), Signal::SIGTERM);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while self.0.try_wait().unwrap().is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if self.0.try_wait().unwrap().is_none() {
+                let _ = self.0.kill();
+            }
+        }
+        self.0.wait().unwrap();
+    }
+}
+
+fn start(listener: &TcpListener, root: &Path) -> (Process, BufReader<TcpStream>) {
+    let child = Command::new(env!("CARGO_BIN_EXE_arsonist"))
+        .args(["macos-guest", "--gateway", "127.0.0.1", "--state-dir"])
+        .arg(root.join("state"))
+        .env("ARSONIST_TEST_HOST_SECRET", "must-not-reach-agent")
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut process = Process(child);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match listener.accept() {
+            Ok((socket, _)) => {
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                socket
+                    .set_write_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                return (process, BufReader::new(socket));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => panic!("{error}"),
+        }
+        assert!(
+            process.0.try_wait().unwrap().is_none(),
+            "bootstrap exited before connecting"
+        );
+        assert!(Instant::now() < deadline, "bootstrap did not connect");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn send(socket: &mut BufReader<TcpStream>, sequence: u64, command: HostCommand) {
+    let mut bytes = serde_json::to_vec(&HostMessage {
+        version: VERSION,
+        boot_id: "boot-1".into(),
+        sequence,
+        command,
+    })
+    .unwrap();
+    bytes.push(b'\n');
+    socket.get_mut().write_all(&bytes).unwrap();
+}
+fn event(socket: &mut BufReader<TcpStream>, sequence: u64) -> GuestEvent {
+    let mut line = String::new();
+    socket.read_line(&mut line).unwrap();
+    let message: GuestMessage = serde_json::from_str(&line).unwrap();
+    assert_eq!(message.version, VERSION);
+    assert_eq!(message.sequence, sequence);
+    assert_eq!(
+        message.boot_id.as_deref(),
+        (sequence != 0).then_some("boot-1")
+    );
+    message.event
+}
+fn job(root: &Path, mode: &str) -> Job {
+    Job {
+        hostname: "test-mac-1".into(),
+        slot: "mac-1".into(),
+        host: "test".into(),
+        image: "synthetic".into(),
+        arsonist: "test".into(),
+        env: BTreeMap::from([
+            ("PATH".into(), format!("{}:/usr/bin:/bin", root.display())),
+            ("HOME".into(), root.to_str().unwrap().into()),
+            ("FIXTURE_ROOT".into(), root.to_str().unwrap().into()),
+            ("FIXTURE_MODE".into(), mode.into()),
+            ("BUILDKITE_AGENT_TOKEN".into(), "synthetic-ci-token".into()),
+        ]),
+        agent: [
+            "buildkite-agent",
+            "start",
+            "--config=/dev/null",
+            "--spawn=1",
+            "--disconnect-after-job",
+            "--reflect-exit-status",
+        ]
+        .map(String::from)
+        .into(),
+    }
+}
+fn fixture() -> PathBuf {
+    let root = nix::unistd::mkdtemp("/tmp/arsonist-guest-test-XXXXXX").unwrap();
+    let executable = root.join("buildkite-agent");
+    fs::write(
+        &executable,
+        r#"#!/bin/sh
+set -eu
+test "${ARSONIST_TEST_HOST_SECRET-unset}" = unset
+test "$BUILDKITE_AGENT_TOKEN" = synthetic-ci-token
+printf '%s\n' "$$" > "$FIXTURE_ROOT/pid"
+printf '%s\n' "$@" > "$FIXTURE_ROOT/args"
+test "$FIXTURE_MODE" != early || exit 7
+trap 'printf "drain\n" >> "$FIXTURE_ROOT/drains"; exit 0' TERM
+hooks=''
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --additional-hooks-paths ]; then shift; hooks=$1; fi
+    shift
+done
+export BUILDKITE_AGENT_IDS=synthetic-agent
+if [ "$FIXTURE_MODE" = multiple ]; then export BUILDKITE_AGENT_IDS=one,two; fi
+"$hooks/agent-startup"
+test "$FIXTURE_MODE" != complete || exit 0
+test "$FIXTURE_MODE" != failed || exit 9
+while :; do /bin/sleep 0.05; done
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+    root
+}
+
+#[test]
+fn guest_cli_controls_one_agent_and_refuses_restart() {
+    assert!(!nix::unistd::getuid().is_root());
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 27222))
+        .expect("the guest protocol fixture needs an unused loopback port 27222");
+    listener.set_nonblocking(true).unwrap();
+    for mode in [
+        "drain", "signal", "complete", "failed", "early", "multiple", "lost", "override",
+    ] {
+        let root = fixture();
+        let (mut child, mut socket) = start(&listener, &root);
+        assert!(matches!(event(&mut socket, 0), GuestEvent::Hello {}));
+        send(&mut socket, 0, HostCommand::Challenge {});
+        assert!(matches!(
+            event(&mut socket, 1),
+            GuestEvent::BootstrapReady {}
+        ));
+        let mut configuration = job(&root, mode);
+        if mode == "override" {
+            configuration.agent.insert(2, "--spawn=2".into());
+        }
+        send(
+            &mut socket,
+            1,
+            HostCommand::Configure { job: configuration },
+        );
+        if ["early", "multiple", "override"].contains(&mode) {
+            assert!(matches!(event(&mut socket, 2), GuestEvent::Failed { .. }));
+            child.finish(false);
+        } else {
+            assert!(matches!(event(&mut socket, 2), GuestEvent::AgentReady {}));
+            if mode == "lost" {
+                socket.get_mut().shutdown(std::net::Shutdown::Both).unwrap();
+                child.finish(false);
+            } else {
+                if mode == "drain" {
+                    send(&mut socket, 2, HostCommand::Drain {});
+                    send(&mut socket, 3, HostCommand::Drain {});
+                }
+                if mode == "signal" {
+                    kill(Pid::from_raw(child.0.id() as i32), Signal::SIGTERM).unwrap();
+                }
+                let GuestEvent::Completed { success } = event(&mut socket, 3) else {
+                    panic!("expected completion after readiness");
+                };
+                assert_eq!(success, mode != "failed");
+                child.finish(true);
+            }
+        }
+        drop((socket, child));
+        if mode == "override" {
+            assert!(!root.join("pid").exists());
+        } else {
+            let pid = fs::read_to_string(root.join("pid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert_eq!(
+                kill(Pid::from_raw(pid), None),
+                Err(nix::errno::Errno::ESRCH)
+            );
+            let arguments = fs::read_to_string(root.join("args")).unwrap();
+            assert!(arguments.starts_with(
+                "start\n--config=/dev/null\n--spawn=1\n--disconnect-after-job\n--reflect-exit-status\n--additional-hooks-paths\n"
+            ));
+        }
+        if ["drain", "signal"].contains(&mode) {
+            assert_eq!(fs::read_to_string(root.join("drains")).unwrap(), "drain\n");
+        }
+        let (mut restarted, mut socket) = start(&listener, &root);
+        assert!(matches!(event(&mut socket, 0), GuestEvent::Hello {}));
+        send(&mut socket, 0, HostCommand::Challenge {});
+        assert!(matches!(event(&mut socket, 1), GuestEvent::Failed { .. }));
+        restarted.finish(false);
+        drop((socket, restarted));
+        fs::remove_dir_all(root).unwrap();
+    }
+}

@@ -24,6 +24,19 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Run the managed bootstrap inside a provisioned macOS guest.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    MacosGuest {
+        #[arg(long, default_value = "en0")]
+        interface: String,
+        #[arg(long)]
+        gateway: Option<std::net::Ipv4Addr>,
+        #[arg(long)]
+        state_dir: PathBuf,
+    },
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[command(hide = true)]
+    MacosGuestReady,
     /// Prepare host prerequisites and write its example configuration.
     Setup,
     /// Reconcile the host services with the configured slots.
@@ -118,6 +131,14 @@ fn die_on_broken_pipe() {
 
 fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        Command::MacosGuest {
+            interface,
+            gateway,
+            state_dir,
+        } => arsonist::apple::guest::run(&interface, gateway, &state_dir),
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        Command::MacosGuestReady => arsonist::apple::guest::notify_ready(),
         Command::Setup => host::setup(&cli.config),
         Command::Install { print } => host::install(&Config::load(&cli.config)?, print),
         Command::Status => {
