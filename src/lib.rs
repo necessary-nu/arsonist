@@ -1,6 +1,8 @@
 //! Buildkite agents in single-use Firecracker microVMs, booted from OCI
 //! images. The binary is both the host's tool and every guest's init.
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod apple;
 pub mod backend;
 pub mod cmd;
 pub mod config;

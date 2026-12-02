@@ -342,6 +342,13 @@ children (
                         kind @note
                         text "The first full native check exposed SIGCHLD interference between the signal fixture and parallel plist tests that spawn plutil. Moved the signal assertions unchanged into their own test executable, since SIGCHLD is process-wide. The staged native checks now pass: 48 Arsonist unit tests, one signal integration test, eight signing-agent unit tests, format and Clippy. install --print was exercised from the real macOS CLI using a temporary user-domain config; no service was installed. Linux all-target cross-compilation also passed."
                     }
+
+                    {
+                        at 2026-12-02T15:57:54.438743Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Added Arsonist's concrete Crabapple controller using the executor crate's protocol and framing. It owns the child, validates ordered boot-bound events, clears the child environment, preserves only the assigned control/network descriptors, and requires a real unprivileged account. Descriptor enumeration includes descriptors above a previously lowered soft limit. The real signed-executor integration test passed twice as UID 501, including after descriptor enumeration was added: guest Ethernet traffic, VM stop, process exit, unchanged source disk/NVRAM metadata and clone cleanup. This validates the controller API; the slot loop, reload/upgrade behavior and service execution are still being connected. Full confinement, guest-job readiness and lifecycle claims remain open."
+                    }
                 )
             }
 
