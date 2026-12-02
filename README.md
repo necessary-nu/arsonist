@@ -240,6 +240,14 @@ fails the test. The additional code and fixture-copying path are excluded from
 normal builds. These assertions cover the attempted operations; separate-slot
 accounts and complete framework-helper containment remain unverified.
 
+This acceptance test currently fails its framework NAT-denial assertion on
+macOS 27.2 (26B123): the sandboxed executor can start an independent NAT
+attachment. The check uses diskless firmware VMs and never attaches the prepared
+guest disk to NAT. Cleanup runs before reporting the failure, both directly and
+through the user-domain service. See the [confinement findings](docs/design/crabapple.md)
+for the evidence and limits. Crabapple is not ready for CI deployment while
+this boundary remains unresolved.
+
 Run the complete OCI download/publication/boot test with optimized decompression:
 
 ```sh

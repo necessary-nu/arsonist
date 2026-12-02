@@ -190,10 +190,15 @@ fn host_prepares_and_controls_a_real_signed_executor() {
     next.discard().unwrap();
     drop(canary);
     confinement.unwrap();
-    access.unwrap();
+    if let Err(error) = &access {
+        eprintln!("direct executor confinement failure: {error:#}");
+    }
     exercise_slot_runtime(&mut config);
     exercise_slot_cli(&config);
-    apple_service::exercise(&config.state_dir.join("config.toml"));
+    let service = apple_service::exercise(&config.state_dir.join("config.toml"));
+    if let Err(error) = &service {
+        eprintln!("launchd executor confinement failure: {error:#}");
+    }
     for name in ["disk.img", "nvram.bin"] {
         assert_eq!(
             fingerprint(&source.join(name)),
@@ -201,6 +206,7 @@ fn host_prepares_and_controls_a_real_signed_executor() {
         );
     }
     fs::remove_dir_all(config.state_dir).unwrap();
+    access.and(service).unwrap();
 }
 
 fn exercise_slot_runtime(config: &mut Config) {

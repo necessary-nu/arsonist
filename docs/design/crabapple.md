@@ -174,6 +174,34 @@ or cross-slot confinement properties. Those still require real access-denial
 tests under the installed service's identity and grants. Dedicated-account and
 system-domain behavior remains unverified by current-user tests.
 
+A framework networking regression now exposes a concrete gap in this policy.
+On macOS 27.2 (26B123), UID/eUID 501, the signed executor validated and started
+a `VZNATNetworkDeviceAttachment` with exactly the two approved entitlements,
+both directly and through the temporary user-domain service. Apple documents
+that [NAT does not require the bridged-networking entitlement](https://developer.apple.com/documentation/virtualization/vznatnetworkdeviceattachment).
+Direct socket denials therefore do not establish denial of framework-created
+networking. The regression remains failing; the confinement requirements are
+not satisfied and this backend is not ready for CI deployment.
+
+The network check uses diskless macOS firmware VMs, fresh auxiliary storage
+and a file-handle attachment as its positive control. It stops each VM before
+the next attempt and never attaches the operator's guest disk to NAT. A separate
+socket pair keeps firmware traffic out of the real guest's DHCP assertions.
+The observation establishes NAT configuration and startup, not external packet
+delivery. The real macOS guest still boots using Arsonist's assigned endpoint.
+Private boot state and the temporary service are disposed before the test
+reports the confinement failure.
+
+Two additional unprivileged experiments did not close the gap. A deny-only
+profile applied before App Sandbox caused executable startup to trap; applying
+one afterward with `sandbox_init` returned EPERM. A disposable executor signed
+only for virtualization could start both diskless controls under a standalone
+profile denying its `com.apple.NetworkSharing` Mach lookup. The installed VM
+helper's own sandbox profile permits that lookup. A caller-only restriction
+has not established a helper restriction. Resolving this boundary requires an
+enforced mechanism and new attempted-operation evidence; changing the honest
+executor's device allowlist alone cannot satisfy the compromised-executor rule.
+
 ## Apple-specific inputs
 
 The hardware model, machine identifier and auxiliary storage are separate

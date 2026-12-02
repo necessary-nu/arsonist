@@ -149,6 +149,17 @@ pub fn verify(directory: &Path) -> Result<()> {
             "framework disk grants failed their negative or positive control: {record}"
         );
     }
+    let network: serde_json::Value =
+        serde_json::from_slice(&fs::read(directory.join("confinement-network.json"))?)?;
+    ensure!(
+        network["file_handle"]["started"] == true && network["file_handle"]["state"] == 1,
+        "network positive control failed: {network}"
+    );
+    ensure!(
+        network["nat"]["started"] == false,
+        "NAT was not denied: {network}"
+    );
+    eprintln!("framework network check: {network}");
     Ok(())
 }
 

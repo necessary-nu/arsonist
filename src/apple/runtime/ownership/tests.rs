@@ -1,8 +1,7 @@
 use std::{
     fs,
-    os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
+    os::unix::fs::{PermissionsExt, symlink},
     path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use super::*;
@@ -11,13 +10,8 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
         let path =
-            std::env::temp_dir().join(format!("arsonist-ownership-{}-{nonce}", std::process::id()));
-        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            nix::unistd::mkdtemp(&std::env::temp_dir().join("arsonist-ownership-XXXXXX")).unwrap();
         Self(path)
     }
     fn record(&self) -> PathBuf {

@@ -13,6 +13,9 @@ use objc2_foundation::{NSString, NSURL};
 use objc2_virtualization::VZDiskImageStorageDeviceAttachment;
 use serde::Deserialize;
 
+mod network;
+pub use network::record as network;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {

@@ -22,7 +22,7 @@ impl Drop for LoadedJob {
     }
 }
 
-pub fn exercise(path: &Path) {
+pub fn exercise(path: &Path) -> anyhow::Result<()> {
     let config = Config::load(path).unwrap();
     let uid = nix::unistd::getuid();
     assert!(!uid.is_root() && uid == nix::unistd::geteuid());
@@ -111,6 +111,5 @@ pub fn exercise(path: &Path) {
             .success()
     );
     drop(guard);
-    confinement.unwrap();
-    access.unwrap();
+    confinement.and(access)
 }

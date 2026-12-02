@@ -143,6 +143,8 @@ impl Machine {
             config
                 .validateWithError()
                 .map_err(|e| anyhow!(e.to_string()))?;
+            #[cfg(feature = "vm-tests")]
+            crate::confinement_test::network(&launch.directory, &config)?;
             Ok(Self {
                 vm: VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config),
                 #[cfg(feature = "vm-tests")]
@@ -198,7 +200,7 @@ pub fn pump() {
     NSRunLoop::mainRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.01));
 }
 
-fn completion(action: impl FnOnce(&DynBlock<dyn Fn(*mut NSError)>)) -> Result<()> {
+pub(super) fn completion(action: impl FnOnce(&DynBlock<dyn Fn(*mut NSError)>)) -> Result<()> {
     let result = Rc::new(RefCell::new(None));
     let captured = result.clone();
     let callback = RcBlock::new(move |error: *mut NSError| {
