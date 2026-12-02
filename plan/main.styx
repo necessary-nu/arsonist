@@ -330,6 +330,28 @@ children (
                     main ([spec:ars:req:crabapple.executor.process] [spec:ars:req:crabapple.executor.config] [spec:ars:req:crabapple.executor.control])
                 }
                 deps (crabapple.confinement-design)
+                log (
+                    {
+                        at 2026-12-01T21:53:01.314806Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-02T11:29:48.70906Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Implemented the standalone Rust executor, strict versioned private-socket protocol, one-VM lifecycle, and signed background App Sandbox bundle. On 2026-12-02, five unit tests and the scoped formatting, Clippy and packaging checks passed. The signed executable's real macOS VM test passed as UID/eUID 501: fresh APFS clones and supplied identity, guest Ethernet traffic, stale/replayed command rejection, stop before/after start, controller loss while running, symlinked disk rejection and unchanged base-image metadata. The first run's 30-second guest-network deadline was too short; the bounded 90-second test received a real guest frame at 51.8 seconds and completed in 53.4 seconds. Test clones were removed after executor exit. No privileged tests, accounts, system services or Docker were used. Host adapter, guest job protocol, production confinement and complete cross-job disposal remain separate open nodes."
+                    }
+
+                    {
+                        at 2026-12-02T11:31:15.007831Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Final review added a regression check that a same-UID named Unix socket or listener cannot substitute for the inherited private control socket pair. All six unit tests and the scoped format, Clippy and packaging checks pass."
+                    }
+                )
             }
 
             {

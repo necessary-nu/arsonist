@@ -1,5 +1,24 @@
 platforms (
     {
+        platform "rust/crabapple"
+        files (crates/crabapple/Cargo.toml crates/crabapple/Cargo.lock crates/crabapple/src/**/*.rs crates/crabapple/tests/**/*.rs crates/crabapple/package.sh crates/crabapple/bundle/*.plist)
+        checks {
+            format {
+                cmd "cargo fmt --manifest-path crates/crabapple/Cargo.toml --check"
+                fix "cargo fmt --manifest-path crates/crabapple/Cargo.toml"
+            }
+            lint {
+                cmd "test \"$(uname -s)\" = Darwin && test \"$(uname -m)\" = arm64 && cargo clippy --manifest-path crates/crabapple/Cargo.toml --locked --all-targets --features vm-tests -- -D warnings"
+            }
+            test {
+                cmd "cargo test --manifest-path crates/crabapple/Cargo.toml --locked"
+            }
+            package {
+                cmd "sh -n crates/crabapple/package.sh && plutil -lint crates/crabapple/bundle/Info.plist crates/crabapple/bundle/entitlements.plist"
+            }
+        }
+    }
+    {
         platform "rust"
         files (
             Cargo.toml Cargo.lock crates/bao-ssh-agent/Cargo.toml

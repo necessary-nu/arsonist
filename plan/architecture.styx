@@ -57,6 +57,7 @@ elements (
         name "Confined Apple VM executor"
         kind @boundary
         lifecycle @provisional
+        exposes (crates/crabapple/src/ crates/crabapple/bundle/ crates/crabapple/package.sh)
         owns (
             [spec:ars:req:crabapple.executor.process]
             [spec:ars:req:crabapple.executor.config]
