@@ -487,6 +487,21 @@ children (
                     main ([spec:ars:req:crabapple.confinement.identity] [spec:ars:req:crabapple.confinement.resources])
                 }
                 deps (crabapple.host-adapter crabapple.executor crabapple.images)
+                log (
+                    {
+                        at 2026-12-02T18:45:04.730567Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-02T18:58:29.715602Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Implemented the first confinement boundary in Arsonist: strict Security.framework signature validation, expected signing identifier, hardened runtime and an exact two-entitlement allowlist before spawn; real/effective UID and a code-directory-hash requirement for the unreaped child before releasing boot configuration. The executor starts with an empty environment in its private boot directory. Unprivileged tests reject missing/false/mistyped or extra entitlements, missing hardened runtime, another identifier, unsigned or modified code, wrong UID and a different running binary. Native checks pass (113 workspace tests). Real macOS executor, slot CLI and temporary user-domain launchd acceptance passed in 8.96 seconds as UID/eUID 501; disposable boot directories were removed. Universal system-utility fixtures exposed differing static and executed architecture slices; positive fixtures use one ARM slice, matching native Cargo packaging. Execution of a slice other than the inspected one remains fail-closed and is documented. This is partial implementation: filesystem/process/helper denial, full descriptor/environment verification, dedicated-account separation and system-domain properties remain open; no confinement requirement is claimed complete."
+                    }
+                )
             }
 
             {

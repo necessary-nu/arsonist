@@ -18,6 +18,8 @@ use crabapple::{
     protocol::{self, Action, Event, EventKind, Launch, State, VERSION},
 };
 
+mod signature;
+
 pub struct Executor {
     child: Child,
     channel: Channel,
@@ -47,6 +49,7 @@ impl Executor {
         );
         let user = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid))?
             .context("executor identity has no account record")?;
+        let signature = signature::Signature::inspect(executable)?;
         let _validated = connected_socket(network.as_raw_fd(), libc::SOCK_DGRAM)?;
         let (control, worker_control) = UnixStream::pair()?;
         let control_fd = worker_control.as_raw_fd();
@@ -63,6 +66,7 @@ impl Executor {
                 &current.as_raw().to_string(),
             ])
             .env_clear()
+            .current_dir(&launch.directory)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
@@ -107,6 +111,7 @@ impl Executor {
             event_sequence: 1,
             state: None,
         };
+        signature.check_process(&executor.child, uid)?;
         executor.channel.send(launch)?;
         executor.wait_for(State::Configured, Duration::from_secs(30))?;
         Ok(executor)

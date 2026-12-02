@@ -126,6 +126,27 @@ These are separate parts of the design. See Apple's
 [virtualization entitlement guide](https://developer.apple.com/documentation/virtualization/adding-the-virtualization-entitlement-to-your-project)
 and [App Sandbox documentation](https://developer.apple.com/documentation/security/app-sandbox).
 
+Arsonist checks the executor's signature through Security.framework before
+launch. It requires the `nu.necessary.arsonist.crabapple` signing identifier,
+hardened runtime, and exactly the two entitlements above, both boolean true.
+Additional entitlements are rejected, including network and library-validation
+exceptions. The configured bundle is supplied by the operator; ad hoc signing
+is supported, so this check does not authenticate a distributor certificate.
+
+Before sending boot configuration, Arsonist verifies the child's real and
+effective slot UID and checks its running code against the inspected code
+directory hash. This uses Apple's [dynamic code validation](https://developer.apple.com/documentation/security/seccodecheckvalidity(_:_:_:)),
+so replacing the executable path between inspection and launch cannot substitute
+a different code identity. Package the native Apple silicon Cargo binary; a
+universal binary whose executed slice differs from the inspected slice is
+rejected. The executor receives an empty environment and starts in its private
+boot directory.
+
+These launch checks do not establish the remaining filesystem, helper-process
+or cross-slot confinement properties. Those still require real access-denial
+tests under the installed service's identity and grants. Dedicated-account and
+system-domain behavior remains unverified by current-user tests.
+
 ## Apple-specific inputs
 
 The hardware model, machine identifier and auxiliary storage are separate
