@@ -335,8 +335,18 @@ fn prepare_boot(
 }
 
 /// First stop drains the current job; a second stop terminates its VM.
-pub fn run(config_path: &Path, slot_name: &str) -> Result<()> {
-    Config::load(config_path)?;
+pub fn run(config_path: &Path, slot_name: &str) -> Result<supervisor::Exit> {
+    let config = Config::load(config_path)?;
+    if config.backend == crate::backend::Backend::Crabapple {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        return supervisor::run(
+            config_path,
+            slot_name,
+            &mut crate::apple::runtime::AppleRuntime,
+        );
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        bail!("Crabapple requires an Apple silicon macOS host");
+    }
     crate::backend::Backend::Firecracker.check_host()?;
     let init = fs::read("/proc/self/exe").context("reading this binary to boot guests with")?;
     elf::check_static(&init)?;
@@ -345,8 +355,7 @@ pub fn run(config_path: &Path, slot_name: &str) -> Result<()> {
         transit: None,
         background: None,
     };
-    supervisor::run(config_path, slot_name, &mut runtime)?;
-    Ok(())
+    supervisor::run(config_path, slot_name, &mut runtime)
 }
 
 struct LinuxRuntime {

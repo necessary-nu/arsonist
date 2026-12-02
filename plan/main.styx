@@ -377,6 +377,13 @@ children (
                         kind @note
                         text "Added Arsonist's private Ethernet guest-control endpoint with assigned-address DHCP, a single bounded TCP connection, and default-deny frame filtering. The signed executor's real macOS VM test passed as UID 501 in 6.18 seconds after negotiating its assigned DHCP lease; private boot clones were disposed and source/next-boot metadata remained unchanged. Native format, Clippy and 89 tests pass, including TCP exchange and malformed/spoofed packet rejection. This is transport groundwork for the Apple slot runtime: guest handshake, CI execution, egress policy and production isolation remain incomplete."
                     }
+
+                    {
+                        at 2026-12-02T17:14:07.221909Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Connected Crabapple to the shared slot supervisor and actual slot run CLI. The Apple runtime prepares and launches one boot, polls executor/guest state, distinguishes drain from power-off, enforces startup deadlines, reaps the executor and removes private boot files before releasing its persistent ownership record. Existing or uncertain ownership refuses reuse; full recovery remains dependent work. Added a bounded guest session with a boot challenge, ordered events, delayed CI-token loading, distinct agent readiness/completion and managed one-worker arguments. Guest bootstrap is not installed yet; configured files, caches and signing fail explicitly until their adapters exist. Native format/Clippy and 98 tests pass. The real signed-executor test passed as UID 501 in 7.96 seconds, including DHCP, pre-launch drain suppression, forced stop, startup timeout, and the actual CLI receiving SIGTERM and disposing its boot. Linux all-target cross-compilation passes. Installed-service behavior, image publication, guest CI execution and production confinement/isolation remain open."
+                    }
                 )
             }
 

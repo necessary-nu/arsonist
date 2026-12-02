@@ -1,0 +1,224 @@
+use std::{cell::Cell, collections::BTreeMap};
+
+use super::*;
+use crate::{config::Config, images::Meta};
+
+fn job() -> Result<Job> {
+    Ok(Job {
+        hostname: "guest".into(),
+        slot: "mac-1".into(),
+        host: "host".into(),
+        image: "image@digest".into(),
+        arsonist: "test".into(),
+        env: BTreeMap::from([("BUILDKITE_AGENT_TOKEN".into(), "test-secret".into())]),
+        agent: vec![],
+    })
+}
+
+fn event(sequence: u64, event: GuestEvent) -> GuestMessage {
+    GuestMessage {
+        version: VERSION,
+        boot_id: (sequence > 0).then(|| "current".into()),
+        sequence,
+        event,
+    }
+}
+
+fn bind(session: &mut Session) {
+    session.accept(event(0, GuestEvent::Hello {}), job).unwrap();
+    session
+        .accept(event(1, GuestEvent::BootstrapReady {}), job)
+        .unwrap();
+}
+
+#[test]
+fn credentials_require_binding_before_agent_readiness() {
+    let mut session = Session::new("current".into());
+    let released = Cell::new(0);
+    let settings = || {
+        released.set(released.get() + 1);
+        job()
+    };
+    session
+        .accept(event(0, GuestEvent::Hello {}), settings)
+        .unwrap();
+    assert_eq!(released.get(), 0);
+    assert!(!session.ready());
+    assert!(!String::from_utf8_lossy(&session.outgoing).contains("test-secret"));
+    session
+        .accept(event(1, GuestEvent::BootstrapReady {}), settings)
+        .unwrap();
+    assert_eq!(released.get(), 1);
+    assert!(!session.ready());
+    session
+        .accept(event(2, GuestEvent::AgentReady {}), settings)
+        .unwrap();
+    assert!(session.ready());
+    assert_eq!(session.completed(), None);
+    session
+        .accept(event(3, GuestEvent::Completed { success: false }), settings)
+        .unwrap();
+    assert_eq!(session.completed(), Some(false));
+    assert_eq!(released.get(), 1);
+    assert!(
+        session
+            .accept(event(4, GuestEvent::AgentReady {}), settings)
+            .is_err()
+    );
+}
+
+#[test]
+fn stale_or_unsupported_events_cannot_read_credentials() {
+    let mut session = Session::new("current".into());
+    let forbidden = || -> Result<Job> { panic!("credentials released to an invalid event") };
+    assert!(
+        session
+            .accept(event(0, GuestEvent::AgentReady {}), forbidden)
+            .is_err()
+    );
+    let mut hello = event(0, GuestEvent::Hello {});
+    hello.boot_id = Some("current".into());
+    assert!(session.accept(hello, forbidden).is_err());
+    let mut hello = event(0, GuestEvent::Hello {});
+    hello.version += 1;
+    assert!(session.accept(hello, forbidden).is_err());
+    session
+        .accept(event(0, GuestEvent::Hello {}), forbidden)
+        .unwrap();
+    let mut wrong = event(1, GuestEvent::BootstrapReady {});
+    wrong.boot_id = Some("previous".into());
+    assert!(session.accept(wrong, forbidden).is_err());
+    assert!(
+        session
+            .accept(event(0, GuestEvent::Hello {}), forbidden)
+            .is_err()
+    );
+    assert!(
+        session
+            .accept(event(1, GuestEvent::Completed { success: true }), forbidden)
+            .is_err()
+    );
+    session
+        .accept(event(1, GuestEvent::BootstrapReady {}), job)
+        .unwrap();
+    assert!(
+        session
+            .accept(event(1, GuestEvent::BootstrapReady {}), forbidden)
+            .is_err()
+    );
+    assert!(
+        session
+            .accept(event(2, GuestEvent::Completed { success: true }), forbidden)
+            .is_err()
+    );
+}
+
+#[test]
+fn configured_boots_drain_the_agent_before_vm_stop() {
+    let mut session = Session::new("current".into());
+    assert!(!session.drain().unwrap());
+    bind(&mut session);
+    assert!(session.drain().unwrap());
+    session
+        .accept(event(2, GuestEvent::AgentReady {}), job)
+        .unwrap();
+    assert!(session.drain().unwrap());
+    let messages: Vec<HostMessage> = session
+        .outgoing
+        .split(|byte| *byte == b'\n')
+        .filter(|frame| !frame.is_empty())
+        .map(|frame| serde_json::from_slice(frame).unwrap())
+        .collect();
+    assert_eq!(
+        messages
+            .iter()
+            .map(|message| message.sequence)
+            .collect::<Vec<_>>(),
+        [0, 1, 2, 3]
+    );
+    assert!(matches!(messages[2].command, HostCommand::Drain {}));
+    session
+        .accept(event(3, GuestEvent::Completed { success: true }), job)
+        .unwrap();
+    assert!(!session.drain().unwrap());
+}
+
+#[test]
+fn unknown_fields_and_oversized_configuration_are_rejected() {
+    assert!(
+        serde_json::from_str::<GuestMessage>(
+            r#"{"version":1,"sequence":0,"boot_id":null,"event":{"type":"hello","secret":"extra"}}"#
+        )
+        .is_err()
+    );
+    let mut session = Session::new("current".into());
+    session.accept(event(0, GuestEvent::Hello {}), job).unwrap();
+    let original = session.outgoing.clone();
+    assert!(
+        session
+            .accept(event(1, GuestEvent::BootstrapReady {}), || {
+                let mut job = job()?;
+                job.env.insert("LARGE".into(), "x".repeat(MAX_FRAME));
+                Ok(job)
+            })
+            .is_err()
+    );
+    assert_eq!(session.outgoing, original);
+}
+
+fn config() -> (Config, Meta) {
+    let config = Config::parse(
+        r#"
+backend = "crabapple"
+[crabapple]
+executable = "/Applications/Crabapple.app/Contents/MacOS/crabapple"
+[pools.mac]
+image = "test"
+count = 1
+memory = "8G"
+tags = ["queue=mac"]
+"#,
+        std::path::Path::new("test.toml"),
+        4,
+    )
+    .unwrap();
+    (
+        config,
+        Meta {
+            image: "test@digest".into(),
+            env: vec![],
+            macos: None,
+        },
+    )
+}
+
+#[test]
+fn job_settings_reject_worker_overrides_and_unsupported_inputs() {
+    let (mut config, image) = config();
+    config.buildkite.token_file = "/does/not/exist".into();
+    let settings = settings::Settings::new(&config, &config.slots[0], &image).unwrap();
+    assert!(settings.job().is_err());
+    for arg in [
+        "--spawn=2",
+        "--spawn-per-cpu",
+        "--spawn-with-priority=1,2",
+        "--disconnect-after-job=false",
+        "--",
+        "--config=/tmp/agent.cfg",
+        "-c",
+    ] {
+        config.buildkite.args = vec![arg.into()];
+        assert!(
+            settings::Settings::new(&config, &config.slots[0], &image).is_err(),
+            "{arg}"
+        );
+    }
+    config.buildkite.args.clear();
+    config.pools[0]
+        .env
+        .insert("BUILDKITE_AGENT_SPAWN".into(), "2".into());
+    assert!(settings::Settings::new(&config, &config.slots[0], &image).is_err());
+    config.pools[0].env.clear();
+    config.cache.paths.push("/cache".into());
+    assert!(settings::Settings::new(&config, &config.slots[0], &image).is_err());
+}

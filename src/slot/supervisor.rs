@@ -173,12 +173,12 @@ fn supervise(
     let mut next_drain = None;
     let mut forced = false;
     loop {
-        if let Some(success) = boot.poll()? {
-            return Ok(success);
-        }
         if *stopping && !forced && next_drain.is_none_or(|next| control.now() >= next) {
             boot.drain()?;
             next_drain = Some(control.now() + DRAIN_RETRY);
+        }
+        if let Some(success) = boot.poll()? {
+            return Ok(success);
         }
         let retry = next_drain.map(|next: Instant| next.saturating_duration_since(control.now()));
         let timeout = match (boot.poll_interval(), retry) {

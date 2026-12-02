@@ -1,0 +1,105 @@
+use std::{fs::File, io::Write, os::unix::fs::MetadataExt, path::Path};
+
+use anyhow::{Context, Result, ensure};
+use nix::{
+    errno::Errno,
+    fcntl::{AtFlags, OFlag, open, openat},
+    sys::stat::{Mode, fstatat, mkdirat},
+    unistd::{UnlinkatFlags, unlinkat},
+};
+use serde::Serialize;
+
+pub(super) struct Ownership {
+    directory: File,
+    file: File,
+    released: bool,
+}
+
+impl Ownership {
+    pub fn reserve(state: &Path, slot: &str) -> Result<Self> {
+        ensure!(
+            !slot.is_empty()
+                && slot
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
+            "invalid slot ownership name"
+        );
+        let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        let root = File::from(open(state, flags, Mode::empty())?);
+        let metadata = root.metadata()?;
+        ensure!(
+            metadata.uid() == nix::unistd::geteuid().as_raw() && metadata.mode() & 0o022 == 0,
+            "slot state must be controlled by the supervisor"
+        );
+        let slots = private_directory(&root, "slots")?;
+        let directory = private_directory(&slots, slot)?;
+        let file = File::from(openat(&directory, "active.json",
+            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::S_IRUSR | Mode::S_IWUSR)
+            .context("slot has unresolved ownership or its ownership record cannot be created; refusing reuse")?);
+        let mut ownership = Self {
+            directory,
+            file,
+            released: false,
+        };
+        ownership.record(&serde_json::json!({"version": 1, "supervisor_pid": std::process::id(), "state": "preparing"}))?;
+        ownership.directory.sync_all()?;
+        Ok(ownership)
+    }
+
+    pub fn bind(&mut self, boot: &str, directory: &Path) -> Result<()> {
+        self.record(&serde_json::json!({
+            "version": 1, "supervisor_pid": std::process::id(), "state": "owned",
+            "boot_id": boot, "directory": directory,
+        }))
+    }
+
+    fn record(&mut self, record: &impl Serialize) -> Result<()> {
+        use std::io::{Seek, SeekFrom};
+        let bytes = serde_json::to_vec(record)?;
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.write_all(&bytes)?;
+        self.file.set_len(bytes.len() as u64)?;
+        self.file.sync_all().context("persisting boot ownership")
+    }
+
+    /// Release only after private state is removed and the VM and executor are known absent.
+    pub fn release(&mut self) -> Result<()> {
+        if self.released {
+            return Ok(());
+        }
+        let named = fstatat(&self.directory, "active.json", AtFlags::AT_SYMLINK_NOFOLLOW)?;
+        let owned = self.file.metadata()?;
+        ensure!(
+            named.st_dev as u64 == owned.dev() && named.st_ino == owned.ino(),
+            "slot ownership changed; refusing to remove its record"
+        );
+        unlinkat(&self.directory, "active.json", UnlinkatFlags::NoRemoveDir)?;
+        self.directory.sync_all()?;
+        self.released = true;
+        Ok(())
+    }
+}
+
+fn private_directory(parent: &File, name: &str) -> Result<File> {
+    match mkdirat(parent, name, Mode::S_IRWXU) {
+        Ok(()) | Err(Errno::EEXIST) => {}
+        Err(error) => return Err(error.into()),
+    }
+    let file = File::from(openat(
+        parent,
+        name,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )?);
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.uid() == nix::unistd::geteuid().as_raw() && metadata.mode() & 0o077 == 0,
+        "slot ownership directories must be private to the supervisor"
+    );
+    parent.sync_all()?;
+    Ok(file)
+}
+
+#[cfg(test)]
+mod tests;

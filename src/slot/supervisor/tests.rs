@@ -204,6 +204,17 @@ fn second_stop_forces_without_another_drain() {
 }
 
 #[test]
+fn observed_stop_drains_before_polling_more_guest_input() {
+    let (mut control, mut runtime) = fixture([Prepare::Ready]);
+    let config = Config::parse(CONFIG, Path::new("/test/config.toml"), 4).unwrap();
+    let mut boot = runtime.prepare(&config, &config.slots[0]).unwrap().unwrap();
+    boot.complete_at = control.now();
+    let mut stopping = true;
+    assert!(supervise(&mut control, &mut boot, &mut stopping, "test-1").unwrap());
+    assert_eq!(control.world.borrow().events, ["prepare:8192", "drain"]);
+}
+
+#[test]
 fn graceful_stop_retries_until_the_job_finishes() {
     let (mut control, mut runtime) = fixture([Prepare::Ready]);
     runtime.job_duration = Duration::from_secs(25);

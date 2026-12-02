@@ -115,7 +115,7 @@ fn die_on_broken_pipe() {
     }
 }
 
-fn run(cli: Cli) -> Result<()> {
+fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Setup => host::setup(&cli.config),
         Command::Install { print } => host::install(&Config::load(&cli.config)?, print),
@@ -137,7 +137,17 @@ fn run(cli: Cli) -> Result<()> {
             net::network_up(network.subnet, network.uplink.as_deref())
         }
         Command::Network(NetworkCommand::Down) => net::network_down(),
-        Command::Slot(SlotCommand::Run { slot }) => slot::run(&cli.config, &slot),
+        Command::Slot(SlotCommand::Run { slot }) => {
+            let outcome = slot::run(&cli.config, &slot)?;
+            // launchd restarts failed exits; systemd already restarts a replaced Linux supervisor.
+            return Ok(
+                if cfg!(target_os = "macos") && outcome == slot::supervisor::Exit::Replaced {
+                    ExitCode::FAILURE
+                } else {
+                    ExitCode::SUCCESS
+                },
+            );
+        }
         Command::Slot(SlotCommand::ResetCache { slot }) => {
             let config = Config::load(&cli.config)?;
             slot::reset_cache(&config, config.find_slot(&slot)?)
@@ -165,6 +175,7 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
     }
+    .map(|()| ExitCode::SUCCESS)
 }
 
 fn main() -> ExitCode {
@@ -174,7 +185,7 @@ fn main() -> ExitCode {
     }
     log::init();
     match run(Cli::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(e) => {
             error!("{e:#}");
             ExitCode::FAILURE

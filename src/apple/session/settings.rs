@@ -1,0 +1,119 @@
+use std::{collections::BTreeMap, fs::File, io::Read, path::PathBuf};
+
+use anyhow::{Context, Result, ensure};
+
+use crate::{
+    config::{Config, Slot},
+    images::Meta,
+    vm,
+};
+
+use super::protocol::Job;
+
+pub struct Settings {
+    token_file: PathBuf,
+    hostname: String,
+    slot: String,
+    host: String,
+    image: String,
+    env: BTreeMap<String, String>,
+    agent: Vec<String>,
+}
+
+impl Settings {
+    pub fn new(config: &Config, slot: &Slot, image: &Meta) -> Result<Self> {
+        ensure!(
+            config.files.is_empty(),
+            "macOS guest file delivery is not configured yet"
+        );
+        ensure!(
+            config.cache.paths.is_empty(),
+            "macOS persistent cache attachments are not configured yet"
+        );
+        ensure!(
+            config.ssh_agent.is_none(),
+            "macOS signing channel is not configured yet"
+        );
+        let host = nix::unistd::gethostname()?.to_string_lossy().into_owned();
+        let hostname = vm::guest_hostname(&host, &slot.name);
+        let pool = config.pool(slot);
+        let mut env: BTreeMap<_, _> = image.env.iter().cloned().collect();
+        env.extend(
+            pool.env
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+        for (key, value) in &env {
+            ensure!(
+                !key.is_empty() && !key.contains(['=', '\0']) && !value.contains('\0'),
+                "invalid macOS job environment"
+            );
+            ensure!(
+                !key.starts_with("BUILDKITE_AGENT_SPAWN")
+                    && !key.starts_with("BUILDKITE_AGENT_DISCONNECT")
+                    && key != "BUILDKITE_AGENT_CONFIG",
+                "{key} overrides managed one-job operation"
+            );
+        }
+        env.insert("BUILDKITE_AGENT_NAME".into(), hostname.clone());
+        env.insert("BUILDKITE_AGENT_TAGS".into(), pool.tags.join(","));
+        let mut agent = vec!["buildkite-agent".into(), "start".into()];
+        for arg in &config.buildkite.args {
+            let flag = arg.split('=').next().unwrap_or(arg);
+            ensure!(
+                !arg.contains('\0')
+                    && flag != "--"
+                    && flag != "-c"
+                    && flag != "--config"
+                    && !flag.starts_with("--spawn")
+                    && !flag.starts_with("--disconnect")
+                    && flag != "--reflect-exit-status",
+                "buildkite.args contains an override of managed one-job operation"
+            );
+            agent.push(arg.clone());
+        }
+        agent.extend(
+            [
+                "--config=/dev/null",
+                "--spawn=1",
+                "--disconnect-after-job",
+                "--reflect-exit-status",
+            ]
+            .map(String::from),
+        );
+        Ok(Self {
+            token_file: config.buildkite.token_file.clone(),
+            hostname,
+            slot: slot.name.clone(),
+            host,
+            image: image.image.clone(),
+            env,
+            agent,
+        })
+    }
+
+    pub fn job(&self) -> Result<Job> {
+        let mut token = String::new();
+        File::open(&self.token_file)
+            .with_context(|| format!("reading {}", self.token_file.display()))?
+            .take(8193)
+            .read_to_string(&mut token)?;
+        ensure!(token.len() <= 8192, "Buildkite token exceeds limit");
+        let token = token.trim();
+        ensure!(
+            !token.is_empty() && !token.contains(['\n', '\r', '\0']),
+            "invalid Buildkite token"
+        );
+        let mut env = self.env.clone();
+        env.insert("BUILDKITE_AGENT_TOKEN".into(), token.into());
+        Ok(Job {
+            hostname: self.hostname.clone(),
+            slot: self.slot.clone(),
+            host: self.host.clone(),
+            image: self.image.clone(),
+            arsonist: env!("CARGO_PKG_VERSION").into(),
+            env,
+            agent: self.agent.clone(),
+        })
+    }
+}

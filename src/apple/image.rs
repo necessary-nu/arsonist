@@ -186,7 +186,7 @@ impl Prepared {
     }
 
     /// Only call before launching or after the supervisor establishes that the VM has stopped.
-    pub fn discard(self) -> Result<()> {
+    pub fn discard(&self) -> Result<()> {
         self.directory.remove()
     }
 }

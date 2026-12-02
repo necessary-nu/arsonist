@@ -4,14 +4,15 @@ use std::{
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command, Stdio},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use arsonist::{
-    apple::{executor::Executor, image, link::Link},
+    apple::{executor::Executor, image, link::Link, runtime::AppleRuntime},
     config::Config,
     images::{self, Meta},
+    slot::supervisor::{Boot, Runtime},
 };
 use crabapple::protocol::{Action, State};
 use objc2_foundation::NSProcessInfo;
@@ -121,7 +122,7 @@ fn host_prepares_and_controls_a_real_signed_executor() {
     let originals: Vec<_> = ["disk.img", "nvram.bin"]
         .map(|name| (name, fingerprint(&source.join(name))))
         .into();
-    let (config, generation) = fixture(&source, &executable, uid.as_raw());
+    let (mut config, generation) = fixture(&source, &executable, uid.as_raw());
     let boot = image::prepare(&config, &config.slots[0]).unwrap().unwrap();
     let next = image::prepare(&config, &config.slots[0]).unwrap().unwrap();
     assert_ne!(boot.launch.directory, next.launch.directory);
@@ -169,10 +170,171 @@ fn host_prepares_and_controls_a_real_signed_executor() {
     for (path, original) in preserved {
         assert_eq!(fingerprint(&path), original, "{}", path.display());
     }
-    for (name, original) in originals {
-        assert_eq!(fingerprint(&source.join(name)), original);
+    for (name, original) in &originals {
+        assert_eq!(fingerprint(&source.join(name)), *original);
     }
     boot.discard().unwrap();
     next.discard().unwrap();
+    exercise_slot_runtime(&mut config);
+    exercise_slot_cli(&config);
+    for name in ["disk.img", "nvram.bin"] {
+        assert_eq!(
+            fingerprint(&source.join(name)),
+            originals.iter().find(|(file, _)| *file == name).unwrap().1
+        );
+    }
     fs::remove_dir_all(config.state_dir).unwrap();
+}
+
+fn exercise_slot_runtime(config: &mut Config) {
+    let mut runtime = AppleRuntime;
+    let record = config.state_dir.join("slots/macos-1/active.json");
+    let mut boot = runtime.prepare(config, &config.slots[0]).unwrap().unwrap();
+    assert!(record.exists());
+    assert!(runtime.prepare(config, &config.slots[0]).is_err());
+    boot.drain().unwrap();
+    assert!(
+        boot.start().is_err(),
+        "pre-launch drain must suppress launch"
+    );
+    boot.dispose().unwrap();
+    boot.dispose().unwrap();
+    assert!(!record.exists());
+
+    let mut boot = runtime.prepare(config, &config.slots[0]).unwrap().unwrap();
+    let owned: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let directory = PathBuf::from(owned["directory"].as_str().unwrap());
+    boot.start().unwrap();
+    assert!(boot.start().is_err());
+    boot.force().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(success) = boot.poll().unwrap() {
+            assert!(!success, "VM termination is not successful job completion");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "slot runtime failed to terminate its VM"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    boot.dispose().unwrap();
+    assert!(!record.exists());
+    assert!(!directory.exists());
+
+    config.crabapple.as_mut().unwrap().startup_timeout_secs = 1;
+    let mut boot = runtime.prepare(config, &config.slots[0]).unwrap().unwrap();
+    boot.start().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match boot.poll() {
+            Err(error) => {
+                assert!(error.to_string().contains("startup timeout"), "{error:#}");
+                break;
+            }
+            Ok(None) => {}
+            Ok(Some(_)) => panic!("a VM without managed bootstrap must not finish a job"),
+        }
+        assert!(
+            Instant::now() < deadline,
+            "slot startup timeout was not enforced"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    boot.dispose().unwrap();
+    assert!(!record.exists());
+}
+
+struct RunningSupervisor(Child);
+
+impl Drop for RunningSupervisor {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
+}
+
+fn exercise_slot_cli(config: &Config) {
+    let path = config.state_dir.join("config.toml");
+    let log_path = config.state_dir.join("supervisor.log");
+    let executable = &config.crabapple.as_ref().unwrap().executable;
+    fs::write(
+        &path,
+        format!(
+            r#"
+backend = "crabapple"
+state_dir = {}
+uid_base = {}
+[crabapple]
+executable = {}
+service_domain = "user"
+[buildkite]
+token_file = "/nonexistent/arsonist-test-token"
+[pools.macos]
+image = "macos-test"
+count = 1
+vcpus = 4
+memory = "8G"
+tags = ["queue=macos"]
+"#,
+            serde_json::to_string(&config.state_dir).unwrap(),
+            config.uid_base,
+            serde_json::to_string(executable).unwrap()
+        ),
+    )
+    .unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_arsonist"))
+        .arg("--config")
+        .arg(&path)
+        .args(["slot", "run", "macos-1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&log_path).unwrap())
+        .spawn()
+        .unwrap();
+    let mut child = RunningSupervisor(child);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let log = fs::read_to_string(&log_path).unwrap();
+        if log.contains("starting macOS guest") {
+            break;
+        }
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "supervisor exited: {log}"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "CLI did not launch the Apple runtime: {log}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let record = config.state_dir.join("slots/macos-1/active.json");
+    let owned: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let directory = PathBuf::from(owned["directory"].as_str().unwrap());
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(child.0.id() as i32),
+        nix::sys::signal::Signal::SIGTERM,
+    )
+    .unwrap();
+    loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            assert!(
+                status.success(),
+                "supervisor failed: {}",
+                fs::read_to_string(&log_path).unwrap()
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "CLI failed to stop and dispose its boot"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!record.exists());
+    assert!(!directory.exists());
 }
