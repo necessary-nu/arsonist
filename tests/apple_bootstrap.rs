@@ -92,7 +92,11 @@ tags = ["queue=synthetic"]
     let cache_uuid = arsonist::apple::cache::create(&cache, 512 * 1024 * 1024, &volume_name)?;
     config.pools[0]
         .env
-        .insert("FIXTURE_CACHE_UUID".into(), cache_uuid);
+        .insert("FIXTURE_CACHE_UUID".into(), cache_uuid.clone());
+    config.cache.paths.push(format!("{guest_root}/cache"));
+    config.pools[0]
+        .env
+        .insert("FIXTURE_CACHE_PATH".into(), format!("{guest_root}/cache"));
     config.pools[0]
         .env
         .insert("FIXTURE_CACHE_VOLUME".into(), volume_name);
@@ -146,7 +150,7 @@ tags = ["queue=synthetic"]
             "private bootstrap fixture: {}",
             boot.launch.directory.display()
         );
-        let settings = Settings::new(&config, &config.slots[0], &metadata)?;
+        let settings = Settings::new(&config, &config.slots[0], &metadata, Some(&cache_uuid))?;
         let mut session = Session::new(boot.launch.boot_id.clone());
         let (mut link, worker) = Link::new(config.network.subnet.slot(0)?)?;
         let mut executor = Executor::spawn(&executable, &boot.launch, worker, boot.uid)?;

@@ -84,8 +84,8 @@ fn poll(client: &mut Bootstrap) -> Result<Option<Request>> {
         );
     }
 }
-fn job() -> Job {
-    Job {
+fn job() -> Box<Job> {
+    Box::new(Job {
         hostname: "host-mac-1".into(),
         slot: "mac-1".into(),
         host: "host".into(),
@@ -94,7 +94,8 @@ fn job() -> Job {
         env: BTreeMap::from([("BUILDKITE_AGENT_TOKEN".into(), "synthetic-token".into())]),
         agent: vec!["buildkite-agent".into(), "start".into()],
         inputs: None,
-    }
+        cache: None,
+    })
 }
 
 #[test]

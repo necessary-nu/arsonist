@@ -22,6 +22,7 @@ use crate::signals;
 use crate::vm::{self, jail};
 use crate::{elf, firecracker, info, initramfs};
 
+pub mod cache;
 mod executable;
 pub mod supervisor;
 
@@ -92,17 +93,15 @@ pub fn ext4_usage(file: &Path) -> Result<(u64, u64)> {
 // [spec:ars:sem:runtime.slots.cache]
 fn cache_reset_reason(config: &Config, slot: &Slot, image: &Version) -> Result<Option<String>> {
     let paths = cache_paths(config, slot);
-    let Ok(meta) = fs::metadata(&paths.disk) else {
-        return Ok(Some("there is none yet".into()));
+    let policy = cache::Policy::new(config, slot, &image.meta.image);
+    let existing_bytes = fs::metadata(&paths.disk).ok().map(|meta| meta.len());
+    let made_for = if existing_bytes == Some(policy.bytes) && config.cache.reset_on_image_change {
+        fs::read_to_string(&paths.marker).unwrap_or_default()
+    } else {
+        String::new()
     };
-    if meta.len() != config.pool(slot).cache.0 {
-        return Ok(Some("its configured size changed".into()));
-    }
-    if config.cache.reset_on_image_change {
-        let made_for = fs::read_to_string(&paths.marker).unwrap_or_default();
-        if made_for.trim() != image.meta.image {
-            return Ok(Some(format!("the image is now {}", image.meta.image)));
-        }
+    if let Some(reason) = policy.identity(existing_bytes, &made_for) {
+        return Ok(Some(reason));
     }
     // 1 and 2 mean e2fsck repaired the filesystem.
     let fsck = Cmd::new("e2fsck")
@@ -117,11 +116,7 @@ fn cache_reset_reason(config: &Config, slot: &Slot, image: &Version) -> Result<O
         )));
     }
     let (used, total) = ext4_usage(&paths.disk)?;
-    let usage = used as f64 / total.max(1) as f64;
-    if usage >= config.cache.reset_usage {
-        return Ok(Some(format!("it is {:.0}% full", usage * 100.0)));
-    }
-    Ok(None)
+    Ok(policy.usage(used, total))
 }
 
 fn prepare_cache(config: &Config, slot: &Slot, image: &Version) -> Result<()> {

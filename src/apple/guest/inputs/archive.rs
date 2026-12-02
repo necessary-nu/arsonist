@@ -121,7 +121,7 @@ pub(super) fn unpack(archive: &mut File, root: &File, count: usize) -> Result<()
     Ok(())
 }
 
-pub(super) fn directory(parent: &File, name: &OsStr) -> Result<File> {
+pub(in crate::apple::guest) fn directory(parent: &File, name: &OsStr) -> Result<File> {
     Ok(File::from(openat(
         parent,
         name,

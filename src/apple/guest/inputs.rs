@@ -2,20 +2,16 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Seek, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use nix::{
-    errno::Errno,
-    fcntl::renameat,
-    sys::stat::{Mode, mkdirat},
-};
+use nix::{errno::Errno, fcntl::renameat};
 
 use crate::apple::session::protocol::{INPUT_CHUNK, Inputs as Manifest};
 
-mod archive;
+pub(super) mod archive;
 
 pub(super) struct Inputs {
     archive: File,
@@ -33,23 +29,7 @@ impl Inputs {
             "empty input transfer"
         );
         let state = state.canonicalize()?;
-        for (index, path) in manifest.paths.iter().enumerate() {
-            let path = Path::new(path);
-            ensure!(
-                path.is_absolute()
-                    && path.file_name().is_some()
-                    && path
-                        .components()
-                        .all(|c| matches!(c, Component::RootDir | Component::Normal(_))),
-                "invalid input destination"
-            );
-            ensure!(
-                !manifest.paths[..index]
-                    .iter()
-                    .any(|other| path.starts_with(other) || Path::new(other).starts_with(path)),
-                "input destinations overlap"
-            );
-        }
+        super::paths::validate(&manifest.paths)?;
         let directory = File::open(&state)?;
         crate::apple::permissions::require_no_acl(&directory)?;
         let archive_path = state.join("inputs.cpio");
@@ -102,30 +82,13 @@ impl Inputs {
         self.archive.rewind()?;
         archive::unpack(&mut self.archive, &self.root, self.manifest.paths.len())?;
         let executable = std::env::current_exe()?.canonicalize()?;
-        let mut destinations = vec![];
-        for path in &self.manifest.paths {
-            let destination = destination(Path::new(path))?;
-            for protected in [&self.state, &executable] {
-                ensure!(
-                    !destination.starts_with(protected) && !protected.starts_with(&destination),
-                    "input destination overlaps the bootstrap"
-                );
-            }
-            ensure!(
-                !destinations
-                    .iter()
-                    .any(
-                        |(other, _): &(PathBuf, File)| destination.starts_with(other)
-                            || other.starts_with(&destination)
-                    ),
-                "input destinations overlap"
-            );
-            let parent = prepare_parent(&destination)?;
+        let destinations =
+            super::paths::prepare(&self.manifest.paths, &[&self.state, &executable])?;
+        for (_, parent) in &destinations {
             ensure!(
                 parent.metadata()?.dev() == self.root.metadata()?.dev(),
                 "input destination must be on the guest state filesystem"
             );
-            destinations.push((destination, parent));
         }
         for (index, (destination, parent)) in destinations.into_iter().enumerate() {
             let name = destination
@@ -147,33 +110,3 @@ impl Inputs {
 
 #[cfg(test)]
 mod tests;
-
-fn destination(path: &Path) -> Result<PathBuf> {
-    let mut parent = path.parent().context("input destination has no parent")?;
-    let mut missing = vec![];
-    while !parent.try_exists()? {
-        missing.push(parent.file_name().context("input parent has no name")?);
-        parent = parent.parent().context("input parent is missing")?;
-    }
-    let mut resolved = parent.canonicalize()?;
-    for name in missing.into_iter().rev() {
-        resolved.push(name);
-    }
-    resolved.push(path.file_name().context("input destination has no name")?);
-    Ok(resolved)
-}
-
-fn prepare_parent(path: &Path) -> Result<File> {
-    let mut parent = File::open("/")?;
-    for component in path.parent().unwrap().components() {
-        let Component::Normal(name) = component else {
-            continue;
-        };
-        match mkdirat(&parent, name, Mode::S_IRWXU) {
-            Ok(()) | Err(Errno::EEXIST) => {}
-            Err(error) => return Err(error.into()),
-        }
-        parent = archive::directory(&parent, name)?;
-    }
-    Ok(parent)
-}

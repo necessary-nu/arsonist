@@ -115,7 +115,7 @@ pub fn create(path: &Path, bytes: u64, volume_name: &str) -> Result<String> {
     Ok(uuid)
 }
 
-fn plist(command: Cmd) -> Result<Value> {
+pub(super) fn plist(command: Cmd) -> Result<Value> {
     let xml = command.run()?.stdout;
     let json = Cmd::new("/usr/bin/plutil")
         .args(["-convert", "json", "-o", "-", "-"])

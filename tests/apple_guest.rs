@@ -121,6 +121,7 @@ fn job(root: &Path, mode: &str) -> Job {
         image: "synthetic".into(),
         arsonist: "test".into(),
         inputs: None,
+        cache: None,
         env: BTreeMap::from([
             ("PATH".into(), format!("{}:/usr/bin:/bin", root.display())),
             ("HOME".into(), root.to_str().unwrap().into()),
@@ -225,7 +226,9 @@ fn guest_cli_controls_one_agent_and_refuses_restart() {
         send(
             &mut socket,
             1,
-            HostCommand::Configure { job: configuration },
+            HostCommand::Configure {
+                job: Box::new(configuration),
+            },
         );
         let mut host_sequence = 2;
         if !archive.is_empty() {

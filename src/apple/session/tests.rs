@@ -15,6 +15,7 @@ fn job() -> Result<settings::Prepared> {
             env: BTreeMap::from([("BUILDKITE_AGENT_TOKEN".into(), "test-secret".into())]),
             agent: vec![],
             inputs: None,
+            cache: None,
         },
         inputs: None,
     })
@@ -202,7 +203,7 @@ tags = ["queue=mac"]
 fn job_settings_reject_worker_overrides_and_unsupported_inputs() {
     let (mut config, image) = config();
     config.buildkite.token_file = "/does/not/exist".into();
-    let settings = settings::Settings::new(&config, &config.slots[0], &image).unwrap();
+    let settings = settings::Settings::new(&config, &config.slots[0], &image, None).unwrap();
     assert!(settings.prepare().is_err());
     for arg in [
         "--spawn=2",
@@ -217,7 +218,7 @@ fn job_settings_reject_worker_overrides_and_unsupported_inputs() {
     ] {
         config.buildkite.args = vec![arg.into()];
         assert!(
-            settings::Settings::new(&config, &config.slots[0], &image).is_err(),
+            settings::Settings::new(&config, &config.slots[0], &image, None).is_err(),
             "{arg}"
         );
     }
@@ -229,11 +230,11 @@ fn job_settings_reject_worker_overrides_and_unsupported_inputs() {
         "ARSONIST_BOOTSTRAP_SOCKET",
     ] {
         config.pools[0].env.insert(key.into(), "override".into());
-        assert!(settings::Settings::new(&config, &config.slots[0], &image).is_err());
+        assert!(settings::Settings::new(&config, &config.slots[0], &image, None).is_err());
         config.pools[0].env.clear();
     }
     config.cache.paths.push("/cache".into());
-    assert!(settings::Settings::new(&config, &config.slots[0], &image).is_err());
+    assert!(settings::Settings::new(&config, &config.slots[0], &image, None).is_err());
 }
 
 #[test]
@@ -248,7 +249,7 @@ fn file_sources_are_read_only_after_boot_binding() {
         host: root.join("source"),
         guest: "/tmp/job-input".into(),
     });
-    let settings = settings::Settings::new(&config, &config.slots[0], &image).unwrap();
+    let settings = settings::Settings::new(&config, &config.slots[0], &image, None).unwrap();
     let mut session = Session::new("current".into());
     session
         .accept(event(0, GuestEvent::Hello {}), || settings.prepare())
@@ -296,4 +297,24 @@ fn file_sources_are_read_only_after_boot_binding() {
             .any(|bytes| bytes == b"changed after preparation")
     );
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn cache_paths_require_an_assigned_nonoverlapping_volume() {
+    let (mut config, image) = config();
+    let uuid = "FE40B014-6269-4C9B-A700-5580CF0D55A2";
+    assert!(settings::Settings::new(&config, &config.slots[0], &image, Some(uuid)).is_err());
+    config.cache.paths.push("/cache".into());
+    assert!(settings::Settings::new(&config, &config.slots[0], &image, None).is_err());
+    assert!(
+        settings::Settings::new(&config, &config.slots[0], &image, Some("/Volumes/cache")).is_err()
+    );
+    settings::Settings::new(&config, &config.slots[0], &image, Some(uuid)).unwrap();
+    config.files.push(crate::config::SharedFile {
+        host: "/does/not/exist".into(),
+        guest: "/cache/config".into(),
+    });
+    assert!(settings::Settings::new(&config, &config.slots[0], &image, Some(uuid)).is_err());
+    config.files[0].guest = "/".into();
+    assert!(settings::Settings::new(&config, &config.slots[0], &image, Some(uuid)).is_err());
 }

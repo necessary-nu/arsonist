@@ -12,8 +12,10 @@ use super::session::protocol::{
 };
 
 mod agent;
+mod cache;
 mod hooks;
 mod inputs;
+mod paths;
 mod run;
 mod state;
 
@@ -31,7 +33,7 @@ enum Phase {
 }
 
 pub enum Request {
-    Configure(Job),
+    Configure(Box<Job>),
     InputChunk { offset: u64, data: String },
     InputsDone,
     Drain,

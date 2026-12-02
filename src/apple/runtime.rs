@@ -42,7 +42,7 @@ impl supervisor::Runtime for AppleRuntime {
             return Ok(None);
         };
         let generation = Generation::open(&version)?;
-        let settings = Settings::new(config, slot, &generation.metadata)?;
+        let settings = Settings::new(config, slot, &generation.metadata, None)?;
         let (link, worker) = Link::new(config.network.subnet.slot(slot.index)?)?;
         let mut ownership = Ownership::reserve(&config.state_dir, &slot.name)?;
         let prepared = Prepared::for_slot(config, slot, &generation)

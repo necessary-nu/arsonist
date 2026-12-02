@@ -64,19 +64,20 @@ trap '/bin/sync' EXIT
 test ! -e "$FIXTURE_ROOT/private-sentinel"
 printf 'private boot state\n' > "$FIXTURE_ROOT/private-sentinel"
 if [ "${FIXTURE_CACHE_STAGE-unset}" != unset ]; then
-    cache="/Volumes/$FIXTURE_CACHE_VOLUME"
+    cache="$FIXTURE_CACHE_PATH"
     printf 'cache stage=%s path=%s\n' "$FIXTURE_CACHE_STAGE" "$cache"
     attempts=0
     while [ ! -d "$cache" ] && [ "$attempts" -lt 100 ]; do
         /bin/sleep 0.1
         attempts=$((attempts + 1))
     done
-    /bin/ls -ld /Volumes "$cache"
+    /bin/ls -ld "$cache"
     test -d "$cache"
-    /usr/sbin/diskutil info "$cache"
-    uuid=$(/usr/sbin/diskutil info -plist "$cache" | /usr/bin/plutil -extract VolumeUUID raw -o - -)
+    test -L "$cache"
+    test "$(/usr/bin/stat -Lf %d "$cache")" != "$(/usr/bin/stat -f %d "$FIXTURE_ROOT")"
+    /usr/sbin/diskutil info "$FIXTURE_CACHE_UUID"
+    uuid=$(/usr/sbin/diskutil info -plist "$FIXTURE_CACHE_UUID" | /usr/bin/plutil -extract VolumeUUID raw -o - -)
     test "$uuid" = "$FIXTURE_CACHE_UUID"
-    cache="$cache/data"
     if [ "$FIXTURE_CACHE_STAGE" = write ]; then
         test ! -e "$cache/persisted"
         printf 'retained cache state\n' > "$cache/persisted"

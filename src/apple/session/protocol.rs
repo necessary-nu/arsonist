@@ -38,7 +38,7 @@ pub struct HostMessage {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostCommand {
     Challenge {},
-    Configure { job: Job },
+    Configure { job: Box<Job> },
     InputChunk { offset: u64, data: String },
     InputsDone {},
     Drain {},
@@ -55,6 +55,32 @@ pub struct Job {
     pub env: BTreeMap<String, String>,
     pub agent: Vec<String>,
     pub inputs: Option<Inputs>,
+    pub cache: Option<Cache>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cache {
+    pub volume_uuid: String,
+    pub paths: Vec<String>,
+}
+
+impl Cache {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.volume_uuid.len() == 36
+                && self.volume_uuid.bytes().enumerate().all(|(i, b)| {
+                    if [8, 13, 18, 23].contains(&i) {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_hexdigit()
+                    }
+                }),
+            "invalid cache volume identity"
+        );
+        anyhow::ensure!(!self.paths.is_empty(), "cache has no configured paths");
+        Ok(())
+    }
 }
 
 #[derive(Serialize, Deserialize)]

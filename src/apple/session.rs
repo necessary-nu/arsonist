@@ -139,7 +139,9 @@ impl Session {
                     } else {
                         Phase::Configured
                     };
-                    self.queue(HostCommand::Configure { job: prepared.job })?;
+                    self.queue(HostCommand::Configure {
+                        job: Box::new(prepared.job),
+                    })?;
                     self.inputs = prepared.inputs;
                     self.phase = phase;
                 }

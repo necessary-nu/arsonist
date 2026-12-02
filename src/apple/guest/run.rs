@@ -11,6 +11,7 @@ use nix::sys::signal::Signal;
 use super::{
     Bootstrap, Phase, Request,
     agent::{Agent, Event},
+    cache::Cache,
     inputs::Inputs,
 };
 
@@ -89,6 +90,7 @@ fn supervise(
 ) -> Result<()> {
     let mut agent: Option<Agent> = None;
     let mut pending = None;
+    let mut cache = None;
     let executable = std::env::current_exe()?;
     loop {
         if let Some(Signal::SIGINT | Signal::SIGTERM) = signals.wait(Some(Duration::ZERO))? {
@@ -98,8 +100,12 @@ fn supervise(
                 .drain()?;
         }
         match bootstrap.poll()? {
-            Some(Request::Configure(mut job)) => {
+            Some(Request::Configure(job)) => {
+                let mut job = *job;
                 ensure!(agent.is_none(), "agent was already launched");
+                if let Some(manifest) = job.cache.take() {
+                    cache = Some(Cache::prepare(&manifest, &bootstrap.state, &executable)?);
+                }
                 if let Some(manifest) = job.inputs.take() {
                     pending = Some((job, Inputs::new(&bootstrap.state, manifest)?));
                 } else {
@@ -129,6 +135,9 @@ fn supervise(
                         bootstrap.phase == Phase::Running,
                         "Buildkite agent exited before registration readiness: {status}"
                     );
+                    if let Some(cache) = &cache {
+                        cache.sync()?;
+                    }
                     bootstrap.completed(status.success())?;
                     return Ok(());
                 }

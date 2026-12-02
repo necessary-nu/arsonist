@@ -8,7 +8,10 @@ use crate::{
     vm,
 };
 
-use super::{inputs::Sender, protocol::Job};
+use super::{
+    inputs::Sender,
+    protocol::{Cache, Job},
+};
 
 pub(super) struct Prepared {
     pub job: Job,
@@ -24,14 +27,29 @@ pub struct Settings {
     env: BTreeMap<String, String>,
     agent: Vec<String>,
     files: Vec<SharedFile>,
+    cache: Option<Cache>,
 }
 
 impl Settings {
-    pub fn new(config: &Config, slot: &Slot, image: &Meta) -> Result<Self> {
+    pub fn new(
+        config: &Config,
+        slot: &Slot,
+        image: &Meta,
+        cache_uuid: Option<&str>,
+    ) -> Result<Self> {
         ensure!(
-            config.cache.paths.is_empty(),
-            "macOS persistent cache attachments are not configured yet"
+            config.cache.paths.is_empty() == cache_uuid.is_none(),
+            "configured cache paths require an assigned cache volume"
         );
+        for cache in &config.cache.paths {
+            for input in &config.files {
+                ensure!(
+                    !std::path::Path::new(cache).starts_with(&input.guest)
+                        && !std::path::Path::new(&input.guest).starts_with(cache),
+                    "macOS cache and file destinations must not overlap"
+                );
+            }
+        }
         ensure!(
             config.ssh_agent.is_none(),
             "macOS signing channel is not configured yet"
@@ -86,6 +104,16 @@ impl Settings {
             ]
             .map(String::from),
         );
+        let cache = if let Some(uuid) = cache_uuid {
+            let cache = Cache {
+                volume_uuid: uuid.into(),
+                paths: config.cache.paths.clone(),
+            };
+            cache.validate()?;
+            Some(cache)
+        } else {
+            None
+        };
         Ok(Self {
             token_file: config.buildkite.token_file.clone(),
             hostname,
@@ -95,6 +123,7 @@ impl Settings {
             env,
             agent,
             files: config.files.clone(),
+            cache,
         })
     }
 
@@ -128,6 +157,7 @@ impl Settings {
                 env,
                 agent: self.agent.clone(),
                 inputs: manifest,
+                cache: self.cache.clone(),
             },
             inputs,
         })
