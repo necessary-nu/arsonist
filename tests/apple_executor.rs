@@ -3,21 +3,109 @@
 use std::{
     fs,
     os::unix::{
-        fs::{MetadataExt, PermissionsExt},
+        fs::{MetadataExt, PermissionsExt, symlink},
         net::UnixDatagram,
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use arsonist::apple::executor::Executor;
-use base64::{Engine, engine::general_purpose::STANDARD};
-use crabapple::protocol::{Action, Launch, State, VERSION};
-use objc2_virtualization::VZMacMachineIdentifier;
+use arsonist::{
+    apple::{executor::Executor, image},
+    config::Config,
+    images::{self, Meta},
+};
+use crabapple::protocol::{Action, State};
+use objc2_foundation::NSProcessInfo;
+
+fn fingerprint(path: &Path) -> (u64, u64, i64, i64, i64, i64) {
+    let metadata = fs::metadata(path).unwrap();
+    (
+        metadata.ino(),
+        metadata.len(),
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    )
+}
+
+fn fixture(source: &Path, executable: &Path, uid: u32) -> (Config, PathBuf) {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let state = std::env::temp_dir().join(format!(
+        "arsonist-apple-images-{}-{nonce}",
+        std::process::id()
+    ));
+    let mut config = Config::parse(
+        r#"
+backend = "crabapple"
+[crabapple]
+executable = "/Applications/Crabapple.app/Contents/MacOS/crabapple"
+service_domain = "user"
+[pools.macos]
+image = "macos-test"
+count = 1
+vcpus = 4
+memory = "8G"
+tags = ["queue=macos"]
+"#,
+        &state.join("config.toml"),
+        4,
+    )
+    .unwrap();
+    config.state_dir = state;
+    config.uid_base = uid;
+    config.crabapple.as_mut().unwrap().executable = executable.into();
+    let image_dir = images::image_dir(&config, "macos-test");
+    let generation = image_dir.join("a".repeat(64));
+    fs::create_dir_all(&generation).unwrap();
+    for name in ["disk.img", "nvram.bin"] {
+        assert!(
+            Command::new("/bin/cp")
+                .arg("-c")
+                .arg(source.join(name))
+                .arg(generation.join(name))
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::set_permissions(generation.join(name), fs::Permissions::from_mode(0o444)).unwrap();
+    }
+    let original: serde_json::Value =
+        serde_json::from_slice(&fs::read(source.join("config.json")).unwrap()).unwrap();
+    let host = NSProcessInfo::processInfo().operatingSystemVersion();
+    let metadata = Meta {
+        image: format!("macos-test@sha256:{}", "a".repeat(64)),
+        env: vec![],
+        macos: Some(images::macos::Metadata {
+            format_version: 1,
+            hardware_model: original["hardwareModel"].as_str().unwrap().into(),
+            minimum_host_version: format!(
+                "{}.{}.{}",
+                host.majorVersion, host.minorVersion, host.patchVersion
+            ),
+        }),
+    };
+    fs::write(
+        generation.join("image.json"),
+        serde_json::to_vec(&metadata).unwrap(),
+    )
+    .unwrap();
+    fs::set_permissions(
+        generation.join("image.json"),
+        fs::Permissions::from_mode(0o444),
+    )
+    .unwrap();
+    symlink(generation.file_name().unwrap(), image_dir.join("current")).unwrap();
+    (config, generation)
+}
 
 #[test]
-fn host_controls_a_real_signed_executor() {
+fn host_prepares_and_controls_a_real_signed_executor() {
     let uid = nix::unistd::getuid();
     assert!(!uid.is_root() && uid == nix::unistd::geteuid());
     let executable = PathBuf::from(
@@ -33,62 +121,39 @@ fn host_controls_a_real_signed_executor() {
             .unwrap()
             .success()
     );
-    let user = nix::unistd::User::from_uid(uid).unwrap().unwrap();
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let directory = user.dir.join(format!(
-        "Library/Containers/nu.necessary.arsonist.crabapple/Data/host-test-{}-{nonce}",
-        std::process::id()
-    ));
-    fs::create_dir(&directory).unwrap();
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
-    let fingerprint = |name| {
-        let metadata = fs::metadata(source.join(name)).unwrap();
-        (
-            metadata.ino(),
-            metadata.len(),
-            metadata.mtime(),
-            metadata.mtime_nsec(),
-            metadata.ctime(),
-            metadata.ctime_nsec(),
-        )
-    };
     let originals: Vec<_> = ["disk.img", "nvram.bin"]
-        .map(|name| (name, fingerprint(name)))
+        .map(|name| (name, fingerprint(&source.join(name))))
         .into();
-    for (name, _) in &originals {
-        assert!(
-            Command::new("/bin/cp")
-                .arg("-c")
-                .arg(source.join(name))
-                .arg(directory.join(name))
-                .status()
-                .unwrap()
-                .success()
-        );
-        fs::set_permissions(directory.join(name), fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&fs::read(source.join("config.json")).unwrap()).unwrap();
-    // SAFETY: The immutable identity is created and serialized entirely on this thread.
-    let identity = unsafe { VZMacMachineIdentifier::new().dataRepresentation().to_vec() };
-    let launch = Launch {
-        version: VERSION,
-        boot_id: format!("host-{nonce}"),
-        directory: directory.clone(),
-        cpu_count: 4,
-        memory_mib: 8192,
-        hardware_model: metadata["hardwareModel"].as_str().unwrap().into(),
-        machine_identifier: STANDARD.encode(identity),
-        mac_address: "02:43:52:41:42:02".into(),
-    };
+    let (config, generation) = fixture(&source, &executable, uid.as_raw());
+    let boot = image::prepare(&config, &config.slots[0]).unwrap().unwrap();
+    let next = image::prepare(&config, &config.slots[0]).unwrap().unwrap();
+    assert_ne!(boot.launch.directory, next.launch.directory);
+    assert_ne!(
+        boot.launch.machine_identifier,
+        next.launch.machine_identifier
+    );
+    assert_ne!(boot.launch.boot_id, next.launch.boot_id);
+    assert_eq!(boot.launch.cpu_count, 4);
+    assert_eq!(boot.launch.memory_mib, 8192);
+    assert_eq!(
+        boot.launch.mac_address,
+        config.network.subnet.slot(0).unwrap().guest_mac
+    );
+    let preserved: Vec<_> = [&generation, &next.launch.directory]
+        .into_iter()
+        .flat_map(|directory| {
+            ["disk.img", "nvram.bin"].map(|name| {
+                let path = directory.join(name);
+                let stamp = fingerprint(&path);
+                (path, stamp)
+            })
+        })
+        .collect();
     let (network, worker) = UnixDatagram::pair().unwrap();
     network
         .set_read_timeout(Some(Duration::from_secs(90)))
         .unwrap();
-    let mut executor = Executor::spawn(&executable, &launch, worker, uid.as_raw()).unwrap();
+    let mut executor = Executor::spawn(&executable, &boot.launch, worker, boot.uid).unwrap();
     executor.command(Action::Start).unwrap();
     executor
         .wait_for(State::Running, Duration::from_secs(40))
@@ -98,14 +163,19 @@ fn host_controls_a_real_signed_executor() {
         .recv(&mut frame)
         .expect("macOS guest must send an Ethernet frame");
     assert!(count >= 14);
-    assert_eq!(&frame[6..12], &[2, 0x43, 0x52, 0x41, 0x42, 2]);
+    assert_eq!(&frame[6..12], &[6, 0, 172, 30, 0, 2]);
     executor.command(Action::Stop).unwrap();
     executor
         .wait_for(State::Stopped, Duration::from_secs(40))
         .unwrap();
     assert!(executor.finish(Duration::from_secs(40)).unwrap().success());
-    for (name, original) in originals {
-        assert_eq!(fingerprint(name), original);
+    for (path, original) in preserved {
+        assert_eq!(fingerprint(&path), original, "{}", path.display());
     }
-    fs::remove_dir_all(directory).unwrap();
+    for (name, original) in originals {
+        assert_eq!(fingerprint(&source.join(name)), original);
+    }
+    boot.discard().unwrap();
+    next.discard().unwrap();
+    fs::remove_dir_all(config.state_dir).unwrap();
 }

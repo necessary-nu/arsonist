@@ -1,0 +1,103 @@
+use super::*;
+use std::{
+    io::{Read, Seek},
+    os::unix::fs::symlink,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+fn temporary() -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "arsonist-clone-{}-{nonce}-{sequence}",
+        std::process::id()
+    ));
+    fs::create_dir(&path).unwrap();
+    path
+}
+
+#[test]
+fn copy_fallback_preserves_sparse_contents_and_source_position() {
+    let path = temporary();
+    let mut source = File::create_new(path.join("source")).unwrap();
+    source.set_len(3 * 1024 * 1024 + 17).unwrap();
+    source.write_all_at(b"begin", 0).unwrap();
+    source.write_all_at(b"tail", 3 * 1024 * 1024 + 13).unwrap();
+    drop(source);
+    source = File::open(path.join("source")).unwrap();
+    source.seek(io::SeekFrom::Start(123)).unwrap();
+    let mut output = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path.join("copy"))
+        .unwrap();
+    copy_disk(&source, &output).unwrap();
+    assert_eq!(source.stream_position().unwrap(), 123);
+    let mut contents = vec![];
+    output.read_to_end(&mut contents).unwrap();
+    assert_eq!(&contents[..5], b"begin");
+    assert!(
+        contents[5..contents.len() - 4]
+            .iter()
+            .all(|byte| *byte == 0)
+    );
+    assert_eq!(&contents[contents.len() - 4..], b"tail");
+    assert_eq!(contents.len(), source.metadata().unwrap().len() as usize);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn clones_are_private_independent_and_never_overwrite() {
+    let path = temporary();
+    let directory = directory(&path).unwrap();
+    fs::write(path.join("source"), b"immutable bytes").unwrap();
+    fs::set_permissions(path.join("source"), fs::Permissions::from_mode(0o444)).unwrap();
+    let source = immutable_file(&directory, c"source").unwrap();
+    let uid = nix::unistd::getuid().as_raw();
+    let gid = nix::unistd::getgid().as_raw();
+    clone_disk(&source, &directory, c"first", uid, gid).unwrap();
+    clone_disk(&source, &directory, c"second", uid, gid).unwrap();
+    assert!(clone_disk(&source, &directory, c"first", uid, gid).is_err());
+    fs::write(path.join("first"), b"job state").unwrap();
+    assert_eq!(fs::read(path.join("second")).unwrap(), b"immutable bytes");
+    assert_eq!(fs::read(path.join("source")).unwrap(), b"immutable bytes");
+    let cloned = fs::metadata(path.join("second")).unwrap();
+    assert_eq!(cloned.mode() & 0o777, 0o600);
+    assert_eq!(cloned.uid(), uid);
+    assert_eq!(cloned.nlink(), 1);
+    assert_ne!(cloned.ino(), source.metadata().unwrap().ino());
+    fs::remove_file(path.join("source")).unwrap();
+    clone_disk(&source, &directory, c"after-prune", uid, gid).unwrap();
+    assert_eq!(
+        fs::read(path.join("after-prune")).unwrap(),
+        b"immutable bytes"
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn source_links_and_replaced_directories_are_rejected() {
+    let path = temporary();
+    let parent = directory(&path).unwrap();
+    fs::write(path.join("source"), b"source").unwrap();
+    fs::set_permissions(path.join("source"), fs::Permissions::from_mode(0o444)).unwrap();
+    symlink("source", path.join("link")).unwrap();
+    assert!(immutable_file(&parent, c"link").is_err());
+    fs::hard_link(path.join("source"), path.join("hardlink")).unwrap();
+    assert!(immutable_file(&parent, c"source").is_err());
+    let owned = Directory::create(&parent, &path, c"owned", false).unwrap();
+    fs::rename(&owned.path, path.join("old")).unwrap();
+    fs::create_dir(&owned.path).unwrap();
+    fs::write(owned.path.join("replacement"), "preserve me").unwrap();
+    assert!(owned.remove().is_err());
+    assert_eq!(
+        fs::read(owned.path.join("replacement")).unwrap(),
+        b"preserve me"
+    );
+    fs::remove_dir_all(path).unwrap();
+}

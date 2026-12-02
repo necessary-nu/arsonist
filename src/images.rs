@@ -21,18 +21,21 @@ use crate::{error, info};
 /// The current version and the one before it.
 const VERSIONS_KEPT: usize = 2;
 const META: &str = "image.json";
+pub mod macos;
 pub const KERNEL_FILE: &str = "vmlinux";
 pub const ROOTFS_FILE: &str = "rootfs.erofs";
 pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 // [spec:ars:def:images.versions.directory]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
     /// `registry/repository@sha256:…`
     pub image: String,
     /// The image config's `Env`, which Docker would have set.
     #[serde(default)]
     pub env: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macos: Option<macos::Metadata>,
 }
 
 #[derive(Debug, Clone)]
@@ -235,6 +238,7 @@ fn build_kernel(
     Ok(Meta {
         image: r.pinned(&resolved.digest),
         env: vec![],
+        macos: None,
     })
 }
 
@@ -310,6 +314,7 @@ fn build_image(
     Ok(Meta {
         image: r.pinned(&resolved.digest),
         env,
+        macos: None,
     })
 }
 

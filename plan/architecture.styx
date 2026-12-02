@@ -4,7 +4,7 @@ elements (
         name "Image distribution and publication"
         kind @subsystem
         lifecycle @active
-        exposes (src/registry/ src/layers.rs src/tarball.rs src/images.rs)
+        exposes (src/registry/ src/layers.rs src/tarball.rs src/images.rs src/images/)
         owns ([spec:ars:req:images.registry] [spec:ars:req:images.layers] [spec:ars:req:images.versions])
         depends_on ([arch:ars:configuration])
     }
