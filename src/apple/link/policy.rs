@@ -68,6 +68,7 @@ pub(super) fn allowed(
                     packet.src_addr() == address.guest_ip
                         && packet.dst_addr() == address.host_ip
                         && frame.dst_addr() == host
+                        && tcp.src_port() == CONTROL_PORT
                         && tcp.dst_port() == CONTROL_PORT
                 }
                 _ => false,

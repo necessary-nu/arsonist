@@ -28,9 +28,7 @@ impl Client {
             tcp::SocketBuffer::new(vec![0; 65536]),
             tcp::SocketBuffer::new(vec![0; 65536]),
         );
-        socket
-            .connect(interface.context(), (address.host_ip, CONTROL_PORT), 49152)
-            .unwrap();
+        socket.listen((address.guest_ip, CONTROL_PORT)).unwrap();
         let mut sockets = SocketSet::new(vec![]);
         let handle = sockets.add(socket);
         Self {
@@ -72,11 +70,22 @@ fn private_endpoint_carries_one_tcp_connection() {
         .unwrap();
     let (mut link, endpoint) = Link::new(address.clone()).unwrap();
     let mut client = Client::new(endpoint, &address);
+    client.sockets.get_mut::<tcp::Socket>(client.handle).abort();
+    let listen_at = Instant::now() + Duration::from_millis(200);
+    let mut listening = false;
     let mut sent = false;
     let mut received = vec![];
     let deadline = Instant::now() + Duration::from_secs(3);
     while received.len() < 12 {
         assert!(Instant::now() < deadline);
+        if !listening && Instant::now() >= listen_at {
+            client
+                .sockets
+                .get_mut::<tcp::Socket>(client.handle)
+                .listen((address.guest_ip, CONTROL_PORT))
+                .unwrap();
+            listening = true;
+        }
         client.poll();
         link.poll().unwrap();
         let socket = client.sockets.get_mut::<tcp::Socket>(client.handle);
@@ -111,5 +120,20 @@ fn private_endpoint_carries_one_tcp_connection() {
         assert!(Instant::now() < deadline);
         client.poll();
         link.poll().unwrap();
+    }
+    client
+        .sockets
+        .get_mut::<tcp::Socket>(client.handle)
+        .listen((address.guest_ip, CONTROL_PORT))
+        .unwrap();
+    link.next_connect = Instant::now();
+    for _ in 0..10 {
+        link.poll().unwrap();
+        client.poll();
+        assert!(link.receive(&mut [0; 32]).is_err());
+        assert_eq!(
+            client.sockets.get::<tcp::Socket>(client.handle).state(),
+            tcp::State::Listen
+        );
     }
 }

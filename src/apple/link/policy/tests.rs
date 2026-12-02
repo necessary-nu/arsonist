@@ -18,7 +18,7 @@ fn packet() -> (Vec<u8>, SlotAddress, EthernetAddress, EthernetAddress) {
     packet[23] = 6;
     packet[26..30].copy_from_slice(&address.guest_ip.octets());
     packet[30..34].copy_from_slice(&address.host_ip.octets());
-    packet[34..36].copy_from_slice(&49152u16.to_be_bytes());
+    packet[34..36].copy_from_slice(&CONTROL_PORT.to_be_bytes());
     packet[36..38].copy_from_slice(&CONTROL_PORT.to_be_bytes());
     packet[46] = 0x50;
     (packet, address, guest, host)
@@ -32,6 +32,7 @@ fn only_the_assigned_control_destination_is_accepted() {
         (6, 2),
         (26, 127),
         (30, 8),
+        (34, 0),
         (36, 0),
         (12, 0x86),
         (20, 0x20),

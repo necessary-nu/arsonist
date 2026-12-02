@@ -1,6 +1,6 @@
 use std::{
     io::{self, Read, Write},
-    net::{SocketAddrV4, TcpStream},
+    net::{IpAddr, Ipv4Addr, TcpStream},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -45,10 +45,14 @@ pub struct Bootstrap {
 }
 
 impl Bootstrap {
-    /// The address must be Arsonist's gateway on the private guest NIC. The boot ID
-    /// binds messages on that endpoint; it does not authenticate an arbitrary TCP server.
-    pub fn connect(address: SocketAddrV4, state: &Path) -> Result<Self> {
-        let stream = TcpStream::connect_timeout(&address.into(), Duration::from_secs(1))?;
+    /// Accept only Arsonist's gateway on the assigned private NIC. The NIC's
+    /// endpoint binding authenticates the host; an IP address or boot ID alone cannot.
+    pub fn accept(stream: TcpStream, gateway: Ipv4Addr, state: &Path) -> Result<Self> {
+        ensure!(
+            stream.peer_addr()?.ip() == IpAddr::V4(gateway),
+            "unexpected bootstrap peer"
+        );
+        stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(Duration::from_millis(25)))?;
         stream.set_write_timeout(Some(Duration::from_secs(1)))?;
         let mut client = Self {

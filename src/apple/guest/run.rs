@@ -1,5 +1,5 @@
 use std::{
-    net::{Ipv4Addr, SocketAddrV4},
+    net::{IpAddr, Ipv4Addr, TcpListener},
     path::Path,
     process::Command,
     time::{Duration, Instant},
@@ -13,7 +13,12 @@ use super::{
     agent::{Agent, Event},
 };
 
-pub fn run(interface: &str, gateway: Option<Ipv4Addr>, state: &Path) -> Result<()> {
+pub fn run(
+    interface: &str,
+    address: Option<Ipv4Addr>,
+    gateway: Option<Ipv4Addr>,
+    state: &Path,
+) -> Result<()> {
     let uid = nix::unistd::getuid();
     ensure!(
         !uid.is_root() && uid == nix::unistd::geteuid(),
@@ -22,6 +27,7 @@ pub fn run(interface: &str, gateway: Option<Ipv4Addr>, state: &Path) -> Result<(
     let signals =
         crate::signals::Signals::block(&[Signal::SIGTERM, Signal::SIGINT, Signal::SIGCHLD])?;
     let deadline = Instant::now() + Duration::from_secs(120);
+    let mut listener = None;
     let mut bootstrap = loop {
         ensure!(
             !matches!(
@@ -30,11 +36,35 @@ pub fn run(interface: &str, gateway: Option<Ipv4Addr>, state: &Path) -> Result<(
             ),
             "bootstrap stopped before connecting"
         );
-        let address = gateway.map(Ok).unwrap_or_else(|| router(interface));
-        if let Ok(address) = address
-            && let Ok(client) = Bootstrap::connect(SocketAddrV4::new(address, 27222), state)
-        {
-            break client;
+        if listener.is_none() {
+            let address = address
+                .map(Ok)
+                .unwrap_or_else(|| interface_address(&["getifaddr", interface]));
+            let gateway = gateway
+                .map(Ok)
+                .unwrap_or_else(|| interface_address(&["getoption", interface, "router"]));
+            if let (Ok(address), Ok(gateway)) = (address, gateway) {
+                for ip in [address, gateway] {
+                    ensure!(
+                        !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast(),
+                        "invalid bootstrap address"
+                    );
+                }
+                let socket = TcpListener::bind((address, crate::apple::link::CONTROL_PORT))
+                    .context("binding the guest control listener")?;
+                socket.set_nonblocking(true)?;
+                listener = Some((socket, gateway));
+            }
+        }
+        if let Some((listener, gateway)) = &listener {
+            match listener.accept() {
+                Ok((stream, peer)) if peer.ip() == IpAddr::V4(*gateway) => {
+                    break Bootstrap::accept(stream, *gateway, state)?;
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error).context("accepting the guest control connection"),
+            }
         }
         ensure!(
             Instant::now() < deadline,
@@ -42,6 +72,7 @@ pub fn run(interface: &str, gateway: Option<Ipv4Addr>, state: &Path) -> Result<(
         );
         std::thread::sleep(Duration::from_millis(100));
     };
+    drop(listener);
     let result = supervise(&mut bootstrap, &signals, deadline);
     if let Err(error) = &result {
         let message = format!("{error:#}").chars().take(500).collect();
@@ -93,18 +124,17 @@ fn supervise(
     }
 }
 
-fn router(interface: &str) -> Result<Ipv4Addr> {
+fn interface_address(args: &[&str]) -> Result<Ipv4Addr> {
+    let interface = args[1];
     ensure!(
         !interface.is_empty()
             && interface.len() <= 16
             && interface.bytes().all(|b| b.is_ascii_alphanumeric()),
         "invalid guest interface"
     );
-    let output = Command::new("/usr/sbin/ipconfig")
-        .args(["getoption", interface, "router"])
-        .output()?;
+    let output = Command::new("/usr/sbin/ipconfig").args(args).output()?;
     if !output.status.success() {
-        bail!("guest DHCP router is not available");
+        bail!("guest DHCP address is not available");
     }
     let address = std::str::from_utf8(&output.stdout)?.trim().parse()?;
     Ok(address)

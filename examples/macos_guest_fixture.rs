@@ -22,6 +22,17 @@ fn main() -> anyhow::Result<()> {
         "paths must be absolute"
     );
     ensure!(mount != std::path::Path::new("/"), "refusing the host root");
+    let filesystem = nix::sys::statfs::statfs(mount)?;
+    ensure!(
+        !filesystem
+            .flags()
+            .contains(nix::mount::MntFlags::MNT_IGNORE_OWNERSHIP),
+        "mount the disposable guest Data volume with ownership enabled"
+    );
+    ensure!(
+        fs::metadata(mount)?.dev() != fs::metadata("/System/Volumes/Data")?.dev(),
+        "refusing the host Data volume"
+    );
     ensure!(
         home.components().all(|c| matches!(
             c,

@@ -75,9 +75,17 @@ bundle for inspection. Export retains `linux/amd64` as its default.
 ## Guest bootstrap validation
 
 `arsonist macos-guest --state-dir PATH` runs as an unprivileged user inside
-the guest. It discovers the DHCP router on `en0` by default; `--interface`
-selects another interface and `--gateway` supplies an explicit IPv4 address.
-The endpoint must be Arsonist's gateway on the assigned private NIC. The
+the guest. It discovers its address and DHCP router on `en0` by default;
+`--interface` selects another interface, and `--address` and `--gateway`
+supply explicit IPv4 addresses. The guest listens on its assigned address,
+accepts Arsonist's connection from the private gateway, and closes the listener.
+Arsonist initiates the TCP connection over that boot's private NIC and retries
+only until a connection is established. It never reconnects a lost session.
+This direction avoids macOS local-network approval for an outgoing guest
+connection: [Apple's networking rules](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy#Local-network-operations)
+permit listening for and accepting TCP connections without that approval.
+The private NIC endpoint binding remains the authentication boundary; an IP
+address or boot ID alone does not authenticate an arbitrary peer. The
 bootstrap consumes its private state directory before accepting credentials
 and refuses a second launch from that directory. Publish images before this
 state has been consumed. The Buildkite startup hook requires the registered
@@ -112,12 +120,13 @@ and checks source image preservation. Failed guest assertions retain the
 stopped private disk for diagnosis. This fixture is not the real Buildkite
 agent or proof of a working CI job.
 
-On macOS 27.2 (26B123), the initial fixture using a macOS 26.3 (25D125)
-image timed out after 180 seconds without guest readiness. A diagnostic using
-the image's recorded machine identity also timed out. Both executors reported
-stopped VMs and exited successfully; neither stopped disk had a bootstrap log.
-The cause remains under investigation. Earlier VM-start/DHCP tests do not
-establish that this bootstrap runs.
+On macOS 27.2 (26B123), a macOS 26.3 (25D125) guest with a fresh machine
+identity passes readiness, drain, completion and disposal as UID 501. The
+fixture must be written with filesystem ownership enabled; its preparer rejects
+ownership-disabled mounts and the host Data volume. Guest-initiated TCP was
+blocked by macOS local-network privacy, which is why the host now initiates
+the connection. Real Buildkite execution, configured file/cache delivery and
+system-service behavior remain unverified by this controlled-agent fixture.
 
 ## Host commands and upgrades
 

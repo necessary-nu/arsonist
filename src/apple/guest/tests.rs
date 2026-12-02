@@ -19,17 +19,35 @@ impl Fixture {
     }
     fn connect(&self) -> (Bootstrap, BufReader<TcpStream>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let address = match listener.local_addr().unwrap() {
-            std::net::SocketAddr::V4(a) => a,
-            _ => unreachable!(),
-        };
-        let bootstrap = Bootstrap::connect(address, &self.state()).unwrap();
-        let (server, _) = listener.accept().unwrap();
+        let server = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let bootstrap = Bootstrap::accept(
+            listener.accept().unwrap().0,
+            Ipv4Addr::LOCALHOST,
+            &self.state(),
+        )
+        .unwrap();
         server
             .set_read_timeout(Some(Duration::from_secs(1)))
             .unwrap();
         (bootstrap, BufReader::new(server))
     }
+}
+
+#[test]
+fn unexpected_peer_cannot_consume_boot_state() {
+    let fixture = Fixture::new();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    assert!(
+        Bootstrap::accept(
+            listener.accept().unwrap().0,
+            Ipv4Addr::new(127, 0, 0, 2),
+            &fixture.state()
+        )
+        .is_err()
+    );
+    assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
+    assert!(!fixture.state().exists());
 }
 impl Drop for Fixture {
     fn drop(&mut self) {

@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{BufRead, BufReader, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    net::{Ipv4Addr, TcpStream},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -49,9 +49,16 @@ impl Drop for Process {
     }
 }
 
-fn start(listener: &TcpListener, root: &Path) -> (Process, BufReader<TcpStream>) {
+fn start(root: &Path) -> (Process, BufReader<TcpStream>) {
     let child = Command::new(env!("CARGO_BIN_EXE_arsonist"))
-        .args(["macos-guest", "--gateway", "127.0.0.1", "--state-dir"])
+        .args([
+            "macos-guest",
+            "--address",
+            "127.0.0.1",
+            "--gateway",
+            "127.0.0.1",
+            "--state-dir",
+        ])
         .arg(root.join("state"))
         .env("ARSONIST_TEST_HOST_SECRET", "must-not-reach-agent")
         .stdin(Stdio::null())
@@ -60,9 +67,8 @@ fn start(listener: &TcpListener, root: &Path) -> (Process, BufReader<TcpStream>)
     let mut process = Process(child);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        match listener.accept() {
-            Ok((socket, _)) => {
-                socket.set_nonblocking(false).unwrap();
+        match TcpStream::connect((Ipv4Addr::LOCALHOST, 27222)) {
+            Ok(socket) => {
                 socket
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
@@ -71,7 +77,7 @@ fn start(listener: &TcpListener, root: &Path) -> (Process, BufReader<TcpStream>)
                     .unwrap();
                 return (process, BufReader::new(socket));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {}
             Err(error) => panic!("{error}"),
         }
         assert!(
@@ -166,20 +172,21 @@ while :; do /bin/sleep 0.05; done
 #[test]
 fn guest_cli_controls_one_agent_and_refuses_restart() {
     assert!(!nix::unistd::getuid().is_root());
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 27222))
-        .expect("the guest protocol fixture needs an unused loopback port 27222");
-    listener.set_nonblocking(true).unwrap();
     for mode in [
         "drain", "signal", "complete", "failed", "early", "multiple", "lost", "override",
     ] {
         let root = fixture();
-        let (mut child, mut socket) = start(&listener, &root);
+        let (mut child, mut socket) = start(&root);
         assert!(matches!(event(&mut socket, 0), GuestEvent::Hello {}));
         send(&mut socket, 0, HostCommand::Challenge {});
         assert!(matches!(
             event(&mut socket, 1),
             GuestEvent::BootstrapReady {}
         ));
+        assert!(
+            TcpStream::connect((Ipv4Addr::LOCALHOST, 27222)).is_err(),
+            "bootstrap kept its listener open after binding the host"
+        );
         let mut configuration = job(&root, mode);
         if mode == "override" {
             configuration.agent.insert(2, "--spawn=2".into());
@@ -233,7 +240,7 @@ fn guest_cli_controls_one_agent_and_refuses_restart() {
         if ["drain", "signal"].contains(&mode) {
             assert_eq!(fs::read_to_string(root.join("drains")).unwrap(), "drain\n");
         }
-        let (mut restarted, mut socket) = start(&listener, &root);
+        let (mut restarted, mut socket) = start(&root);
         assert!(matches!(event(&mut socket, 0), GuestEvent::Hello {}));
         send(&mut socket, 0, HostCommand::Challenge {});
         assert!(matches!(event(&mut socket, 1), GuestEvent::Failed { .. }));

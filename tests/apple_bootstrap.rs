@@ -157,6 +157,13 @@ tags = ["queue=synthetic"]
             std::thread::sleep(Duration::from_millis(5));
         }
     })();
+    eprintln!(
+        "guest transport: DHCP ACKs={}, accepted frames={}, denied frames={}, agent ready={}",
+        link.statistics.dhcp_acks,
+        link.statistics.accepted_frames,
+        link.statistics.denied_frames,
+        session.ready()
+    );
     executor.command(Action::Stop)?;
     executor.wait_for(State::Stopped, Duration::from_secs(40))?;
     ensure!(

@@ -1,4 +1,8 @@
-use std::{io, os::unix::net::UnixDatagram, time::Instant};
+use std::{
+    io,
+    os::unix::net::UnixDatagram,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, ensure};
 use smoltcp::{
@@ -35,6 +39,7 @@ pub struct Link {
     dhcp: SocketHandle,
     clock: Instant,
     connected: bool,
+    next_connect: Instant,
     pub statistics: Statistics,
 }
 
@@ -71,7 +76,6 @@ impl Link {
         );
         control.set_timeout(Some(StackDuration::from_secs(30)));
         control.set_keep_alive(Some(StackDuration::from_secs(5)));
-        control.listen((address.host_ip, CONTROL_PORT))?;
         let control = sockets.add(control);
         let buffer = || udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 8], vec![0; 8192]);
         let mut dhcp = udp::Socket::new(buffer(), buffer());
@@ -90,6 +94,7 @@ impl Link {
                 dhcp,
                 clock: Instant::now(),
                 connected: false,
+                next_connect: Instant::now(),
                 statistics: Statistics::default(),
             },
             worker,
@@ -97,6 +102,18 @@ impl Link {
     }
 
     pub fn poll(&mut self) -> Result<()> {
+        let control = self.sockets.get_mut::<tcp::Socket>(self.control);
+        if !self.connected
+            && control.state() == tcp::State::Closed
+            && Instant::now() >= self.next_connect
+        {
+            control.connect(
+                self.interface.context(),
+                (self.address.guest_ip, CONTROL_PORT),
+                (self.address.host_ip, CONTROL_PORT),
+            )?;
+            self.next_connect = Instant::now() + Duration::from_secs(1);
+        }
         let mut buffer = [0; 65536];
         for _ in 0..device::BURST {
             let length = match self.endpoint.recv(&mut buffer) {

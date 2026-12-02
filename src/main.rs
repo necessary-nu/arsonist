@@ -30,6 +30,8 @@ enum Command {
         #[arg(long, default_value = "en0")]
         interface: String,
         #[arg(long)]
+        address: Option<std::net::Ipv4Addr>,
+        #[arg(long)]
         gateway: Option<std::net::Ipv4Addr>,
         #[arg(long)]
         state_dir: PathBuf,
@@ -134,9 +136,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         Command::MacosGuest {
             interface,
+            address,
             gateway,
             state_dir,
-        } => arsonist::apple::guest::run(&interface, gateway, &state_dir),
+        } => arsonist::apple::guest::run(&interface, address, gateway, &state_dir),
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         Command::MacosGuestReady => arsonist::apple::guest::notify_ready(),
         Command::Setup => host::setup(&cli.config),
