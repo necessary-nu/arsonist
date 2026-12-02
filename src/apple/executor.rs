@@ -49,6 +49,12 @@ impl Executor {
         );
         let user = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid))?
             .context("executor identity has no account record")?;
+        let gid = user.gid.as_raw();
+        ensure!(
+            gid > 0,
+            "executor account must have an unprivileged primary group"
+        );
+        let privileged = current.is_root();
         let signature = signature::Signature::inspect(executable)?;
         let _validated = connected_socket(network.as_raw_fd(), libc::SOCK_DGRAM)?;
         let (control, worker_control) = UnixStream::pair()?;
@@ -70,13 +76,22 @@ impl Executor {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
-        if current.as_raw() != uid {
-            command.gid(user.gid.as_raw()).uid(uid);
-        }
         crate::signals::unblocked(&mut command);
-        // SAFETY: Post-fork setup uses only fcntl. CLOEXEC preserves Rust's exec-error pipe until exec.
+        // SAFETY: Post-fork setup uses only credential syscalls and fcntl.
+        // CLOEXEC preserves Rust's exec-error pipe until exec.
         unsafe {
             command.pre_exec(move || {
+                // Command::uid ignores EPERM from setgroups; a privileged launcher must not
+                // continue with its host groups after a failed group drop.
+                if privileged && libc::setgroups(1, &gid) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::setgid(gid) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::setuid(uid) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
                 for descriptor in 3..descriptor_limit as i32 {
                     let flags = libc::fcntl(descriptor, libc::F_GETFD);
                     if flags < 0 {
@@ -111,7 +126,7 @@ impl Executor {
             event_sequence: 1,
             state: None,
         };
-        signature.check_process(&executor.child, uid)?;
+        signature.check_process(&executor.child, uid, gid)?;
         executor.channel.send(launch)?;
         executor.wait_for(State::Configured, Duration::from_secs(30))?;
         Ok(executor)

@@ -133,14 +133,22 @@ Additional entitlements are rejected, including network and library-validation
 exceptions. The configured bundle is supplied by the operator; ad hoc signing
 is supported, so this check does not authenticate a distributor certificate.
 
-Before sending boot configuration, Arsonist verifies the child's real and
-effective slot UID and checks its running code against the inspected code
+Before sending boot configuration, Arsonist verifies that the child's real,
+effective and saved UID/GID match its slot account and nonzero primary group,
+and checks its running code against the inspected code
 directory hash. This uses Apple's [dynamic code validation](https://developer.apple.com/documentation/security/seccodecheckvalidity(_:_:_:)),
 so replacing the executable path between inspection and launch cannot substitute
 a different code identity. Package the native Apple silicon Cargo binary; a
 universal binary whose executed slice differs from the inspected slice is
 rejected. The executor receives an empty environment and starts in its private
 boot directory.
+
+A privileged supervisor replaces the child's supplementary groups with the
+slot's primary group before setting its GID and UID. Every credential syscall
+must succeed; a failed group drop aborts launch. A current-user supervisor sets
+its own account's UID/GID and retains its existing supplementary groups.
+The privileged transition remains unverified because validation runs only as
+the current unprivileged user.
 
 Only standard input/output/error and the assigned control/network sockets may
 cross the executor's initial `exec`. Crabapple owns the inherited sockets,

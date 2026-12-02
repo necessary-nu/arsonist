@@ -95,7 +95,7 @@ impl Signature {
         Ok(Self(requirement))
     }
 
-    pub fn check_process(&self, child: &Child, uid: u32) -> Result<()> {
+    pub fn check_process(&self, child: &Child, uid: u32, gid: u32) -> Result<()> {
         let pid: i32 = child.id().try_into()?;
         let mut identity = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
@@ -115,10 +115,7 @@ impl Signature {
         );
         // SAFETY: proc_pidinfo initialized the complete structure above.
         let identity = unsafe { identity.assume_init() };
-        ensure!(
-            uid > 0 && identity.pbi_uid == uid && identity.pbi_ruid == uid,
-            "executor process has the wrong slot identity"
-        );
+        require_identity(&identity, uid, gid)?;
         let pid = CFNumber::new_i32(pid);
         // SAFETY: The constant is an immutable CFString; dictionary values are CF numbers.
         let attributes = unsafe { CFDictionary::from_slices(&[kSecGuestAttributePid], &[&*pid]) };
@@ -143,6 +140,21 @@ impl Signature {
         );
         Ok(())
     }
+}
+
+fn require_identity(identity: &libc::proc_bsdinfo, uid: u32, gid: u32) -> Result<()> {
+    ensure!(
+        uid > 0
+            && gid > 0
+            && identity.pbi_uid == uid
+            && identity.pbi_ruid == uid
+            && identity.pbi_svuid == uid
+            && identity.pbi_gid == gid
+            && identity.pbi_rgid == gid
+            && identity.pbi_svgid == gid,
+        "executor real, effective and saved credentials must match its slot account"
+    );
+    Ok(())
 }
 
 fn field<T: ConcreteType>(dictionary: &CFDictionary, key: &CFString) -> Result<CFRetained<T>> {
