@@ -96,6 +96,7 @@ pub fn run(config_path: &Path, slot: &str, runtime: &mut impl Runtime) -> Result
 // [spec:ars:sem:runtime.slots.reload]
 // [spec:ars:sem:runtime.slots.retry]
 // [spec:ars:req:runtime.slots.stop]
+// [spec:ars:req:crabapple.host.service]
 fn run_with(control: &mut impl Control, name: &str, runtime: &mut impl Runtime) -> Result<Exit> {
     let mut config = control.load()?;
     let backend = config.backend;

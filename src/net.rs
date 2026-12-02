@@ -175,6 +175,7 @@ fn has_docker_user_chain() -> bool {
 
 // [spec:ars:req:host.network.rule-lifecycle]
 pub fn network_up(subnet: Subnet, configured_uplink: Option<&str>) -> Result<()> {
+    crate::backend::Backend::Firecracker.check_host()?;
     let uplink = uplink(configured_uplink)?;
     std::fs::write("/proc/sys/net/ipv4/ip_forward", "1\n").context("enabling IPv4 forwarding")?;
     Cmd::new("nft")
@@ -202,6 +203,7 @@ pub fn network_up(subnet: Subnet, configured_uplink: Option<&str>) -> Result<()>
 
 // [spec:ars:req:host.network.rule-lifecycle]
 pub fn network_down() -> Result<()> {
+    crate::backend::Backend::Firecracker.check_host()?;
     Cmd::new("nft")
         .args(["delete", "table", "ip", NFT_TABLE])
         .ok_codes(&[1])
@@ -226,6 +228,7 @@ pub fn network_down() -> Result<()> {
 /// Recreate the slot's tap, owned by its jail uid so Firecracker can open it.
 // [spec:ars:req:host.network]
 pub fn tap_up(addr: &SlotAddress, uid: u32) -> Result<()> {
+    crate::backend::Backend::Firecracker.check_host()?;
     tap_down(addr)?;
     Cmd::new("ip")
         .args(["tuntap", "add", "dev", &addr.tap, "mode", "tap", "user"])
@@ -248,6 +251,7 @@ pub fn tap_up(addr: &SlotAddress, uid: u32) -> Result<()> {
 
 // [spec:ars:req:host.network]
 pub fn tap_down(addr: &SlotAddress) -> Result<()> {
+    crate::backend::Backend::Firecracker.check_host()?;
     if Cmd::new("ip").args(["link", "show", &addr.tap]).succeeds() {
         Cmd::new("ip").args(["link", "del", &addr.tap]).run()?;
     }

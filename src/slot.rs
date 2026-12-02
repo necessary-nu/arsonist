@@ -138,6 +138,11 @@ fn prepare_cache(config: &Config, slot: &Slot, image: &Version) -> Result<()> {
 
 // [spec:ars:sem:runtime.slots.cache]
 pub fn reset_cache(config: &Config, slot: &Slot) -> Result<()> {
+    anyhow::ensure!(
+        config.backend == crate::backend::Backend::Firecracker,
+        "macOS cache reset is unavailable until the Apple cache adapter is configured"
+    );
+    config.backend.check_host()?;
     let paths = cache_paths(config, slot);
     match fs::remove_file(&paths.disk) {
         Ok(()) => info!(
@@ -335,6 +340,7 @@ fn prepare_boot(
 }
 
 /// First stop drains the current job; a second stop terminates its VM.
+// [spec:ars:req:crabapple.host.platform]
 pub fn run(config_path: &Path, slot_name: &str) -> Result<supervisor::Exit> {
     let config = Config::load(config_path)?;
     if config.backend == crate::backend::Backend::Crabapple {

@@ -1,7 +1,7 @@
 //! Host commands that are not the slot loop: setup, status, registry login.
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
@@ -11,11 +11,18 @@ use crate::cmd::Cmd;
 use crate::config::{Config, DEFAULT_CONFIG_PATH};
 use crate::registry::{Credential, Credentials};
 use crate::slot::{cache_paths, ext4_usage};
-use crate::{firecracker, images, info, systemd, warn};
+#[cfg(target_os = "linux")]
+use crate::{firecracker, warn};
+use crate::{images, info, systemd};
 
+#[cfg(target_os = "linux")]
 const BIN_DIR: &str = "/usr/local/bin";
+#[cfg(target_os = "linux")]
 const APT_PACKAGES: &[&str] = &["e2fsprogs", "erofs-utils", "iproute2", "nftables"];
+#[cfg(target_os = "linux")]
 const EXAMPLE_CONFIG: &str = include_str!("../config.example.toml");
+#[cfg(target_os = "macos")]
+const EXAMPLE_CONFIG: &str = include_str!("../config.macos.example.toml");
 
 pub fn install(config: &Config, print: bool) -> Result<()> {
     config.backend.check_host()?;
@@ -55,41 +62,60 @@ pub fn install(config: &Config, print: bool) -> Result<()> {
 /// Install what a host needs, and an example config if there is none.
 // [spec:ars:req:host.operations.setup]
 pub fn setup(config_path: &Path) -> Result<()> {
-    if std::env::consts::OS != "linux" || std::env::consts::ARCH != "x86_64" {
-        bail!("arsonist hosts are x86_64 Linux");
+    #[cfg(target_os = "linux")]
+    {
+        crate::backend::Backend::Firecracker.check_host()?;
+        if !Path::new("/dev/kvm").exists() {
+            bail!(
+                "/dev/kvm is missing: enable virtualisation in the firmware, or nested virtualisation on the hypervisor"
+            );
+        }
+        if Cmd::new("apt-get").arg("--version").succeeds() {
+            Cmd::new("apt-get").arg("update").run()?;
+            Cmd::new("apt-get")
+                .args(["install", "-y"])
+                .args(APT_PACKAGES)
+                .run()?;
+            info!("installed {}", APT_PACKAGES.join(", "));
+        } else {
+            warn!(
+                "no apt-get; install these yourself: {}",
+                APT_PACKAGES.join(", ")
+            );
+        }
+        firecracker::install(Path::new(BIN_DIR))?;
     }
-    if !Path::new("/dev/kvm").exists() {
-        bail!(
-            "/dev/kvm is missing: enable virtualisation in the firmware, or nested virtualisation on the hypervisor"
-        );
-    }
-    if Cmd::new("apt-get").arg("--version").succeeds() {
-        Cmd::new("apt-get").arg("update").run()?;
-        Cmd::new("apt-get")
-            .args(["install", "-y"])
-            .args(APT_PACKAGES)
-            .run()?;
-        info!("installed {}", APT_PACKAGES.join(", "));
-    } else {
-        warn!(
-            "no apt-get; install these yourself: {}",
-            APT_PACKAGES.join(", ")
-        );
-    }
-    firecracker::install(Path::new(BIN_DIR))?;
+    #[cfg(target_os = "macos")]
+    crate::backend::Backend::Crabapple.check_host()?;
 
     let dir = config_path.parent().unwrap_or(Path::new("/"));
     fs::create_dir_all(dir)?;
     if config_path == Path::new(DEFAULT_CONFIG_PATH) {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
-    if !config_path.exists() {
-        fs::write(config_path, EXAMPLE_CONFIG)?;
-        info!(
-            "wrote {} from the example. Edit it, put the agent token in the token_file, log in to the registries with `arsonist auth login`, then run `arsonist install`.",
-            config_path.display()
-        );
-    }
+    let mut file = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(config_path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            anyhow::ensure!(
+                fs::symlink_metadata(config_path)?.file_type().is_file(),
+                "configuration must be a regular file"
+            );
+            info!("kept existing configuration at {}", config_path.display());
+            return Ok(());
+        }
+        Err(error) => return Err(error).context("creating host configuration"),
+    };
+    file.write_all(EXAMPLE_CONFIG.as_bytes())?;
+    file.sync_all()?;
+    info!(
+        "wrote {} from the example. Edit it, put the agent token in the token_file, log in to the registries with `arsonist auth login`, then run `arsonist install`.",
+        config_path.display()
+    );
     Ok(())
 }
 
@@ -191,4 +217,56 @@ pub fn login(auth_file: &Path, registry: &str, username: &str) -> Result<()> {
         auth_file.display()
     );
     Ok(())
+}
+
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+mod tests {
+    use super::*;
+
+    // [spec:ars:req:crabapple.host.platform/test]
+    #[test]
+    fn setup_preserves_configuration_and_rejects_redirects() {
+        let directory = std::env::temp_dir().join(format!("arsonist-setup-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("config.toml");
+        setup(&path).unwrap();
+        let mut config = Config::load(&path).unwrap();
+        assert_eq!(config.backend, crate::backend::Backend::Crabapple);
+        assert_eq!(config.slots.len(), 1);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let edited = EXAMPLE_CONFIG.replace("count = 1", "count = 0");
+        fs::write(&path, &edited).unwrap();
+        setup(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+        let redirected = directory.join("redirected.toml");
+        std::os::unix::fs::symlink(&path, &redirected).unwrap();
+        assert!(setup(&redirected).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+        config.state_dir = directory.clone();
+        let slot = &config.slots[0];
+        let cache = crate::slot::cache_paths(&config, slot).disk;
+        fs::create_dir(cache.parent().unwrap()).unwrap();
+        fs::write(&cache, b"unrelated Linux cache").unwrap();
+        assert!(crate::slot::reset_cache(&config, slot).is_err());
+        assert_eq!(fs::read(&cache).unwrap(), b"unrelated Linux cache");
+        let network = &config.network;
+        let address = network.subnet.slot(0).unwrap();
+        for result in [
+            crate::net::network_up(network.subnet, network.uplink.as_deref()),
+            crate::net::network_down(),
+            crate::net::tap_up(&address, nix::unistd::getuid().as_raw()),
+            crate::net::tap_down(&address),
+        ] {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Firecracker requires")
+            );
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
 }

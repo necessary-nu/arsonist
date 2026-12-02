@@ -31,6 +31,7 @@ pub struct Services {
 }
 
 impl Services {
+    // [spec:ars:req:crabapple.host.service]
     pub fn new(config: &Config, executable: &Path, uid: u32, home: &Path) -> Result<Self> {
         ensure!(
             config.backend == Backend::Crabapple,
@@ -176,6 +177,7 @@ pub(crate) fn loaded(target: &str) -> Result<bool> {
 }
 
 #[cfg(target_os = "macos")]
+// [spec:ars:req:crabapple.host.service]
 pub fn install(config: &Config, services: &Services) -> Result<()> {
     use crate::{cmd::Cmd, info};
     use std::os::unix::fs::DirBuilderExt;

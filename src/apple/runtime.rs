@@ -30,6 +30,7 @@ pub struct AppleRuntime;
 impl supervisor::Runtime for AppleRuntime {
     type Boot = Boot;
 
+    // [spec:ars:req:crabapple.boundary]
     fn prepare(&mut self, config: &Config, slot: &Slot) -> Result<Option<Boot>> {
         let apple = config
             .crabapple

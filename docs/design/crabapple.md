@@ -72,6 +72,33 @@ publication is not evidence that a guest has completed its bootstrap.
 `arsonist images export IMAGE --platform darwin/arm64` exports the flattened
 bundle for inspection. Export retains `linux/amd64` as its default.
 
+## Host commands and upgrades
+
+On Apple silicon macOS, `arsonist setup` writes the native example from
+`config.macos.example.toml`, keeping an existing configuration intact. The
+operator supplies the signed Crabapple bundle, provisioned images, and existing
+slot accounts. Setup does not build the executor or create those accounts.
+
+`arsonist install --print` renders the image-updater and slot service
+definitions. `arsonist install` reconciles them; `arsonist status` reports
+image compatibility, loaded services, and log paths. System-domain definitions
+use `/Library/LaunchDaemons`; current-user definitions use the account's
+`Library/LaunchAgents` and `user/<uid>` background domain. System-domain
+startup and dedicated-slot-account behavior have not been tested.
+
+Pool configuration reloads between boots, preserving active boot inputs and
+the last valid configuration. Atomically replace the Arsonist binary at its
+installed path to upgrade: the current supervisor finishes disposal, exits,
+and launchd starts the replacement. Changing service arguments or grants
+requires draining and unloading the existing service first. Removing a slot
+and running `install` requests graceful drain and waits for ownership release
+before unloading its service.
+
+The `network up` and `network down` commands manage Linux host networking.
+Apple networking belongs to each boot's private endpoint. Linux firewall,
+TAP, and ext4-cache operations reject macOS hosts; the Apple egress and cache
+adapters remain separate implementation work.
+
 ## Confinement feasibility
 
 The first planned deliverable is a written, reproducible result showing

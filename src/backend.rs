@@ -14,6 +14,7 @@ impl Backend {
         self.check_platform(std::env::consts::OS, std::env::consts::ARCH)
     }
 
+    // [spec:ars:req:crabapple.host.platform]
     pub fn check_platform(self, os: &str, arch: &str) -> Result<()> {
         let (required_os, required_arch) = match self {
             Self::Firecracker => ("linux", "x86_64"),

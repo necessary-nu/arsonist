@@ -12,6 +12,7 @@ struct World {
     events: Vec<String>,
     disposed: usize,
     replace_after: usize,
+    replace_at: Option<Instant>,
 }
 
 struct TestControl {
@@ -29,7 +30,7 @@ impl Control for TestControl {
     }
     fn replaced(&self) -> bool {
         let world = self.world.borrow();
-        world.disposed >= world.replace_after
+        world.disposed >= world.replace_after || world.replace_at.is_some_and(|at| world.now >= at)
     }
     fn now(&self) -> Instant {
         self.world.borrow().now
@@ -145,6 +146,7 @@ fn fixture(preparations: impl IntoIterator<Item = Prepare>) -> (TestControl, Tes
         events: vec![],
         disposed: 0,
         replace_after: 1,
+        replace_at: None,
     }));
     (
         TestControl {
@@ -297,6 +299,7 @@ fn failed_start_is_disposed_before_retry() {
     );
 }
 
+// [spec:ars:req:crabapple.host.service/test]
 #[test]
 fn reload_preserves_last_valid_config_until_next_boot() {
     let (mut control, mut runtime) = fixture([Prepare::Ready, Prepare::Ready]);

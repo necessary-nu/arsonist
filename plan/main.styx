@@ -405,6 +405,14 @@ children (
                         kind @note
                         text "The image updater now selects darwin/arm64 for Crabapple and builds immutable disk/NVRAM/metadata generations through the shared registry and publication path. Failed or incomplete builds preserve current; sparse extraction avoids allocating zero-filled disk regions. Native formatting, Clippy and 107 tests pass, as does Linux all-target cross-compilation. A real macOS VM booted a generation produced through the publication path, negotiated DHCP and stopped cleanly as UID 501 in 6.05 seconds; source and published templates stayed unchanged. That fixture supplies local APFS clones, so it does not prove a complete remote-registry download or guest CI bootstrap. Host operations routing and complete image acceptance remain open."
                     }
+
+                    {
+                        at 2026-12-02T17:56:21.353161Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Host-adapter implementation is complete within the approved unprivileged verification scope. Backend selection, shared slot supervision, native status and image updating, launchd definitions/reconciliation/logs, reload and executable replacement are connected. macOS setup writes its native example without overwriting existing files; Linux firewall/TAP and ext4-cache commands reject macOS before side effects. New regressions prove upgrades wait for completion/disposal and backend changes cannot enter a running supervisor. Native format/Clippy and 110 tests pass; Linux all-target cross-compilation passes, with no Linux runtime execution claimed. Earlier recorded UID-501 real-VM and current-user launchd runs establish actual service launch, repeat installation, pinned grants and graceful removal. System-domain boot startup and dedicated-account behavior remain explicitly unverified. Guest bootstrap, network egress, signing, production confinement, recovery and caches remain the dependent nodes' work; the host-adapter delivery does not claim their requirements."
+                        after_done true
+                    }
                 )
             }
 

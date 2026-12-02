@@ -1,0 +1,31 @@
+# Slot UIDs must identify existing unprivileged accounts with initialized
+# Crabapple sandbox containers. setup does not create accounts or install services.
+backend = "crabapple"
+state_dir = "/Library/Application Support/Arsonist"
+uid_base = 900000
+
+[crabapple]
+# Build and sign this bundle with crates/crabapple/package.sh.
+executable = "/Applications/Crabapple.app/Contents/MacOS/crabapple"
+service_domain = "system"
+startup_timeout_secs = 180
+
+[buildkite]
+token_file = "/etc/arsonist/agent-token"
+args = ["--tags-from-host", "--no-pty"]
+
+[images]
+auth_file = "/etc/arsonist/auth.json"
+
+[network]
+subnet = "172.30.0.0/16"
+# Set uplink to the interface permitted by this host's egress policy.
+# uplink = "en0"
+
+[pools.macos]
+# Publish a darwin/arm64 bundle as described in docs/design/crabapple.md.
+image = "registry.example/arsonist/macos:latest"
+count = 1
+vcpus = 4
+memory = "8G"
+tags = ["queue=macos"]

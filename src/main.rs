@@ -12,8 +12,7 @@ use clap::{Parser, Subcommand};
 use arsonist::config::{Config, DEFAULT_CONFIG_PATH, Images};
 use arsonist::{error, host, images, info, log, net, slot};
 
-/// Buildkite agents in single-use Firecracker microVMs, booted from OCI
-/// images.
+/// Buildkite agents in single-use VMs, booted from OCI images.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -25,7 +24,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Install Firecracker, the packages arsonist needs, and an example config.
+    /// Prepare host prerequisites and write its example configuration.
     Setup,
     /// Reconcile the host services with the configured slots.
     Install {
@@ -33,7 +32,7 @@ enum Command {
         #[arg(long)]
         print: bool,
     },
-    /// The converted kernel and images, and each slot's state.
+    /// Image generations, host services, and each slot's state.
     Status,
     #[command(subcommand)]
     Images(ImagesCommand),
@@ -49,7 +48,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ImagesCommand {
-    /// Convert new releases of the kernel and the pools' images.
+    /// Publish new generations of the configured boot images.
     Update,
     /// Write an image's flattened filesystem as a tar, as a guest would see it.
     Export {
@@ -63,7 +62,7 @@ enum ImagesCommand {
 
 #[derive(Subcommand)]
 enum NetworkCommand {
-    /// Enable forwarding and load the NAT and firewall rules.
+    /// Enable Linux forwarding and load its NAT and firewall rules.
     Up,
     Down,
 }
