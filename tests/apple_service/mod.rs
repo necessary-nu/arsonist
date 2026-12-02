@@ -40,6 +40,9 @@ pub fn exercise(path: &Path) {
         .retain(|job| job.label.ends_with(".slot.macos-1"));
     assert_eq!(services.jobs.len(), 1);
     assert_eq!(services.domain, format!("user/{uid}"));
+    services.jobs[0].plist["EnvironmentVariables"] = serde_json::json!({
+        super::apple_confinement::ENV_CANARY: "synthetic host secret"
+    });
     let label = services.jobs[0].label.clone();
     let target = format!("{}/{}", services.domain, label);
     let guard = LoadedJob(target.clone());
@@ -64,6 +67,10 @@ pub fn exercise(path: &Path) {
     let owned: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
     let directory = PathBuf::from(owned["directory"].as_str().unwrap());
     let supervisor = owned["supervisor_pid"].as_u64().unwrap() as i32;
+    let confinement = super::apple_confinement::inspect(
+        &config.crabapple.as_ref().unwrap().executable,
+        supervisor,
+    );
     let published = fs::read(&plist).unwrap();
     let original = services.jobs[0].plist.clone();
     services.jobs[0].plist["Umask"] = 18.into();
@@ -102,4 +109,5 @@ pub fn exercise(path: &Path) {
             .success()
     );
     drop(guard);
+    confinement.unwrap();
 }

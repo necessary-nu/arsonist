@@ -4,10 +4,13 @@ use crate::{
     protocol::{Action, Command, EventKind, Launch, Session, State},
 };
 use anyhow::{Result, bail, ensure};
-use std::time::Duration;
+use std::{
+    os::fd::{AsRawFd, OwnedFd},
+    time::Duration,
+};
 
 // [spec:ars:req:crabapple.executor.process]
-pub fn run(control_fd: i32, network_fd: i32, supervisor_uid: u32) -> Result<()> {
+pub fn run(control: OwnedFd, network: OwnedFd, supervisor_uid: u32) -> Result<()> {
     // SAFETY: Read-only identity and thread queries.
     let (uid, euid, main) = unsafe { (libc::getuid(), libc::geteuid(), libc::pthread_main_np()) };
     ensure!(
@@ -15,17 +18,16 @@ pub fn run(control_fd: i32, network_fd: i32, supervisor_uid: u32) -> Result<()> 
         "executor must run as an unprivileged slot identity"
     );
     ensure!(main != 0, "executor must run on the main thread");
-    ensure!(
-        control_fd != network_fd,
-        "control and network endpoints must be distinct"
-    );
-    let mut channel = Channel::inherited(control_fd, supervisor_uid)?;
+    let mut channel = Channel::inherited(control.as_raw_fd(), supervisor_uid)?;
+    let attachment = connected_socket(network.as_raw_fd(), libc::SOCK_DGRAM)?;
+    // The originals crossed exec without CLOEXEC. Only the validated CLOEXEC duplicates
+    // may remain when Virtualization.framework starts helpers.
+    drop((control, network));
     let launch: Launch = serde_json::from_slice(&channel.receive(Duration::from_secs(30))?)?;
     launch.validate()?;
     let mut session = Session::new(launch.boot_id.clone());
     let result = (|| {
-        let network = connected_socket(network_fd, libc::SOCK_DGRAM)?;
-        let mut machine = Machine::new(&launch, network)?;
+        let mut machine = Machine::new(&launch, attachment)?;
         let result = serve(&mut channel, &mut session, &mut machine);
         let stopped = machine.stop();
         result.and(stopped)

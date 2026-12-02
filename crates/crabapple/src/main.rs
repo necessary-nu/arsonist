@@ -35,7 +35,28 @@ fn run() -> anyhow::Result<()> {
     );
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
-        crabapple::executor::run(endpoints.0, endpoints.1, endpoints.2)
+        use std::os::fd::{FromRawFd, OwnedFd};
+        anyhow::ensure!(
+            endpoints.0 > 2 && endpoints.1 > 2 && endpoints.0 != endpoints.1,
+            "control and network must be distinct inherited descriptors"
+        );
+        for descriptor in [endpoints.0, endpoints.1] {
+            // SAFETY: F_GETFD checks validity without taking ownership or changing the descriptor.
+            anyhow::ensure!(
+                unsafe { libc::fcntl(descriptor, libc::F_GETFD) } >= 0,
+                "invalid inherited descriptor: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        // SAFETY: These distinct valid descriptors were inherited by this fresh process;
+        // no Rust owner exists for them until this transfer.
+        let (control, network) = unsafe {
+            (
+                OwnedFd::from_raw_fd(endpoints.0),
+                OwnedFd::from_raw_fd(endpoints.1),
+            )
+        };
+        crabapple::executor::run(control, network, endpoints.2)
     }
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     {

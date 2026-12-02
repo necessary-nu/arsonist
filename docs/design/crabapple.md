@@ -142,6 +142,16 @@ universal binary whose executed slice differs from the inspected slice is
 rejected. The executor receives an empty environment and starts in its private
 boot directory.
 
+Only standard input/output/error and the assigned control/network sockets may
+cross the executor's initial `exec`. Crabapple owns the inherited sockets,
+validates them, and closes the originals before initializing the VM framework.
+Its retained socket copies have close-on-exec set, preventing accidental
+inheritance through a later helper `exec`. The real-VM test checks this using
+kernel descriptor information and an intentionally inheritable host-file
+canary. It also checks that a synthetic environment secret is present in the
+host supervisor and absent in the executor, both directly and through a
+temporary current-user launchd service.
+
 These launch checks do not establish the remaining filesystem, helper-process
 or cross-slot confinement properties. Those still require real access-denial
 tests under the installed service's identity and grants. Dedicated-account and

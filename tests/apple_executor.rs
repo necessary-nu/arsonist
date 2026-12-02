@@ -17,6 +17,7 @@ use arsonist::{
 use crabapple::protocol::{Action, State};
 use objc2_foundation::NSProcessInfo;
 
+mod apple_confinement;
 mod apple_service;
 
 fn fingerprint(path: &Path) -> (u64, u64, i64, i64, i64, i64) {
@@ -111,6 +112,10 @@ tags = ["queue=macos"]
 fn host_prepares_and_controls_a_real_signed_executor() {
     let uid = nix::unistd::getuid();
     assert!(!uid.is_root() && uid == nix::unistd::geteuid());
+    if let Some(status) = apple_confinement::seed_environment() {
+        assert!(status.success());
+        return;
+    }
     let executable = PathBuf::from(
         std::env::var_os("CRABAPPLE_EXECUTABLE").expect("signed executor path required"),
     );
@@ -153,11 +158,13 @@ fn host_prepares_and_controls_a_real_signed_executor() {
         })
         .collect();
     let (mut link, worker) = Link::new(config.network.subnet.slot(0).unwrap()).unwrap();
+    let canary = apple_confinement::canary(&config.state_dir);
     let mut executor = Executor::spawn(&executable, &boot.launch, worker, boot.uid).unwrap();
     executor.command(Action::Start).unwrap();
     executor
         .wait_for(State::Running, Duration::from_secs(40))
         .unwrap();
+    let confinement = apple_confinement::inspect(&executable, std::process::id() as i32);
     let deadline = Instant::now() + Duration::from_secs(90);
     while link.statistics.dhcp_acks == 0 {
         assert!(
@@ -180,6 +187,8 @@ fn host_prepares_and_controls_a_real_signed_executor() {
     }
     boot.discard().unwrap();
     next.discard().unwrap();
+    drop(canary);
+    confinement.unwrap();
     exercise_slot_runtime(&mut config);
     exercise_slot_cli(&config);
     apple_service::exercise(&config.state_dir.join("config.toml"));
