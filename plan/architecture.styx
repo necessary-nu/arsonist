@@ -13,7 +13,7 @@ elements (
         name "Pool configuration and slot inventory"
         kind @module
         lifecycle @active
-        exposes (src/config.rs)
+        exposes (src/config.rs src/config/ src/backend.rs)
         owns ([spec:ars:req:host.config])
         depends_on ([arch:ars:network] [arch:ars:signing])
     }
@@ -72,6 +72,7 @@ elements (
         name "Arsonist macOS platform adapters"
         kind @subsystem
         lifecycle @provisional
+        exposes (src/launchd.rs src/signals/macos.rs)
         owns (
             [spec:ars:req:crabapple.boundary]
             [spec:ars:req:crabapple.host.platform]

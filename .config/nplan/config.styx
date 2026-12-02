@@ -27,14 +27,14 @@ platforms (
         )
         checks {
             format {
-                cmd "if [ \"$(uname -s)\" = Darwin ]; then set -- docker run --rm -v \"$PWD:/src\" -w /src -v arsonist-check-rustup:/usr/local/rustup rust:1; fi; \"$@\" cargo fmt --all --check"
-                fix "if [ \"$(uname -s)\" = Darwin ]; then set -- docker run --rm -v \"$PWD:/src\" -w /src -v arsonist-check-rustup:/usr/local/rustup rust:1; fi; \"$@\" cargo fmt --all"
+                cmd "cargo fmt --all --check"
+                fix "cargo fmt --all"
             }
             lint {
-                cmd "if [ \"$(uname -s)\" = Darwin ]; then set -- docker run --rm -v \"$PWD:/src\" -w /src -v arsonist-check-rustup:/usr/local/rustup rust:1; fi; \"$@\" cargo clippy --workspace --all-targets -- -D warnings"
+                cmd "cargo clippy --workspace --locked --all-targets -- -D warnings"
             }
             test {
-                cmd "if [ \"$(uname -s)\" = Darwin ]; then set -- docker run --rm -v \"$PWD:/src\" -w /src -v arsonist-check-rustup:/usr/local/rustup rust:1; fi; \"$@\" cargo test --workspace"
+                cmd "cargo test --workspace --locked"
             }
         }
     }

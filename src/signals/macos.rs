@@ -1,0 +1,105 @@
+use std::{
+    io,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, ensure};
+use nix::sys::signal::{SigSet, Signal};
+
+pub struct Signals {
+    queue: OwnedFd,
+}
+
+impl Signals {
+    /// Call before starting other threads so they inherit the blocked mask.
+    pub fn block(signals: &[Signal]) -> Result<Self> {
+        // SAFETY: kqueue returns either a new descriptor or -1.
+        let descriptor = unsafe { libc::kqueue() };
+        ensure!(
+            descriptor >= 0,
+            "creating signal queue: {}",
+            io::Error::last_os_error()
+        );
+        // SAFETY: The successful kqueue call transferred a unique descriptor.
+        let queue = unsafe { OwnedFd::from_raw_fd(descriptor) };
+        // SAFETY: The descriptor is owned and remains open during fcntl.
+        ensure!(
+            unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) } == 0,
+            "setting signal queue close-on-exec: {}",
+            io::Error::last_os_error()
+        );
+        let mut set = SigSet::empty();
+        let changes: Vec<_> = signals
+            .iter()
+            .map(|&signal| {
+                set.add(signal);
+                libc::kevent {
+                    ident: signal as usize,
+                    filter: libc::EVFILT_SIGNAL,
+                    flags: libc::EV_ADD | libc::EV_CLEAR,
+                    fflags: 0,
+                    data: 0,
+                    udata: std::ptr::null_mut(),
+                }
+            })
+            .collect();
+        set.thread_block().context("blocking signals")?;
+        // SAFETY: The contiguous changes array is valid for its declared count; no events are read.
+        ensure!(
+            unsafe {
+                libc::kevent(
+                    descriptor,
+                    changes.as_ptr(),
+                    changes.len().try_into()?,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                )
+            } == 0,
+            "registering signals: {}",
+            io::Error::last_os_error()
+        );
+        Ok(Self { queue })
+    }
+
+    pub fn wait(&self, timeout: Option<Duration>) -> Result<Option<Signal>> {
+        let deadline = timeout.map(|duration| Instant::now() + duration);
+        loop {
+            let remaining = deadline.map(|end| end.saturating_duration_since(Instant::now()));
+            let time = remaining.map(|duration| libc::timespec {
+                tv_sec: duration.as_secs().min(i64::MAX as u64) as libc::time_t,
+                tv_nsec: duration.subsec_nanos().into(),
+            });
+            // SAFETY: All-zero storage is valid for kevent's C scalar/pointer fields.
+            let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+            // SAFETY: The queue is open, event is writable, and timeout remains live during the call.
+            let count = unsafe {
+                libc::kevent(
+                    self.queue.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    &mut event,
+                    1,
+                    time.as_ref().map_or(std::ptr::null(), |value| value),
+                )
+            };
+            if count == 0 {
+                return Ok(None);
+            }
+            if count < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error).context("waiting for signals");
+            }
+            let error = event.data;
+            ensure!(
+                event.flags & libc::EV_ERROR == 0,
+                "signal queue error: {error}"
+            );
+            return Ok(Some(Signal::try_from(event.ident as i32)?));
+        }
+    }
+}

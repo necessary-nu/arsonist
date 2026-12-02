@@ -1,22 +1,37 @@
-//! Signals as events to wait for, with a timeout, on a signalfd. Used by
+//! Signals as events to wait for, with a timeout. Used by
 //! the slot loop on the host and by init in the guest, both single-threaded.
 
 use std::io;
+#[cfg(target_os = "linux")]
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
 use anyhow::{Context, Result};
+#[cfg(target_os = "linux")]
 use nix::errno::Errno;
+#[cfg(target_os = "linux")]
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use nix::sys::signal::{SigSet, Signal};
+use nix::sys::signal::SigSet;
+#[cfg(target_os = "linux")]
+use nix::sys::signal::Signal;
+#[cfg(target_os = "linux")]
 use nix::sys::signalfd::{SfdFlags, SignalFd};
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::Signals;
+
+#[cfg(target_os = "linux")]
 pub struct Signals {
     fd: SignalFd,
 }
 
+#[cfg(target_os = "linux")]
 impl Signals {
     /// Block `signals` for this thread and the threads it starts, so they
     /// arrive here. Start children through [`unblocked`], or they inherit
@@ -68,7 +83,7 @@ pub fn unblocked(cmd: &mut Command) -> &mut Command {
     unsafe { cmd.pre_exec(|| SigSet::empty().thread_set_mask().map_err(io::Error::from)) }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

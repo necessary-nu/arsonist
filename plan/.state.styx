@@ -130,6 +130,7 @@ derived_priorities (
 assertions (
     {id crabapple.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-01T17:03:01.158018Z}
     {id crabapple.confinement-design, kind @complete, author "brendan@necessary.nu", at 2026-12-01T21:52:43.214672Z}
+    {id crabapple.host-adapter, kind @doing, author "brendan@necessary.nu", at 2026-12-02T15:14:46.640369Z}
 )
 
 impl_evidence (

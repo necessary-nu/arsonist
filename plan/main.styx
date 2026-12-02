@@ -321,6 +321,28 @@ children (
                     main ([spec:ars:req:crabapple.boundary] [spec:ars:req:crabapple.host.platform] [spec:ars:req:crabapple.host.service])
                 }
                 deps (crabapple.confinement-design)
+                log (
+                    {
+                        at 2026-12-02T15:14:46.640369Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-02T15:39:28.800517Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Native platform support is in progress: explicit Firecracker/Crabapple selection with unchanged Linux defaults, macOS kqueue signal waits, Linux-only PID 1 gating, portable ELF fixtures, and launchd definition generation/publication with install --print. Root workspace checks now run natively rather than through Docker, honoring the operator constraint. Native unit tests and Clippy pass; Zig cross-compiles Linux binaries/tests without running privileged tests or Docker. This is partial host-adapter work: macOS slot execution, service lifecycle integration and actual service validation remain outstanding. No production requirement is marked implemented by these seams alone."
+                    }
+
+                    {
+                        at 2026-12-02T15:42:39.405073Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "The first full native check exposed SIGCHLD interference between the signal fixture and parallel plist tests that spawn plutil. Moved the signal assertions unchanged into their own test executable, since SIGCHLD is process-wide. The staged native checks now pass: 48 Arsonist unit tests, one signal integration test, eight signing-agent unit tests, format and Clippy. install --print was exercised from the real macOS CLI using a temporary user-domain config; no service was installed. Linux all-target cross-compilation also passed."
+                    }
+                )
             }
 
             {

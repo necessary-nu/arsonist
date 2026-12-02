@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use arsonist::config::{Config, DEFAULT_CONFIG_PATH, Images};
-use arsonist::{error, guest, host, images, info, log, net, slot, systemd};
+use arsonist::{error, host, images, info, log, net, slot};
 
 /// Buildkite agents in single-use Firecracker microVMs, booted from OCI
 /// images.
@@ -27,8 +27,12 @@ struct Cli {
 enum Command {
     /// Install Firecracker, the packages arsonist needs, and an example config.
     Setup,
-    /// Write the systemd units and enable exactly the configured slots.
-    Install,
+    /// Reconcile the host services with the configured slots.
+    Install {
+        /// Print the service definitions without installing them.
+        #[arg(long)]
+        print: bool,
+    },
     /// The converted kernel and images, and each slot's state.
     Status,
     #[command(subcommand)]
@@ -114,7 +118,7 @@ fn die_on_broken_pipe() {
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Setup => host::setup(&cli.config),
-        Command::Install => systemd::install(&Config::load(&cli.config)?),
+        Command::Install { print } => host::install(&Config::load(&cli.config)?, print),
         Command::Status => {
             die_on_broken_pipe();
             host::status(&Config::load(&cli.config)?)
@@ -164,8 +168,9 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
     if std::process::id() == 1 {
-        guest::main();
+        arsonist::guest::main();
     }
     log::init();
     match run(Cli::parse()) {

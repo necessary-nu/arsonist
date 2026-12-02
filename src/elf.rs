@@ -42,11 +42,28 @@ mod tests {
     use super::*;
 
     // [spec:ars:req:runtime.boot.static-init/test]
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_test_binary_itself_is_read() {
         let me = std::fs::read("/proc/self/exe").unwrap();
         let dynamic = needs_interpreter(&me).unwrap();
         assert_eq!(dynamic, cfg!(target_env = "gnu"));
+    }
+
+    // [spec:ars:req:runtime.boot.static-init/test]
+    #[test]
+    fn interpreter_headers_require_a_dynamic_loader() {
+        let mut elf = vec![0u8; 120];
+        elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        elf[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
+        elf[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
+        elf[0x38..0x3a].copy_from_slice(&1u16.to_le_bytes());
+        elf[64..68].copy_from_slice(&1u32.to_le_bytes());
+        assert!(check_static(&elf).is_ok());
+        elf[64..68].copy_from_slice(&PT_INTERP.to_le_bytes());
+        assert!(needs_interpreter(&elf).unwrap());
+        assert!(check_static(&elf).is_err());
+        assert!(needs_interpreter(&elf[..66]).is_err());
     }
 
     // [spec:ars:req:runtime.boot.static-init/test]

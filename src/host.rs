@@ -17,6 +17,41 @@ const BIN_DIR: &str = "/usr/local/bin";
 const APT_PACKAGES: &[&str] = &["e2fsprogs", "erofs-utils", "iproute2", "nftables"];
 const EXAMPLE_CONFIG: &str = include_str!("../config.example.toml");
 
+pub fn install(config: &Config, print: bool) -> Result<()> {
+    config.backend.check_host()?;
+    #[cfg(target_os = "linux")]
+    {
+        if print {
+            let exe = std::env::current_exe()?;
+            for (name, text) in systemd::render_units(&exe, &config.path) {
+                println!("# {name}\n{text}");
+            }
+            Ok(())
+        } else {
+            systemd::install(config)
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let uid = nix::unistd::getuid();
+        let user = nix::unistd::User::from_uid(uid)?.context("host user has no account record")?;
+        let services = crate::launchd::Services::new(
+            config,
+            &std::env::current_exe()?,
+            uid.as_raw(),
+            &user.dir,
+        )?;
+        if print {
+            for job in &services.jobs {
+                println!("{}", serde_json::to_string_pretty(&job.plist)?);
+            }
+            Ok(())
+        } else {
+            crate::launchd::install(config, &services)
+        }
+    }
+}
+
 /// Install what a host needs, and an example config if there is none.
 // [spec:ars:req:host.operations.setup]
 pub fn setup(config_path: &Path) -> Result<()> {
