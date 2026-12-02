@@ -103,3 +103,70 @@ fn source_links_and_replaced_directories_are_rejected() {
     );
     fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn acl_grants_cannot_bypass_private_mode_bits() {
+    let uid = nix::unistd::getuid();
+    assert!(!uid.is_root() && uid == nix::unistd::geteuid());
+    let path = temporary();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    let parent = directory(&path).unwrap();
+    fs::write(path.join("source"), b"immutable bytes").unwrap();
+    fs::set_permissions(path.join("source"), fs::Permissions::from_mode(0o444)).unwrap();
+    immutable_file(&parent, c"source").unwrap();
+    assert!(
+        std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone allow write,append"])
+            .arg(path.join("source"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(
+        fs::metadata(path.join("source")).unwrap().mode() & 0o777,
+        0o444
+    );
+    let file_rejected = immutable_file(&parent, c"source").is_err();
+    assert!(
+        std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone allow list,search,add_file,add_subdirectory,file_inherit,directory_inherit"])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o700);
+    let parent_rejected = directory(&path).is_err();
+    let child_rejected = Directory::create(&parent, &path, c"child", false).is_err();
+    fs::remove_dir_all(path).unwrap();
+    assert!(file_rejected, "a write ACL defeats immutable mode bits");
+    assert!(
+        parent_rejected,
+        "a directory ACL grants access outside the slot"
+    );
+    assert!(child_rejected, "new directories inherit their parent's ACL");
+}
+
+#[test]
+fn acl_check_follows_the_open_object() {
+    let path = temporary();
+    fs::write(path.join("original"), b"pinned").unwrap();
+    let pinned = File::open(path.join("original")).unwrap();
+    fs::rename(path.join("original"), path.join("renamed")).unwrap();
+    fs::write(path.join("original"), b"replacement").unwrap();
+    assert!(
+        std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone allow read"])
+            .arg(path.join("original"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    permissions::require_no_acl(&pinned).unwrap();
+    let replacement = File::open(path.join("original")).unwrap();
+    assert!(permissions::require_no_acl(&replacement).is_err());
+    fs::remove_file(path.join("renamed")).unwrap();
+    permissions::require_no_acl(&pinned).unwrap();
+    assert!(permissions::require_no_acl(&File::open("/dev/null").unwrap()).is_err());
+    fs::remove_dir_all(path).unwrap();
+}

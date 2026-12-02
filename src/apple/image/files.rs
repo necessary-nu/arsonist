@@ -11,12 +11,17 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
+use crate::apple::permissions;
+
 pub(super) fn directory(path: &Path) -> Result<File> {
-    OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)
-        .with_context(|| format!("opening directory {}", path.display()))
+        .with_context(|| format!("opening directory {}", path.display()))?;
+    permissions::require_no_acl(&file)
+        .with_context(|| format!("checking directory {}", path.display()))?;
+    Ok(file)
 }
 
 pub(super) fn open_at(directory: &File, name: &CStr, flags: i32) -> Result<File> {
@@ -36,7 +41,10 @@ pub(super) fn open_at(directory: &File, name: &CStr, flags: i32) -> Result<File>
         io::Error::last_os_error()
     );
     // SAFETY: A successful openat returns a newly owned descriptor.
-    Ok(unsafe { File::from_raw_fd(fd) })
+    let file = unsafe { File::from_raw_fd(fd) };
+    permissions::require_no_acl(&file)
+        .with_context(|| format!("checking {}", name.to_string_lossy()))?;
+    Ok(file)
 }
 
 pub(super) fn immutable_file(directory: &File, name: &CStr) -> Result<File> {

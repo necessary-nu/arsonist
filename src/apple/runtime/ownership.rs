@@ -9,6 +9,8 @@ use nix::{
 };
 use serde::Serialize;
 
+use crate::apple::permissions;
+
 pub(super) struct Ownership {
     directory: File,
     file: File,
@@ -31,12 +33,14 @@ impl Ownership {
             metadata.uid() == nix::unistd::geteuid().as_raw() && metadata.mode() & 0o022 == 0,
             "slot state must be controlled by the supervisor"
         );
+        permissions::require_no_acl(&root)?;
         let slots = private_directory(&root, "slots")?;
         let directory = private_directory(&slots, slot)?;
         let file = File::from(openat(&directory, "active.json",
             OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
             Mode::S_IRUSR | Mode::S_IWUSR)
             .context("slot has unresolved ownership or its ownership record cannot be created; refusing reuse")?);
+        permissions::require_no_acl(&file)?;
         let mut ownership = Self {
             directory,
             file,
@@ -97,6 +101,7 @@ fn private_directory(parent: &File, name: &str) -> Result<File> {
         metadata.uid() == nix::unistd::geteuid().as_raw() && metadata.mode() & 0o077 == 0,
         "slot ownership directories must be private to the supervisor"
     );
+    permissions::require_no_acl(&file)?;
     parent.sync_all()?;
     Ok(file)
 }

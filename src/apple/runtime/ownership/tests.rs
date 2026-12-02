@@ -88,3 +88,39 @@ fn ownership_refuses_shared_or_redirected_paths() {
     assert!(Ownership::reserve(&fixture.0, "mac-1").is_err());
     assert!(!fixture.0.join("untouched").exists());
 }
+
+#[test]
+fn ownership_rejects_acl_write_grants() {
+    let uid = nix::unistd::getuid();
+    assert!(!uid.is_root() && uid == nix::unistd::geteuid());
+    let fixture = Fixture::new();
+    let mut initial = Ownership::reserve(&fixture.0, "mac-1").unwrap();
+    initial.release().unwrap();
+    for path in [
+        &fixture.0,
+        &fixture.0.join("slots"),
+        &fixture.0.join("slots/mac-1"),
+    ] {
+        assert!(
+            std::process::Command::new("/bin/chmod")
+                .args(["+a", "everyone allow list,search,add_file,delete_child"])
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(fs::metadata(path).unwrap().mode() & 0o777, 0o700);
+        assert!(Ownership::reserve(&fixture.0, "mac-1").is_err());
+        assert!(!fixture.record().exists());
+        assert!(
+            std::process::Command::new("/bin/chmod")
+                .arg("-N")
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut owner = Ownership::reserve(&fixture.0, "mac-1").unwrap();
+        owner.release().unwrap();
+    }
+}

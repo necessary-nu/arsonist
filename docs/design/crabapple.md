@@ -152,6 +152,15 @@ canary. It also checks that a synthetic environment secret is present in the
 host supervisor and absent in the executor, both directly and through a
 temporary current-user launchd service.
 
+Arsonist checks filesystem ACLs through open descriptors for image generations,
+private boot directories and files, and supervisor ownership state. These
+resources must have no ACL entries: an ACL can grant access despite restrictive
+Unix mode bits. The filesystem must report extended-security support, and its
+[attribute query](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/getattrlist.2.html)
+must establish an absent or empty ACL. Failed or unsupported queries, nonempty
+ACLs, and deferred ACL inheritance refuse preparation. Existing ACLs remain
+available for the operator to inspect and correct.
+
 These launch checks do not establish the remaining filesystem, helper-process
 or cross-slot confinement properties. Those still require real access-denial
 tests under the installed service's identity and grants. Dedicated-account and
