@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     time::{Duration, Instant},
@@ -9,6 +10,7 @@ use nix::sys::signal::{SigSet, Signal};
 
 pub struct Signals {
     queue: OwnedFd,
+    pending: Cell<Option<(Signal, u64)>>,
 }
 
 impl Signals {
@@ -60,10 +62,19 @@ impl Signals {
             "registering signals: {}",
             io::Error::last_os_error()
         );
-        Ok(Self { queue })
+        Ok(Self {
+            queue,
+            pending: Cell::new(None),
+        })
     }
 
     pub fn wait(&self, timeout: Option<Duration>) -> Result<Option<Signal>> {
+        if let Some((signal, remaining)) = self.pending.take() {
+            if remaining > 1 {
+                self.pending.set(Some((signal, remaining - 1)));
+            }
+            return Ok(Some(signal));
+        }
         let deadline = timeout.map(|duration| Instant::now() + duration);
         loop {
             let remaining = deadline.map(|end| end.saturating_duration_since(Instant::now()));
@@ -99,7 +110,13 @@ impl Signals {
                 event.flags & libc::EV_ERROR == 0,
                 "signal queue error: {error}"
             );
-            return Ok(Some(Signal::try_from(event.ident as i32)?));
+            let signal = Signal::try_from(event.ident as i32)?;
+            let count = u64::try_from(event.data).context("negative signal count")?;
+            // EVFILT_SIGNAL coalesces occurrences; dropping its count could lose a forced stop.
+            if count > 1 {
+                self.pending.set(Some((signal, count - 1)));
+            }
+            return Ok(Some(signal));
         }
     }
 }

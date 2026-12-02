@@ -349,6 +349,13 @@ children (
                         kind @note
                         text "Added Arsonist's concrete Crabapple controller using the executor crate's protocol and framing. It owns the child, validates ordered boot-bound events, clears the child environment, preserves only the assigned control/network descriptors, and requires a real unprivileged account. Descriptor enumeration includes descriptors above a previously lowered soft limit. The real signed-executor integration test passed twice as UID 501, including after descriptor enumeration was added: guest Ethernet traffic, VM stop, process exit, unchanged source disk/NVRAM metadata and clone cleanup. This validates the controller API; the slot loop, reload/upgrade behavior and service execution are still being connected. Full confinement, guest-job readiness and lifecycle claims remain open."
                     }
+
+                    {
+                        at 2026-12-02T16:14:21.316053Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Extracted Arsonist's slot service loop behind prepared-boot/runtime interfaces and connected the existing Linux adapter to it. Reload, missing-image waits, bounded backoff, drain retries, forced stop and disposal are shared. Cleanup failure prevents reuse within that supervisor. Added deterministic stop/reload/retry/cleanup tests plus an unprivileged macOS mapped-vnode executable check and coalesced-signal regression. Native tests pass (64 Arsonist unit, one signal integration, eight signing-agent), Clippy passes, and Linux all-target cross-compilation passes. Apple prepared-image/runtime integration and installed-service behavior remain outstanding; these changes do not close confinement or recovery requirements."
+                    }
                 )
             }
 

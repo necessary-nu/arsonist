@@ -2,16 +2,14 @@
 
 use std::fs::{self, File};
 use std::io::BufWriter;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
+use std::os::unix::fs::{PermissionsExt, chown};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use bao_ssh_agent::{Agent, Background, KeyStore, Serving, Transit};
-use nix::sys::signal::Signal;
 
 use crate::cmd::Cmd;
 use crate::config::{Config, IoEngine, Slot, SshAgent};
@@ -20,14 +18,12 @@ use crate::net::{self, SlotAddress};
 use crate::protocol::{
     CACHE_LABEL, GuestConfig, SCRATCH_LABEL, SSH_AGENT_PORT, SSH_AUTH_SOCK, VmInfo,
 };
-use crate::signals::{self, Signals};
+use crate::signals;
 use crate::vm::{self, jail};
-use crate::{elf, error, firecracker, info, initramfs, warn};
+use crate::{elf, firecracker, info, initramfs};
 
-const WAIT_FOR_IMAGES: Duration = Duration::from_secs(30);
-const CTRL_ALT_DEL_EVERY: Duration = Duration::from_secs(10);
-const BACKOFF_MIN: Duration = Duration::from_secs(5);
-const BACKOFF_MAX: Duration = Duration::from_secs(300);
+mod executable;
+pub mod supervisor;
 
 pub struct CachePaths {
     pub disk: PathBuf,
@@ -167,6 +163,8 @@ struct Boot {
     addr: SlotAddress,
     jail: JailPaths,
     args: Vec<String>,
+    jailer: PathBuf,
+    child: Option<Child>,
     /// Answering until the boot is over.
     ssh_agent: Option<Serving>,
 }
@@ -330,235 +328,118 @@ fn prepare_boot(
         addr,
         jail,
         args,
+        jailer: config.firecracker.jailer.clone(),
+        child: None,
         ssh_agent,
     })
 }
 
-/// Whether the arsonist binary this runs from was replaced on disk.
-struct ExeWatch {
-    path: PathBuf,
-    running: (u64, u64),
-}
-
-impl ExeWatch {
-    fn new() -> Result<ExeWatch> {
-        let running = fs::metadata("/proc/self/exe")?;
-        let path = fs::read_link("/proc/self/exe")?;
-        let path = PathBuf::from(path.to_string_lossy().trim_end_matches(" (deleted)"));
-        Ok(ExeWatch {
-            path,
-            running: (running.dev(), running.ino()),
-        })
-    }
-
-    fn replaced(&self) -> bool {
-        fs::metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) != self.running)
-    }
-}
-
-/// Boot the slot's VM over and over, one job each, until told to stop. The
-/// first SIGTERM lets the running job finish; a second kills the VM.
-///
-/// The config is read again before every boot, so an edit applies from the
-/// slot's next job, as a new image does.
-// [spec:ars:sem:runtime.slots.reload]
-// [spec:ars:sem:runtime.slots.retry]
-// [spec:ars:req:runtime.slots.stop]
+/// First stop drains the current job; a second stop terminates its VM.
 pub fn run(config_path: &Path, slot_name: &str) -> Result<()> {
+    Config::load(config_path)?;
+    crate::backend::Backend::Firecracker.check_host()?;
     let init = fs::read("/proc/self/exe").context("reading this binary to boot guests with")?;
     elf::check_static(&init)?;
-    let exe = ExeWatch::new()?;
-    let signals = Signals::block(&[Signal::SIGTERM, Signal::SIGINT, Signal::SIGCHLD])?;
-    let mut config = Config::load(config_path)?;
+    let mut runtime = LinuxRuntime {
+        init,
+        transit: None,
+        background: None,
+    };
+    supervisor::run(config_path, slot_name, &mut runtime)?;
+    Ok(())
+}
 
-    let mut stopping = false;
-    let mut backoff = BACKOFF_MIN;
-    let mut unconfigured_logged = false;
-    // Kept from boot to boot, with its OpenBao login, while the config
-    // asks for the same key.
-    let mut transit: Option<(SshAgent, Arc<Transit>)> = None;
-    let mut background: Option<Background> = None;
-    loop {
-        if stopping {
-            break;
-        }
-        if exe.replaced() {
-            info!("{slot_name}: arsonist was upgraded; restarting into the new one");
-            break;
-        }
-        match Config::load(config_path) {
-            Ok(c) => config = c,
-            Err(e) => error!("{slot_name}: {e:#}; booting with the config as it was read before"),
-        }
-        let Some(slot) = config.slots.iter().find(|s| s.name == slot_name).cloned() else {
-            if !unconfigured_logged {
-                info!(
-                    "{slot_name}: not in {} any more; waiting for it to come back, or for `arsonist install` to remove it",
-                    config_path.display()
-                );
-                unconfigured_logged = true;
-            }
-            sleep(&signals, WAIT_FOR_IMAGES, &mut stopping)?;
-            continue;
-        };
-        unconfigured_logged = false;
+struct LinuxRuntime {
+    init: Vec<u8>,
+    transit: Option<(SshAgent, Arc<Transit>)>,
+    background: Option<Background>,
+}
 
-        let Some((kernel, image)) = wait_for_versions(&config, &slot, &signals, &mut stopping)?
-        else {
-            break;
+impl supervisor::Runtime for LinuxRuntime {
+    type Boot = Boot;
+
+    // [spec:ars:req:runtime.slots.ready-artifacts]
+    fn prepare(&mut self, config: &Config, slot: &Slot) -> Result<Option<Boot>> {
+        let kernel = images::current_version(&images::kernel_dir(config))?;
+        let image = images::current_version(&images::image_dir(config, &config.pool(slot).image))?;
+        let (Some(kernel), Some(image)) = (kernel, image) else {
+            return Ok(None);
         };
-        transit = match (&config.ssh_agent, transit.take()) {
+        self.transit = match (&config.ssh_agent, self.transit.take()) {
             (Some(wanted), Some((had, kept))) if had == *wanted => Some((had, kept)),
             (Some(wanted), _) => Some((wanted.clone(), Arc::new(wanted.transit()?))),
             (None, _) => None,
         };
-        if transit.is_some() && background.is_none() {
-            background = Some(Background::new().context("starting the ssh agent")?);
+        if self.transit.is_some() && self.background.is_none() {
+            self.background = Some(Background::new().context("starting the ssh agent")?);
         }
-        let ssh_agent = transit
-            .as_ref()
-            .zip(background.as_ref())
-            .map(|((_, transit), bg)| {
+        let ssh_agent = self.transit.as_ref().zip(self.background.as_ref()).map(
+            |((_, transit), background)| {
                 let store: Arc<dyn KeyStore> = transit.clone();
-                (bg, Agent::new(store, &slot.name))
-            });
-        let mut boot = match prepare_boot(&config, &slot, &kernel, &image, &init, ssh_agent) {
-            Ok(boot) => boot,
-            Err(e) => {
-                error!(
-                    "{slot_name}: could not prepare the VM: {e:#}; trying again in {}s",
-                    backoff.as_secs()
-                );
-                let _ = fs::remove_dir_all(&jail_paths(&config, &slot).id_dir);
-                sleep(&signals, backoff, &mut stopping)?;
-                backoff = (backoff * 2).min(BACKOFF_MAX);
-                continue;
-            }
-        };
-        while let Some(s) = signals.wait(Some(Duration::ZERO))? {
-            if matches!(s, Signal::SIGTERM | Signal::SIGINT) {
-                stopping = true;
+                (background, Agent::new(store, &slot.name))
+            },
+        );
+        match prepare_boot(config, slot, &kernel, &image, &self.init, ssh_agent) {
+            Ok(boot) => Ok(Some(boot)),
+            Err(error) => {
+                let _ = fs::remove_dir_all(&jail_paths(config, slot).id_dir);
+                net::tap_down(&config.network.subnet.slot(slot.index)?)?;
+                Err(error)
             }
         }
-        let status = if stopping {
-            None
-        } else {
-            let child = signals::unblocked(&mut Command::new(&config.firecracker.jailer))
-                .args(&boot.args)
+    }
+}
+
+impl supervisor::Boot for Boot {
+    fn start(&mut self) -> Result<()> {
+        anyhow::ensure!(self.child.is_none(), "boot already has a child");
+        self.child = Some(
+            signals::unblocked(&mut Command::new(&self.jailer))
+                .args(&self.args)
                 .stdin(Stdio::null())
                 .spawn()
-                .with_context(|| format!("starting {}", config.firecracker.jailer.display()))?;
-            Some(supervise(child, &boot, &signals, &mut stopping, slot_name)?)
-        };
-        drop(boot.ssh_agent.take());
-        let _ = fs::remove_dir_all(&boot.jail.id_dir);
-        if let Err(e) = net::tap_down(&boot.addr) {
-            warn!("{slot_name}: {e:#}");
-        }
-        match status {
-            Some(true) => backoff = BACKOFF_MIN,
-            Some(false) => {
-                error!(
-                    "{slot_name}: Firecracker failed; trying again in {}s",
-                    backoff.as_secs()
-                );
-                sleep(&signals, backoff, &mut stopping)?;
-                backoff = (backoff * 2).min(BACKOFF_MAX);
-            }
-            None => {}
-        }
+                .with_context(|| format!("starting {}", self.jailer.display()))?,
+        );
+        Ok(())
     }
-    info!("{slot_name}: stopped");
-    Ok(())
-}
 
-/// Wait for Firecracker to exit, relaying stop requests to the guest.
-/// Returns whether it exited cleanly.
-// [spec:ars:req:runtime.slots.stop]
-fn supervise(
-    mut child: Child,
-    boot: &Boot,
-    signals: &Signals,
-    stopping: &mut bool,
-    slot: &str,
-) -> Result<bool> {
-    let api_socket = boot.jail.root.join(jail::API_SOCKET);
-    let ask_guest = || {
-        if !firecracker::send_ctrl_alt_del(&api_socket) {
-            info!(
-                "{slot}: the guest is not listening yet; asking again in {}s",
-                CTRL_ALT_DEL_EVERY.as_secs()
-            );
-        }
-    };
-    if *stopping {
-        ask_guest();
+    fn poll(&mut self) -> Result<Option<bool>> {
+        Ok(self
+            .child
+            .as_mut()
+            .context("boot has not started")?
+            .try_wait()?
+            .map(|status| status.success()))
     }
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status.success());
-        }
-        match signals.wait(stopping.then_some(CTRL_ALT_DEL_EVERY))? {
-            Some(Signal::SIGTERM | Signal::SIGINT) if !*stopping => {
-                info!("{slot}: stopping once the running job finishes");
-                *stopping = true;
-                ask_guest();
-            }
-            Some(Signal::SIGTERM | Signal::SIGINT) => {
-                warn!("{slot}: second stop signal, killing the VM");
-                let _ = child.kill();
-            }
-            // The guest misses Ctrl-Alt-Del while it is still booting.
-            None if *stopping => ask_guest(),
-            _ => {}
-        }
-    }
-}
 
-fn sleep(signals: &Signals, duration: Duration, stopping: &mut bool) -> Result<()> {
-    let deadline = std::time::Instant::now() + duration;
-    loop {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() {
-            return Ok(());
+    fn drain(&mut self) -> Result<()> {
+        if !firecracker::send_ctrl_alt_del(&self.jail.root.join(jail::API_SOCKET)) {
+            info!("guest is not listening yet; the drain request will be retried");
         }
-        if let Some(Signal::SIGTERM | Signal::SIGINT) = signals.wait(Some(left))? {
-            *stopping = true;
-            return Ok(());
-        }
+        Ok(())
     }
-}
 
-// [spec:ars:req:runtime.slots.ready-artifacts]
-fn wait_for_versions(
-    config: &Config,
-    slot: &Slot,
-    signals: &Signals,
-    stopping: &mut bool,
-) -> Result<Option<(Version, Version)>> {
-    let pool = config.pool(slot);
-    let mut logged = false;
-    loop {
-        let kernel = images::current_version(&images::kernel_dir(config))?;
-        let image = images::current_version(&images::image_dir(config, &pool.image))?;
-        if let (Some(k), Some(i)) = (&kernel, &image) {
-            return Ok(Some((k.clone(), i.clone())));
+    fn force(&mut self) -> Result<()> {
+        if let Some(child) = self.child.as_mut()
+            && child.try_wait()?.is_none()
+        {
+            child.kill()?;
         }
-        if !logged {
-            let missing = if kernel.is_none() {
-                &config.kernel.image
-            } else {
-                &pool.image
-            };
-            info!(
-                "{}: waiting for {missing}; the arsonist-images timer converts it",
-                slot.name
-            );
-            logged = true;
+        Ok(())
+    }
+
+    fn dispose(&mut self) -> Result<()> {
+        self.force()?;
+        if let Some(child) = self.child.as_mut() {
+            child.wait()?;
         }
-        sleep(signals, WAIT_FOR_IMAGES, stopping)?;
-        if *stopping {
-            return Ok(None);
+        self.child = None;
+        drop(self.ssh_agent.take());
+        net::tap_down(&self.addr)?;
+        match fs::remove_dir_all(&self.jail.id_dir) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
         }
     }
 }

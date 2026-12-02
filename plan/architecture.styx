@@ -47,7 +47,7 @@ elements (
         name "Arsonist host and slot supervision"
         kind @subsystem
         lifecycle @active
-        exposes (src/slot.rs src/host.rs src/systemd.rs src/main.rs)
+        exposes (src/slot.rs src/slot/ src/host.rs src/systemd.rs src/main.rs)
         owns ([spec:ars:req:runtime.slots] [spec:ars:req:host.operations])
         depends_on ([arch:ars:images] [arch:ars:linux-runtime] [arch:ars:signing] [arch:ars:network])
         decisions ([dec:ars:macos-backend])
