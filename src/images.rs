@@ -7,7 +7,6 @@ use std::io::{BufWriter, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -15,13 +14,13 @@ use serde::{Deserialize, Serialize};
 use crate::cmd::Cmd;
 use crate::config::Config;
 use crate::layers;
-use crate::registry::{self, Client, Credentials, Reference, Resolved};
+use crate::registry::{Client, Credentials, Platform, Reference, Resolved};
 use crate::{error, info};
 
-/// The current version and the one before it.
-const VERSIONS_KEPT: usize = 2;
 const META: &str = "image.json";
 pub mod macos;
+mod publication;
+use publication::update;
 pub const KERNEL_FILE: &str = "vmlinux";
 pub const ROOTFS_FILE: &str = "rootfs.erofs";
 pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -83,87 +82,6 @@ pub fn current_version(dir: &Path) -> Result<Option<Version>> {
     }))
 }
 
-// [spec:ars:req:images.versions]
-fn set_current(dir: &Path, name: &str) -> Result<()> {
-    let next = dir.join("current.next");
-    let _ = fs::remove_file(&next);
-    std::os::unix::fs::symlink(name, &next)?;
-    fs::rename(&next, dir.join("current"))?;
-    Ok(())
-}
-
-/// A running VM holds hard links to its files in its jail, so removing the
-/// version it booted from does not pull the disk out from under it.
-// [spec:ars:req:images.versions.retention]
-fn prune(dir: &Path) -> Result<()> {
-    let current = fs::read_link(dir.join("current"))?;
-    let mut versions: Vec<(SystemTime, String)> = vec![];
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".partial") {
-            fs::remove_dir_all(entry.path())?;
-            continue;
-        }
-        versions.push((entry.metadata()?.modified()?, name));
-    }
-    versions.sort_by_key(|v| std::cmp::Reverse(v.0));
-    let mut keep = vec![current.to_string_lossy().into_owned()];
-    for (_, name) in &versions {
-        if keep.len() >= VERSIONS_KEPT {
-            break;
-        }
-        if !keep.contains(name) {
-            keep.push(name.clone());
-        }
-    }
-    for (_, name) in versions {
-        if !keep.contains(&name) {
-            info!("removing {}", dir.join(&name).display());
-            fs::remove_dir_all(dir.join(&name))?;
-        }
-    }
-    Ok(())
-}
-
-type Build<'a> = &'a mut dyn FnMut(&mut Client, &Reference, &Resolved, &Path) -> Result<Meta>;
-
-/// Point `dir/current` at the conversion of the digest `image` resolves to,
-/// converting it first if it is new. Returns whether `current` moved.
-// [spec:ars:req:images.versions]
-fn update(client: &mut Client, dir: &Path, image: &str, build: Build) -> Result<bool> {
-    let reference = Reference::parse(image)?;
-    let resolved = client.resolve(&reference)?;
-    let hex = &resolved.digest["sha256:".len()..];
-    let version_dir = dir.join(hex);
-    if let Some(current) = current_version(dir)?
-        && current.dir == version_dir
-    {
-        return Ok(false);
-    }
-
-    fs::create_dir_all(dir)?;
-    if !version_dir.join(META).exists() {
-        let partial = dir.join(format!("{hex}.partial"));
-        let _ = fs::remove_dir_all(&partial);
-        fs::create_dir_all(&partial)?;
-        let pinned = reference.pinned(&resolved.digest);
-        info!("converting {pinned}");
-        let started = Instant::now();
-        let meta = build(client, &reference, &resolved, &partial)?;
-        fs::write(partial.join(META), serde_json::to_vec_pretty(&meta)?)?;
-        fs::rename(&partial, &version_dir)?;
-        info!("converted {pinned} in {}s", started.elapsed().as_secs());
-    }
-    set_current(dir, hex)?;
-    info!("{}: current is now {}", dir.display(), resolved.digest);
-    prune(dir)?;
-    Ok(true)
-}
-
 /// Download every layer into `dir/blobs`, base layer first.
 fn download_layers(
     client: &mut Client,
@@ -186,20 +104,6 @@ fn download_layers(
         paths.push(path);
     }
     Ok(paths)
-}
-
-fn check_platform(r: &Reference, config: &registry::ImageConfig) -> Result<()> {
-    let ok = |field: &str, want: &str| field.is_empty() || field == want;
-    if !ok(&config.os, registry::OS) || !ok(&config.architecture, registry::ARCHITECTURE) {
-        bail!(
-            "{r} is {}/{}, not {}/{}",
-            config.os,
-            config.architecture,
-            registry::OS,
-            registry::ARCHITECTURE
-        );
-    }
-    Ok(())
 }
 
 // [spec:ars:sem:images.versions.environment]
@@ -280,7 +184,10 @@ fn build_image(
     compression: &str,
 ) -> Result<Meta> {
     let image_config = client.image_config(r, &resolved.manifest)?;
-    check_platform(r, &image_config)?;
+    client
+        .platform
+        .check(&image_config)
+        .with_context(|| format!("checking {r}"))?;
     let env = parse_env(image_config.config.env.as_deref().unwrap_or_default());
 
     let blobs = download_layers(client, r, resolved, dir)?;
@@ -322,31 +229,39 @@ fn build_image(
 /// leaves the others to be tried, and the whole run fails at the end.
 // [spec:ars:req:images.versions.refresh]
 pub fn update_all(config: &Config) -> Result<()> {
+    config.backend.check_host()?;
     fs::create_dir_all(&config.state_dir)?;
     fs::set_permissions(&config.state_dir, fs::Permissions::from_mode(0o711))?;
     let lock = File::create(config.state_dir.join("images.lock"))?;
     lock.lock()?;
 
-    let mut client = Client::new(Credentials::load(&config.images.auth_file)?);
+    let platform = match config.backend {
+        crate::backend::Backend::Firecracker => Platform::LinuxAmd64,
+        crate::backend::Backend::Crabapple => Platform::MacosArm64,
+    };
+    let mut client = Client::new(Credentials::load(&config.images.auth_file)?, platform);
     let compression = &config.images.compression;
     let mut failures = vec![];
 
-    match update(
-        &mut client,
-        &kernel_dir(config),
-        &config.kernel.image,
-        &mut build_kernel,
-    ) {
-        Ok(false) => info!("{}: up to date", config.kernel.image),
-        Ok(true) => {}
-        Err(e) => {
-            error!("{}: {e:#}", config.kernel.image);
-            failures.push(config.kernel.image.clone());
+    if platform == Platform::LinuxAmd64 {
+        match update(
+            &mut client,
+            &kernel_dir(config),
+            &config.kernel.image,
+            &mut build_kernel,
+        ) {
+            Ok(false) => info!("{}: up to date", config.kernel.image),
+            Ok(true) => {}
+            Err(e) => {
+                error!("{}: {e:#}", config.kernel.image);
+                failures.push(config.kernel.image.clone());
+            }
         }
     }
     for image in config.pool_images() {
-        let mut build = |c: &mut Client, r: &Reference, res: &Resolved, d: &Path| {
-            build_image(c, r, res, d, compression)
+        let mut build = |c: &mut Client, r: &Reference, res: &Resolved, d: &Path| match platform {
+            Platform::LinuxAmd64 => build_image(c, r, res, d, compression),
+            Platform::MacosArm64 => macos::build(c, r, res, d),
         };
         match update(&mut client, &image_dir(config, image), image, &mut build) {
             Ok(false) => info!("{image}: up to date"),
@@ -366,10 +281,11 @@ pub fn update_all(config: &Config) -> Result<()> {
 /// `arsonist image export`: the flattened image as a tar, for looking at
 /// what a guest would get.
 // [spec:ars:sem:images.versions.export]
-pub fn export(auth_file: &Path, image: &str, out: impl Write) -> Result<()> {
+pub fn export(auth_file: &Path, image: &str, platform: Platform, out: impl Write) -> Result<()> {
     let r = Reference::parse(image)?;
-    let mut client = Client::new(Credentials::load(auth_file)?);
+    let mut client = Client::new(Credentials::load(auth_file)?, platform);
     let resolved = client.resolve(&r)?;
+    platform.check(&client.image_config(&r, &resolved.manifest)?)?;
     info!("{}", r.pinned(&resolved.digest));
     let dir = std::env::temp_dir().join(format!("arsonist-export-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);

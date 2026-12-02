@@ -391,6 +391,20 @@ children (
                         kind @note
                         text "The real current-user launchd test exposed immediate bootout tearing down the supervisor/process group before boot disposal. Retirement now repeatedly requests idempotent SIGUSR1 drain, waits until launchd reports the service is no longer running, checks ownership release before and after unloading, and retains the definition if cleanup is uncertain. SIGTERM/SIGINT retain their existing second-signal force behavior. Repeated installation, refusal to replace active grants, real VM retirement and boot-directory removal passed under user/501 in 9.16 seconds; the slot-only test does not cover the image updater. Native checks pass with 99 tests; Linux all-target cross-compilation passes. The three early failed runs retained ownership records and private boot state under temporary arsonist-apple-images-{14650,19804,25059}-* directories for recovery work. Their services are unloaded and a process check found no live executors or supervisors; helper/VM absence was not inferred from that process check. System-domain and dedicated-account properties remain unverified."
                     }
+
+                    {
+                        at 2026-12-02T17:30:40.987625Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "The image-updater service still enters Linux-only conversion despite selecting Crabapple. Connect its existing registry, staging, generation-switch and pruning path to an explicit darwin/arm64 target and macOS bundle builder. Preserve Linux defaults and digest verification. This completes a required host-service route while supplying the image node's publisher; full image and host-adapter requirements remain open until validated."
+                    }
+
+                    {
+                        at 2026-12-02T17:49:57.786326Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "The image updater now selects darwin/arm64 for Crabapple and builds immutable disk/NVRAM/metadata generations through the shared registry and publication path. Failed or incomplete builds preserve current; sparse extraction avoids allocating zero-filled disk regions. Native formatting, Clippy and 107 tests pass, as does Linux all-target cross-compilation. A real macOS VM booted a generation produced through the publication path, negotiated DHCP and stopped cleanly as UID 501 in 6.05 seconds; source and published templates stayed unchanged. That fixture supplies local APFS clones, so it does not prove a complete remote-registry download or guest CI bootstrap. Host operations routing and complete image acceptance remain open."
+                    }
                 )
             }
 

@@ -54,6 +54,8 @@ enum ImagesCommand {
     /// Write an image's flattened filesystem as a tar, as a guest would see it.
     Export {
         image: String,
+        #[arg(long, value_enum, default_value = "linux/amd64")]
+        platform: arsonist::registry::Platform,
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -124,12 +126,20 @@ fn run(cli: Cli) -> Result<ExitCode> {
             host::status(&Config::load(&cli.config)?)
         }
         Command::Images(ImagesCommand::Update) => images::update_all(&Config::load(&cli.config)?),
-        Command::Images(ImagesCommand::Export { image, output }) => {
+        Command::Images(ImagesCommand::Export {
+            image,
+            platform,
+            output,
+        }) => {
             die_on_broken_pipe();
             let auth = auth_file(&cli.config);
             match output {
-                Some(path) => images::export(&auth, &image, BufWriter::new(File::create(path)?)),
-                None => images::export(&auth, &image, BufWriter::new(io::stdout().lock())),
+                Some(path) => {
+                    images::export(&auth, &image, platform, BufWriter::new(File::create(path)?))
+                }
+                None => {
+                    images::export(&auth, &image, platform, BufWriter::new(io::stdout().lock()))
+                }
             }
         }
         Command::Network(NetworkCommand::Up) => {

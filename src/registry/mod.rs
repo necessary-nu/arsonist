@@ -2,6 +2,7 @@
 //! to a platform's manifest, and fetch blobs, checking every digest.
 
 mod auth;
+mod platform;
 mod reference;
 
 use std::collections::HashMap;
@@ -17,11 +18,8 @@ use ureq::Body;
 use ureq::http::Response;
 
 pub use auth::{Challenge, Credential, Credentials};
+pub use platform::Platform;
 pub use reference::{Reference, valid_digest};
-
-/// The only platform arsonist boots.
-pub const OS: &str = "linux";
-pub const ARCHITECTURE: &str = "amd64";
 
 const MANIFEST_TYPES: &str = "application/vnd.oci.image.index.v1+json, \
      application/vnd.docker.distribution.manifest.list.v2+json, \
@@ -51,11 +49,11 @@ struct Index {
 #[derive(Deserialize)]
 struct IndexEntry {
     digest: String,
-    platform: Option<Platform>,
+    platform: Option<IndexPlatform>,
 }
 
 #[derive(Deserialize)]
-struct Platform {
+struct IndexPlatform {
     architecture: String,
     os: String,
 }
@@ -77,7 +75,7 @@ pub struct ContainerConfig {
     pub env: Option<Vec<String>>,
 }
 
-/// An image resolved to the manifest for [`OS`]/[`ARCHITECTURE`].
+/// An image resolved to the requested platform's manifest.
 #[derive(Debug, Clone)]
 pub struct Resolved {
     /// The platform manifest's digest, which names this exact image.
@@ -104,6 +102,7 @@ fn check_digest(what: &str, expected: &str, actual_hex: &str) -> Result<()> {
 }
 
 pub struct Client {
+    pub(crate) platform: Platform,
     agent: ureq::Agent,
     creds: Credentials,
     /// `Authorization` values by `host/repository`.
@@ -111,7 +110,7 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(creds: Credentials) -> Client {
+    pub fn new(creds: Credentials, platform: Platform) -> Client {
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .user_agent(concat!("arsonist/", env!("CARGO_PKG_VERSION")))
@@ -120,6 +119,7 @@ impl Client {
             .timeout_per_read(Some(Duration::from_secs(120)))
             .build();
         Client {
+            platform,
             agent: ureq::Agent::new_with_config(config),
             creds,
             authorizations: HashMap::new(),
@@ -257,7 +257,7 @@ impl Client {
         Ok((bytes, format!("sha256:{actual}")))
     }
 
-    /// Resolve `r` to its manifest for [`OS`]/[`ARCHITECTURE`].
+    /// Resolve `r` to this client's selected platform manifest.
     // [spec:ars:req:images.registry]
     pub fn resolve(&mut self, r: &Reference) -> Result<Resolved> {
         let (bytes, digest) = self.manifest_bytes(r, r.manifest_reference())?;
@@ -267,16 +267,9 @@ impl Client {
             let index: Index =
                 serde_json::from_value(value).with_context(|| format!("{r}: unreadable index"))?;
             let entry = index
-                .manifests
-                .iter()
-                .find(|m| {
-                    m.platform
-                        .as_ref()
-                        .is_some_and(|p| p.os == OS && p.architecture == ARCHITECTURE)
-                })
-                .with_context(|| format!("{r} has no {OS}/{ARCHITECTURE} image"))?;
-            let entry_digest = entry.digest.clone();
-            let (bytes, digest) = self.manifest_bytes(r, &entry_digest)?;
+                .select(self.platform)
+                .with_context(|| format!("resolving {r}"))?;
+            let (bytes, digest) = self.manifest_bytes(r, entry)?;
             let manifest: Manifest = serde_json::from_slice(&bytes)
                 .with_context(|| format!("{r}: unreadable manifest {digest}"))?;
             return Ok(Resolved { digest, manifest });

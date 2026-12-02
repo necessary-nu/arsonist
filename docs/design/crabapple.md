@@ -39,6 +39,39 @@ guest bootstrap and cache filesystem handling. Preserve Firecracker's
 observable behavior as those seams are introduced. A new macOS guest
 bootstrap is needed; Linux PID 1 and initramfs are not portable mechanisms.
 
+## macOS image distribution
+
+The image updater selects `darwin/arm64` for Crabapple pools and retains
+`linux/amd64` for Firecracker. It uses the existing OCI registry authentication,
+manifest and blob digest checks, and layer precedence rules. Platform fields
+follow the [OCI image configuration](https://github.com/opencontainers/image-spec/blob/main/config.md).
+
+A macOS image's flattened layers contain three regular files:
+
+- `/disk.img`: the provisioned, bootable raw macOS disk, including the managed
+  guest bootstrap and Buildkite agent.
+- `/nvram.bin`: the matching auxiliary-storage template.
+- `/macos.json`: an object with `format_version: 1`, `hardware_model` containing
+  the base64 serialized framework hardware model, and `minimum_host_version`
+  containing `major.minor[.patch]`. Unknown fields are rejected. Machine
+  identifiers and reusable bootstrap authority do not belong in this bundle.
+
+Use ordinary tar files, optionally compressed with gzip or zstd. GNU sparse
+tar entries are unsupported by the shared layer reader; disk extraction
+creates sparse output for zero-filled regions of ordinary file entries.
+Image config `Env` entries become the image's guest environment defaults.
+
+Publication stages the complete bundle, checks the metadata and host/model
+compatibility, writes the pinned registry reference to `image.json`, and makes
+the disk, auxiliary storage and manifest read-only before atomically switching
+`current`. Failed validation leaves the previous generation selected. The
+macOS updater does not fetch a Linux kernel or run filesystem conversion.
+Guest bootstrap readiness still has to succeed before the slot can run CI;
+publication is not evidence that a guest has completed its bootstrap.
+
+`arsonist images export IMAGE --platform darwin/arm64` exports the flattened
+bundle for inspection. Export retains `linux/amd64` as its default.
+
 ## Confinement feasibility
 
 The first planned deliverable is a written, reproducible result showing
