@@ -1,0 +1,197 @@
+use std::{
+    io::{self, Read, Write},
+    net::{SocketAddrV4, TcpStream},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+
+use super::session::protocol::{
+    GuestEvent, GuestMessage, HostCommand, HostMessage, Job, MAX_FRAME, VERSION,
+};
+
+mod state;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Challenge,
+    Configuration,
+    Agent,
+    Running,
+    Finished,
+}
+
+pub enum Request {
+    Configure(Job),
+    Drain,
+}
+
+pub struct Bootstrap {
+    stream: TcpStream,
+    state: PathBuf,
+    boot: Option<String>,
+    phase: Phase,
+    draining: bool,
+    host_sequence: u64,
+    guest_sequence: u64,
+    input: Vec<u8>,
+}
+
+impl Bootstrap {
+    /// The address must be Arsonist's gateway on the private guest NIC. The boot ID
+    /// binds messages on that endpoint; it does not authenticate an arbitrary TCP server.
+    pub fn connect(address: SocketAddrV4, state: &Path) -> Result<Self> {
+        let stream = TcpStream::connect_timeout(&address.into(), Duration::from_secs(1))?;
+        stream.set_read_timeout(Some(Duration::from_millis(25)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+        let mut client = Self {
+            stream,
+            state: state.into(),
+            boot: None,
+            phase: Phase::Challenge,
+            draining: false,
+            host_sequence: 0,
+            guest_sequence: 0,
+            input: vec![],
+        };
+        client.send(GuestEvent::Hello {})?;
+        Ok(client)
+    }
+
+    pub fn poll(&mut self) -> Result<Option<Request>> {
+        ensure!(
+            self.phase != Phase::Finished,
+            "bootstrap is already finished"
+        );
+        let Some(message) = self.receive()? else {
+            return Ok(None);
+        };
+        ensure!(message.version == VERSION, "unsupported bootstrap version");
+        ensure!(
+            message.sequence == self.host_sequence,
+            "replayed or out-of-order host command"
+        );
+        if self.phase == Phase::Challenge {
+            ensure!(
+                matches!(message.command, HostCommand::Challenge {})
+                    && !message.boot_id.is_empty()
+                    && message.boot_id.len() <= 128
+                    && message
+                        .boot_id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
+                "expected a valid boot challenge"
+            );
+            self.boot = Some(message.boot_id);
+            state::consume(&self.state, self.boot.as_deref().unwrap())?;
+            self.send(GuestEvent::BootstrapReady {})?;
+            self.phase = Phase::Configuration;
+            self.host_sequence += 1;
+            return Ok(None);
+        }
+        ensure!(
+            self.boot.as_deref() == Some(&message.boot_id),
+            "host command belongs to another boot"
+        );
+        let request = match (self.phase, message.command) {
+            (Phase::Configuration, HostCommand::Configure { job }) => {
+                self.phase = Phase::Agent;
+                Some(Request::Configure(job))
+            }
+            (Phase::Agent | Phase::Running, HostCommand::Drain {}) => {
+                let first = !self.draining;
+                self.draining = true;
+                first.then_some(Request::Drain)
+            }
+            _ => bail!("host command is invalid in the current bootstrap state"),
+        };
+        self.host_sequence = self
+            .host_sequence
+            .checked_add(1)
+            .context("host sequence exhausted")?;
+        Ok(request)
+    }
+
+    pub fn agent_ready(&mut self) -> Result<()> {
+        ensure!(
+            self.phase == Phase::Agent,
+            "agent readiness is out of order"
+        );
+        self.send(GuestEvent::AgentReady {})?;
+        self.phase = Phase::Running;
+        Ok(())
+    }
+
+    pub fn completed(&mut self, success: bool) -> Result<()> {
+        ensure!(
+            self.phase == Phase::Running,
+            "agent completed before readiness"
+        );
+        self.send(GuestEvent::Completed { success })?;
+        self.phase = Phase::Finished;
+        Ok(())
+    }
+
+    pub fn failed(&mut self, message: String) -> Result<()> {
+        ensure!(
+            self.boot.is_some() && self.phase != Phase::Finished,
+            "failure has no active boot"
+        );
+        ensure!(message.len() <= 2048, "bootstrap error exceeds limit");
+        self.send(GuestEvent::Failed { message })?;
+        self.phase = Phase::Finished;
+        Ok(())
+    }
+
+    fn send(&mut self, event: GuestEvent) -> Result<()> {
+        let mut bytes = serde_json::to_vec(&GuestMessage {
+            version: VERSION,
+            boot_id: self.boot.clone(),
+            sequence: self.guest_sequence,
+            event,
+        })?;
+        ensure!(bytes.len() <= MAX_FRAME, "guest event exceeds limit");
+        bytes.push(b'\n');
+        self.stream.write_all(&bytes)?;
+        self.guest_sequence = self
+            .guest_sequence
+            .checked_add(1)
+            .context("guest sequence exhausted")?;
+        Ok(())
+    }
+
+    fn receive(&mut self) -> Result<Option<HostMessage>> {
+        if !self.input.contains(&b'\n') {
+            ensure!(self.input.len() <= MAX_FRAME, "host command exceeds limit");
+            let mut buffer = [0; 4096];
+            let capacity = buffer.len().min(MAX_FRAME + 1 - self.input.len());
+            match self.stream.read(&mut buffer[..capacity]) {
+                Ok(0) => bail!("host control connection closed"),
+                Ok(count) => self.input.extend_from_slice(&buffer[..count]),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let Some(end) = self.input.iter().position(|&b| b == b'\n') else {
+            ensure!(self.input.len() <= MAX_FRAME, "host command exceeds limit");
+            return Ok(None);
+        };
+        let message =
+            serde_json::from_slice(&self.input[..end]).context("invalid host control frame")?;
+        self.input.drain(..=end);
+        Ok(Some(message))
+    }
+}
+
+#[cfg(test)]
+mod tests;

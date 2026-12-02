@@ -478,6 +478,21 @@ children (
                     main ([spec:ars:req:crabapple.guest.protocol] [spec:ars:req:crabapple.guest.job])
                 }
                 deps (crabapple.images crabapple.executor)
+                log (
+                    {
+                        at 2026-12-02T20:19:35.507063Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-02T20:30:27.098169Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Implemented the Rust guest-side control client using Arsonist's existing versioned protocol. It bounds partial/coalesced TCP frames, checks boot/version/sequence and command phase, distinguishes bootstrap readiness, agent readiness and completion, and emits only the first drain request. Before BootstrapReady it exclusively creates and syncs a consumed-boot record in a pinned, private, ACL-free guest state directory; the file, directory and parent are synchronized before credentials can be released. A restarted bootstrap refuses both the original and a replacement boot ID on that same private root. Five unprivileged current-host tests cover ordering, copied/replayed commands, partial and oversized frames, restart persistence, redirected/shared state paths, and eight racing claims with exactly one winner. Native format/Clippy and 122 workspace tests pass; Linux all-target cross-compilation passes. This is the protocol/launch-guard component, not a complete guest bootstrap: the executable entry point, Buildkite process/readiness/drain integration, file/cache inputs, provisioning and real macOS guest execution remain outstanding. Neither guest requirement is claimed covered. Confinement remains explicitly blocked by the framework NAT startup counterexample; its criteria and dependent tasks remain intact."
+                    }
+                )
             }
 
             {
@@ -535,6 +550,13 @@ children (
                         author "brendan@necessary.nu"
                         kind @blocker
                         text "The new attempted-operation regression disproves NAT startup denial under the selected confinement policy. On macOS 27.2 (26B123), Apple silicon, UID/eUID 501, the signed executor with hardened runtime and exactly App Sandbox/virtualization entitlements validated and started a VZNATNetworkDeviceAttachment (Running, state 1), directly and through the temporary user-domain launchd service. A diskless file-handle VM was the matching positive control. Each firmware VM used fresh test auxiliary storage and was explicitly stopped; no operator guest disk was attached to NAT and no external-packet-delivery claim is made. Firmware control traffic now uses a separate socket pair so it cannot satisfy the real macOS guest DHCP assertion. Final acceptance failed specifically on NAT denial in 18.46 seconds (18.47 outer harness), after real guest boot, source preservation, service retirement and private-state disposal. Executor SHA-256: 97bc9cfe325420d79e0751296a4b20b1c6bf117944833e77d770f9200c27e684. Additional disposable unprivileged experiments found that a pre-exec sandbox profile makes App Sandbox startup trap, sandbox_init after App Sandbox returns EPERM, and a virtualization-only executor still starts both diskless controls under a standalone profile denying its com.apple.NetworkSharing Mach lookup. The Apple helper's profile allows that service itself. Caller socket denials and a device allowlist do not establish helper containment; an enforced mechanism remains required before CI deployment. No requirement or goal is claimed complete. Native format/Clippy/package checks, 117 workspace tests and six executor tests pass; Linux all-target cross-compilation passes. An unrelated parallel ownership-test fixture collision was fixed by replacing timestamp names with atomic mkdtemp creation before the passing native rerun. No privileged tests, accounts, or system services were used."
+                    }
+
+                    {
+                        at 2026-12-02T20:19:21.0101Z
+                        author "brendan@necessary.nu"
+                        kind @blocker
+                        text "The selected App Sandbox policy demonstrably permits framework NAT startup under the exact production grants (regression 0d4ac54). Caller-only sandbox restrictions did not constrain the VM helper, and no enforced replacement boundary has been established. Keep confinement and its dependents incomplete while independent guest-bootstrap work proceeds; do not weaken the compromised-executor requirement."
                     }
                 )
             }

@@ -96,6 +96,7 @@ elements (
         name "macOS CI guest bootstrap"
         kind @service
         lifecycle @provisional
+        exposes (src/apple/guest.rs src/apple/guest/)
         owns ([spec:ars:req:crabapple.guest.protocol] [spec:ars:req:crabapple.guest.job])
         decisions ([dec:ars:macos-backend] [dec:ars:macos-vm-verification])
     }

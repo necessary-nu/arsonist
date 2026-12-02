@@ -130,7 +130,8 @@ derived_priorities (
 assertions (
     {id crabapple.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-01T17:03:01.158018Z}
     {id crabapple.confinement-design, kind @complete, author "brendan@necessary.nu", at 2026-12-01T21:52:43.214672Z}
-    {id crabapple.confinement, kind @doing, author "brendan@necessary.nu", at 2026-12-02T18:45:04.730567Z}
+    {id crabapple.confinement, kind @blocked, reason "The selected App Sandbox policy demonstrably permits framework NAT startup under the exact production grants (regression 0d4ac54). Caller-only sandbox restrictions did not constrain the VM helper, and no enforced replacement boundary has been established. Keep confinement and its dependents incomplete while independent guest-bootstrap work proceeds; do not weaken the compromised-executor requirement.", author "brendan@necessary.nu", at 2026-12-02T20:19:21.0101Z}
+    {id crabapple.guest, kind @doing, author "brendan@necessary.nu", at 2026-12-02T20:19:35.507063Z}
 )
 
 impl_evidence (
