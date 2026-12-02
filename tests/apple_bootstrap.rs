@@ -11,6 +11,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use arsonist::{
     apple::{
+        cache::lease::Lease,
         executor::Executor,
         image,
         link::Link,
@@ -144,7 +145,12 @@ tags = ["queue=synthetic"]
             .env
             .insert("FIXTURE_CACHE_STAGE".into(), stage.into());
         let mut boot = image::prepare(&config, &config.slots[0])?.context("no prepared boot")?;
-        fs::rename(&cache, boot.launch.directory.join("cache.img"))?;
+        let mut lease = Lease::acquire(
+            &root,
+            &boot.launch.boot_id,
+            &boot.launch.directory,
+            boot.uid,
+        )?;
         boot.launch.cache = true;
         eprintln!(
             "private bootstrap fixture: {}",
@@ -209,7 +215,7 @@ tags = ["queue=synthetic"]
             );
         }
         result?;
-        fs::rename(boot.launch.directory.join("cache.img"), &cache)?;
+        lease.reclaim()?;
         boot.discard()?;
     }
     fs::remove_dir_all(root)?;

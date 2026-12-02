@@ -123,8 +123,17 @@ symlink redirection, overlapping destinations and replacement of bootstrap
 state or its executable fail before agent startup. Cache and configured-file
 destinations cannot overlap. Cache data is flushed before completion.
 
-Pool caching remains disabled until cache ownership through supervisor recovery,
-reset policy and manual reset are integrated. The opt-in fixture creates a
+Arsonist's cache lease records the boot and image inode durably before moving
+the disk into that boot's directory. It permits one owner and retains the
+record if handoff fails or its owner disappears. Reclaim requires confirmed VM
+termination and revoked executor/helper disk access, checks the pinned image
+and directories, and moves the image back without replacing an existing file.
+Only then does it remove the lease record. A conflicting destination can be
+resolved and reclaim retried; changed identities remain quarantined. Handoff
+requires the store and boot directory to reside on the same filesystem.
+
+Pool caching remains disabled until the lease is integrated with supervisor
+recovery, reset policy and manual reset. The opt-in fixture creates a
 512 MiB cache, writes through a configured cache path in one guest and reads
 the retained value through the same path in another fresh guest. This requires
 the host's `diskutil image` command and checks cache identity by volume UUID.
