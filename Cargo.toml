@@ -35,6 +35,7 @@ crabapple = { path = "crates/crabapple" }
 objc2 = "0.6.4"
 objc2-foundation = "0.3.2"
 objc2-virtualization = "0.3.2"
+smoltcp = { version = "0.14.0", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "proto-dhcpv4", "socket-tcp", "socket-udp"] }
 
 [[test]]
 name = "apple_executor"

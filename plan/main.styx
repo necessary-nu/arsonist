@@ -370,6 +370,13 @@ children (
                         kind @note
                         text "Routed macOS host status through the Apple image compatibility reader and launchd service inspection. It reports pool capacity, missing or incompatible generations, whether each service is loaded, and its log path. The real CLI succeeded against the temporary current-user configuration using read-only launchd queries; no services were installed or started. Loaded service state is not reported as guest readiness. Complete Apple slot execution and image publication remain outstanding."
                     }
+
+                    {
+                        at 2026-12-02T17:02:19.153878Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Added Arsonist's private Ethernet guest-control endpoint with assigned-address DHCP, a single bounded TCP connection, and default-deny frame filtering. The signed executor's real macOS VM test passed as UID 501 in 6.18 seconds after negotiating its assigned DHCP lease; private boot clones were disposed and source/next-boot metadata remained unchanged. Native format, Clippy and 89 tests pass, including TCP exchange and malformed/spoofed packet rejection. This is transport groundwork for the Apple slot runtime: guest handshake, CI execution, egress policy and production isolation remain incomplete."
+                    }
                 )
             }
 

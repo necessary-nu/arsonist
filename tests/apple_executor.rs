@@ -2,17 +2,14 @@
 
 use std::{
     fs,
-    os::unix::{
-        fs::{MetadataExt, PermissionsExt, symlink},
-        net::UnixDatagram,
-    },
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::Command,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use arsonist::{
-    apple::{executor::Executor, image},
+    apple::{executor::Executor, image, link::Link},
     config::Config,
     images::{self, Meta},
 };
@@ -149,21 +146,21 @@ fn host_prepares_and_controls_a_real_signed_executor() {
             })
         })
         .collect();
-    let (network, worker) = UnixDatagram::pair().unwrap();
-    network
-        .set_read_timeout(Some(Duration::from_secs(90)))
-        .unwrap();
+    let (mut link, worker) = Link::new(config.network.subnet.slot(0).unwrap()).unwrap();
     let mut executor = Executor::spawn(&executable, &boot.launch, worker, boot.uid).unwrap();
     executor.command(Action::Start).unwrap();
     executor
         .wait_for(State::Running, Duration::from_secs(40))
         .unwrap();
-    let mut frame = [0; 65536];
-    let count = network
-        .recv(&mut frame)
-        .expect("macOS guest must send an Ethernet frame");
-    assert!(count >= 14);
-    assert_eq!(&frame[6..12], &[6, 0, 172, 30, 0, 2]);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while link.statistics.dhcp_acks == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "macOS guest must negotiate its assigned DHCP lease"
+        );
+        link.poll().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
     executor.command(Action::Stop).unwrap();
     executor
         .wait_for(State::Stopped, Duration::from_secs(40))
