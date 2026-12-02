@@ -473,9 +473,9 @@ children (
 
             {
                 id crabapple.guest
-                title "Bootstrap an authenticated macOS guest and one CI worker"
+                title "Bind the macOS guest bootstrap to its host"
                 implements {
-                    main ([spec:ars:req:crabapple.guest.protocol] [spec:ars:req:crabapple.guest.job])
+                    main ([spec:ars:req:crabapple.guest.protocol])
                 }
                 deps (crabapple.images crabapple.executor)
                 log (
@@ -554,6 +554,14 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "Configured macOS pool caches are connected to AppleRuntime. The supervisor owns state_dir/macos-cache/<slot>, holds a store lock, publishes complete APFS generations with UUID/size/image metadata, applies shared image/size policy, leases a disk before launch, and reclaims it before private boot disposal. Guest fullness/unusable reports create a durable reset request before VM stop. slot reset-cache now records a macOS request even during an active lease, preserving the Linux reset path and unrelated Linux cache files. Unique request files prevent requests arriving during preparation from being lost. A publication journal pins old/new directory identities and supports retry/restart across swap, retired-file cleanup and partial request consumption. Unresolved leases, altered resources and unjournaled incomplete creation remain quarantined. Seven unprivileged store tests cover these policy, contention, reset, interrupted-preparation and journal states. Native fmt/Clippy and 155 workspace tests pass; Linux all-target zigbuild passes. The real apple_bootstrap test passed nine fresh macOS guests in 591.90s: its four admission/file/cache cases plus five actual AppleRuntime boots demonstrating completion, threshold rejection before credential read, automatic replacement, active-boot manual reset preserving retained data, and replacement at the following boot. Each runtime boot returned the lease and released slot ownership; all nine boot directories are absent and no executor or framework VM helper remains. Fixture /private/tmp/arsonist-guest-cache-store-35YLIM is detached; guest binary SHA256 3c049fbc438892cb9a8c39abbc22bdef685a3e3a3d0c013dc48f80664ce8a7f0; executor unchanged at 4ddbfb94c62998577dab33a0368a960a258e5dfeab338892c0d5694946e7c868. The integration test's deprecated IndexMap remove call was replaced by equivalent swap_remove during the run, and final native gates cover that source change. All execution was UID/eUID 501. No privileged tests, version bumps, added coverage annotations or completion claims. Dedicated-account ownership transfer, uncertain-VM recovery, exhaustive filesystem repair, real Buildkite execution, confinement, signing and network acceptance remain open."
+                    }
+
+                    {
+                        at 2026-12-02T23:44:06.957489Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "Separate bootstrap protocol from actual CI execution without changing either requirement. The protocol is implemented and verified on a real macOS 26.3 guest under macOS 27.2, including credential gating, private endpoint transport, readiness, drain and completion. The job rule moves to crabapple.worker, which depends on bootstrap and networking; lifecycle also depends on that worker. The controlled-agent VM fixture does not establish a working Buildkite job. Package versions remain 0.1.0 and wire versions remain 1: nothing has been released."
+                        after_done true
                     }
                 )
             }
@@ -648,7 +656,12 @@ children (
                 implements {
                     main ([spec:ars:req:crabapple.lifecycle.drain] [spec:ars:req:crabapple.lifecycle.recovery] [spec:ars:req:crabapple.lifecycle.dispose])
                 }
-                deps (crabapple.confinement crabapple.network crabapple.credentials)
+                deps (
+                    crabapple.confinement
+                    crabapple.network
+                    crabapple.credentials
+                    crabapple.worker
+                )
             }
 
             {
@@ -665,6 +678,15 @@ children (
                 title "Exercise macOS CI pools and preserve Linux behavior"
                 kind @test
                 deps (crabapple.isolation)
+            }
+
+            {
+                id crabapple.worker
+                title "Run one Buildkite job with macOS files and caches"
+                implements {
+                    main ([spec:ars:req:crabapple.guest.job])
+                }
+                deps (crabapple.guest crabapple.network)
             }
         )
     }

@@ -206,8 +206,11 @@ agents complete after readiness, verify cache write/read through the configured
 path, and check lease return and slot ownership release. This fixture is not the real Buildkite
 agent or proof of a working CI job.
 
-On macOS 27.2 (26B123), a macOS 26.3 (25D125) guest with a fresh machine
-identity passes readiness, drain, completion and disposal as UID 501. The
+The verified bootstrap matrix currently contains macOS 27.2 (26B123) hosting
+macOS 26.3 (25D125). Additional guest versions require the real-guest transport
+test; image metadata and framework configuration validation alone do not
+establish bootstrap support. A guest with a fresh machine identity passes
+readiness, drain, completion and disposal as UID 501. The
 fixture must be written with filesystem ownership enabled; its preparer rejects
 ownership-disabled mounts and the host Data volume. Guest-initiated TCP was
 blocked by macOS local-network privacy, which is why the host now initiates

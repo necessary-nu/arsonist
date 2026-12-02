@@ -29,6 +29,7 @@ fn fingerprint(path: &Path) -> (u64, u64, i64, i64) {
     (m.ino(), m.len(), m.mtime(), m.mtime_nsec())
 }
 
+// [spec:ars:req:crabapple.guest.protocol/test/e2e]
 #[test]
 fn real_guest_bootstrap_registers_and_drains_one_worker() -> Result<()> {
     let uid = nix::unistd::getuid();

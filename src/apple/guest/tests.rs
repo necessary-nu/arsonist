@@ -33,6 +33,7 @@ impl Fixture {
     }
 }
 
+// [spec:ars:req:crabapple.guest.protocol/test]
 #[test]
 fn unexpected_peer_cannot_consume_boot_state() {
     let fixture = Fixture::new();
@@ -271,6 +272,7 @@ fn restart_cannot_consume_the_private_boot_twice() {
     }
 }
 
+// [spec:ars:req:crabapple.guest.protocol/test]
 #[test]
 fn malformed_stale_and_replayed_commands_are_rejected() {
     let fixture = Fixture::new();

@@ -63,6 +63,7 @@ impl Session {
     }
 
     /// The caller must supply only this boot's private Link; boot IDs do not authenticate a peer.
+    // [spec:ars:req:crabapple.guest.protocol]
     pub fn poll(&mut self, link: &mut Link, settings: &settings::Settings) -> Result<()> {
         let mut bytes = [0; 4096];
         if let Some(count) = link.receive(&mut bytes)? {

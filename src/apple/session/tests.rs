@@ -37,6 +37,7 @@ fn bind(session: &mut Session) {
         .unwrap();
 }
 
+// [spec:ars:req:crabapple.guest.protocol/test]
 #[test]
 fn credentials_require_binding_before_agent_readiness() {
     let mut session = Session::new("current".into(), None);
@@ -73,6 +74,7 @@ fn credentials_require_binding_before_agent_readiness() {
     );
 }
 
+// [spec:ars:req:crabapple.guest.protocol/test]
 #[test]
 fn stale_or_unsupported_events_cannot_read_credentials() {
     let mut session = Session::new("current".into(), None);

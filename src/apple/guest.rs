@@ -54,6 +54,7 @@ pub struct Bootstrap {
     cache_uuid: Option<String>,
 }
 
+// [spec:ars:req:crabapple.guest.protocol]
 impl Bootstrap {
     /// Accept only Arsonist's gateway on the assigned private NIC. The NIC's
     /// endpoint binding authenticates the host; an IP address or boot ID alone cannot.

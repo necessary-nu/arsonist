@@ -44,6 +44,7 @@ pub struct Link {
 }
 
 impl Link {
+    // [spec:ars:req:crabapple.guest.protocol]
     pub fn new(address: SlotAddress) -> Result<(Self, UnixDatagram)> {
         let (endpoint, worker) = UnixDatagram::pair()?;
         endpoint.set_nonblocking(true)?;
