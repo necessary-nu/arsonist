@@ -137,3 +137,53 @@ fn private_endpoint_carries_one_tcp_connection() {
         );
     }
 }
+
+#[test]
+fn full_buffers_preserve_frames_until_the_peer_reads() {
+    let address = "172.30.0.0/16"
+        .parse::<crate::net::Subnet>()
+        .unwrap()
+        .slot(0)
+        .unwrap();
+    let (mut link, endpoint) = Link::new(address).unwrap();
+    endpoint.set_nonblocking(true).unwrap();
+    nix::sys::socket::setsockopt(&endpoint, nix::sys::socket::sockopt::RcvBuf, &4096).unwrap();
+    link.next_connect = Instant::now() + Duration::from_secs(60);
+    for index in 0..device::BURST {
+        link.device
+            .outgoing
+            .push_back(vec![index as u8; device::MTU]);
+    }
+    link.poll().unwrap();
+    let queued = link.device.outgoing.len();
+    assert!(queued > 0 && queued < device::BURST);
+    for _ in 0..3 {
+        link.poll().unwrap();
+        assert_eq!(link.device.outgoing.len(), queued);
+    }
+    let mut received = 0;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while received < device::BURST {
+        assert!(Instant::now() < deadline);
+        let mut frame = [0; device::MTU];
+        loop {
+            match endpoint.recv(&mut frame) {
+                Ok(length) => {
+                    assert_eq!(length, device::MTU);
+                    assert_eq!(frame, [received as u8; device::MTU]);
+                    received += 1;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("{error}"),
+            }
+        }
+        link.poll().unwrap();
+    }
+    assert!(link.device.outgoing.is_empty());
+    drop(endpoint);
+    link.device.outgoing.push_back(vec![0; device::MTU]);
+    assert!(
+        link.poll().is_err(),
+        "closed peer was treated as congestion"
+    );
+}

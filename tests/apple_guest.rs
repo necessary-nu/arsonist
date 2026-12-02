@@ -12,8 +12,9 @@ use std::{
 };
 
 use arsonist::apple::session::protocol::{
-    GuestEvent, GuestMessage, HostCommand, HostMessage, Job, VERSION,
+    GuestEvent, GuestMessage, HostCommand, HostMessage, INPUT_CHUNK, Inputs, Job, VERSION,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -119,6 +120,7 @@ fn job(root: &Path, mode: &str) -> Job {
         host: "test".into(),
         image: "synthetic".into(),
         arsonist: "test".into(),
+        inputs: None,
         env: BTreeMap::from([
             ("PATH".into(), format!("{}:/usr/bin:/bin", root.display())),
             ("HOME".into(), root.to_str().unwrap().into()),
@@ -150,6 +152,11 @@ test "$BUILDKITE_AGENT_TOKEN" = synthetic-ci-token
 printf '%s\n' "$$" > "$FIXTURE_ROOT/pid"
 printf '%s\n' "$@" > "$FIXTURE_ROOT/args"
 test "$FIXTURE_MODE" != early || exit 7
+if [ "$FIXTURE_MODE" = inputs ]; then
+    test "$(/usr/bin/wc -c < "$FIXTURE_ROOT/input/payload")" -eq 100000
+    test -x "$FIXTURE_ROOT/input/run"
+    test "$("$FIXTURE_ROOT/input/run")" = input-ready
+fi
 trap 'printf "drain\n" >> "$FIXTURE_ROOT/drains"; exit 0' TERM
 hooks=''
 while [ "$#" -gt 0 ]; do
@@ -173,7 +180,18 @@ while :; do /bin/sleep 0.05; done
 fn guest_cli_controls_one_agent_and_refuses_restart() {
     assert!(!nix::unistd::getuid().is_root());
     for mode in [
-        "drain", "signal", "complete", "failed", "early", "multiple", "lost", "override",
+        "drain",
+        "signal",
+        "complete",
+        "failed",
+        "early",
+        "multiple",
+        "lost",
+        "override",
+        "inputs",
+        "input-truncated",
+        "input-drain",
+        "input-lost",
     ] {
         let root = fixture();
         let (mut child, mut socket) = start(&root);
@@ -188,6 +206,19 @@ fn guest_cli_controls_one_agent_and_refuses_restart() {
             "bootstrap kept its listener open after binding the host"
         );
         let mut configuration = job(&root, mode);
+        let mut archive = vec![];
+        if mode.starts_with("input") {
+            let mut cpio = arsonist::initramfs::Cpio::new(vec![]);
+            cpio.dir("0", 0o700).unwrap();
+            cpio.file("0/payload", 0o600, &vec![b'x'; 100000]).unwrap();
+            cpio.file("0/run", 0o700, b"#!/bin/sh\nprintf 'input-ready\\n'\n")
+                .unwrap();
+            archive = cpio.finish().unwrap();
+            configuration.inputs = Some(Inputs {
+                paths: vec![root.join("input").to_str().unwrap().into()],
+                size: archive.len() as u64,
+            });
+        }
         if mode == "override" {
             configuration.agent.insert(2, "--spawn=2".into());
         }
@@ -196,7 +227,51 @@ fn guest_cli_controls_one_agent_and_refuses_restart() {
             1,
             HostCommand::Configure { job: configuration },
         );
-        if ["early", "multiple", "override"].contains(&mode) {
+        let mut host_sequence = 2;
+        if !archive.is_empty() {
+            for (index, chunk) in archive.chunks(INPUT_CHUNK).enumerate() {
+                send(
+                    &mut socket,
+                    host_sequence,
+                    HostCommand::InputChunk {
+                        offset: (index * INPUT_CHUNK) as u64,
+                        data: STANDARD.encode(chunk),
+                    },
+                );
+                host_sequence += 1;
+                if mode != "inputs" {
+                    break;
+                }
+            }
+            assert!(
+                !root.join("pid").exists(),
+                "agent started before input completion"
+            );
+            if mode != "input-lost" {
+                send(
+                    &mut socket,
+                    host_sequence,
+                    if mode == "input-drain" {
+                        HostCommand::Drain {}
+                    } else {
+                        HostCommand::InputsDone {}
+                    },
+                );
+                host_sequence += 1;
+            }
+        }
+        if mode == "input-lost" {
+            socket.get_mut().shutdown(std::net::Shutdown::Both).unwrap();
+            child.finish(false);
+        } else if [
+            "early",
+            "multiple",
+            "override",
+            "input-truncated",
+            "input-drain",
+        ]
+        .contains(&mode)
+        {
             assert!(matches!(event(&mut socket, 2), GuestEvent::Failed { .. }));
             child.finish(false);
         } else {
@@ -205,9 +280,9 @@ fn guest_cli_controls_one_agent_and_refuses_restart() {
                 socket.get_mut().shutdown(std::net::Shutdown::Both).unwrap();
                 child.finish(false);
             } else {
-                if mode == "drain" {
-                    send(&mut socket, 2, HostCommand::Drain {});
-                    send(&mut socket, 3, HostCommand::Drain {});
+                if ["drain", "inputs"].contains(&mode) {
+                    send(&mut socket, host_sequence, HostCommand::Drain {});
+                    send(&mut socket, host_sequence + 1, HostCommand::Drain {});
                 }
                 if mode == "signal" {
                     kill(Pid::from_raw(child.0.id() as i32), Signal::SIGTERM).unwrap();
@@ -220,7 +295,7 @@ fn guest_cli_controls_one_agent_and_refuses_restart() {
             }
         }
         drop((socket, child));
-        if mode == "override" {
+        if mode == "override" || mode.starts_with("input-") {
             assert!(!root.join("pid").exists());
         } else {
             let pid = fs::read_to_string(root.join("pid"))
@@ -237,7 +312,7 @@ fn guest_cli_controls_one_agent_and_refuses_restart() {
                 "start\n--config=/dev/null\n--spawn=1\n--disconnect-after-job\n--reflect-exit-status\n--additional-hooks-paths\n"
             ));
         }
-        if ["drain", "signal"].contains(&mode) {
+        if ["drain", "signal", "inputs"].contains(&mode) {
             assert_eq!(fs::read_to_string(root.join("drains")).unwrap(), "drain\n");
         }
         let (mut restarted, mut socket) = start(&root);

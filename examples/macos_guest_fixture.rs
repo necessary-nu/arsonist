@@ -60,6 +60,13 @@ set -eu
 test "$(/usr/bin/id -u)" != 0
 test "$(/usr/bin/uname -s)" = Darwin
 test "$BUILDKITE_AGENT_TOKEN" = synthetic-ci-token
+if [ "${FIXTURE_INPUTS-unset}" = required ]; then
+    test "$(/usr/bin/wc -c < "$FIXTURE_ROOT/input/payload")" -eq 100000
+    /usr/bin/cmp "$FIXTURE_ROOT/input/payload" "$FIXTURE_ROOT/input/link"
+    test -L "$FIXTURE_ROOT/input/link"
+    test -x "$FIXTURE_ROOT/input/run"
+    test "$("$FIXTURE_ROOT/input/run")" = input-ready
+fi
 printf '%s\n' "$$" > "$FIXTURE_ROOT/agent.pid"
 /usr/bin/sw_vers > "$FIXTURE_ROOT/guest-version"
 trap 'printf "drained\n" > "$FIXTURE_ROOT/drained"; exit 0' TERM

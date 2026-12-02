@@ -92,6 +92,19 @@ state has been consumed. The Buildkite startup hook requires the registered
 agent IDs available in Buildkite 3.130 and later. Completion reports the agent's
 exit status; Buildkite owns the job result.
 
+Configured `files` use Arsonist's existing CPIO tree writer. The host reads
+their contents only after the private guest endpoint completes boot binding,
+then streams the pinned archive in bounded chunks. The guest validates the
+complete archive in private staging before replacing the configured targets
+and starting the agent. Regular files, directories, executable permissions and
+symlinks are preserved; relative symlink targets resolve at the configured
+destination. Extraction never follows an archive symlink. Invalid paths,
+overlapping destinations, set-ID permissions and unsupported objects fail
+bootstrap. Targets must be writable by the guest user and on the bootstrap
+state filesystem, and cannot replace the bootstrap executable or its state.
+Interrupted delivery leaves the boot consumed and does not launch an agent.
+Persistent cache attachments and the guest signing channel remain unsupported.
+
 The opt-in `apple_bootstrap` test requires a separate disposable fixture image.
 Clone the disk and NVRAM of an idle prepared image, retaining its `config.json`.
 Mount only that clone's Data volume with ownership enabled. The existing guest
@@ -114,9 +127,11 @@ CRABAPPLE_TEST_GUEST_HOME=/Users/admin \
 cargo test --locked --features macos-vm-tests --test apple_bootstrap -- --nocapture
 ```
 
-The test requires readiness and completion over the actual guest network,
-drains the fixture agent twice to check idempotence, stops and reaps the VM,
-and checks source image preservation. Failed guest assertions retain the
+The test delivers a configured file tree and checks its contents, executable
+permission and symlink inside the guest before reporting readiness. It requires
+readiness and completion over the actual guest network, drains the fixture
+agent twice to check idempotence, stops and reaps the VM, and checks source
+image preservation. Failed guest assertions retain the
 stopped private disk for diagnosis. This fixture is not the real Buildkite
 agent or proof of a working CI job.
 
@@ -125,8 +140,13 @@ identity passes readiness, drain, completion and disposal as UID 501. The
 fixture must be written with filesystem ownership enabled; its preparer rejects
 ownership-disabled mounts and the host Data volume. Guest-initiated TCP was
 blocked by macOS local-network privacy, which is why the host now initiates
-the connection. Real Buildkite execution, configured file/cache delivery and
-system-service behavior remain unverified by this controlled-agent fixture.
+the connection. Configured file delivery also passes with a 100 KB payload,
+an executable and a relative symlink. The first transfer exposed a full Unix
+datagram receive buffer; the host now retains queued frames and retries when
+the peer can receive them. A native regression verifies ordered delivery after
+congestion and still rejects a disconnected peer. Real Buildkite execution,
+cache attachments and system-service behavior remain unverified by this
+controlled-agent fixture.
 
 ## Host commands and upgrades
 

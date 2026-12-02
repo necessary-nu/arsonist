@@ -13,6 +13,7 @@ use super::session::protocol::{
 
 mod agent;
 mod hooks;
+mod inputs;
 mod run;
 mod state;
 
@@ -23,6 +24,7 @@ pub use run::run;
 enum Phase {
     Challenge,
     Configuration,
+    Inputs,
     Agent,
     Running,
     Finished,
@@ -30,6 +32,8 @@ enum Phase {
 
 pub enum Request {
     Configure(Job),
+    InputChunk { offset: u64, data: String },
+    InputsDone,
     Drain,
 }
 
@@ -106,10 +110,21 @@ impl Bootstrap {
         );
         let request = match (self.phase, message.command) {
             (Phase::Configuration, HostCommand::Configure { job }) => {
-                self.phase = Phase::Agent;
+                self.phase = if job.inputs.is_some() {
+                    Phase::Inputs
+                } else {
+                    Phase::Agent
+                };
                 Some(Request::Configure(job))
             }
-            (Phase::Agent | Phase::Running, HostCommand::Drain {}) => {
+            (Phase::Inputs, HostCommand::InputChunk { offset, data }) => {
+                Some(Request::InputChunk { offset, data })
+            }
+            (Phase::Inputs, HostCommand::InputsDone {}) => {
+                self.phase = Phase::Agent;
+                Some(Request::InputsDone)
+            }
+            (Phase::Inputs | Phase::Agent | Phase::Running, HostCommand::Drain {}) => {
                 let first = !self.draining;
                 self.draining = true;
                 first.then_some(Request::Drain)

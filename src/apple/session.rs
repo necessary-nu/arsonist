@@ -1,8 +1,9 @@
 use anyhow::{Context, Result, bail, ensure};
 
 use super::link::Link;
-use protocol::{GuestEvent, GuestMessage, HostCommand, HostMessage, Job, MAX_FRAME, VERSION};
+use protocol::{GuestEvent, GuestMessage, HostCommand, HostMessage, MAX_FRAME, VERSION};
 
+mod inputs;
 pub mod protocol;
 pub mod settings;
 
@@ -10,6 +11,7 @@ pub mod settings;
 enum Phase {
     Hello,
     Binding,
+    Inputs,
     Configured,
     Running,
     Finished(bool),
@@ -22,6 +24,7 @@ pub struct Session {
     host_sequence: u64,
     incoming: Vec<u8>,
     outgoing: Vec<u8>,
+    inputs: Option<inputs::Sender>,
 }
 
 impl Session {
@@ -33,6 +36,7 @@ impl Session {
             host_sequence: 0,
             incoming: vec![],
             outgoing: vec![],
+            inputs: None,
         }
     }
 
@@ -61,12 +65,27 @@ impl Session {
             let message = serde_json::from_slice(&self.incoming[..end])
                 .context("invalid guest control frame")?;
             self.incoming.drain(..=end);
-            self.accept(message, || settings.job())?;
+            self.accept(message, || settings.prepare())?;
         }
         ensure!(
             self.incoming.len() <= MAX_FRAME,
             "guest control buffer exceeds limit"
         );
+        if self.phase == Phase::Inputs && self.outgoing.len() <= MAX_FRAME {
+            match self
+                .inputs
+                .as_mut()
+                .context("missing guest input source")?
+                .next()?
+            {
+                Some(command) => self.queue(command)?,
+                None => {
+                    self.queue(HostCommand::InputsDone {})?;
+                    self.inputs = None;
+                    self.phase = Phase::Configured;
+                }
+            }
+        }
         if !self.outgoing.is_empty() {
             let sent = link.send(&self.outgoing)?;
             self.outgoing.drain(..sent);
@@ -76,7 +95,10 @@ impl Session {
 
     /// False means no job configuration was released, or the agent has already completed.
     pub fn drain(&mut self) -> Result<bool> {
-        if matches!(self.phase, Phase::Configured | Phase::Running) {
+        if matches!(
+            self.phase,
+            Phase::Inputs | Phase::Configured | Phase::Running
+        ) {
             self.queue(HostCommand::Drain {})?;
             Ok(true)
         } else {
@@ -84,7 +106,11 @@ impl Session {
         }
     }
 
-    fn accept(&mut self, message: GuestMessage, job: impl FnOnce() -> Result<Job>) -> Result<()> {
+    fn accept(
+        &mut self,
+        message: GuestMessage,
+        job: impl FnOnce() -> Result<settings::Prepared>,
+    ) -> Result<()> {
         ensure!(
             message.version == VERSION,
             "unsupported guest protocol version"
@@ -107,15 +133,22 @@ impl Session {
             );
             match (self.phase, message.event) {
                 (Phase::Binding, GuestEvent::BootstrapReady {}) => {
-                    self.queue(HostCommand::Configure { job: job()? })?;
-                    self.phase = Phase::Configured;
+                    let prepared = job()?;
+                    let phase = if prepared.inputs.is_some() {
+                        Phase::Inputs
+                    } else {
+                        Phase::Configured
+                    };
+                    self.queue(HostCommand::Configure { job: prepared.job })?;
+                    self.inputs = prepared.inputs;
+                    self.phase = phase;
                 }
                 (Phase::Configured, GuestEvent::AgentReady {}) => self.phase = Phase::Running,
                 (Phase::Running, GuestEvent::Completed { success }) => {
                     self.phase = Phase::Finished(success)
                 }
                 (
-                    Phase::Binding | Phase::Configured | Phase::Running,
+                    Phase::Binding | Phase::Inputs | Phase::Configured | Phase::Running,
                     GuestEvent::Failed { message },
                 ) => {
                     bail!("guest bootstrap failed: {message}");

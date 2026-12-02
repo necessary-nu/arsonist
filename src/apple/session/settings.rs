@@ -3,12 +3,17 @@ use std::{collections::BTreeMap, fs::File, io::Read, path::PathBuf};
 use anyhow::{Context, Result, ensure};
 
 use crate::{
-    config::{Config, Slot},
+    config::{Config, SharedFile, Slot},
     images::Meta,
     vm,
 };
 
-use super::protocol::Job;
+use super::{inputs::Sender, protocol::Job};
+
+pub(super) struct Prepared {
+    pub job: Job,
+    pub inputs: Option<Sender>,
+}
 
 pub struct Settings {
     token_file: PathBuf,
@@ -18,14 +23,11 @@ pub struct Settings {
     image: String,
     env: BTreeMap<String, String>,
     agent: Vec<String>,
+    files: Vec<SharedFile>,
 }
 
 impl Settings {
     pub fn new(config: &Config, slot: &Slot, image: &Meta) -> Result<Self> {
-        ensure!(
-            config.files.is_empty(),
-            "macOS guest file delivery is not configured yet"
-        );
         ensure!(
             config.cache.paths.is_empty(),
             "macOS persistent cache attachments are not configured yet"
@@ -92,10 +94,11 @@ impl Settings {
             image: image.image.clone(),
             env,
             agent,
+            files: config.files.clone(),
         })
     }
 
-    pub fn job(&self) -> Result<Job> {
+    pub(super) fn prepare(&self) -> Result<Prepared> {
         let mut token = String::new();
         File::open(&self.token_file)
             .with_context(|| format!("reading {}", self.token_file.display()))?
@@ -109,14 +112,24 @@ impl Settings {
         );
         let mut env = self.env.clone();
         env.insert("BUILDKITE_AGENT_TOKEN".into(), token.into());
-        Ok(Job {
-            hostname: self.hostname.clone(),
-            slot: self.slot.clone(),
-            host: self.host.clone(),
-            image: self.image.clone(),
-            arsonist: env!("CARGO_PKG_VERSION").into(),
-            env,
-            agent: self.agent.clone(),
+        let (manifest, inputs) = if self.files.is_empty() {
+            (None, None)
+        } else {
+            let (manifest, sender) = Sender::prepare(&self.files)?;
+            (Some(manifest), Some(sender))
+        };
+        Ok(Prepared {
+            job: Job {
+                hostname: self.hostname.clone(),
+                slot: self.slot.clone(),
+                host: self.host.clone(),
+                image: self.image.clone(),
+                arsonist: env!("CARGO_PKG_VERSION").into(),
+                env,
+                agent: self.agent.clone(),
+                inputs: manifest,
+            },
+            inputs,
         })
     }
 }

@@ -93,6 +93,7 @@ fn job() -> Job {
         arsonist: "test".into(),
         env: BTreeMap::from([("BUILDKITE_AGENT_TOKEN".into(), "synthetic-token".into())]),
         agent: vec!["buildkite-agent".into(), "start".into()],
+        inputs: None,
     }
 }
 

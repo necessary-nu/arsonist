@@ -160,7 +160,13 @@ impl Link {
         while let Some(frame) = self.device.outgoing.front() {
             match self.endpoint.send(frame) {
                 Ok(written) => ensure!(written == frame.len(), "partial guest Ethernet datagram"),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                // Darwin reports ENOBUFS when a Unix datagram peer's receive queue is full.
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock
+                        || error.raw_os_error() == Some(libc::ENOBUFS) =>
+                {
+                    break;
+                }
                 Err(error) => return Err(error).context("sending guest Ethernet"),
             }
             self.device.outgoing.pop_front();

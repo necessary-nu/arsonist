@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const VERSION: u32 = 1;
 pub const MAX_FRAME: usize = 64 * 1024;
+pub const INPUT_CHUNK: usize = 24 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,6 +39,8 @@ pub struct HostMessage {
 pub enum HostCommand {
     Challenge {},
     Configure { job: Job },
+    InputChunk { offset: u64, data: String },
+    InputsDone {},
     Drain {},
 }
 
@@ -51,4 +54,12 @@ pub struct Job {
     pub arsonist: String,
     pub env: BTreeMap<String, String>,
     pub agent: Vec<String>,
+    pub inputs: Option<Inputs>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inputs {
+    pub paths: Vec<String>,
+    pub size: u64,
 }

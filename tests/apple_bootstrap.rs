@@ -16,7 +16,7 @@ use arsonist::{
         link::Link,
         session::{Session, settings::Settings},
     },
-    config::Config,
+    config::{Config, SharedFile},
     images::{self, Meta},
 };
 use crabapple::protocol::{Action, State};
@@ -71,7 +71,20 @@ tags = ["queue=synthetic"]
         .insert("PATH".into(), format!("{guest_root}:/usr/bin:/bin"));
     config.pools[0]
         .env
-        .insert("FIXTURE_ROOT".into(), guest_root);
+        .insert("FIXTURE_ROOT".into(), guest_root.clone());
+    let input = root.join("input");
+    fs::create_dir(&input)?;
+    fs::write(input.join("payload"), vec![b'x'; 100_000])?;
+    fs::write(input.join("run"), "#!/bin/sh\nprintf 'input-ready\\n'\n")?;
+    fs::set_permissions(input.join("run"), fs::Permissions::from_mode(0o700))?;
+    symlink("payload", input.join("link"))?;
+    config.files.push(SharedFile {
+        host: input,
+        guest: format!("{guest_root}/input"),
+    });
+    config.pools[0]
+        .env
+        .insert("FIXTURE_INPUTS".into(), "required".into());
     config.buildkite.token_file = root.join("synthetic-token");
     fs::write(&config.buildkite.token_file, "synthetic-ci-token")?;
     let originals = ["disk.img", "nvram.bin"].map(|name| fingerprint(&source.join(name)));

@@ -1,17 +1,22 @@
 use std::{cell::Cell, collections::BTreeMap};
 
+use super::protocol::Job;
 use super::*;
 use crate::{config::Config, images::Meta};
 
-fn job() -> Result<Job> {
-    Ok(Job {
-        hostname: "guest".into(),
-        slot: "mac-1".into(),
-        host: "host".into(),
-        image: "image@digest".into(),
-        arsonist: "test".into(),
-        env: BTreeMap::from([("BUILDKITE_AGENT_TOKEN".into(), "test-secret".into())]),
-        agent: vec![],
+fn job() -> Result<settings::Prepared> {
+    Ok(settings::Prepared {
+        job: Job {
+            hostname: "guest".into(),
+            slot: "mac-1".into(),
+            host: "host".into(),
+            image: "image@digest".into(),
+            arsonist: "test".into(),
+            env: BTreeMap::from([("BUILDKITE_AGENT_TOKEN".into(), "test-secret".into())]),
+            agent: vec![],
+            inputs: None,
+        },
+        inputs: None,
     })
 }
 
@@ -70,7 +75,8 @@ fn credentials_require_binding_before_agent_readiness() {
 #[test]
 fn stale_or_unsupported_events_cannot_read_credentials() {
     let mut session = Session::new("current".into());
-    let forbidden = || -> Result<Job> { panic!("credentials released to an invalid event") };
+    let forbidden =
+        || -> Result<settings::Prepared> { panic!("credentials released to an invalid event") };
     assert!(
         session
             .accept(event(0, GuestEvent::AgentReady {}), forbidden)
@@ -158,7 +164,7 @@ fn unknown_fields_and_oversized_configuration_are_rejected() {
         session
             .accept(event(1, GuestEvent::BootstrapReady {}), || {
                 let mut job = job()?;
-                job.env.insert("LARGE".into(), "x".repeat(MAX_FRAME));
+                job.job.env.insert("LARGE".into(), "x".repeat(MAX_FRAME));
                 Ok(job)
             })
             .is_err()
@@ -197,7 +203,7 @@ fn job_settings_reject_worker_overrides_and_unsupported_inputs() {
     let (mut config, image) = config();
     config.buildkite.token_file = "/does/not/exist".into();
     let settings = settings::Settings::new(&config, &config.slots[0], &image).unwrap();
-    assert!(settings.job().is_err());
+    assert!(settings.prepare().is_err());
     for arg in [
         "--spawn=2",
         "--spawn-per-cpu",
@@ -228,4 +234,66 @@ fn job_settings_reject_worker_overrides_and_unsupported_inputs() {
     }
     config.cache.paths.push("/cache".into());
     assert!(settings::Settings::new(&config, &config.slots[0], &image).is_err());
+}
+
+#[test]
+fn file_sources_are_read_only_after_boot_binding() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::fs;
+    let root = nix::unistd::mkdtemp("/tmp/arsonist-host-input-test-XXXXXX").unwrap();
+    let (mut config, image) = config();
+    config.buildkite.token_file = root.join("token");
+    fs::write(&config.buildkite.token_file, "synthetic-token").unwrap();
+    config.files.push(crate::config::SharedFile {
+        host: root.join("source"),
+        guest: "/tmp/job-input".into(),
+    });
+    let settings = settings::Settings::new(&config, &config.slots[0], &image).unwrap();
+    let mut session = Session::new("current".into());
+    session
+        .accept(event(0, GuestEvent::Hello {}), || settings.prepare())
+        .unwrap();
+    assert!(session.inputs.is_none());
+    assert!(!String::from_utf8_lossy(&session.outgoing).contains("synthetic-token"));
+    let mut stale = event(1, GuestEvent::BootstrapReady {});
+    stale.boot_id = Some("previous".into());
+    assert!(session.accept(stale, || settings.prepare()).is_err());
+    assert!(
+        session
+            .accept(event(1, GuestEvent::BootstrapReady {}), || settings
+                .prepare())
+            .is_err()
+    );
+    let data = b"input-secret".repeat(10_000);
+    fs::write(root.join("source"), &data).unwrap();
+    session
+        .accept(event(1, GuestEvent::BootstrapReady {}), || {
+            settings.prepare()
+        })
+        .unwrap();
+    assert!(session.phase == Phase::Inputs);
+    assert!(
+        session
+            .accept(event(2, GuestEvent::AgentReady {}), || settings.prepare())
+            .is_err()
+    );
+    fs::write(root.join("source"), "changed after preparation").unwrap();
+    let mut archive = vec![];
+    while let Some(command) = session.inputs.as_mut().unwrap().next().unwrap() {
+        assert!(serde_json::to_vec(&command).unwrap().len() < MAX_FRAME);
+        let HostCommand::InputChunk { offset, data } = command else {
+            panic!("expected data")
+        };
+        assert_eq!(offset, archive.len() as u64);
+        let chunk = STANDARD.decode(data).unwrap();
+        assert!(chunk.len() <= protocol::INPUT_CHUNK);
+        archive.extend(chunk);
+    }
+    assert!(archive.windows(data.len()).any(|bytes| bytes == data));
+    assert!(
+        !archive
+            .windows(25)
+            .any(|bytes| bytes == b"changed after preparation")
+    );
+    fs::remove_dir_all(root).unwrap();
 }

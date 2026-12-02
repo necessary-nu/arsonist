@@ -11,6 +11,7 @@ use nix::sys::signal::Signal;
 use super::{
     Bootstrap, Phase, Request,
     agent::{Agent, Event},
+    inputs::Inputs,
 };
 
 pub fn run(
@@ -87,6 +88,7 @@ fn supervise(
     deadline: Instant,
 ) -> Result<()> {
     let mut agent: Option<Agent> = None;
+    let mut pending = None;
     let executable = std::env::current_exe()?;
     loop {
         if let Some(Signal::SIGINT | Signal::SIGTERM) = signals.wait(Some(Duration::ZERO))? {
@@ -96,8 +98,24 @@ fn supervise(
                 .drain()?;
         }
         match bootstrap.poll()? {
-            Some(Request::Configure(job)) => {
+            Some(Request::Configure(mut job)) => {
                 ensure!(agent.is_none(), "agent was already launched");
+                if let Some(manifest) = job.inputs.take() {
+                    pending = Some((job, Inputs::new(&bootstrap.state, manifest)?));
+                } else {
+                    agent = Some(Agent::start(job, &executable)?);
+                }
+            }
+            Some(Request::InputChunk { offset, data }) => pending
+                .as_mut()
+                .context("input chunk without configuration")?
+                .1
+                .chunk(offset, &data)?,
+            Some(Request::InputsDone) => {
+                let (job, inputs) = pending
+                    .take()
+                    .context("input completion without configuration")?;
+                inputs.install()?;
                 agent = Some(Agent::start(job, &executable)?);
             }
             Some(Request::Drain) => agent.as_mut().context("drain without an agent")?.drain()?,
