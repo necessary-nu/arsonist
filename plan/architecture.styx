@@ -72,7 +72,7 @@ elements (
         name "Arsonist macOS platform adapters"
         kind @subsystem
         lifecycle @provisional
-        exposes (src/apple/ src/launchd.rs src/signals/macos.rs)
+        exposes (src/apple/ src/launchd.rs src/launchd/ src/signals/macos.rs)
         owns (
             [spec:ars:req:crabapple.boundary]
             [spec:ars:req:crabapple.host.platform]

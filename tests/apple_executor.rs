@@ -17,6 +17,8 @@ use arsonist::{
 use crabapple::protocol::{Action, State};
 use objc2_foundation::NSProcessInfo;
 
+mod apple_service;
+
 fn fingerprint(path: &Path) -> (u64, u64, i64, i64, i64, i64) {
     let metadata = fs::metadata(path).unwrap();
     (
@@ -177,6 +179,7 @@ fn host_prepares_and_controls_a_real_signed_executor() {
     next.discard().unwrap();
     exercise_slot_runtime(&mut config);
     exercise_slot_cli(&config);
+    apple_service::exercise(&config.state_dir.join("config.toml"));
     for name in ["disk.img", "nvram.bin"] {
         assert_eq!(
             fingerprint(&source.join(name)),

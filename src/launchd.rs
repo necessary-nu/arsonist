@@ -14,6 +14,9 @@ use crate::{
     config::{Config, apple::ServiceDomain},
 };
 
+#[cfg(target_os = "macos")]
+mod retirement;
+
 #[derive(Debug, Clone)]
 pub struct Job {
     pub label: String,
@@ -226,12 +229,10 @@ pub fn install(config: &Config, services: &Services) -> Result<()> {
     }
     for (label, path) in retired {
         let target = format!("{}/{label}", services.domain);
-        if loaded(&target)? {
-            // ExitTimeOut=0 preserves a draining supervisor until it releases its current boot.
-            Cmd::new("/bin/launchctl")
-                .args(["bootout", &target])
-                .run()?;
-        }
+        let slot = label
+            .strip_prefix(&format!("{}.slot.", services.prefix))
+            .context("invalid retired slot label")?;
+        retirement::drain(config, slot, &target)?;
         fs::remove_file(path)?;
         info!("{label}: removed after drain");
     }

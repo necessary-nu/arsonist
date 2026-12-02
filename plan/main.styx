@@ -384,6 +384,13 @@ children (
                         kind @note
                         text "Connected Crabapple to the shared slot supervisor and actual slot run CLI. The Apple runtime prepares and launches one boot, polls executor/guest state, distinguishes drain from power-off, enforces startup deadlines, reaps the executor and removes private boot files before releasing its persistent ownership record. Existing or uncertain ownership refuses reuse; full recovery remains dependent work. Added a bounded guest session with a boot challenge, ordered events, delayed CI-token loading, distinct agent readiness/completion and managed one-worker arguments. Guest bootstrap is not installed yet; configured files, caches and signing fail explicitly until their adapters exist. Native format/Clippy and 98 tests pass. The real signed-executor test passed as UID 501 in 7.96 seconds, including DHCP, pre-launch drain suppression, forced stop, startup timeout, and the actual CLI receiving SIGTERM and disposing its boot. Linux all-target cross-compilation passes. Installed-service behavior, image publication, guest CI execution and production confinement/isolation remain open."
                     }
+
+                    {
+                        at 2026-12-02T17:26:35.118837Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "The real current-user launchd test exposed immediate bootout tearing down the supervisor/process group before boot disposal. Retirement now repeatedly requests idempotent SIGUSR1 drain, waits until launchd reports the service is no longer running, checks ownership release before and after unloading, and retains the definition if cleanup is uncertain. SIGTERM/SIGINT retain their existing second-signal force behavior. Repeated installation, refusal to replace active grants, real VM retirement and boot-directory removal passed under user/501 in 9.16 seconds; the slot-only test does not cover the image updater. Native checks pass with 99 tests; Linux all-target cross-compilation passes. The three early failed runs retained ownership records and private boot state under temporary arsonist-apple-images-{14650,19804,25059}-* directories for recovery work. Their services are unloaded and a process check found no live executors or supervisors; helper/VM absence was not inferred from that process check. System-domain and dedicated-account properties remain unverified."
+                    }
                 )
             }
 

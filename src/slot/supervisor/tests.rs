@@ -1,6 +1,8 @@
 use super::*;
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
+mod service;
+
 const CONFIG: &str =
     "[pools.test]\nimage = 'test-image'\ncount = 1\nmemory = '8G'\ntags = ['queue=test']\n";
 
