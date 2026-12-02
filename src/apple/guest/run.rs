@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 use nix::sys::signal::Signal;
 
 use super::{
-    Bootstrap, Phase, Request,
+    Bootstrap, CacheStatus, Phase, Request,
     agent::{Agent, Event},
     cache::Cache,
     inputs::Inputs,
@@ -100,11 +100,31 @@ fn supervise(
                 .drain()?;
         }
         match bootstrap.poll()? {
+            Some(Request::InspectCache(uuid)) => {
+                let inspected = Cache::inspect(&uuid, &bootstrap.state)
+                    .and_then(|cache| Ok((cache.usage()?, cache)));
+                match inspected {
+                    Ok((status, inspected)) => {
+                        bootstrap.cache_status(status)?;
+                        cache = Some(inspected);
+                    }
+                    Err(error) => {
+                        bootstrap.cache_status(CacheStatus::Unusable {
+                            message: format!("{error:#}").chars().take(500).collect(),
+                        })?;
+                        return Ok(());
+                    }
+                }
+            }
             Some(Request::Configure(job)) => {
                 let mut job = *job;
                 ensure!(agent.is_none(), "agent was already launched");
                 if let Some(manifest) = job.cache.take() {
-                    cache = Some(Cache::prepare(&manifest, &bootstrap.state, &executable)?);
+                    cache.as_ref().context("cache was not inspected")?.bind(
+                        &manifest,
+                        &bootstrap.state,
+                        &executable,
+                    )?;
                 }
                 if let Some(manifest) = job.inputs.take() {
                     pending = Some((job, Inputs::new(&bootstrap.state, manifest)?));

@@ -4,7 +4,7 @@ use super::protocol::Job;
 use super::*;
 use crate::{config::Config, images::Meta};
 
-fn job() -> Result<settings::Prepared> {
+pub(super) fn job() -> Result<settings::Prepared> {
     Ok(settings::Prepared {
         job: Job {
             hostname: "guest".into(),
@@ -21,7 +21,7 @@ fn job() -> Result<settings::Prepared> {
     })
 }
 
-fn event(sequence: u64, event: GuestEvent) -> GuestMessage {
+pub(super) fn event(sequence: u64, event: GuestEvent) -> GuestMessage {
     GuestMessage {
         version: VERSION,
         boot_id: (sequence > 0).then(|| "current".into()),
@@ -39,7 +39,7 @@ fn bind(session: &mut Session) {
 
 #[test]
 fn credentials_require_binding_before_agent_readiness() {
-    let mut session = Session::new("current".into());
+    let mut session = Session::new("current".into(), None);
     let released = Cell::new(0);
     let settings = || {
         released.set(released.get() + 1);
@@ -75,7 +75,7 @@ fn credentials_require_binding_before_agent_readiness() {
 
 #[test]
 fn stale_or_unsupported_events_cannot_read_credentials() {
-    let mut session = Session::new("current".into());
+    let mut session = Session::new("current".into(), None);
     let forbidden =
         || -> Result<settings::Prepared> { panic!("credentials released to an invalid event") };
     assert!(
@@ -122,7 +122,7 @@ fn stale_or_unsupported_events_cannot_read_credentials() {
 
 #[test]
 fn configured_boots_drain_the_agent_before_vm_stop() {
-    let mut session = Session::new("current".into());
+    let mut session = Session::new("current".into(), None);
     assert!(!session.drain().unwrap());
     bind(&mut session);
     assert!(session.drain().unwrap());
@@ -158,7 +158,7 @@ fn unknown_fields_and_oversized_configuration_are_rejected() {
         )
         .is_err()
     );
-    let mut session = Session::new("current".into());
+    let mut session = Session::new("current".into(), None);
     session.accept(event(0, GuestEvent::Hello {}), job).unwrap();
     let original = session.outgoing.clone();
     assert!(
@@ -173,7 +173,7 @@ fn unknown_fields_and_oversized_configuration_are_rejected() {
     assert_eq!(session.outgoing, original);
 }
 
-fn config() -> (Config, Meta) {
+pub(super) fn config() -> (Config, Meta) {
     let config = Config::parse(
         r#"
 backend = "crabapple"
@@ -250,7 +250,7 @@ fn file_sources_are_read_only_after_boot_binding() {
         guest: "/tmp/job-input".into(),
     });
     let settings = settings::Settings::new(&config, &config.slots[0], &image, None).unwrap();
-    let mut session = Session::new("current".into());
+    let mut session = Session::new("current".into(), None);
     session
         .accept(event(0, GuestEvent::Hello {}), || settings.prepare())
         .unwrap();

@@ -59,6 +59,7 @@ image = "guest-fixture"
 count = 1
 vcpus = 4
 memory = "8G"
+cache = "512M"
 tags = ["queue=synthetic"]
 "#,
         &root.join("config.toml"),
@@ -140,7 +141,16 @@ tags = ["queue=synthetic"]
         fs::Permissions::from_mode(0o444),
     )?;
     symlink(generation.file_name().unwrap(), directory.join("current"))?;
-    for stage in ["write", "read"] {
+    for stage in ["write", "read", "threshold", "missing"] {
+        let rejected = matches!(stage, "threshold" | "missing");
+        config.cache.reset_usage = if stage == "threshold" {
+            f64::EPSILON
+        } else {
+            0.9
+        };
+        if rejected {
+            config.buildkite.token_file = root.join("unavailable-token");
+        }
         config.pools[0]
             .env
             .insert("FIXTURE_CACHE_STAGE".into(), stage.into());
@@ -156,8 +166,13 @@ tags = ["queue=synthetic"]
             "private bootstrap fixture: {}",
             boot.launch.directory.display()
         );
-        let settings = Settings::new(&config, &config.slots[0], &metadata, Some(&cache_uuid))?;
-        let mut session = Session::new(boot.launch.boot_id.clone());
+        let assigned_uuid = if stage == "missing" {
+            "00000000-0000-0000-0000-000000000000"
+        } else {
+            &cache_uuid
+        };
+        let settings = Settings::new(&config, &config.slots[0], &metadata, Some(assigned_uuid))?;
+        let mut session = Session::new(boot.launch.boot_id.clone(), settings.cache_inspection());
         let (mut link, worker) = Link::new(config.network.subnet.slot(0)?)?;
         let mut executor = Executor::spawn(&executable, &boot.launch, worker, boot.uid)?;
         let result = (|| -> Result<()> {
@@ -168,7 +183,26 @@ tags = ["queue=synthetic"]
             loop {
                 link.poll()?;
                 session.poll(&mut link, &settings)?;
+                if let Some(reason) = session.cache_reset() {
+                    ensure!(
+                        rejected && !session.ready() && session.completed().is_none(),
+                        "unexpected cache rejection"
+                    );
+                    ensure!(
+                        if stage == "threshold" {
+                            reason.ends_with("% full")
+                        } else {
+                            reason.starts_with("guest cannot use the assigned cache:")
+                        },
+                        "cache was rejected for the wrong reason: {reason}"
+                    );
+                    eprintln!(
+                        "cache admission rejected {stage} before credential delivery: {reason}"
+                    );
+                    return Ok(());
+                }
                 if session.ready() && !drained {
+                    ensure!(!rejected, "rejected cache started an agent");
                     eprintln!("real guest agent ready; requesting drain");
                     ensure!(session.completed().is_none(), "completion preceded drain");
                     ensure!(

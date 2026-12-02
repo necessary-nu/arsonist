@@ -49,6 +49,109 @@ fn unexpected_peer_cannot_consume_boot_state() {
     assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
     assert!(!fixture.state().exists());
 }
+
+#[test]
+fn cache_configuration_requires_one_matching_inspection() {
+    let fixture = Fixture::new();
+    let (mut client, mut server) = fixture.connect();
+    let uuid = "FE40B014-6269-4C9B-A700-5580CF0D55A2";
+    event(&mut server);
+    send(&mut server, "boot", 0, HostCommand::Challenge {});
+    poll(&mut client).unwrap();
+    event(&mut server);
+    let mut configured = job();
+    configured.cache = Some(super::super::session::protocol::Cache {
+        volume_uuid: uuid.into(),
+        paths: vec!["/cache".into()],
+    });
+    send(
+        &mut server,
+        "boot",
+        1,
+        HostCommand::Configure { job: configured },
+    );
+    assert!(poll(&mut client).is_err());
+    send(
+        &mut server,
+        "boot",
+        1,
+        HostCommand::InspectCache {
+            volume_uuid: "disk2s1".into(),
+        },
+    );
+    assert!(poll(&mut client).is_err());
+    send(
+        &mut server,
+        "boot",
+        1,
+        HostCommand::InspectCache {
+            volume_uuid: uuid.into(),
+        },
+    );
+    assert!(
+        matches!(poll(&mut client).unwrap(), Some(Request::InspectCache(value)) if value == uuid)
+    );
+    send(
+        &mut server,
+        "boot",
+        2,
+        HostCommand::Configure { job: job() },
+    );
+    assert!(poll(&mut client).is_err());
+    client
+        .cache_status(CacheStatus::Ready {
+            used: 1,
+            total: 100,
+        })
+        .unwrap();
+    assert!(
+        matches!(event(&mut server).event, GuestEvent::CacheStatus { volume_uuid, .. } if volume_uuid == uuid)
+    );
+    assert!(
+        client
+            .cache_status(CacheStatus::Ready {
+                used: 1,
+                total: 100
+            })
+            .is_err()
+    );
+    send(
+        &mut server,
+        "boot",
+        2,
+        HostCommand::InspectCache {
+            volume_uuid: uuid.into(),
+        },
+    );
+    assert!(poll(&mut client).is_err());
+    let mut configured = job();
+    configured.cache = Some(super::super::session::protocol::Cache {
+        volume_uuid: "00000000-0000-0000-0000-000000000000".into(),
+        paths: vec!["/cache".into()],
+    });
+    send(
+        &mut server,
+        "boot",
+        2,
+        HostCommand::Configure { job: configured },
+    );
+    assert!(poll(&mut client).is_err());
+    let mut configured = job();
+    configured.cache = Some(super::super::session::protocol::Cache {
+        volume_uuid: uuid.into(),
+        paths: vec!["/cache".into()],
+    });
+    send(
+        &mut server,
+        "boot",
+        2,
+        HostCommand::Configure { job: configured },
+    );
+    assert!(matches!(
+        poll(&mut client).unwrap(),
+        Some(Request::Configure(_))
+    ));
+}
 impl Drop for Fixture {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();

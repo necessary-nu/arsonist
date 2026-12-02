@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use super::link::Link;
 use protocol::{GuestEvent, GuestMessage, HostCommand, HostMessage, MAX_FRAME, VERSION};
 
+pub mod cache;
 mod inputs;
 pub mod protocol;
 pub mod settings;
@@ -11,6 +12,8 @@ pub mod settings;
 enum Phase {
     Hello,
     Binding,
+    InspectingCache,
+    RejectedCache,
     Inputs,
     Configured,
     Running,
@@ -25,10 +28,12 @@ pub struct Session {
     incoming: Vec<u8>,
     outgoing: Vec<u8>,
     inputs: Option<inputs::Sender>,
+    cache: Option<cache::Inspection>,
+    cache_reset: Option<String>,
 }
 
 impl Session {
-    pub fn new(boot: String) -> Self {
+    pub fn new(boot: String, cache: Option<cache::Inspection>) -> Self {
         Self {
             boot,
             phase: Phase::Hello,
@@ -37,7 +42,13 @@ impl Session {
             incoming: vec![],
             outgoing: vec![],
             inputs: None,
+            cache,
+            cache_reset: None,
         }
+    }
+
+    pub fn cache_reset(&self) -> Option<&str> {
+        self.cache_reset.as_deref()
     }
 
     pub fn ready(&self) -> bool {
@@ -133,24 +144,40 @@ impl Session {
             );
             match (self.phase, message.event) {
                 (Phase::Binding, GuestEvent::BootstrapReady {}) => {
-                    let prepared = job()?;
-                    let phase = if prepared.inputs.is_some() {
-                        Phase::Inputs
+                    if let Some(cache) = &self.cache {
+                        self.queue(HostCommand::InspectCache {
+                            volume_uuid: cache.volume_uuid.clone(),
+                        })?;
+                        self.phase = Phase::InspectingCache;
                     } else {
-                        Phase::Configured
-                    };
-                    self.queue(HostCommand::Configure {
-                        job: Box::new(prepared.job),
-                    })?;
-                    self.inputs = prepared.inputs;
-                    self.phase = phase;
+                        self.configure(job()?)?;
+                    }
+                }
+                (
+                    Phase::InspectingCache,
+                    GuestEvent::CacheStatus {
+                        volume_uuid,
+                        status,
+                    },
+                ) => {
+                    let cache = self.cache.as_ref().context("missing cache inspection")?;
+                    if let Some(reason) = cache.assess(&volume_uuid, status)? {
+                        self.cache_reset = Some(reason);
+                        self.phase = Phase::RejectedCache;
+                    } else {
+                        self.configure(job()?)?;
+                    }
                 }
                 (Phase::Configured, GuestEvent::AgentReady {}) => self.phase = Phase::Running,
                 (Phase::Running, GuestEvent::Completed { success }) => {
                     self.phase = Phase::Finished(success)
                 }
                 (
-                    Phase::Binding | Phase::Inputs | Phase::Configured | Phase::Running,
+                    Phase::Binding
+                    | Phase::InspectingCache
+                    | Phase::Inputs
+                    | Phase::Configured
+                    | Phase::Running,
                     GuestEvent::Failed { message },
                 ) => {
                     bail!("guest bootstrap failed: {message}");
@@ -188,7 +215,28 @@ impl Session {
         self.outgoing.extend(bytes);
         Ok(())
     }
+
+    fn configure(&mut self, prepared: settings::Prepared) -> Result<()> {
+        ensure!(
+            prepared.job.cache.as_ref().map(|cache| &cache.volume_uuid)
+                == self.cache.as_ref().map(|cache| &cache.volume_uuid),
+            "job cache does not match the inspected volume"
+        );
+        let phase = if prepared.inputs.is_some() {
+            Phase::Inputs
+        } else {
+            Phase::Configured
+        };
+        self.queue(HostCommand::Configure {
+            job: Box::new(prepared.job),
+        })?;
+        self.inputs = prepared.inputs;
+        self.phase = phase;
+        Ok(())
+    }
 }
 
+#[cfg(test)]
+mod cache_tests;
 #[cfg(test)]
 mod tests;

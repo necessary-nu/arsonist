@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 
 use super::session::protocol::{
-    GuestEvent, GuestMessage, HostCommand, HostMessage, Job, MAX_FRAME, VERSION,
+    CacheStatus, GuestEvent, GuestMessage, HostCommand, HostMessage, Job, MAX_FRAME, VERSION,
 };
 
 mod agent;
@@ -26,6 +26,8 @@ pub use run::run;
 enum Phase {
     Challenge,
     Configuration,
+    InspectingCache,
+    CacheReady,
     Inputs,
     Agent,
     Running,
@@ -33,6 +35,7 @@ enum Phase {
 }
 
 pub enum Request {
+    InspectCache(String),
     Configure(Box<Job>),
     InputChunk { offset: u64, data: String },
     InputsDone,
@@ -48,6 +51,7 @@ pub struct Bootstrap {
     host_sequence: u64,
     guest_sequence: u64,
     input: Vec<u8>,
+    cache_uuid: Option<String>,
 }
 
 impl Bootstrap {
@@ -70,6 +74,7 @@ impl Bootstrap {
             host_sequence: 0,
             guest_sequence: 0,
             input: vec![],
+            cache_uuid: None,
         };
         client.send(GuestEvent::Hello {})?;
         Ok(client)
@@ -111,7 +116,17 @@ impl Bootstrap {
             "host command belongs to another boot"
         );
         let request = match (self.phase, message.command) {
-            (Phase::Configuration, HostCommand::Configure { job }) => {
+            (Phase::Configuration, HostCommand::InspectCache { volume_uuid }) => {
+                super::session::protocol::Cache::validate_uuid(&volume_uuid)?;
+                self.cache_uuid = Some(volume_uuid.clone());
+                self.phase = Phase::InspectingCache;
+                Some(Request::InspectCache(volume_uuid))
+            }
+            (Phase::Configuration | Phase::CacheReady, HostCommand::Configure { job }) => {
+                ensure!(
+                    job.cache.as_ref().map(|cache| &cache.volume_uuid) == self.cache_uuid.as_ref(),
+                    "job cache was not inspected for this boot"
+                );
                 self.phase = if job.inputs.is_some() {
                     Phase::Inputs
                 } else {
@@ -147,6 +162,27 @@ impl Bootstrap {
         );
         self.send(GuestEvent::AgentReady {})?;
         self.phase = Phase::Running;
+        Ok(())
+    }
+
+    pub fn cache_status(&mut self, status: CacheStatus) -> Result<()> {
+        ensure!(
+            self.phase == Phase::InspectingCache,
+            "cache report is out of order"
+        );
+        let ready = matches!(status, CacheStatus::Ready { .. });
+        self.send(GuestEvent::CacheStatus {
+            volume_uuid: self
+                .cache_uuid
+                .clone()
+                .context("missing cache inspection identity")?,
+            status,
+        })?;
+        self.phase = if ready {
+            Phase::CacheReady
+        } else {
+            Phase::Finished
+        };
         Ok(())
     }
 

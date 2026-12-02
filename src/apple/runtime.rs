@@ -52,7 +52,7 @@ impl supervisor::Runtime for AppleRuntime {
             ownership.release()?;
             return Err(error);
         }
-        let session = Session::new(prepared.launch.boot_id.clone());
+        let session = Session::new(prepared.launch.boot_id.clone(), settings.cache_inspection());
         Ok(Some(Boot {
             prepared: Some(prepared),
             ownership,

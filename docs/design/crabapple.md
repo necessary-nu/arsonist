@@ -115,8 +115,18 @@ image remains mode `0600` in a private host directory; access inside a cache
 is shared trust between the jobs that retain it. Used cache filesystems are
 never mounted by this creation path.
 
-The guest checks the assigned volume UUID, APFS type, writability and separation
-from its private root before mapping configured cache paths into that volume's
+After boot binding, the host requests cache inspection before reading the CI
+token or configured file sources. The guest checks the assigned volume UUID,
+APFS type, writability and separation from its private root, then reports its
+filesystem capacity and used bytes. Arsonist validates the report's identity
+and bounds and applies the same fullness threshold as Linux. An unusable or
+overfull cache requests replacement without job configuration or agent startup.
+Malformed, replayed and wrong-boot reports cannot request replacement. This
+checks mounted-volume availability and usage; it does not perform an exhaustive
+filesystem verification or repair. The guest report grants no host resource
+authority.
+
+After admission, the guest maps configured cache paths into that volume's
 `data` tree. Existing image contents at those paths move to private bootstrap
 storage; symlinks expose only the configured cache directories. Path traversal,
 symlink redirection, overlapping destinations and replacement of bootstrap
@@ -163,11 +173,15 @@ cargo test --locked --features macos-vm-tests --test apple_bootstrap -- --nocapt
 The test delivers a configured file tree and checks its contents, executable
 permission and symlink inside the guest before reporting readiness. It requires
 readiness and completion over the actual guest network, drains each fixture
-agent twice to check idempotence, stops and reaps both VMs, and checks source
+agent twice to check idempotence, and checks source
 image preservation. A private root marker must be absent in each fresh guest,
 while the second guest must read the first guest's cache marker through its
 configured path on the separate cache filesystem. Failed guest assertions
-retain the stopped private disk for diagnosis. This fixture is not the real Buildkite
+retain the stopped private disk for diagnosis. Two further fresh guests exercise
+a low fullness threshold and a missing assigned volume. Both must request a
+reset before credentials are read; their token-file paths deliberately do not
+exist. The test stops and reaps all four VMs and returns each cache lease before
+disposal. This fixture is not the real Buildkite
 agent or proof of a working CI job.
 
 On macOS 27.2 (26B123), a macOS 26.3 (25D125) guest with a fresh machine

@@ -1,17 +1,18 @@
 use crate::config::{Config, Slot};
 
-pub struct Policy<'a> {
+#[derive(Clone)]
+pub struct Policy {
     pub bytes: u64,
-    pub image: &'a str,
+    pub image: String,
     reset_image: bool,
     reset_usage: f64,
 }
 
-impl<'a> Policy<'a> {
-    pub fn new(config: &Config, slot: &Slot, image: &'a str) -> Self {
+impl Policy {
+    pub fn new(config: &Config, slot: &Slot, image: &str) -> Self {
         Self {
             bytes: config.pool(slot).cache.0,
-            image,
+            image: image.into(),
             reset_image: config.cache.reset_on_image_change,
             reset_usage: config.cache.reset_usage,
         }
@@ -42,7 +43,7 @@ mod tests {
     fn reset_policy_preserves_image_size_and_fullness_rules() {
         let mut policy = Policy {
             bytes: 100,
-            image: "image@new",
+            image: "image@new".into(),
             reset_image: true,
             reset_usage: 0.9,
         };

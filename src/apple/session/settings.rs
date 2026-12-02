@@ -28,6 +28,7 @@ pub struct Settings {
     agent: Vec<String>,
     files: Vec<SharedFile>,
     cache: Option<Cache>,
+    cache_policy: crate::slot::cache::Policy,
 }
 
 impl Settings {
@@ -124,6 +125,14 @@ impl Settings {
             agent,
             files: config.files.clone(),
             cache,
+            cache_policy: crate::slot::cache::Policy::new(config, slot, &image.image),
+        })
+    }
+
+    pub fn cache_inspection(&self) -> Option<super::cache::Inspection> {
+        self.cache.as_ref().map(|cache| super::cache::Inspection {
+            volume_uuid: cache.volume_uuid.clone(),
+            policy: self.cache_policy.clone(),
         })
     }
 

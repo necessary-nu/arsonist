@@ -20,9 +20,17 @@ pub struct GuestMessage {
 pub enum GuestEvent {
     Hello {},
     BootstrapReady {},
+    CacheStatus {
+        volume_uuid: String,
+        status: CacheStatus,
+    },
     AgentReady {},
-    Completed { success: bool },
-    Failed { message: String },
+    Completed {
+        success: bool,
+    },
+    Failed {
+        message: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -38,6 +46,7 @@ pub struct HostMessage {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostCommand {
     Challenge {},
+    InspectCache { volume_uuid: String },
     Configure { job: Box<Job> },
     InputChunk { offset: u64, data: String },
     InputsDone {},
@@ -67,9 +76,15 @@ pub struct Cache {
 
 impl Cache {
     pub fn validate(&self) -> anyhow::Result<()> {
+        Self::validate_uuid(&self.volume_uuid)?;
+        anyhow::ensure!(!self.paths.is_empty(), "cache has no configured paths");
+        Ok(())
+    }
+
+    pub fn validate_uuid(uuid: &str) -> anyhow::Result<()> {
         anyhow::ensure!(
-            self.volume_uuid.len() == 36
-                && self.volume_uuid.bytes().enumerate().all(|(i, b)| {
+            uuid.len() == 36
+                && uuid.bytes().enumerate().all(|(i, b)| {
                     if [8, 13, 18, 23].contains(&i) {
                         b == b'-'
                     } else {
@@ -78,9 +93,15 @@ impl Cache {
                 }),
             "invalid cache volume identity"
         );
-        anyhow::ensure!(!self.paths.is_empty(), "cache has no configured paths");
         Ok(())
     }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CacheStatus {
+    Ready { used: u64, total: u64 },
+    Unusable { message: String },
 }
 
 #[derive(Serialize, Deserialize)]

@@ -2,7 +2,7 @@ use std::{
     ffi::OsStr,
     fs::{self, File, OpenOptions},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -15,24 +15,27 @@ use nix::{
 };
 
 use super::{inputs::archive::directory, paths};
-use crate::{apple::session::protocol::Cache as Manifest, cmd::Cmd, protocol::cache_subdir};
+use crate::{
+    apple::session::protocol::{Cache as Manifest, CacheStatus},
+    cmd::Cmd,
+    protocol::cache_subdir,
+};
 
 pub(super) struct Cache {
     volume: File,
-    _data: File,
+    data: File,
+    mount: PathBuf,
+    uuid: String,
 }
 
 impl Cache {
-    pub fn prepare(manifest: &Manifest, state: &Path, executable: &Path) -> Result<Self> {
-        manifest.validate()?;
-        paths::validate(&manifest.paths)?;
+    pub fn inspect(uuid: &str, state: &Path) -> Result<Self> {
+        Manifest::validate_uuid(uuid)?;
         let deadline = Instant::now() + Duration::from_secs(10);
         let info = loop {
-            let info = crate::apple::cache::plist(Cmd::new("/usr/sbin/diskutil").args([
-                "info",
-                "-plist",
-                &manifest.volume_uuid,
-            ]));
+            let info = crate::apple::cache::plist(
+                Cmd::new("/usr/sbin/diskutil").args(["info", "-plist", uuid]),
+            );
             if let Ok(info) = info
                 && info["MountPoint"].as_str().is_some_and(|p| !p.is_empty())
             {
@@ -47,7 +50,7 @@ impl Cache {
         ensure!(
             info["VolumeUUID"]
                 .as_str()
-                .is_some_and(|uuid| uuid.eq_ignore_ascii_case(&manifest.volume_uuid))
+                .is_some_and(|mounted| mounted.eq_ignore_ascii_case(uuid))
                 && info["FilesystemType"] == "apfs"
                 && info["WritableVolume"] == true,
             "mounted cache does not match the assigned writable APFS volume"
@@ -66,16 +69,50 @@ impl Cache {
             data.metadata()?.dev() == volume.metadata()?.dev(),
             "cache data changed filesystems"
         );
-        bind_paths(
-            &manifest.paths,
-            &data,
-            &mount.join("data"),
-            state,
-            executable,
-        )?;
         Ok(Self {
             volume,
-            _data: data,
+            data,
+            mount,
+            uuid: uuid.into(),
+        })
+    }
+
+    pub fn bind(&self, manifest: &Manifest, state: &Path, executable: &Path) -> Result<()> {
+        manifest.validate()?;
+        ensure!(
+            manifest.volume_uuid == self.uuid,
+            "configured cache differs from inspected cache"
+        );
+        let named = fs::metadata(&self.mount)?;
+        let pinned = self.volume.metadata()?;
+        ensure!(
+            (named.dev(), named.ino()) == (pinned.dev(), pinned.ino()),
+            "cache mount changed after inspection"
+        );
+        bind_paths(
+            &manifest.paths,
+            &self.data,
+            &self.mount.join("data"),
+            state,
+            executable,
+        )
+    }
+
+    pub fn usage(&self) -> Result<CacheStatus> {
+        let stat = nix::sys::statfs::fstatfs(&self.volume)?;
+        let block = u64::from(stat.block_size());
+        let total = stat
+            .blocks()
+            .checked_mul(block)
+            .context("cache capacity overflow")?;
+        let free = stat
+            .blocks_free()
+            .checked_mul(block)
+            .context("cache free space overflow")?;
+        ensure!(total > 0 && free <= total, "invalid cache filesystem usage");
+        Ok(CacheStatus::Ready {
+            used: total - free,
+            total,
         })
     }
 
