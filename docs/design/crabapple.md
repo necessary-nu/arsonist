@@ -103,7 +103,24 @@ overlapping destinations, set-ID permissions and unsupported objects fail
 bootstrap. Targets must be writable by the guest user and on the bootstrap
 state filesystem, and cannot replace the bootstrap executable or its state.
 Interrupted delivery leaves the boot consumed and does not launch an agent.
-Persistent cache attachments and the guest signing channel remain unsupported.
+Pool cache configuration and the guest signing channel remain unsupported.
+
+The executor can attach an explicitly requested `cache.img` alongside the boot
+disk. Both images must be private, nonempty regular files under the prepared
+boot directory, with no symlinks or hard links. Arsonist's cache creator builds
+a new raw APFS image, mounts only that newly created filesystem to seed a
+sticky, guest-writable `data` directory, records its volume UUID and detaches
+it before handoff. Guest UIDs are independent of host slot UIDs. The containing
+image remains mode `0600` in a private host directory; access inside a cache
+is shared trust between the jobs that retain it. Used cache filesystems are
+never mounted by this creation path.
+
+This storage primitive is not yet connected to pool cache configuration.
+Configured-path binding, cache ownership through supervisor recovery, reset
+policy and manual reset still need integration before `cache.paths` can be
+enabled. The opt-in fixture creates a 512 MiB cache, writes it in one guest
+and reuses it in another fresh guest. This requires the host's `diskutil image`
+command and checks cache identity by volume UUID.
 
 The opt-in `apple_bootstrap` test requires a separate disposable fixture image.
 Clone the disk and NVRAM of an idle prepared image, retaining its `config.json`.
@@ -129,9 +146,10 @@ cargo test --locked --features macos-vm-tests --test apple_bootstrap -- --nocapt
 
 The test delivers a configured file tree and checks its contents, executable
 permission and symlink inside the guest before reporting readiness. It requires
-readiness and completion over the actual guest network, drains the fixture
-agent twice to check idempotence, stops and reaps the VM, and checks source
-image preservation. Failed guest assertions retain the
+readiness and completion over the actual guest network, drains each fixture
+agent twice to check idempotence, stops and reaps both VMs, and checks source
+image preservation. A private root marker must be absent in each fresh guest,
+while the second guest must read the first guest's cache marker. Failed guest assertions retain the
 stopped private disk for diagnosis. This fixture is not the real Buildkite
 agent or proof of a working CI job.
 
@@ -144,9 +162,13 @@ the connection. Configured file delivery also passes with a 100 KB payload,
 an executable and a relative symlink. The first transfer exposed a full Unix
 datagram receive buffer; the host now retains queued frames and retries when
 the peer can receive them. A native regression verifies ordered delivery after
-congestion and still rejects a disconnected peer. Real Buildkite execution,
-cache attachments and system-service behavior remain unverified by this
-controlled-agent fixture.
+congestion and still rejects a disconnected peer. Two successive fresh guests
+also pass cache write/read, cache UUID binding, private-root marker absence,
+readiness, drain and disposal. A blank cache initially failed because macOS
+mounted its root-owned filesystem with ownership enabled; seeding the writable
+data directory fixed this without changing the guest's UID. Real Buildkite
+execution, complete cache policy and system-service behavior remain unverified
+by this controlled-agent fixture.
 
 ## Host commands and upgrades
 

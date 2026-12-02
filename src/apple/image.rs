@@ -194,6 +194,7 @@ impl Prepared {
                     .clone(),
                 machine_identifier: STANDARD.encode(machine_identifier),
                 mac_address: config.network.subnet.slot(slot.index)?.guest_mac,
+                cache: false,
             };
             launch.validate()?;
             Ok(launch)

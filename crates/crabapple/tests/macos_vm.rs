@@ -196,6 +196,7 @@ fn signed_executor_owns_one_real_macos_boot() {
         hardware_model: metadata["hardwareModel"].as_str().unwrap().into(),
         machine_identifier: STANDARD.encode(identity),
         mac_address: "02:43:52:41:42:01".into(),
+        cache: false,
     };
     let boot = &launch.boot_id;
 

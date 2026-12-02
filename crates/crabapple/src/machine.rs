@@ -27,28 +27,13 @@ impl Machine {
     // [spec:ars:req:crabapple.host.compatibility]
     pub fn new(launch: &Launch, network: OwnedFd) -> Result<Self> {
         launch.validate()?;
-        let directory = std::fs::symlink_metadata(&launch.directory)?;
         // SAFETY: Read-only thread and identity queries; all VZ calls below stay on this thread.
         let (main_thread, uid) = unsafe { (libc::pthread_main_np(), libc::geteuid()) };
         ensure!(
             main_thread != 0,
             "Virtualization.framework requires the main thread"
         );
-        ensure!(
-            directory.is_dir() && directory.uid() == uid && directory.mode() & 0o077 == 0,
-            "boot directory must be private and owned by the executor"
-        );
-        for name in ["disk.img", "nvram.bin"] {
-            let file = std::fs::symlink_metadata(launch.directory.join(name))?;
-            ensure!(
-                file.is_file()
-                    && file.uid() == uid
-                    && file.mode() & 0o077 == 0
-                    && file.nlink() == 1
-                    && file.len() > 0,
-                "{name} must be a private, nonempty regular file without hard links"
-            );
-        }
+        check_resources(launch, uid)?;
         #[cfg(feature = "vm-tests")]
         crate::confinement_test::record(&launch.directory, "before_vm")?;
         let handle = NSFileHandle::initWithFileDescriptor_closeOnDealloc(
@@ -96,22 +81,30 @@ impl Machine {
             config.setBootLoader(Some(&VZMacOSBootLoader::new()));
             config.setCPUCount(launch.cpu_count.into());
             config.setMemorySize(launch.memory_mib * 1024 * 1024);
-            let disk_url = NSURL::fileURLWithPath(&NSString::from_str(
-                launch
-                    .directory
-                    .join("disk.img")
-                    .to_str()
-                    .context("non-UTF8 disk path")?,
-            ));
-            let disk = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_cachingMode_synchronizationMode_error(
-                VZDiskImageStorageDeviceAttachment::alloc(), &disk_url, false, VZDiskImageCachingMode::Uncached, VZDiskImageSynchronizationMode::Full).map_err(|e| anyhow!(e.to_string()))?;
-            let storage = VZVirtioBlockDeviceConfiguration::initWithAttachment(
-                VZVirtioBlockDeviceConfiguration::alloc(),
-                &disk,
-            );
-            config.setStorageDevices(&NSArray::<VZStorageDeviceConfiguration>::from_slice(&[
-                &storage,
-            ]));
+            let mut disks = vec![];
+            for name in ["disk.img"]
+                .into_iter()
+                .chain(launch.cache.then_some("cache.img"))
+            {
+                let disk_url = NSURL::fileURLWithPath(&NSString::from_str(
+                    launch
+                        .directory
+                        .join(name)
+                        .to_str()
+                        .context("non-UTF8 disk path")?,
+                ));
+                let disk = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_cachingMode_synchronizationMode_error(
+                    VZDiskImageStorageDeviceAttachment::alloc(), &disk_url, false, VZDiskImageCachingMode::Uncached, VZDiskImageSynchronizationMode::Full).map_err(|e| anyhow!(e.to_string()))?;
+                let storage = VZVirtioBlockDeviceConfiguration::initWithAttachment(
+                    VZVirtioBlockDeviceConfiguration::alloc(),
+                    &disk,
+                );
+                storage.setBlockDeviceIdentifier(&NSString::from_str(name));
+                disks.push(storage);
+            }
+            let devices: Vec<&VZStorageDeviceConfiguration> =
+                disks.iter().map(|disk| &***disk).collect();
+            config.setStorageDevices(&NSArray::from_slice(&devices));
             let graphics = VZMacGraphicsDeviceConfiguration::new();
             let display = VZMacGraphicsDisplayConfiguration::initWithWidthInPixels_heightInPixels_pixelsPerInch(VZMacGraphicsDisplayConfiguration::alloc(), 1024, 768, 80);
             graphics.setDisplays(&NSArray::from_slice(&[&*display]));
@@ -196,6 +189,29 @@ impl Drop for Machine {
     }
 }
 
+fn check_resources(launch: &Launch, uid: u32) -> Result<()> {
+    let directory = std::fs::symlink_metadata(&launch.directory)?;
+    ensure!(
+        directory.is_dir() && directory.uid() == uid && directory.mode() & 0o077 == 0,
+        "boot directory must be private and owned by the executor"
+    );
+    for name in ["disk.img", "nvram.bin"]
+        .into_iter()
+        .chain(launch.cache.then_some("cache.img"))
+    {
+        let file = std::fs::symlink_metadata(launch.directory.join(name))?;
+        ensure!(
+            file.is_file()
+                && file.uid() == uid
+                && file.mode() & 0o077 == 0
+                && file.nlink() == 1
+                && file.len() > 0,
+            "{name} must be a private, nonempty regular file without hard links"
+        );
+    }
+    Ok(())
+}
+
 pub fn pump() {
     NSRunLoop::mainRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.01));
 }
@@ -218,5 +234,64 @@ pub(super) fn completion(action: impl FnOnce(&DynBlock<dyn Fn(*mut NSError)>)) -
             "Virtualization.framework operation timed out"
         );
         pump();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+
+    #[test]
+    fn optional_cache_requires_private_regular_storage() {
+        let mut template = b"/tmp/crabapple-cache-XXXXXX\0".to_vec();
+        // SAFETY: mkdtemp mutates this live, NUL-terminated template in place.
+        assert!(!unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) }.is_null());
+        let root = std::path::PathBuf::from(
+            std::ffi::CStr::from_bytes_with_nul(&template)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+        );
+        let uid = fs::metadata(&root).unwrap().uid();
+        assert_ne!(uid, 0);
+        for name in ["disk.img", "nvram.bin"] {
+            fs::write(root.join(name), b"test storage").unwrap();
+            fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let mut launch = Launch {
+            version: 1,
+            boot_id: "test".into(),
+            directory: root.clone(),
+            cpu_count: 4,
+            memory_mib: 8192,
+            hardware_model: "AQ==".into(),
+            machine_identifier: "AQ==".into(),
+            mac_address: "02:43:52:41:42:01".into(),
+            cache: false,
+        };
+        check_resources(&launch, uid).unwrap();
+        launch.cache = true;
+        assert!(check_resources(&launch, uid).is_err());
+        let cache = root.join("cache.img");
+        symlink("disk.img", &cache).unwrap();
+        assert!(check_resources(&launch, uid).is_err());
+        fs::remove_file(&cache).unwrap();
+        fs::hard_link(root.join("disk.img"), &cache).unwrap();
+        assert!(check_resources(&launch, uid).is_err());
+        fs::remove_file(&cache).unwrap();
+        fs::write(&cache, []).unwrap();
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(check_resources(&launch, uid).is_err());
+        fs::write(&cache, b"cache storage").unwrap();
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(check_resources(&launch, uid).is_err());
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o600)).unwrap();
+        check_resources(&launch, uid).unwrap();
+        assert!(check_resources(&launch, uid + 1).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -1,3 +1,4 @@
+pub mod cache;
 pub mod executor;
 pub mod guest;
 pub mod image;

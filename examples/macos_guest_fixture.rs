@@ -60,6 +60,31 @@ set -eu
 test "$(/usr/bin/id -u)" != 0
 test "$(/usr/bin/uname -s)" = Darwin
 test "$BUILDKITE_AGENT_TOKEN" = synthetic-ci-token
+trap '/bin/sync' EXIT
+test ! -e "$FIXTURE_ROOT/private-sentinel"
+printf 'private boot state\n' > "$FIXTURE_ROOT/private-sentinel"
+if [ "${FIXTURE_CACHE_STAGE-unset}" != unset ]; then
+    cache="/Volumes/$FIXTURE_CACHE_VOLUME"
+    printf 'cache stage=%s path=%s\n' "$FIXTURE_CACHE_STAGE" "$cache"
+    attempts=0
+    while [ ! -d "$cache" ] && [ "$attempts" -lt 100 ]; do
+        /bin/sleep 0.1
+        attempts=$((attempts + 1))
+    done
+    /bin/ls -ld /Volumes "$cache"
+    test -d "$cache"
+    /usr/sbin/diskutil info "$cache"
+    uuid=$(/usr/sbin/diskutil info -plist "$cache" | /usr/bin/plutil -extract VolumeUUID raw -o - -)
+    test "$uuid" = "$FIXTURE_CACHE_UUID"
+    cache="$cache/data"
+    if [ "$FIXTURE_CACHE_STAGE" = write ]; then
+        test ! -e "$cache/persisted"
+        printf 'retained cache state\n' > "$cache/persisted"
+    else
+        test "$(/bin/cat "$cache/persisted")" = 'retained cache state'
+    fi
+    /bin/sync
+fi
 if [ "${FIXTURE_INPUTS-unset}" = required ]; then
     test "$(/usr/bin/wc -c < "$FIXTURE_ROOT/input/payload")" -eq 100000
     /usr/bin/cmp "$FIXTURE_ROOT/input/payload" "$FIXTURE_ROOT/input/link"

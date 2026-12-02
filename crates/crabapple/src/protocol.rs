@@ -18,6 +18,8 @@ pub struct Launch {
     pub hardware_model: String,
     pub machine_identifier: String,
     pub mac_address: String,
+    #[serde(default)]
+    pub cache: bool,
 }
 
 impl Launch {
@@ -211,6 +213,7 @@ mod tests {
             hardware_model: "AQ==".into(),
             machine_identifier: "Ag==".into(),
             mac_address: "02:43:52:41:42:01".into(),
+            cache: false,
         }
     }
 
@@ -243,6 +246,21 @@ mod tests {
         let mut extra = serde_json::to_value(&valid).unwrap();
         extra["shared_directories"] = json!(["/Users"]);
         assert!(serde_json::from_value::<Launch>(extra).is_err());
+        let mut cache = serde_json::to_value(&valid).unwrap();
+        cache.as_object_mut().unwrap().remove("cache");
+        assert!(
+            !serde_json::from_value::<Launch>(cache.clone())
+                .unwrap()
+                .cache
+        );
+        cache["cache"] = json!(true);
+        assert!(
+            serde_json::from_value::<Launch>(cache.clone())
+                .unwrap()
+                .cache
+        );
+        cache["cache"] = json!("/other-slot/cache.img");
+        assert!(serde_json::from_value::<Launch>(cache).is_err());
     }
 
     // [spec:ars:req:crabapple.executor.control/test]
