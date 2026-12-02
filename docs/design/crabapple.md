@@ -72,6 +72,53 @@ publication is not evidence that a guest has completed its bootstrap.
 `arsonist images export IMAGE --platform darwin/arm64` exports the flattened
 bundle for inspection. Export retains `linux/amd64` as its default.
 
+## Guest bootstrap validation
+
+`arsonist macos-guest --state-dir PATH` runs as an unprivileged user inside
+the guest. It discovers the DHCP router on `en0` by default; `--interface`
+selects another interface and `--gateway` supplies an explicit IPv4 address.
+The endpoint must be Arsonist's gateway on the assigned private NIC. The
+bootstrap consumes its private state directory before accepting credentials
+and refuses a second launch from that directory. Publish images before this
+state has been consumed. The Buildkite startup hook requires the registered
+agent IDs available in Buildkite 3.130 and later. Completion reports the agent's
+exit status; Buildkite owns the job result.
+
+The opt-in `apple_bootstrap` test requires a separate disposable fixture image.
+Clone the disk and NVRAM of an idle prepared image, retaining its `config.json`.
+Mount only that clone's Data volume with ownership enabled. The existing guest
+account must share the invoking user's UID and already have automatic login;
+the fixture does not create accounts or install a system service. Prepare its
+user LaunchAgent and synthetic agent with:
+
+```sh
+cargo build --locked
+cargo run --locked --example macos_guest_fixture -- \
+  "$PWD/target/debug/arsonist" /absolute/clone-data-mount /Users/admin
+```
+
+Detach the image before running:
+
+```sh
+CRABAPPLE_EXECUTABLE=/path/to/Crabapple.app/Contents/MacOS/crabapple \
+CRABAPPLE_TEST_GUEST_IMAGE=/path/to/detached-fixture-image \
+CRABAPPLE_TEST_GUEST_HOME=/Users/admin \
+cargo test --locked --features macos-vm-tests --test apple_bootstrap -- --nocapture
+```
+
+The test requires readiness and completion over the actual guest network,
+drains the fixture agent twice to check idempotence, stops and reaps the VM,
+and checks source image preservation. Failed guest assertions retain the
+stopped private disk for diagnosis. This fixture is not the real Buildkite
+agent or proof of a working CI job.
+
+On macOS 27.2 (26B123), the initial fixture using a macOS 26.3 (25D125)
+image timed out after 180 seconds without guest readiness. A diagnostic using
+the image's recorded machine identity also timed out. Both executors reported
+stopped VMs and exited successfully; neither stopped disk had a bootstrap log.
+The cause remains under investigation. Earlier VM-start/DHCP tests do not
+establish that this bootstrap runs.
+
 ## Host commands and upgrades
 
 On Apple silicon macOS, `arsonist setup` writes the native example from

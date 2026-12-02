@@ -1,0 +1,176 @@
+#![cfg(all(target_os = "macos", target_arch = "aarch64"))]
+
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, ensure};
+use arsonist::{
+    apple::{
+        executor::Executor,
+        image,
+        link::Link,
+        session::{Session, settings::Settings},
+    },
+    config::Config,
+    images::{self, Meta},
+};
+use crabapple::protocol::{Action, State};
+
+fn fingerprint(path: &Path) -> (u64, u64, i64, i64) {
+    let m = fs::metadata(path).unwrap();
+    (m.ino(), m.len(), m.mtime(), m.mtime_nsec())
+}
+
+#[test]
+fn real_guest_bootstrap_registers_and_drains_one_worker() -> Result<()> {
+    let uid = nix::unistd::getuid();
+    ensure!(
+        !uid.is_root() && uid == nix::unistd::geteuid(),
+        "unprivileged test required"
+    );
+    let source = PathBuf::from(
+        std::env::var_os("CRABAPPLE_TEST_GUEST_IMAGE")
+            .context("provisioned guest fixture image is required")?,
+    );
+    let executable = PathBuf::from(
+        std::env::var_os("CRABAPPLE_EXECUTABLE").context("signed executor is required")?,
+    );
+    let home =
+        std::env::var("CRABAPPLE_TEST_GUEST_HOME").context("fixture guest home is required")?;
+    ensure!(
+        Path::new(&home).is_absolute(),
+        "guest home must be absolute"
+    );
+    let root = nix::unistd::mkdtemp("/tmp/arsonist-guest-vm-XXXXXX")?;
+    let mut config = Config::parse(
+        r#"
+backend = "crabapple"
+[crabapple]
+executable = "/Applications/Crabapple.app/Contents/MacOS/crabapple"
+service_domain = "user"
+[pools.macos]
+image = "guest-fixture"
+count = 1
+vcpus = 4
+memory = "8G"
+tags = ["queue=synthetic"]
+"#,
+        &root.join("config.toml"),
+        4,
+    )?;
+    config.state_dir = root.clone();
+    config.uid_base = uid.as_raw();
+    let guest_root = format!("{home}/.arsonist-guest-test");
+    config.pools[0]
+        .env
+        .insert("PATH".into(), format!("{guest_root}:/usr/bin:/bin"));
+    config.pools[0]
+        .env
+        .insert("FIXTURE_ROOT".into(), guest_root);
+    config.buildkite.token_file = root.join("synthetic-token");
+    fs::write(&config.buildkite.token_file, "synthetic-ci-token")?;
+    let originals = ["disk.img", "nvram.bin"].map(|name| fingerprint(&source.join(name)));
+    let directory = images::image_dir(&config, "guest-fixture");
+    let generation = directory.join("b".repeat(64));
+    fs::create_dir_all(&generation)?;
+    for name in ["disk.img", "nvram.bin"] {
+        ensure!(
+            Command::new("/bin/cp")
+                .arg("-c")
+                .arg(source.join(name))
+                .arg(generation.join(name))
+                .status()?
+                .success(),
+            "cloning fixture failed"
+        );
+        fs::set_permissions(generation.join(name), fs::Permissions::from_mode(0o444))?;
+    }
+    let original: serde_json::Value =
+        serde_json::from_slice(&fs::read(source.join("config.json"))?)?;
+    let metadata = Meta {
+        image: "guest-fixture@synthetic".into(),
+        env: vec![],
+        macos: Some(images::macos::Metadata {
+            format_version: 1,
+            hardware_model: original["hardwareModel"]
+                .as_str()
+                .context("missing hardware model")?
+                .into(),
+            minimum_host_version: "26.0".into(),
+        }),
+    };
+    fs::write(
+        generation.join("image.json"),
+        serde_json::to_vec(&metadata)?,
+    )?;
+    fs::set_permissions(
+        generation.join("image.json"),
+        fs::Permissions::from_mode(0o444),
+    )?;
+    symlink(generation.file_name().unwrap(), directory.join("current"))?;
+    let boot = image::prepare(&config, &config.slots[0])?.context("no prepared boot")?;
+    eprintln!(
+        "private bootstrap fixture: {}",
+        boot.launch.directory.display()
+    );
+    let settings = Settings::new(&config, &config.slots[0], &metadata)?;
+    let mut session = Session::new(boot.launch.boot_id.clone());
+    let (mut link, worker) = Link::new(config.network.subnet.slot(0)?)?;
+    let mut executor = Executor::spawn(&executable, &boot.launch, worker, boot.uid)?;
+    let result = (|| -> Result<()> {
+        executor.command(Action::Start)?;
+        executor.wait_for(State::Running, Duration::from_secs(40))?;
+        let deadline = Instant::now() + Duration::from_secs(180);
+        let mut drained = false;
+        loop {
+            link.poll()?;
+            session.poll(&mut link, &settings)?;
+            if session.ready() && !drained {
+                eprintln!("real guest agent ready; requesting drain");
+                ensure!(session.completed().is_none(), "completion preceded drain");
+                ensure!(
+                    session.drain()? && session.drain()?,
+                    "drain was not accepted"
+                );
+                drained = true;
+            }
+            if let Some(success) = session.completed() {
+                ensure!(
+                    drained && success,
+                    "guest agent did not complete successfully after drain"
+                );
+                ensure!(
+                    link.statistics.dhcp_acks > 0,
+                    "guest did not obtain its assigned lease"
+                );
+                return Ok(());
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "guest bootstrap readiness/drain timed out"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    })();
+    executor.command(Action::Stop)?;
+    executor.wait_for(State::Stopped, Duration::from_secs(40))?;
+    ensure!(
+        executor.finish(Duration::from_secs(40))?.success(),
+        "executor did not exit cleanly"
+    );
+    for (name, before) in ["disk.img", "nvram.bin"].into_iter().zip(originals) {
+        ensure!(
+            fingerprint(&source.join(name)) == before,
+            "source image changed"
+        );
+    }
+    result?;
+    boot.discard()?;
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

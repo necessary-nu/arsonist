@@ -47,6 +47,10 @@ rustls = { version = "0.23.46", default-features = false, features = ["std", "ri
 name = "apple_executor"
 required-features = ["macos-vm-tests"]
 
+[[test]]
+name = "apple_bootstrap"
+required-features = ["macos-vm-tests"]
+
 [profile.release]
 # The binary is also the guests' init, copied into every boot's initramfs.
 lto = true

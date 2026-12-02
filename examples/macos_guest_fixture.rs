@@ -1,0 +1,103 @@
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn main() -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+        path::PathBuf,
+    };
+    let uid = nix::unistd::getuid();
+    ensure!(
+        !uid.is_root() && uid == nix::unistd::geteuid(),
+        "unprivileged fixture preparation required"
+    );
+    let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    ensure!(
+        args.len() == 3,
+        "usage: macos_guest_fixture ARSONIST_BINARY CLONE_DATA_MOUNT GUEST_HOME"
+    );
+    let (binary, mount, home) = (&args[0], &args[1], &args[2]);
+    ensure!(
+        binary.is_absolute() && mount.is_absolute() && home.is_absolute(),
+        "paths must be absolute"
+    );
+    ensure!(mount != std::path::Path::new("/"), "refusing the host root");
+    ensure!(
+        home.components().all(|c| matches!(
+            c,
+            std::path::Component::RootDir | std::path::Component::Normal(_)
+        )),
+        "invalid guest home"
+    );
+    let mounted_home = mount.join(home.strip_prefix("/")?);
+    let metadata = fs::symlink_metadata(&mounted_home)?;
+    ensure!(
+        metadata.is_dir() && metadata.uid() == uid.as_raw(),
+        "fixture requires an existing guest home owned by the current UID"
+    );
+    let directory = mounted_home.join(".arsonist-guest-test");
+    fs::DirBuilder::new().mode(0o700).create(&directory)?;
+    fs::copy(binary, directory.join("arsonist"))?;
+    fs::set_permissions(
+        directory.join("arsonist"),
+        fs::Permissions::from_mode(0o700),
+    )?;
+    fs::write(
+        directory.join("buildkite-agent"),
+        r#"#!/bin/sh
+set -eu
+test "$(/usr/bin/id -u)" != 0
+test "$(/usr/bin/uname -s)" = Darwin
+test "$BUILDKITE_AGENT_TOKEN" = synthetic-ci-token
+printf '%s\n' "$$" > "$FIXTURE_ROOT/agent.pid"
+/usr/bin/sw_vers > "$FIXTURE_ROOT/guest-version"
+trap 'printf "drained\n" > "$FIXTURE_ROOT/drained"; exit 0' TERM
+hooks=''
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --additional-hooks-paths ]; then shift; hooks=$1; fi
+    shift
+done
+export BUILDKITE_AGENT_IDS=synthetic-guest-agent
+"$hooks/agent-startup"
+while :; do /bin/sleep 0.1; done
+"#,
+    )?;
+    fs::set_permissions(
+        directory.join("buildkite-agent"),
+        fs::Permissions::from_mode(0o700),
+    )?;
+    let guest = home.join(".arsonist-guest-test");
+    let label = "nu.necessary.arsonist.guest-test";
+    let agents = mounted_home.join("Library/LaunchAgents");
+    fs::create_dir_all(&agents)?;
+    let path = agents.join(format!("{label}.plist"));
+    ensure!(!path.try_exists()?, "test launch agent already exists");
+    arsonist::launchd::write_job(
+        &arsonist::launchd::Job {
+            label: label.into(),
+            plist: serde_json::json!({
+                "Label": label,
+                "ProgramArguments": [guest.join("arsonist").to_str().context("non-UTF8 executable")?,
+                    "macos-guest", "--state-dir", guest.join("state").to_str().context("non-UTF8 state")?],
+                "RunAtLoad": true,
+                "KeepAlive": false,
+                "ProcessType": "Background",
+                "Umask": 63,
+                "StandardOutPath": guest.join("bootstrap.log"),
+                "StandardErrorPath": guest.join("bootstrap.log"),
+            }),
+        },
+        &path,
+    )?;
+    println!(
+        "Prepared {}. Detach the clone before booting it.",
+        directory.display()
+    );
+    Ok(())
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+fn main() {
+    eprintln!("macOS guest fixture preparation requires an Apple silicon Mac");
+    std::process::exit(1);
+}
