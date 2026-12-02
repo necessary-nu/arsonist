@@ -363,6 +363,13 @@ children (
                         kind @note
                         text "Added the prepared-image consumer needed by Apple slot execution. Existing image metadata now optionally records macOS hardware model, format version and minimum host version; Linux metadata keeps its prior serialized form. Generation reads pin descriptor-relative immutable disk/NVRAM files. Pool preparation checks host/model compatibility, creates private APFS clones (with a sparse copy fallback), and assigns fresh boot and machine identities using existing slot CPU/memory/address policy. The signed-executor test passed as UID 501 in 5.55 seconds using this production preparation path; source and published templates plus a separately prepared next boot stayed unchanged, then both boot directories were removed. Native checks and Linux cross-compilation pass. Image publication, the Apple slot runtime and installed-service behavior remain incomplete; no confinement or lifecycle requirement is claimed complete."
                     }
+
+                    {
+                        at 2026-12-02T16:36:45.639033Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Routed macOS host status through the Apple image compatibility reader and launchd service inspection. It reports pool capacity, missing or incompatible generations, whether each service is loaded, and its log path. The real CLI succeeded against the temporary current-user configuration using read-only launchd queries; no services were installed or started. Loaded service state is not reported as guest readiness. Complete Apple slot execution and image publication remain outstanding."
+                    }
                 )
             }
 

@@ -158,7 +158,7 @@ pub fn write_job(job: &Job, path: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn loaded(target: &str) -> Result<bool> {
+pub(crate) fn loaded(target: &str) -> Result<bool> {
     let output = crate::signals::unblocked(&mut std::process::Command::new("/bin/launchctl"))
         .args(["print", target])
         .output()?;

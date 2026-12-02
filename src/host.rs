@@ -104,6 +104,11 @@ fn unit_state(slot: &str) -> String {
 
 // [spec:ars:req:host.operations]
 pub fn status(config: &Config) -> Result<()> {
+    config.backend.check_host()?;
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if config.backend == crate::backend::Backend::Crabapple {
+        return crate::apple::status::show(config);
+    }
     let kernel = images::current_version(&images::kernel_dir(config))?;
     println!(
         "kernel  {}",
