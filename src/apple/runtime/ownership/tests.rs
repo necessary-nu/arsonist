@@ -32,6 +32,7 @@ fn lost_owner_keeps_the_slot_quarantined() {
     first
         .bind("mac-1-boot", Path::new("/private/boot"))
         .unwrap();
+    first.verify().unwrap();
     assert!(Ownership::reserve(&fixture.0, "mac-1").is_err());
     let record: serde_json::Value =
         serde_json::from_slice(&fs::read(fixture.record()).unwrap()).unwrap();
@@ -51,15 +52,42 @@ fn disposal_releases_only_the_record_it_owns() {
     let fixture = Fixture::new();
     let mut first = Ownership::reserve(&fixture.0, "mac-1").unwrap();
     first.release().unwrap();
+    assert!(first.verify().is_err());
     first.release().unwrap();
     let mut second = Ownership::reserve(&fixture.0, "mac-1").unwrap();
     first.release().unwrap();
     assert!(fixture.record().exists());
     fs::rename(fixture.record(), fixture.record().with_extension("old")).unwrap();
     let mut replacement = Ownership::reserve(&fixture.0, "mac-1").unwrap();
+    assert!(second.verify().is_err());
+    replacement.verify().unwrap();
     assert!(second.release().is_err());
     assert!(fixture.record().exists());
     replacement.release().unwrap();
+}
+
+#[test]
+fn altered_or_unlinked_bindings_lose_ownership() {
+    for mode in ["contents", "removed", "mode", "link", "parent"] {
+        let fixture = Fixture::new();
+        let mut owner = Ownership::reserve(&fixture.0, "mac-1").unwrap();
+        owner.bind("one", Path::new("/private/one")).unwrap();
+        owner.verify().unwrap();
+        match mode {
+            "contents" => fs::write(fixture.record(), b"replacement").unwrap(),
+            "removed" => fs::remove_file(fixture.record()).unwrap(),
+            "mode" => {
+                fs::set_permissions(fixture.record(), fs::Permissions::from_mode(0o644)).unwrap()
+            }
+            "link" => fs::hard_link(fixture.record(), fixture.0.join("alias")).unwrap(),
+            "parent" => {
+                fs::rename(fixture.0.join("slots/mac-1"), fixture.0.join("slots/old")).unwrap()
+            }
+            _ => unreachable!(),
+        }
+        assert!(owner.verify().is_err(), "{mode}");
+        assert!(owner.release().is_err(), "{mode}");
+    }
 }
 
 #[test]

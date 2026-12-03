@@ -91,6 +91,7 @@ fn supervise(
     let mut agent: Option<Agent> = None;
     let mut pending = None;
     let mut cache = None;
+    let mut signing = None;
     let executable = std::env::current_exe()?;
     loop {
         if let Some(Signal::SIGINT | Signal::SIGTERM) = signals.wait(Some(Duration::ZERO))? {
@@ -119,6 +120,18 @@ fn supervise(
             Some(Request::Configure(job)) => {
                 let mut job = *job;
                 ensure!(agent.is_none(), "agent was already launched");
+                if job.signing {
+                    let channel = super::signing::Signing::new(&bootstrap.state)?;
+                    job.env.insert(
+                        "SSH_AUTH_SOCK".into(),
+                        channel
+                            .path()
+                            .to_str()
+                            .context("non-UTF8 signing path")?
+                            .into(),
+                    );
+                    signing = Some(channel);
+                }
                 if let Some(manifest) = job.cache.take() {
                     cache.as_ref().context("cache was not inspected")?.bind(
                         &manifest,
@@ -145,7 +158,24 @@ fn supervise(
                 agent = Some(Agent::start(job, &executable)?);
             }
             Some(Request::Drain) => agent.as_mut().context("drain without an agent")?.drain()?,
+            Some(Request::SigningReply { channel, data }) => {
+                signing
+                    .as_mut()
+                    .context("signing is not configured")?
+                    .reply(channel, &data)?;
+            }
+            Some(Request::SigningClose(channel)) => {
+                signing
+                    .as_mut()
+                    .context("signing is not configured")?
+                    .close(channel)?;
+            }
             None => {}
+        }
+        if agent.is_some()
+            && let Some(signing) = &mut signing
+        {
+            signing.poll(bootstrap)?;
         }
         if let Some(agent) = agent.as_mut() {
             match agent.poll()? {

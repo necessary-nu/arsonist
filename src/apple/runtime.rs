@@ -129,8 +129,17 @@ struct Cached {
 }
 
 impl Boot {
+    fn require_ownership(&mut self) -> Result<()> {
+        if let Err(error) = self.ownership.verify() {
+            self.session.revoke()?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn stop_vm(&mut self) -> Result<()> {
         self.stopping = true;
+        self.session.revoke()?;
         if !self.stopped
             && self.stop_deadline.is_none()
             && let Some(executor) = &mut self.executor
@@ -168,6 +177,7 @@ impl Boot {
 
 impl supervisor::Boot for Boot {
     fn start(&mut self) -> Result<()> {
+        self.require_ownership()?;
         ensure!(
             !self.attempted && !self.disposed && !self.stopping,
             "Apple boot can only launch once"
@@ -198,11 +208,44 @@ impl supervisor::Boot for Boot {
     }
 
     fn poll(&mut self) -> Result<Option<bool>> {
+        let result = self.poll_boot();
+        if result.is_err() {
+            self.session.revoke()?;
+        }
+        result
+    }
+
+    fn drain(&mut self) -> Result<()> {
+        self.require_ownership()?;
+        if !self.stopping && !self.session.drain()? {
+            self.stop_vm()?;
+        }
+        Ok(())
+    }
+
+    fn force(&mut self) -> Result<()> {
+        self.stop_vm()
+    }
+
+    fn dispose(&mut self) -> Result<()> {
+        self.session.revoke()?;
+        self.dispose_boot()
+    }
+
+    fn poll_interval(&self) -> Option<Duration> {
+        Some(Duration::from_millis(5))
+    }
+}
+
+impl Boot {
+    fn poll_boot(&mut self) -> Result<Option<bool>> {
         ensure!(!self.disposed, "Apple boot is disposed");
+        self.require_ownership()?;
         if !self.stopped {
             self.poll_executor()?;
         }
         if self.stopped {
+            self.session.revoke()?;
             return Ok(Some(self.session.completed().unwrap_or(false)));
         }
         let link = self.link.as_mut().context("Apple boot has no guest link")?;
@@ -242,18 +285,7 @@ impl supervisor::Boot for Boot {
         Ok(None)
     }
 
-    fn drain(&mut self) -> Result<()> {
-        if !self.stopping && !self.session.drain()? {
-            self.stop_vm()?;
-        }
-        Ok(())
-    }
-
-    fn force(&mut self) -> Result<()> {
-        self.stop_vm()
-    }
-
-    fn dispose(&mut self) -> Result<()> {
+    fn dispose_boot(&mut self) -> Result<()> {
         if self.disposed {
             return Ok(());
         }
@@ -294,9 +326,5 @@ impl supervisor::Boot for Boot {
         self.ownership.release()?;
         self.disposed = true;
         Ok(())
-    }
-
-    fn poll_interval(&self) -> Option<Duration> {
-        Some(Duration::from_millis(5))
     }
 }

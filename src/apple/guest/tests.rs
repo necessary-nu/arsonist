@@ -199,6 +199,7 @@ fn job() -> Box<Job> {
         agent: vec!["buildkite-agent".into(), "start".into()],
         inputs: None,
         cache: None,
+        signing: false,
     })
 }
 

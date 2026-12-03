@@ -127,6 +127,7 @@ fn job(root: &Path, mode: &str) -> Job {
         arsonist: "test".into(),
         inputs: None,
         cache: None,
+        signing: false,
         env: BTreeMap::from([
             ("PATH".into(), format!("{}:/usr/bin:/bin", root.display())),
             ("HOME".into(), root.to_str().unwrap().into()),

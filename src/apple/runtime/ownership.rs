@@ -1,4 +1,9 @@
-use std::{fs::File, io::Write, os::unix::fs::MetadataExt, path::Path};
+use std::{
+    fs::File,
+    io::{Read, Write},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, ensure};
 use nix::{
@@ -14,6 +19,8 @@ use crate::apple::permissions;
 pub(super) struct Ownership {
     directory: File,
     file: File,
+    path: PathBuf,
+    contents: Vec<u8>,
     released: bool,
 }
 
@@ -44,6 +51,8 @@ impl Ownership {
         let mut ownership = Self {
             directory,
             file,
+            path: state.join("slots").join(slot).join("active.json"),
+            contents: vec![],
             released: false,
         };
         ownership.record(&serde_json::json!({"version": 1, "supervisor_pid": std::process::id(), "state": "preparing"}))?;
@@ -64,7 +73,39 @@ impl Ownership {
         self.file.seek(SeekFrom::Start(0))?;
         self.file.write_all(&bytes)?;
         self.file.set_len(bytes.len() as u64)?;
-        self.file.sync_all().context("persisting boot ownership")
+        self.file.sync_all().context("persisting boot ownership")?;
+        self.contents = bytes;
+        Ok(())
+    }
+
+    pub fn verify(&self) -> Result<()> {
+        ensure!(!self.released, "slot ownership has been released");
+        let named = File::from(
+            open(
+                &self.path,
+                OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK,
+                Mode::empty(),
+            )
+            .context("slot ownership record is no longer reachable")?,
+        );
+        let metadata = named.metadata()?;
+        let owned = self.file.metadata()?;
+        ensure!(
+            metadata.is_file()
+                && metadata.dev() == owned.dev()
+                && metadata.ino() == owned.ino()
+                && metadata.uid() == nix::unistd::geteuid().as_raw()
+                && metadata.mode() & 0o077 == 0
+                && metadata.nlink() == 1,
+            "slot ownership record changed"
+        );
+        permissions::require_no_acl(&named)?;
+        let mut contents = vec![];
+        named
+            .take(self.contents.len() as u64 + 1)
+            .read_to_end(&mut contents)?;
+        ensure!(contents == self.contents, "slot ownership binding changed");
+        Ok(())
     }
 
     /// Release only after private state is removed and the VM and executor are known absent.
@@ -72,6 +113,7 @@ impl Ownership {
         if self.released {
             return Ok(());
         }
+        self.verify()?;
         let named = fstatat(&self.directory, "active.json", AtFlags::AT_SYMLINK_NOFOLLOW)?;
         let owned = self.file.metadata()?;
         ensure!(

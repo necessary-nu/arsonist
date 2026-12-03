@@ -16,8 +16,10 @@ pub(super) fn job() -> Result<settings::Prepared> {
             agent: vec![],
             inputs: None,
             cache: None,
+            signing: false,
         },
         inputs: None,
+        signing: None,
     })
 }
 

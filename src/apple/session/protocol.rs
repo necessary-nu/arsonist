@@ -25,6 +25,16 @@ pub enum GuestEvent {
         status: CacheStatus,
     },
     AgentReady {},
+    SigningOpen {
+        channel: u64,
+    },
+    SigningRequest {
+        channel: u64,
+        data: String,
+    },
+    SigningClose {
+        channel: u64,
+    },
     Completed {
         success: bool,
     },
@@ -51,6 +61,8 @@ pub enum HostCommand {
     InputChunk { offset: u64, data: String },
     InputsDone {},
     Drain {},
+    SigningReply { channel: u64, data: String },
+    SigningClose { channel: u64 },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -65,6 +77,7 @@ pub struct Job {
     pub agent: Vec<String>,
     pub inputs: Option<Inputs>,
     pub cache: Option<Cache>,
+    pub signing: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

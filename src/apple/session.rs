@@ -7,6 +7,7 @@ pub mod cache;
 mod inputs;
 pub mod protocol;
 pub mod settings;
+mod signing;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -30,6 +31,8 @@ pub struct Session {
     inputs: Option<inputs::Sender>,
     cache: Option<cache::Inspection>,
     cache_reset: Option<String>,
+    signing: Option<signing::Broker>,
+    revoked: bool,
 }
 
 impl Session {
@@ -44,6 +47,8 @@ impl Session {
             inputs: None,
             cache,
             cache_reset: None,
+            signing: None,
+            revoked: false,
         }
     }
 
@@ -65,6 +70,26 @@ impl Session {
     /// The caller must supply only this boot's private Link; boot IDs do not authenticate a peer.
     // [spec:ars:req:crabapple.guest.protocol]
     pub fn poll(&mut self, link: &mut Link, settings: &settings::Settings) -> Result<()> {
+        ensure!(!self.revoked, "guest session has been revoked");
+        let result = self.poll_inner(link, settings);
+        if result.is_err() {
+            self.revoke()?;
+        }
+        result
+    }
+
+    pub fn revoke(&mut self) -> Result<()> {
+        self.revoked = true;
+        self.incoming.clear();
+        self.outgoing.clear();
+        self.inputs = None;
+        if let Some(signing) = &mut self.signing {
+            signing.revoke()?;
+        }
+        Ok(())
+    }
+
+    fn poll_inner(&mut self, link: &mut Link, settings: &settings::Settings) -> Result<()> {
         let mut bytes = [0; 4096];
         if let Some(count) = link.receive(&mut bytes)? {
             self.incoming.extend_from_slice(&bytes[..count]);
@@ -102,16 +127,29 @@ impl Session {
             let sent = link.send(&self.outgoing)?;
             self.outgoing.drain(..sent);
         }
+        if !self.revoked
+            && self.outgoing.len() <= MAX_FRAME
+            && let Some(signing) = &mut self.signing
+            && let Some(command) = signing.poll()?
+        {
+            self.queue(command)?;
+        }
         Ok(())
     }
 
     /// False means no job configuration was released, or the agent has already completed.
     pub fn drain(&mut self) -> Result<bool> {
+        if self.revoked {
+            return Ok(false);
+        }
         if matches!(
             self.phase,
             Phase::Inputs | Phase::Configured | Phase::Running
         ) {
-            self.queue(HostCommand::Drain {})?;
+            if let Err(error) = self.queue(HostCommand::Drain {}) {
+                self.revoke()?;
+                return Err(error);
+            }
             Ok(true)
         } else {
             Ok(false)
@@ -123,6 +161,7 @@ impl Session {
         message: GuestMessage,
         job: impl FnOnce() -> Result<settings::Prepared>,
     ) -> Result<()> {
+        ensure!(!self.revoked, "guest session has been revoked");
         ensure!(
             message.version == VERSION,
             "unsupported guest protocol version"
@@ -171,7 +210,29 @@ impl Session {
                 }
                 (Phase::Configured, GuestEvent::AgentReady {}) => self.phase = Phase::Running,
                 (Phase::Running, GuestEvent::Completed { success }) => {
-                    self.phase = Phase::Finished(success)
+                    self.phase = Phase::Finished(success);
+                    self.revoke()?;
+                }
+                (Phase::Configured | Phase::Running, GuestEvent::SigningOpen { channel }) => {
+                    self.signing
+                        .as_mut()
+                        .context("signing is not configured")?
+                        .open(channel)?;
+                }
+                (
+                    Phase::Configured | Phase::Running,
+                    GuestEvent::SigningRequest { channel, data },
+                ) => {
+                    self.signing
+                        .as_mut()
+                        .context("signing is not configured")?
+                        .request(channel, &data)?;
+                }
+                (Phase::Configured | Phase::Running, GuestEvent::SigningClose { channel }) => {
+                    self.signing
+                        .as_mut()
+                        .context("signing is not configured")?
+                        .close(channel)?;
                 }
                 (
                     Phase::Binding
@@ -219,6 +280,10 @@ impl Session {
 
     fn configure(&mut self, prepared: settings::Prepared) -> Result<()> {
         ensure!(
+            prepared.job.signing == prepared.signing.is_some(),
+            "signing grant does not match configuration"
+        );
+        ensure!(
             prepared.job.cache.as_ref().map(|cache| &cache.volume_uuid)
                 == self.cache.as_ref().map(|cache| &cache.volume_uuid),
             "job cache does not match the inspected volume"
@@ -228,6 +293,10 @@ impl Session {
         } else {
             Phase::Configured
         };
+        self.signing = prepared
+            .signing
+            .map(|store| signing::Broker::new(store, &self.boot))
+            .transpose()?;
         self.queue(HostCommand::Configure {
             job: Box::new(prepared.job),
         })?;

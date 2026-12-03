@@ -7,4 +7,5 @@ pub mod network;
 mod permissions;
 pub mod runtime;
 pub mod session;
+mod signing;
 pub mod status;

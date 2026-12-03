@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs::File, io::Read, path::PathBuf};
+use std::{collections::BTreeMap, fs::File, io::Read, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 
@@ -16,6 +16,7 @@ use super::{
 pub(super) struct Prepared {
     pub job: Job,
     pub inputs: Option<Sender>,
+    pub signing: Option<Arc<dyn bao_ssh_agent::KeyStore>>,
 }
 
 pub struct Settings {
@@ -29,6 +30,7 @@ pub struct Settings {
     files: Vec<SharedFile>,
     cache: Option<Cache>,
     cache_policy: crate::slot::cache::Policy,
+    signing: Option<Arc<dyn bao_ssh_agent::KeyStore>>,
 }
 
 impl Settings {
@@ -51,10 +53,15 @@ impl Settings {
                 );
             }
         }
-        ensure!(
-            config.ssh_agent.is_none(),
-            "macOS signing channel is not configured yet"
-        );
+        let signing = config
+            .ssh_agent
+            .as_ref()
+            .map(|settings| {
+                settings
+                    .transit()
+                    .map(|store| Arc::new(store) as Arc<dyn bao_ssh_agent::KeyStore>)
+            })
+            .transpose()?;
         let host = nix::unistd::gethostname()?.to_string_lossy().into_owned();
         let hostname = vm::guest_hostname(&host, &slot.name);
         let pool = config.pool(slot);
@@ -126,6 +133,7 @@ impl Settings {
             files: config.files.clone(),
             cache,
             cache_policy: crate::slot::cache::Policy::new(config, slot, &image.image),
+            signing,
         })
     }
 
@@ -134,6 +142,12 @@ impl Settings {
             volume_uuid: cache.volume_uuid.clone(),
             policy: self.cache_policy.clone(),
         })
+    }
+
+    #[cfg(feature = "macos-vm-tests")]
+    pub fn with_test_signer(mut self, store: Arc<dyn bao_ssh_agent::KeyStore>) -> Self {
+        self.signing = Some(store);
+        self
     }
 
     pub(super) fn prepare(&self) -> Result<Prepared> {
@@ -167,8 +181,10 @@ impl Settings {
                 agent: self.agent.clone(),
                 inputs: manifest,
                 cache: self.cache.clone(),
+                signing: self.signing.is_some(),
             },
             inputs,
+            signing: self.signing.clone(),
         })
     }
 }

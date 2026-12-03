@@ -17,6 +17,7 @@ mod hooks;
 mod inputs;
 mod paths;
 mod run;
+mod signing;
 mod state;
 
 pub use hooks::notify_ready;
@@ -40,6 +41,8 @@ pub enum Request {
     InputChunk { offset: u64, data: String },
     InputsDone,
     Drain,
+    SigningReply { channel: u64, data: String },
+    SigningClose(u64),
 }
 
 pub struct Bootstrap {
@@ -146,6 +149,12 @@ impl Bootstrap {
                 let first = !self.draining;
                 self.draining = true;
                 first.then_some(Request::Drain)
+            }
+            (Phase::Agent | Phase::Running, HostCommand::SigningReply { channel, data }) => {
+                Some(Request::SigningReply { channel, data })
+            }
+            (Phase::Agent | Phase::Running, HostCommand::SigningClose { channel }) => {
+                Some(Request::SigningClose(channel))
             }
             _ => bail!("host command is invalid in the current bootstrap state"),
         };

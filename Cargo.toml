@@ -43,6 +43,8 @@ smoltcp = { version = "0.14.0", default-features = false, features = ["std", "me
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dev-dependencies]
 rcgen = { version = "0.14.10", default-features = false, features = ["ring"] }
 rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
+signature = "2"
+ssh-agent-lib = "0.6"
 
 [[test]]
 name = "apple_executor"
@@ -54,6 +56,10 @@ required-features = ["macos-vm-tests"]
 
 [[test]]
 name = "apple_network"
+required-features = ["macos-vm-tests"]
+
+[[test]]
+name = "apple_signing"
 required-features = ["macos-vm-tests"]
 
 [profile.release]

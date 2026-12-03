@@ -125,7 +125,37 @@ overlapping destinations, set-ID permissions and unsupported objects fail
 bootstrap. Targets must be writable by the guest user and on the bootstrap
 state filesystem, and cannot replace the bootstrap executable or its state.
 Interrupted delivery leaves the boot consumed and does not launch an agent.
-The guest signing channel remains unsupported.
+
+When `ssh_agent` is configured, the guest creates a mode-`0600` Unix socket
+inside its private bootstrap state and supplies it as `SSH_AUTH_SOCK` to the
+agent. SSH requests travel over the same boot-bound control connection after
+cache admission and input delivery. Arsonist dispatches them through the
+existing OpenBao broker; the job configuration carries only an enable flag.
+OpenBao credentials and the host broker's configuration stay on the host.
+The executor receives no additional listener or signing authority.
+
+Each boot admits at most 16 signing connections, with monotonically assigned
+connection IDs, one outstanding request per connection, a 32-KiB SSH message
+limit and a 30-second request deadline. Closing a connection revokes its
+established broker socket. Completion, protocol or runtime failure, VM stop,
+disposal and observed ownership loss revoke every grant and discard queued
+control replies. Graceful drain retains signing while the job finishes.
+The supervisor checks the ownership record's identity, permissions and exact
+boot binding before servicing the guest; a removed, replaced or modified
+record cannot authorize further polling. An OpenBao request already executing
+may finish after revocation, but its result cannot reach a revoked channel.
+
+Native tests cover signature verification, concurrent channels, framing limits,
+stale connection IDs, revocation and ownership-record changes. The opt-in
+`apple_signing` VM test runs macOS `ssh-add` and `ssh-keygen` against the real
+guest socket and host session using an in-memory host key store. Host OpenBao
+deployment, fault injection across live VM replacement, and the executor
+confinement counterexample remain separate acceptance work.
+
+The signing VM test passed with a macOS 26.3 guest on macOS 27.2, running at
+UID 501. It verified the signature inside the guest, rejected polling after
+completion, stopped and reaped the executor, removed the private boot, and
+checked that the source disk and NVRAM fingerprints were unchanged.
 
 The executor can attach an explicitly requested `cache.img` alongside the boot
 disk. Both images must be private, nonempty regular files under the prepared
