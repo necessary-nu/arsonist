@@ -57,7 +57,8 @@ impl supervisor::Runtime for AppleRuntime {
             &generation.metadata,
             cached.as_ref().map(|(_, cache)| cache.volume_uuid.as_str()),
         )?;
-        let (link, worker) = Link::new(config.network.subnet.slot(slot.index)?)?;
+        let (link, worker) =
+            Link::with_network(config.network.subnet.slot(slot.index)?, &config.network)?;
         let mut ownership = Ownership::reserve(&config.state_dir, &slot.name)?;
         let mut prepared = Prepared::for_slot(config, slot, &generation)
             .context("boot preparation failed; retained ownership requires reconciliation")?;

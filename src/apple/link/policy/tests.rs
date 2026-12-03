@@ -66,3 +66,53 @@ fn unspecified_sources_are_limited_to_dhcp() {
     packet[36..38].copy_from_slice(&53u16.to_be_bytes());
     assert!(!allowed(&packet, &address, guest, host));
 }
+
+fn checksums(bytes: &mut [u8]) {
+    let mut ip = Ipv4Packet::new_unchecked(&mut bytes[14..]);
+    let source = ip.src_addr().into();
+    let destination = ip.dst_addr().into();
+    TcpPacket::new_unchecked(ip.payload_mut()).fill_checksum(&source, &destination);
+    ip.fill_checksum();
+}
+
+#[test]
+fn egress_rejects_spoofing_and_malformed_tcp() {
+    let (mut bytes, address, guest, host) = packet();
+    bytes[30..34].copy_from_slice(&[203, 0, 113, 1]);
+    bytes[36..38].copy_from_slice(&443u16.to_be_bytes());
+    bytes[47] = 2;
+    checksums(&mut bytes);
+    let route = tcp_route(&bytes, &address, guest, host).unwrap();
+    assert_eq!(route.destination, "203.0.113.1:443".parse().unwrap());
+    assert_eq!(route.source_port, CONTROL_PORT);
+    assert!(route.syn);
+    for (offset, value) in [
+        (0, 255),
+        (6, 2),
+        (12, 0x86),
+        (14, 0x65),
+        (20, 0x20),
+        (21, 1),
+        (22, 0),
+        (26, 127),
+    ] {
+        let mut bad = bytes.clone();
+        bad[offset] = value;
+        checksums(&mut bad);
+        assert!(
+            tcp_route(&bad, &address, guest, host).is_none(),
+            "offset {offset}"
+        );
+    }
+    for offset in [24, 50] {
+        let mut bad = bytes.clone();
+        bad[offset] ^= 1;
+        assert!(tcp_route(&bad, &address, guest, host).is_none());
+    }
+    for length in 0..bytes.len() {
+        assert!(tcp_route(&bytes[..length], &address, guest, host).is_none());
+    }
+    bytes[47] = 0x10;
+    checksums(&mut bytes);
+    assert!(!tcp_route(&bytes, &address, guest, host).unwrap().syn);
+}

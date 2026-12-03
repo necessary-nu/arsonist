@@ -653,6 +653,13 @@ children (
                         kind @note
                         text "Implement the outbound socket boundary first: reuse network.uplink and network.subnet; select and pin the interface; deny current host addresses, all guest /30s, broadcasts and nonunicast ranges before opening an IPv4 TCP/UDP connection. Set and read back IP_BOUND_IF before connect; never fall back to an unbound socket. Six unprivileged native tests pass, including actual bound TCP/UDP transfer and rejection of an unrelated UDP peer. Forwarding and DNS integration and real-guest policy acceptance remain open. No network requirement coverage is claimed, and the independent framework NAT confinement failure remains open."
                     }
+
+                    {
+                        at 2026-12-03T00:19:40.895637Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Integrate bounded TCP forwarding with the private NIC and slot runtime. New connections require validated guest MAC/IP, IP/TCP checksums, a SYN and an admitted interface-bound destination; fragments, IPv4 options and IPv6 are rejected. Limit each boot to 128 flows with 64 KiB buffers per direction and 30-second connection/handshake deadlines. Preserve backpressure, concurrent streams, half-close in either direction and closing TCP tuples. Restrict ARP to the gateway so AnyIP cannot claim the guest address. Native gates pass: 157 library tests, guest CLI and signal integration tests, and eight broker tests; Linux all-target cross-compilation passes. The real nine-boot macOS regression passed in 1025.75 seconds at UID/eUID 501, including all five supervisor cases with forwarding enabled. This verifies bootstrap/cache/drain/disposal regression; UDP forwarding, DNS and actual external guest egress acceptance are still open, as is framework-helper confinement. No package or protocol version changed."
+                    }
                 )
             }
 

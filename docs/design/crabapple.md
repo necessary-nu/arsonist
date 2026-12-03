@@ -240,16 +240,28 @@ The connector creates only TCP and UDP IPv4 sockets. It sets and reads back
 `IP_BOUND_IF` before connecting, with no unbound fallback. Apple's
 [IPv4 socket implementation](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/netinet/ip_output.c)
 defines this option as restricting outgoing traffic to the selected interface.
-Descriptors are nonblocking and close on exec. TCP connection completion still
-needs to be checked by the forwarding loop. UDP uses a connected socket, so
+Descriptors are nonblocking and close on exec. The forwarding loop checks TCP
+connection completion before transferring data. UDP uses a connected socket, so
 responses must come from the flow's destination.
+
+The slot runtime connects its private NIC to this TCP forwarding path before
+starting the VM. New flows require a valid SYN from the assigned guest IP and
+MAC, valid IP and TCP checksums, and an admitted destination. IPv4 options,
+fragments, spoofed addresses and IPv6 are rejected. The forwarder permits up
+to 128 TCP flows per boot, with 64 KiB buffers in each direction and 30-second
+connection and guest-handshake deadlines. It preserves backpressure and both
+directions of TCP half-close, and retains closing tuples until the network
+stack finishes them. ARP replies are limited to the private gateway; accepting
+proxied IP destinations must not make the stack claim the guest's own address.
 
 Native tests exercise bound TCP and UDP sockets on loopback without privilege,
 including rejection of datagrams from another peer and invalid interface
-bindings. Packet forwarding, DNS configuration and real-guest egress validation
-remain to be integrated; the existing private link still admits only DHCP and
-bootstrap traffic. These connector tests do not establish the executor's
-framework-helper confinement.
+bindings. A simulated guest exchanges 250 KB requests and 200 KB responses
+with native TCP peers, closing either direction first; further cases check
+concurrent streams, limits, timeout cleanup, malformed packets and gateway-only
+ARP replies. UDP forwarding, DNS configuration and real-guest egress validation
+remain open. These tests do not establish the executor's framework-helper
+confinement.
 
 ## Host commands and upgrades
 
@@ -276,7 +288,7 @@ before unloading its service.
 The `network up` and `network down` commands manage Linux host networking.
 Apple networking belongs to each boot's private endpoint. Linux firewall,
 TAP, and ext4-cache operations reject macOS hosts; the Apple egress and cache
-adapters remain separate implementation work.
+adapters are prepared by the macOS slot runtime.
 
 ## Confinement feasibility
 

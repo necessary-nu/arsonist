@@ -12,10 +12,11 @@ use smoltcp::{
     wire::{EthernetAddress, IpCidr, Ipv4Address},
 };
 
-use crate::net::SlotAddress;
+use crate::{apple::network::Uplink, net::SlotAddress};
 
 mod device;
 mod dhcp;
+mod egress;
 mod policy;
 
 pub const CONTROL_PORT: u16 = 27222;
@@ -40,6 +41,8 @@ pub struct Link {
     clock: Instant,
     connected: bool,
     next_connect: Instant,
+    uplink: Option<Uplink>,
+    egress: egress::Egress,
     pub statistics: Statistics,
 }
 
@@ -96,10 +99,23 @@ impl Link {
                 clock: Instant::now(),
                 connected: false,
                 next_connect: Instant::now(),
+                uplink: None,
+                egress: egress::Egress::default(),
                 statistics: Statistics::default(),
             },
             worker,
         ))
+    }
+
+    pub fn with_network(
+        address: SlotAddress,
+        network: &crate::config::Network,
+    ) -> Result<(Self, UnixDatagram)> {
+        let uplink = Uplink::new(network)?;
+        let (mut link, worker) = Self::new(address)?;
+        link.interface.set_any_ip(true);
+        link.uplink = Some(uplink);
+        Ok((link, worker))
     }
 
     pub fn poll(&mut self) -> Result<()> {
@@ -115,29 +131,58 @@ impl Link {
             )?;
             self.next_connect = Instant::now() + Duration::from_secs(1);
         }
+        let now = StackInstant::from_millis(
+            self.clock.elapsed().as_millis().min(i64::MAX as u128) as i64
+        );
+        self.egress.poll(&mut self.sockets);
+        self.interface
+            .poll(now, &mut self.device, &mut self.sockets);
         let mut buffer = [0; 65536];
         for _ in 0..device::BURST {
+            if self.device.outgoing.len() >= device::BURST {
+                break;
+            }
             let length = match self.endpoint.recv(&mut buffer) {
                 Ok(length) => length,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) => return Err(error).context("receiving guest Ethernet"),
             };
-            if policy::allowed(
+            let mut allowed = policy::allowed(
                 &buffer[..length],
                 &self.address,
                 self.guest_mac,
                 self.host_mac,
-            ) && self.device.incoming.len() < device::BURST
+            );
+            if !allowed
+                && let Some(uplink) = &self.uplink
+                && let Some(route) = policy::tcp_route(
+                    &buffer[..length],
+                    &self.address,
+                    self.guest_mac,
+                    self.host_mac,
+                )
             {
+                allowed = self.egress.admit(
+                    route,
+                    self.address.guest_ip,
+                    &mut self.sockets,
+                    |destination| {
+                        Ok(uplink
+                            .connect(destination, nix::sys::socket::SockType::Stream)?
+                            .into())
+                    },
+                );
+            }
+            if allowed && self.device.incoming.len() < device::BURST {
                 self.device.incoming.push_back(buffer[..length].to_vec());
                 self.statistics.accepted_frames += 1;
             } else {
                 self.statistics.denied_frames += 1;
             }
+            self.interface
+                .poll(now, &mut self.device, &mut self.sockets);
         }
-        let now = StackInstant::from_millis(
-            self.clock.elapsed().as_millis().min(i64::MAX as u128) as i64
-        );
+        self.egress.poll(&mut self.sockets);
         self.interface
             .poll(now, &mut self.device, &mut self.sockets);
         let socket = self.sockets.get_mut::<udp::Socket>(self.dhcp);

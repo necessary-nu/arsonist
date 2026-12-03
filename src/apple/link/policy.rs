@@ -1,11 +1,69 @@
-use smoltcp::wire::{
-    ArpPacket, ArpRepr, EthernetAddress, EthernetFrame, EthernetProtocol, IpProtocol, Ipv4Packet,
-    TcpPacket, UdpPacket,
+use std::net::SocketAddrV4;
+
+use smoltcp::{
+    phy::ChecksumCapabilities,
+    wire::{
+        ArpPacket, ArpRepr, EthernetAddress, EthernetFrame, EthernetProtocol, IpProtocol,
+        Ipv4Packet, TcpControl, TcpPacket, TcpRepr, UdpPacket,
+    },
 };
 
 use crate::net::SlotAddress;
 
 use super::{CONTROL_PORT, device::MTU};
+
+pub(super) struct TcpRoute {
+    pub destination: SocketAddrV4,
+    pub source_port: u16,
+    pub syn: bool,
+}
+
+pub(super) fn tcp_route(
+    bytes: &[u8],
+    address: &SlotAddress,
+    guest: EthernetAddress,
+    host: EthernetAddress,
+) -> Option<TcpRoute> {
+    if bytes.len() > MTU {
+        return None;
+    }
+    let frame = EthernetFrame::new_checked(bytes).ok()?;
+    if frame.src_addr() != guest
+        || frame.dst_addr() != host
+        || frame.ethertype() != EthernetProtocol::Ipv4
+    {
+        return None;
+    }
+    let ip = Ipv4Packet::new_checked(frame.payload()).ok()?;
+    if ip.version() != 4
+        || ip.header_len() != 20
+        || !ip.verify_checksum()
+        || ip.more_frags()
+        || ip.frag_offset() != 0
+        || ip.hop_limit() == 0
+        || ip.src_addr() != address.guest_ip
+        || ip.dst_addr() == address.host_ip
+        || ip.next_header() != IpProtocol::Tcp
+    {
+        return None;
+    }
+    let packet = TcpPacket::new_checked(ip.payload()).ok()?;
+    let tcp = TcpRepr::parse(
+        &packet,
+        &ip.src_addr().into(),
+        &ip.dst_addr().into(),
+        &ChecksumCapabilities::default(),
+    )
+    .ok()?;
+    if tcp.src_port == 0 || tcp.dst_port == 0 {
+        return None;
+    }
+    Some(TcpRoute {
+        destination: SocketAddrV4::new(ip.dst_addr(), tcp.dst_port),
+        source_port: tcp.src_port,
+        syn: tcp.control == TcpControl::Syn && tcp.ack_number.is_none(),
+    })
+}
 
 pub(super) fn allowed(
     bytes: &[u8],
@@ -39,8 +97,7 @@ pub(super) fn allowed(
             source_hardware_addr == guest
                 && (source_protocol_addr == address.guest_ip
                     || source_protocol_addr.is_unspecified())
-                && (target_protocol_addr == address.host_ip
-                    || target_protocol_addr == address.guest_ip)
+                && target_protocol_addr == address.host_ip
         }
         EthernetProtocol::Ipv4 => {
             let Ok(packet) = Ipv4Packet::new_checked(frame.payload()) else {

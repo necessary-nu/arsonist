@@ -187,3 +187,54 @@ fn full_buffers_preserve_frames_until_the_peer_reads() {
         "closed peer was treated as congestion"
     );
 }
+
+#[test]
+fn anyip_never_claims_the_guest_address() {
+    use smoltcp::wire::{ArpOperation, ArpPacket, ArpRepr, EthernetFrame, EthernetProtocol};
+    let address = "172.30.0.0/16"
+        .parse::<crate::net::Subnet>()
+        .unwrap()
+        .slot(0)
+        .unwrap();
+    let (mut link, endpoint) = Link::new(address.clone()).unwrap();
+    link.interface.set_any_ip(true);
+    link.next_connect = Instant::now() + Duration::from_secs(60);
+    endpoint.set_nonblocking(true).unwrap();
+    for destination in [
+        address.guest_ip,
+        "203.0.113.1".parse().unwrap(),
+        address.host_ip,
+    ] {
+        let arp = ArpRepr::EthernetIpv4 {
+            operation: ArpOperation::Request,
+            source_hardware_addr: link.guest_mac,
+            source_protocol_addr: address.guest_ip,
+            target_hardware_addr: EthernetAddress([0; 6]),
+            target_protocol_addr: destination,
+        };
+        let mut bytes = vec![0; 14 + arp.buffer_len()];
+        let mut frame = EthernetFrame::new_unchecked(&mut bytes);
+        frame.set_src_addr(link.guest_mac);
+        frame.set_dst_addr(EthernetAddress::BROADCAST);
+        frame.set_ethertype(EthernetProtocol::Arp);
+        arp.emit(&mut ArpPacket::new_unchecked(frame.payload_mut()));
+        endpoint.send(&bytes).unwrap();
+        link.poll().unwrap();
+        let mut received = [0; 1514];
+        if destination == address.host_ip {
+            let length = endpoint.recv(&mut received).unwrap();
+            let frame = EthernetFrame::new_checked(&received[..length]).unwrap();
+            let packet = ArpPacket::new_checked(frame.payload()).unwrap();
+            assert!(
+                matches!(ArpRepr::parse(&packet).unwrap(), ArpRepr::EthernetIpv4 {
+                operation: ArpOperation::Reply, source_protocol_addr, ..
+            } if source_protocol_addr == address.host_ip)
+            );
+        } else {
+            assert_eq!(
+                endpoint.recv(&mut received).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+        }
+    }
+}
