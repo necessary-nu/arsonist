@@ -489,6 +489,15 @@ Direct socket denials therefore do not establish denial of framework-created
 networking. The regression remains failing; the confinement requirements are
 not satisfied and this backend is not ready for CI deployment.
 
+Ordinary builds now refuse launches before boot preparation, executor spawning
+or launch-message processing. The slot command exits instead of retrying this
+unsupported boundary. Image tooling and configuration inspection remain usable.
+The explicit `macos-vm-tests` host feature and `vm-tests` executor feature allow
+continued validation as the current unprivileged user; neither represents an
+approved confinement policy. There is no configuration or environment override
+for ordinary builds. These admission checks do not close the helper-networking
+gap or satisfy the full confinement requirements.
+
 The network check uses diskless macOS firmware VMs, fresh auxiliary storage
 and a file-handle attachment as its positive control. It stops each VM before
 the next attempt and never attaches the operator's guest disk to NAT. A separate

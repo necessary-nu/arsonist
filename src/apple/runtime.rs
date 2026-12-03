@@ -33,6 +33,7 @@ impl supervisor::Runtime for AppleRuntime {
 
     // [spec:ars:req:crabapple.boundary]
     fn prepare(&mut self, config: &Config, slot: &Slot) -> Result<Option<Boot>> {
+        Executor::check_admission()?;
         let apple = config
             .crabapple
             .as_ref()

@@ -9,6 +9,13 @@ This crate implements the executor. Arsonist's host adapter, slot deployment,
 guest agent and production isolation/lifecycle integration remain separate
 work in `plan/main.styx`.
 
+Ordinary builds refuse VM launches while framework-helper confinement remains
+unverified. The current sandbox permits independent NAT creation. Signing and
+the virtualization entitlement do not establish the required network boundary.
+Only explicit `vm-tests` executor builds and `macos-vm-tests` Arsonist builds
+can launch for validation, under the current unprivileged identity. These
+builds are not suitable for CI deployment.
+
 ## Build and package
 
 ```sh
@@ -88,6 +95,8 @@ the clones on success. Run as the current unprivileged user; no system services
 or privileged setup are involved:
 
 ```sh
+cargo build --manifest-path crates/crabapple/Cargo.toml --locked --features vm-tests
+sh crates/crabapple/package.sh crates/crabapple/target/debug/crabapple /path/to/Crabapple.app
 CRABAPPLE_EXECUTABLE=/path/to/Crabapple.app/Contents/MacOS/crabapple \
 CRABAPPLE_TEST_IMAGE=/path/to/prepared-macos-image \
 cargo test --manifest-path crates/crabapple/Cargo.toml --locked --features vm-tests --test macos_vm -- --nocapture

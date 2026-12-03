@@ -30,12 +30,26 @@ pub struct Executor {
 }
 
 impl Executor {
+    pub fn check_admission() -> Result<()> {
+        ensure!(
+            cfg!(feature = "macos-vm-tests"),
+            "Crabapple launch refused: framework-helper confinement is unverified; independent NAT remains possible"
+        );
+        let uid = nix::unistd::getuid();
+        ensure!(
+            !uid.is_root() && uid == nix::unistd::geteuid(),
+            "Crabapple VM-test builds require the current unprivileged identity"
+        );
+        Ok(())
+    }
+
     pub fn spawn(
         executable: &Path,
         launch: &Launch,
         network: UnixDatagram,
         uid: u32,
     ) -> Result<Self> {
+        Self::check_admission()?;
         launch.validate()?;
         ensure!(uid > 0, "the executor identity must be unprivileged");
         let current = nix::unistd::geteuid();

@@ -629,6 +629,20 @@ children (
                         kind @blocker
                         text "The selected App Sandbox policy demonstrably permits framework NAT startup under the exact production grants (regression 0d4ac54). Caller-only sandbox restrictions did not constrain the VM helper, and no enforced replacement boundary has been established. Keep confinement and its dependents incomplete while independent guest-bootstrap work proceeds; do not weaken the compromised-executor requirement."
                     }
+
+                    {
+                        at 2026-12-03T02:13:44.765296Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "The known NAT counterexample is documented, but ordinary Arsonist and Crabapple builds still launch VMs based on signing/entitlement checks alone. Add an explicit fail-closed admission check before boot preparation and executor input. Existing macos-vm-tests/vm-tests builds remain limited to the current unprivileged identity for validation. This fixes unsafe admission while leaving the actual confinement mechanism, real denial evidence and full requirement coverage blocked."
+                    }
+
+                    {
+                        at 2026-12-03T02:19:49.855011Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Admission regressions reproduced the missing refusal, then passed after gating ordinary host preparation, direct spawn, the slot CLI and executor launch processing. The executor subprocess test proves its queued input remains unread. Native checks passed 193 workspace tests and 8 executor tests; default-feature and VM-feature Clippy passed, and Linux all-target cross-compilation passed. A newly packaged vm-tests executor (SHA-256 32026bbee228907fe1522d17109018f2c2afd6f896dee9797f3ca24602ff235a) passed real_guest_signs_with_the_host_broker in 65.37s as UID/eUID 501, including shutdown, disposal and source-image preservation. Logs: /private/tmp/arsonist-admission-final-checks.log and /private/tmp/arsonist-admission-vm.log. No privileged tests, version bumps or full confinement coverage claims. The helper NAT blocker remains unresolved."
+                    }
                 )
             }
 

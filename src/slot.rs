@@ -345,11 +345,14 @@ pub fn run(config_path: &Path, slot_name: &str) -> Result<supervisor::Exit> {
     let config = Config::load(config_path)?;
     if config.backend == crate::backend::Backend::Crabapple {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        return supervisor::run(
-            config_path,
-            slot_name,
-            &mut crate::apple::runtime::AppleRuntime,
-        );
+        {
+            crate::apple::executor::Executor::check_admission()?;
+            return supervisor::run(
+                config_path,
+                slot_name,
+                &mut crate::apple::runtime::AppleRuntime,
+            );
+        }
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         bail!("Crabapple requires an Apple silicon macOS host");
     }

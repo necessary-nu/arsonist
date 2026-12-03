@@ -11,6 +11,10 @@ use std::{
 
 // [spec:ars:req:crabapple.executor.process]
 pub fn run(control: OwnedFd, network: OwnedFd, supervisor_uid: u32) -> Result<()> {
+    ensure!(
+        cfg!(feature = "vm-tests"),
+        "Crabapple launch refused: framework-helper confinement is unverified; independent NAT remains possible"
+    );
     // SAFETY: Read-only identity and thread queries.
     let (uid, euid, main) = unsafe { (libc::getuid(), libc::geteuid(), libc::pthread_main_np()) };
     ensure!(

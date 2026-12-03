@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-03T01:48:43.954799Z
+last_sync_at 2026-12-03T02:10:32.806803Z
 
 rule_versions (
     {id crabapple.boundary, version 0}
@@ -192,6 +192,7 @@ impl_evidence (
         {id crabapple.images.bundle, version 0}
         {id crabapple.images.clone, version 0}
     )}
+    {id crabapple.lifecycle}
     {id crabapple.network}
     {id crabapple.worker}
     {id host.config, covered_rules (
