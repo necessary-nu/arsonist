@@ -215,6 +215,13 @@ state in the first boot and reads it from a fresh second boot. This does not
 establish confinement of Apple's helpers or cleanup of sandbox-container
 residue; those requirements remain open.
 
+The same suite also kills a supervisor while its guest agent is ready and
+kills an executor before the supervisor can observe a stopped VM. Both cases
+must preserve the original ownership record, private boot and cache lease;
+repeated replacement attempts fail with unproven termination. These tests
+intentionally retain their quarantine directories, printed in the test log.
+Executor or supervisor process disappearance does not authorize their removal.
+
 The executor can attach an explicitly requested `cache.img` alongside the boot
 disk. Both images must be private, nonempty regular files under the prepared
 boot directory, with no symlinks or hard links. Arsonist's cache creator builds

@@ -784,6 +784,27 @@ children (
                         kind @note
                         text "Durable disposal recovery is implemented and verified. Four new native tests cover five interruption phases, live-owner exclusion, absent termination evidence, changed boot/cache/lease identities, modified records, and repeated cleanup failures. All 197 native workspace tests, Clippy and formatting passed; Linux all-target cross-compilation passed. The new apple_recovery test passed in 243.54s at UID/eUID 501 with two real macOS guests: first writes retained cache state, disposal records stop/reap but refuses a conflicting cache file, the parent kills the supervisor, recovery still refuses the conflict, then preserves the original cache and removes the old boot after the conflict is cleared; a fresh second guest verifies cache contents and completes disposal. Both private boots were absent afterward and source-image fingerprints were unchanged. Logs: /private/tmp/arsonist-recovery-checks.log, /private/tmp/arsonist-recovery-vm.log, /private/tmp/arsonist-recovery-linux.log. No privileged tests, version bumps, or full lifecycle annotations; uncertain termination and sandbox-container/helper cleanup remain open."
                     }
+
+                    {
+                        at 2026-12-03T02:49:32.351119Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "The lifecycle verification audit found no real-runtime restart test for death before a termination checkpoint. Add two actual-guest failure cases: kill the supervisor while its guest agent is ready, and have a supervisor kill its own unreaped executor before observing failure. Replacement preparation must repeatedly reject the original owned record as unproven, retaining the exact private boot and cache lease. These cases intentionally retain quarantine resources because process disappearance is not VM/helper termination evidence."
+                    }
+
+                    {
+                        at 2026-12-03T02:57:24.498214Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "The two real-VM failure cases passed in 177.67s at UID/eUID 501. Each guest reached authenticated agent readiness. Killing the supervisor produced control-session loss at the executor; killing the executor was detected by the surviving supervisor and disposal refused to mint a termination checkpoint. After each death, three replacement attempts rejected unproven termination without changing the boot record or moving its cache. Native checks and Linux cross-compilation passed. Log: /private/tmp/arsonist-quarantine-vm.log. Required quarantine remains at /private/tmp/arsonist-quarantine-vm-fXY0Nw and /private/tmp/arsonist-quarantine-vm-wIoMSH, with private boots macos-1-64947918cf0dbfe6e9339feb914bbf7f and macos-1-7750ba01153838d012cc60a3a828fd13. Source-image fingerprints were unchanged. These results establish fail-closed handling, not final helper-resource release or permission to delete the quarantines."
+                    }
+
+                    {
+                        at 2026-12-03T02:57:24.596635Z
+                        author "brendan@necessary.nu"
+                        kind @blocker
+                        text "Owned-process shutdown, grant revocation, restart disposal after recorded termination, and quarantine after unproven supervisor/executor death are implemented and exercised. Full disposal still requires an enforced framework-helper boundary and removal of all job-visible executor/container state. The selected App Sandbox permits independent VM NAT, and helper backing-resource release remains unproven. Finishing that cleanup and cross-job isolation depends on establishing the missing confinement mechanism; deleting ambiguous resources or declaring the full lifecycle rules covered would weaken the agreed criteria."
+                    }
                 )
             }
 

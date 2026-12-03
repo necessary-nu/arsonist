@@ -16,6 +16,7 @@ use arsonist::{
 };
 
 mod apple_fixture;
+mod recovery_failure;
 
 const CHILD_ROOT: &str = "ARSONIST_RECOVERY_CHILD_ROOT";
 
