@@ -64,7 +64,7 @@ pub fn run() -> Result<()> {
         Some("run") => harness::run(args.collect()),
         Some("service") => service::run(args.collect()),
         _ => bail!(
-            "usage: crabapple-probe package OUTPUT | run|service EXECUTABLE --expect control|sandbox --output RESULT [--vm-directory CLONE --image-config JSON --seconds 60] [--inherit-canary] [--residue-path FILE]"
+            "usage: crabapple-probe package OUTPUT | run|service EXECUTABLE --expect control|sandbox --output RESULT [--vm-directory CLONE --image-config JSON --seconds 60] [--inherit-canary] [--residue-path FILE] [--expect-residue-denied]"
         ),
     }
 }

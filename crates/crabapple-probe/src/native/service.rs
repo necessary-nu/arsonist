@@ -83,8 +83,10 @@ fn launch_arguments(executable: &Path, arguments: &[String], result: &Path) -> V
             options.next();
         } else {
             command.push(flag.clone());
-            if flag != "--inherit-canary"
-                && let Some(value) = options.next()
+            if !matches!(
+                flag.as_str(),
+                "--inherit-canary" | "--expect-residue-denied"
+            ) && let Some(value) = options.next()
             {
                 command.push(value.clone());
             }
@@ -214,6 +216,7 @@ mod tests {
             "--inherit-canary".into(),
             "--residue-path".into(),
             "--output".into(),
+            "--expect-residue-denied".into(),
             "--output".into(),
             "last.json".into(),
         ];
@@ -231,6 +234,7 @@ mod tests {
                 "--inherit-canary",
                 "--residue-path",
                 "--output",
+                "--expect-residue-denied",
                 "--output",
                 "/tmp/result.json"
             ]

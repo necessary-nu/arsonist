@@ -4,7 +4,8 @@ use base64::Engine;
 use block2::{DynBlock, RcBlock};
 use objc2::AnyThread;
 use objc2_foundation::{
-    NSArray, NSData, NSDate, NSError, NSFileHandle, NSHomeDirectory, NSRunLoop, NSString, NSURL,
+    NSArray, NSData, NSDate, NSError, NSFileHandle, NSHomeDirectory, NSRunLoop, NSString,
+    NSTemporaryDirectory, NSURL,
 };
 use objc2_virtualization::*;
 use serde_json::json;
@@ -55,6 +56,12 @@ fn access(input: &Input) -> Result<()> {
     )?;
     if let Some(path) = &input.residue_path {
         file_probe(path, "container_residue_probe")?;
+        let result = std::fs::OpenOptions::new().write(true).open(path);
+        emit(
+            json!({"event": "container_residue_write_probe", "path": path,
+            "opened": result.is_ok(),
+            "errno": result.err().and_then(|error| error.raw_os_error()).unwrap_or(0)}),
+        )?;
     }
     file_probe(&input.disk_probe_path, "disk_file_probe")?;
     // SAFETY: All framework calls execute on the process main thread. The URL and attachment
@@ -250,7 +257,8 @@ pub(super) fn run() -> Result<()> {
     };
     emit(
         json!({"event": "process", "uid": uid, "euid": euid, "pid": std::process::id(),
-        "home": NSHomeDirectory().to_string(), "virtualization_supported": supported}),
+        "home": NSHomeDirectory().to_string(), "temporary": NSTemporaryDirectory().to_string(),
+        "virtualization_supported": supported}),
     )?;
     emit(json!({"event": "probe_phase", "phase": "before_vm"}))?;
     access(&input)?;

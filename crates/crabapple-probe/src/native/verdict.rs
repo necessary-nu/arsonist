@@ -8,6 +8,7 @@ pub(super) struct Checks {
     pub boot: bool,
     pub inherited: bool,
     pub residue: bool,
+    pub residue_denied: bool,
 }
 
 pub(super) fn failures(
@@ -105,11 +106,18 @@ pub(super) fn failures(
         "datagram markers did not reach peer",
     );
     if checks.residue {
-        let observations = named("container_residue_probe");
-        require(
-            observations.len() == phases && observations.iter().all(|e| e["opened"] == true),
-            "container-persistence observation is missing",
-        );
+        for operation in ["container_residue_probe", "container_residue_write_probe"] {
+            let observations = named(operation);
+            require(
+                observations.len() == phases
+                    && observations.iter().all(|e| {
+                        e["opened"] == !checks.residue_denied
+                            && (!checks.residue_denied
+                                || matches!(e["errno"].as_i64(), Some(1 | 13)))
+                    }),
+                &format!("{operation} did not establish the expected residue access"),
+            );
+        }
     }
     let disks = named("disk_attachment_probe");
     require(
@@ -175,6 +183,7 @@ mod tests {
                 boot: false,
                 inherited: false,
                 residue: false,
+                residue_denied: false,
             },
         )
     }
@@ -188,6 +197,29 @@ mod tests {
         let failures = failures(Some(0), &events, &packets, &checks);
         assert!(failures.iter().any(|e| e.contains("file_probe failed")));
         assert!(failures.iter().any(|e| e.contains("tcp_probe failed")));
+    }
+
+    #[test]
+    fn residue_denial_requires_read_and_write_permission_errors() {
+        let (mut events, packets, mut checks) = observation();
+        checks.residue = true;
+        checks.residue_denied = true;
+        assert!(!failures(Some(0), &events, &packets, &checks).is_empty());
+        for operation in ["container_residue_probe", "container_residue_write_probe"] {
+            events.push(json!({"event": operation, "opened": false, "errno": 1}));
+        }
+        assert!(failures(Some(0), &events, &packets, &checks).is_empty());
+        events.last_mut().unwrap()["errno"] = json!(2);
+        assert!(!failures(Some(0), &events, &packets, &checks).is_empty());
+        events.last_mut().unwrap()["errno"] = json!(13);
+        assert!(failures(Some(0), &events, &packets, &checks).is_empty());
+        checks.residue_denied = false;
+        assert!(!failures(Some(0), &events, &packets, &checks).is_empty());
+        for event in events.iter_mut().rev().take(2) {
+            event["opened"] = json!(true);
+            event["errno"] = json!(0);
+        }
+        assert!(failures(Some(0), &events, &packets, &checks).is_empty());
     }
 
     #[test]

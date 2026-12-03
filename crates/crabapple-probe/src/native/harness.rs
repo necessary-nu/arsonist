@@ -46,6 +46,7 @@ pub(super) struct Options {
     pub seconds: u64,
     inherited: bool,
     residue: Option<String>,
+    residue_denied: bool,
 }
 
 impl Options {
@@ -59,9 +60,14 @@ impl Options {
         let mut seconds = 60;
         let mut inherited = false;
         let mut residue = None;
+        let mut residue_denied = false;
         while let Some(flag) = args.next() {
             if flag == "--inherit-canary" {
                 inherited = true;
+                continue;
+            }
+            if flag == "--expect-residue-denied" {
+                residue_denied = true;
                 continue;
             }
             let value = args.next().context("missing option value")?;
@@ -83,6 +89,10 @@ impl Options {
         }
         ensure!((1..=120).contains(&seconds), "seconds must be 1..120");
         ensure!(
+            !residue_denied || residue.is_some(),
+            "--expect-residue-denied requires --residue-path"
+        );
+        ensure!(
             directory.is_some() == config.is_some(),
             "VM directory and image config must be supplied together"
         );
@@ -95,6 +105,7 @@ impl Options {
             seconds,
             inherited,
             residue,
+            residue_denied,
         })
     }
 }
@@ -108,6 +119,13 @@ fn absolute(path: &str) -> Result<String> {
 
 pub(super) fn run(args: Vec<String>) -> Result<()> {
     let options = Options::parse(args)?;
+    if let Some(path) = &options.residue {
+        File::open(path).context("residue must be readable by the fixture supervisor")?;
+        OpenOptions::new()
+            .write(true)
+            .open(path)
+            .context("residue must be writable by the fixture supervisor")?;
+    }
     let parent = std::env::current_dir()?.join("target/crabapple-probes");
     fs::create_dir_all(&parent)?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
@@ -303,6 +321,7 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
         boot: options.directory.is_some(),
         inherited: options.inherited,
         residue: options.residue.is_some(),
+        residue_denied: options.residue_denied,
     };
     let problems = failures(status.code(), &events, &peer.counts, &checks);
     // SAFETY: Identity queries have no preconditions and do not change process credentials.
