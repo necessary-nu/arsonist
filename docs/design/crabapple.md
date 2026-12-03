@@ -516,14 +516,42 @@ Direct socket denials therefore do not establish denial of framework-created
 networking. The regression remains failing; the confinement requirements are
 not satisfied and this backend is not ready for CI deployment.
 
-Ordinary builds now refuse launches before boot preparation, executor spawning
-or launch-message processing. The slot command exits instead of retrying this
-unsupported boundary. Image tooling and configuration inspection remain usable.
-The explicit `macos-vm-tests` host feature and `vm-tests` executor feature allow
-continued validation as the current unprivileged user; neither represents an
-approved confinement policy. There is no configuration or environment override
-for ordinary builds. These admission checks do not close the helper-networking
-gap or satisfy the full confinement requirements.
+Ordinary builds require a root Arsonist supervisor and separate unprivileged
+slot accounts. The executor verifies the control socket's kernel peer UID
+before reading its launch message. Image tooling and configuration inspection
+remain available to ordinary users. The explicit `macos-vm-tests` host feature
+and `vm-tests` executor feature allow current-user validation without the
+production host-policy checks; these builds are not for CI deployment.
+
+The host-side candidate persistently disables `system/com.apple.NetworkSharing`,
+the service used by Apple's VM networking. This is a dedicated-host policy:
+it affects other VM tools and Internet Sharing too. The explicit command
+`arsonist network disable-apple-networking --print` describes it without making
+changes. Without `--print`, the command requires root, records the current boot
+UUID and macOS build in `/private/var/db/nu.necessary.arsonist/network-policy.json`,
+then asks launchd to disable the service. It never requests administrator
+authentication, disables SIP, unloads system services or restarts the machine.
+
+The record and its directory must be root-owned, private and free of ACL
+entries. Arsonist requires a different boot UUID, the same macOS build, an
+explicit disabled-service entry and an unloaded service before preparing a
+boot or spawning an executor. A disabled flag alone is insufficient: existing
+services and VM network connections can survive it. Setup must be repeated
+after a macOS update. A failed or interrupted setup cannot authorize a launch.
+
+The executor also runs the diskless network check before constructing the job
+VM. The assigned attachment must start successfully, and the NAT attachment
+must be rejected at validation or fail to start in a terminal state. An
+unexpected NAT success, timeout or failed positive control refuses the guest.
+Both firmware VMs are stopped before continuing, and neither uses a job disk.
+This replaces the unconditional compile-time refusal with host-state checks
+and an attempted-operation check. There is no ordinary-build override.
+
+The system-service change, reboot behavior and NAT denial on a configured
+host remain explicitly unverified. Current-user tests cover policy records,
+restart/build checks, launchd disable-versus-unload behavior using a disposable
+user service, peer authentication, and rejection when NAT is available.
+They do not establish the full helper boundary or complete confinement rules.
 
 The network check uses diskless macOS firmware VMs, fresh auxiliary storage
 and a file-handle attachment as its positive control. It stops each VM before

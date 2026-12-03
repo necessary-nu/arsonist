@@ -19,6 +19,7 @@ use objc2_foundation::NSProcessInfo;
 
 mod apple_confinement;
 mod apple_service;
+mod executor_admission;
 
 fn fingerprint(path: &Path) -> (u64, u64, i64, i64, i64, i64) {
     let metadata = fs::metadata(path).unwrap();

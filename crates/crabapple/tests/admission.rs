@@ -19,6 +19,13 @@ use std::{
 
 #[test]
 fn ordinary_executor_refuses_before_reading_input() {
+    // SAFETY: getuid only reads the current identity; the test never changes credentials.
+    for claimed_uid in [unsafe { libc::getuid() }, 0] {
+        refuse(claimed_uid);
+    }
+}
+
+fn refuse(claimed_uid: u32) {
     let (mut control, mut worker_control) = UnixStream::pair().unwrap();
     let (_network, worker_network) = UnixDatagram::pair().unwrap();
     let descriptors = [worker_control.as_raw_fd(), worker_network.as_raw_fd()];
@@ -35,7 +42,7 @@ fn ordinary_executor_refuses_before_reading_input() {
             "--network-fd",
             &descriptors[1].to_string(),
             "--supervisor-uid",
-            &uid.to_string(),
+            &claimed_uid.to_string(),
         ])
         .env_clear()
         .stdout(Stdio::piped())
@@ -64,7 +71,10 @@ fn ordinary_executor_refuses_before_reading_input() {
     let output = child.wait_with_output().unwrap();
     assert!(!output.status.success());
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("confinement is unverified"), "{error}");
+    assert!(
+        error.contains("authenticated root supervisor") || error.contains("expected supervisor"),
+        "{error}"
+    );
     worker_control.set_nonblocking(true).unwrap();
     let mut unread = vec![0; input.len()];
     worker_control.read_exact(&mut unread).unwrap();

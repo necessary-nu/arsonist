@@ -9,12 +9,20 @@ This crate implements the executor. Arsonist's host adapter, slot deployment,
 guest agent and production isolation/lifecycle integration remain separate
 work in `plan/main.styx`.
 
-Ordinary builds refuse VM launches while framework-helper confinement remains
-unverified. The current sandbox permits independent NAT creation. Signing and
-the virtualization entitlement do not establish the required network boundary.
-Only explicit `vm-tests` executor builds and `macos-vm-tests` Arsonist builds
-can launch for validation, under the current unprivileged identity. These
-builds are not suitable for CI deployment.
+Ordinary builds require a root Arsonist supervisor and unprivileged slot
+accounts. Arsonist checks a persistent host policy that disables Apple's VM
+networking service, requires a subsequent restart, and matches the current
+macOS build. Before admitting the guest, Crabapple starts diskless firmware
+controls: the assigned network attachment must work and Apple's separate NAT
+attachment must fail. A failure of either check refuses the guest boot.
+
+This host policy affects all Apple VM networking and Internet Sharing on a
+dedicated CI host. Inspect it with `arsonist network disable-apple-networking
+--print`. Its system-service setup and behavior after a restart remain
+unverified; tests do not run as root. The full confinement and isolation
+requirements remain unfinished. Explicit `vm-tests` executor builds and
+`macos-vm-tests` Arsonist builds bypass the production host-policy checks for
+current-user tests and are not suitable for CI deployment.
 
 ## Build and package
 
@@ -28,7 +36,7 @@ entitlements. A third argument selects a signing identity; the default is ad hoc
 for local development. Run the signed bundle executable as an unprivileged user:
 
 ```text
-Crabapple.app/Contents/MacOS/crabapple --control-fd FD --network-fd FD --supervisor-uid UID
+Crabapple.app/Contents/MacOS/crabapple --control-fd FD --network-fd FD --supervisor-uid 0
 ```
 
 Arsonist creates two private, connected Unix socket pairs: a stream for control

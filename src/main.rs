@@ -80,6 +80,13 @@ enum NetworkCommand {
     /// Enable Linux forwarding and load its NAT and firewall rules.
     Up,
     Down,
+    /// Disable Apple's VM networking for every VM on a dedicated CI host; requires a restart.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    DisableAppleNetworking {
+        /// Describe the host change without applying it.
+        #[arg(long)]
+        print: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -170,6 +177,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             net::network_up(network.subnet, network.uplink.as_deref())
         }
         Command::Network(NetworkCommand::Down) => net::network_down(),
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        Command::Network(NetworkCommand::DisableAppleNetworking { print }) => {
+            arsonist::apple::network_policy::configure(print)
+        }
         Command::Slot(SlotCommand::Run { slot }) => {
             let outcome = slot::run(&cli.config, &slot)?;
             // launchd restarts failed exits; systemd already restarts a replaced Linux supervisor.

@@ -14,7 +14,7 @@ use arsonist::{
 use crabapple::protocol::{Launch, VERSION};
 
 #[test]
-fn ordinary_builds_refuse_unverified_confinement() {
+fn ordinary_builds_require_a_privileged_supervisor() {
     let uid = nix::unistd::getuid();
     assert!(!uid.is_root() && uid == nix::unistd::geteuid());
     let root = nix::unistd::mkdtemp("/tmp/arsonist-admission-XXXXXX").unwrap();
@@ -41,8 +41,8 @@ tags = ["queue=test"]
     let error = AppleRuntime
         .prepare(&config, &config.slots[0])
         .err()
-        .expect("an unverified backend must refuse even before waiting for images");
-    assert!(error.to_string().contains("confinement is unverified"));
+        .expect("an ordinary backend must refuse before waiting for images");
+    assert!(error.to_string().contains("require a root supervisor"));
 
     let launch = Launch {
         version: VERSION,
@@ -65,7 +65,7 @@ tags = ["queue=test"]
     )
     .err()
     .expect("direct executor admission must refuse before inspecting the executable");
-    assert!(error.to_string().contains("confinement is unverified"));
+    assert!(error.to_string().contains("require a root supervisor"));
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_arsonist"))
         .arg("--config")
@@ -86,7 +86,7 @@ tags = ["queue=test"]
     }
     let output = child.wait_with_output().unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("confinement is unverified"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("require a root supervisor"));
     assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
     fs::remove_dir_all(root).unwrap();
 }

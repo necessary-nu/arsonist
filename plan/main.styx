@@ -643,6 +643,41 @@ children (
                         kind @note
                         text "Admission regressions reproduced the missing refusal, then passed after gating ordinary host preparation, direct spawn, the slot CLI and executor launch processing. The executor subprocess test proves its queued input remains unread. Native checks passed 193 workspace tests and 8 executor tests; default-feature and VM-feature Clippy passed, and Linux all-target cross-compilation passed. A newly packaged vm-tests executor (SHA-256 32026bbee228907fe1522d17109018f2c2afd6f896dee9797f3ca24602ff235a) passed real_guest_signs_with_the_host_broker in 65.37s as UID/eUID 501, including shutdown, disposal and source-image preservation. Logs: /private/tmp/arsonist-admission-final-checks.log and /private/tmp/arsonist-admission-vm.log. No privileged tests, version bumps or full confinement coverage claims. The helper NAT blocker remains unresolved."
                     }
+
+                    {
+                        at 2026-12-03T09:08:28.761599Z
+                        author "brendan@necessary.nu"
+                        kind @unblock
+                        text "The user asked to fix the remaining protection. Resume work on preventing the Apple VM helper from opening its own network path. Evaluate OS-enforced service lookup isolation and host packet filtering before selecting an implementation. Keep the existing security requirements and ordinary launch refusal until actual enforcement is demonstrated; all tests remain unprivileged."
+                    }
+
+                    {
+                        at 2026-12-03T09:08:40.800731Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-03T09:23:02.771653Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Implement an explicit dedicated-host candidate: persistently disable system/com.apple.NetworkSharing, require a subsequent host boot, and verify both the disabled override and service absence before ordinary launch. Keep state root-owned and bind it to the OS build and boot session. The operator must explicitly select the host-wide restriction; never install it during tests. A running service or unchanged boot refuses admission, including when disable has not retired existing VM networking. Current-user tests cover parsing, policy state and synthetic launchd services; actual NetworkSharing disable/reboot and real NAT denial remain unverified. Do not mark the full confinement rules covered or remove the current blanket refusal based on these checks alone."
+                    }
+
+                    {
+                        at 2026-12-03T09:43:23.197551Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Replaced the unconditional refusal with three actual admission requirements: a root supervisor authenticated through the existing private socket, root-owned persistent NetworkSharing-disable policy from a previous host boot on the same macOS build, and the executor's diskless positive-control/NAT-denial probe before opening job storage. The new unprivileged real-VM regression passed in 0.93s on the current unconfigured host: file-handle and NAT firmware controls both started, both stopped, and admission refused without changing source or private job-disk/NVRAM fingerprints. The initial storage-ordering regression caught a ctime change when a job disk was opened before admission; moving all job attachments after the probe fixed it. Native policy checks and a disposable user-domain service verify disable-versus-unload semantics. Actual system-service disabling, reboot and successful admission on a configured CI host remain unverified; no full confinement rule is claimed complete."
+                    }
+
+                    {
+                        at 2026-12-03T09:49:19.489066Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Validation passed: repository format/lint/package gates, 202 native workspace tests plus 9 executor tests, and Linux all-target musl cross-compilation. The real guest signing regression passed in 100.60s using signed test executor SHA-256 8387e3183650d14e7f3f7a4f98809f9aeaeb063973969460984a117d214ca000; it verified bootstrap, delivered inputs, host-broker signatures, completion, stop/reap, private-boot disposal and source preservation. The separate diskless admission regression passed in 0.93s and refused the job before touching its disk or NVRAM when NAT started. All executed validation used UID/eUID 501. No package/protocol versions changed, no system service was disabled, and no restart or privileged test was performed. Logs: /private/tmp/arsonist-network-policy-checks.log, /private/tmp/arsonist-network-policy-linux.log, /private/tmp/arsonist-network-admission-vm.log, /private/tmp/arsonist-network-policy-guest.log."
+                    }
                 )
             }
 

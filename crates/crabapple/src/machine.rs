@@ -65,46 +65,11 @@ impl Machine {
             )
             .context("invalid machine identifier")?;
             platform.setMachineIdentifier(&identity);
-            let nvram = NSURL::fileURLWithPath(&NSString::from_str(
-                launch
-                    .directory
-                    .join("nvram.bin")
-                    .to_str()
-                    .context("non-UTF8 NVRAM path")?,
-            ));
-            platform.setAuxiliaryStorage(Some(&VZMacAuxiliaryStorage::initWithURL(
-                VZMacAuxiliaryStorage::alloc(),
-                &nvram,
-            )));
             let config = VZVirtualMachineConfiguration::new();
             config.setPlatform(&platform);
             config.setBootLoader(Some(&VZMacOSBootLoader::new()));
             config.setCPUCount(launch.cpu_count.into());
             config.setMemorySize(launch.memory_mib * 1024 * 1024);
-            let mut disks = vec![];
-            for name in ["disk.img"]
-                .into_iter()
-                .chain(launch.cache.then_some("cache.img"))
-            {
-                let disk_url = NSURL::fileURLWithPath(&NSString::from_str(
-                    launch
-                        .directory
-                        .join(name)
-                        .to_str()
-                        .context("non-UTF8 disk path")?,
-                ));
-                let disk = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_cachingMode_synchronizationMode_error(
-                    VZDiskImageStorageDeviceAttachment::alloc(), &disk_url, false, VZDiskImageCachingMode::Uncached, VZDiskImageSynchronizationMode::Full).map_err(|e| anyhow!(e.to_string()))?;
-                let storage = VZVirtioBlockDeviceConfiguration::initWithAttachment(
-                    VZVirtioBlockDeviceConfiguration::alloc(),
-                    &disk,
-                );
-                storage.setBlockDeviceIdentifier(&NSString::from_str(name));
-                disks.push(storage);
-            }
-            let devices: Vec<&VZStorageDeviceConfiguration> =
-                disks.iter().map(|disk| &***disk).collect();
-            config.setStorageDevices(&NSArray::from_slice(&devices));
             let graphics = VZMacGraphicsDeviceConfiguration::new();
             let display = VZMacGraphicsDisplayConfiguration::initWithWidthInPixels_heightInPixels_pixelsPerInch(VZMacGraphicsDisplayConfiguration::alloc(), 1024, 768, 80);
             graphics.setDisplays(&NSArray::from_slice(&[&*display]));
@@ -133,11 +98,48 @@ impl Machine {
             config.setNetworkDevices(&NSArray::<VZNetworkDeviceConfiguration>::from_slice(&[
                 &ethernet,
             ]));
+            #[cfg(feature = "vm-tests")]
+            crate::confinement_test::network(&launch.directory, &config)?;
+            #[cfg(not(feature = "vm-tests"))]
+            crate::network_admission::probe(&launch.directory, &config)?.require_denied()?;
+            let nvram = NSURL::fileURLWithPath(&NSString::from_str(
+                launch
+                    .directory
+                    .join("nvram.bin")
+                    .to_str()
+                    .context("non-UTF8 NVRAM path")?,
+            ));
+            platform.setAuxiliaryStorage(Some(&VZMacAuxiliaryStorage::initWithURL(
+                VZMacAuxiliaryStorage::alloc(),
+                &nvram,
+            )));
+            let mut disks = vec![];
+            for name in ["disk.img"]
+                .into_iter()
+                .chain(launch.cache.then_some("cache.img"))
+            {
+                let disk_url = NSURL::fileURLWithPath(&NSString::from_str(
+                    launch
+                        .directory
+                        .join(name)
+                        .to_str()
+                        .context("non-UTF8 disk path")?,
+                ));
+                let disk = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_cachingMode_synchronizationMode_error(
+                    VZDiskImageStorageDeviceAttachment::alloc(), &disk_url, false, VZDiskImageCachingMode::Uncached, VZDiskImageSynchronizationMode::Full).map_err(|e| anyhow!(e.to_string()))?;
+                let storage = VZVirtioBlockDeviceConfiguration::initWithAttachment(
+                    VZVirtioBlockDeviceConfiguration::alloc(),
+                    &disk,
+                );
+                storage.setBlockDeviceIdentifier(&NSString::from_str(name));
+                disks.push(storage);
+            }
+            let devices: Vec<&VZStorageDeviceConfiguration> =
+                disks.iter().map(|disk| &***disk).collect();
+            config.setStorageDevices(&NSArray::from_slice(&devices));
             config
                 .validateWithError()
                 .map_err(|e| anyhow!(e.to_string()))?;
-            #[cfg(feature = "vm-tests")]
-            crate::confinement_test::network(&launch.directory, &config)?;
             Ok(Self {
                 vm: VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config),
                 #[cfg(feature = "vm-tests")]

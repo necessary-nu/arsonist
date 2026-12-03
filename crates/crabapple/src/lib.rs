@@ -9,3 +9,5 @@ mod confinement_test;
 pub mod executor;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod machine;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod network_admission;

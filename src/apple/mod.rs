@@ -4,6 +4,7 @@ pub mod guest;
 pub mod image;
 pub mod link;
 pub mod network;
+pub mod network_policy;
 mod permissions;
 pub mod runtime;
 pub mod session;
