@@ -1,5 +1,5 @@
-# Slot UIDs must identify existing unprivileged accounts with initialized
-# Crabapple sandbox containers. setup does not create accounts or install services.
+# Slot UIDs must identify existing unprivileged accounts. Arsonist initializes
+# a fresh sandbox for each boot. setup does not create accounts or install services.
 # Ordinary launches also require the dedicated-host network policy and a restart.
 # Inspect the change with: arsonist network disable-apple-networking --print
 backend = "crabapple"

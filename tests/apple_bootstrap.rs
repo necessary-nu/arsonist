@@ -65,6 +65,7 @@ tags = ["queue=synthetic"]
     )?;
     config.state_dir = root.clone();
     config.uid_base = uid.as_raw();
+    config.crabapple.as_mut().unwrap().executable = executable.clone();
     let guest_root = format!("{home}/.arsonist-guest-test");
     config.pools[0]
         .env
@@ -135,7 +136,7 @@ tags = ["queue=synthetic"]
         let settings = Settings::new(&config, &config.slots[0], &metadata, Some(assigned_uuid))?;
         let mut session = Session::new(boot.launch.boot_id.clone(), settings.cache_inspection());
         let (mut link, worker) = Link::new(config.network.subnet.slot(0)?)?;
-        let mut executor = Executor::spawn(&executable, &boot.launch, worker, boot.uid)?;
+        let mut executor = Executor::spawn(&boot.executable, &boot.launch, worker, boot.uid)?;
         let result = (|| -> Result<()> {
             executor.command(Action::Start)?;
             executor.wait_for(State::Running, Duration::from_secs(40))?;

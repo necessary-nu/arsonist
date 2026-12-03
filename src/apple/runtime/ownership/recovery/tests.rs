@@ -9,12 +9,24 @@ struct Fixture {
     cache: PathBuf,
     owner: Option<Ownership>,
     lease: Option<Lease>,
+    sandbox: Option<crate::apple::sandbox::cleanup::Cleanup>,
 }
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_sandbox(false)
+    }
+
+    fn with_sandbox(enabled: bool) -> Self {
         let root = nix::unistd::mkdtemp("/private/tmp/arsonist-reconcile-XXXXXX").unwrap();
-        let boot = root.join("boots/mac-1-original");
+        let boot_id = format!("mac-1-{}", root.file_name().unwrap().to_str().unwrap());
+        let identifier = crate::apple::sandbox::identifier(&boot_id).unwrap();
+        let container = root.join("Library/Containers").join(&identifier);
+        let boot = if enabled {
+            container.join("Data/boots").join(&boot_id)
+        } else {
+            root.join("boots").join(&boot_id)
+        };
         let cache = root.join("macos-cache/mac-1/current");
         for path in [&boot, &cache] {
             fs::DirBuilder::new()
@@ -27,20 +39,42 @@ impl Fixture {
         fs::write(cache.join("cache.img"), b"retained cache").unwrap();
         fs::set_permissions(cache.join("cache.img"), fs::Permissions::from_mode(0o600)).unwrap();
         let mut owner = Ownership::reserve(&root, "mac-1").unwrap();
-        owner.bind("mac-1-original", &boot).unwrap();
-        let lease = Lease::acquire(
-            &cache,
-            "mac-1-original",
-            &boot,
-            nix::unistd::geteuid().as_raw(),
-        )
-        .unwrap();
+        owner.bind(&boot_id, &boot).unwrap();
+        let lease =
+            Lease::acquire(&cache, &boot_id, &boot, nix::unistd::geteuid().as_raw()).unwrap();
+        let sandbox = if enabled {
+            use crate::apple::sandbox::cleanup::{Cleanup, Resource};
+            let bundle = crate::apple::sandbox::executable(&boot_id)
+                .unwrap()
+                .ancestors()
+                .nth(4)
+                .unwrap()
+                .to_owned();
+            let scripts = root.join("Library/Application Scripts").join(identifier);
+            for path in [&bundle, &scripts] {
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(path)
+                    .unwrap();
+                fs::write(path.join("residue"), b"private state").unwrap();
+            }
+            let uid = nix::unistd::geteuid().as_raw();
+            Some(Cleanup {
+                bundle: Resource::capture(&bundle, uid).unwrap(),
+                container: Resource::capture(&container, uid).unwrap(),
+                scripts: Some(Resource::capture(&scripts, uid).unwrap()),
+            })
+        } else {
+            None
+        };
         Self {
             root,
             boot,
             cache,
             owner: Some(owner),
             lease: Some(lease),
+            sandbox,
         }
     }
 
@@ -55,6 +89,7 @@ impl Fixture {
             phase,
             boot,
             cache: Some(Recovery::capture(self.lease.as_ref().unwrap()).unwrap()),
+            sandbox: self.sandbox.clone(),
         };
         let owner = self.owner.as_mut().unwrap();
         owner.save_cleanup(&cleanup).unwrap();
@@ -81,6 +116,9 @@ impl Drop for Fixture {
             fs::set_permissions(&self.boot, fs::Permissions::from_mode(0o700)).unwrap();
         }
         fs::remove_dir_all(&self.root).unwrap();
+        if let Some(sandbox) = &self.sandbox {
+            let _ = fs::remove_dir_all(&sandbox.bundle.path);
+        }
     }
 }
 
@@ -144,6 +182,58 @@ fn restart_resumes_each_cleanup_phase() {
         );
         let mut next = Ownership::reserve(&fixture.root, "mac-1").unwrap();
         next.release().unwrap();
+    }
+}
+
+#[test]
+fn restart_resumes_removal_of_the_entire_sandbox() {
+    for removed in 0..=3 {
+        let mut fixture = Fixture::with_sandbox(true);
+        fixture.checkpoint(CleanupPhase::Removing);
+        fixture.lease.as_mut().unwrap().reclaim().unwrap();
+        let sandbox = fixture.sandbox.clone().unwrap();
+        let resources = [
+            &sandbox.container,
+            sandbox.scripts.as_ref().unwrap(),
+            &sandbox.bundle,
+        ];
+        for resource in &resources[..removed] {
+            fs::remove_dir_all(&resource.path).unwrap();
+        }
+        fixture.abandon();
+        fixture.reconcile().unwrap();
+        fixture.reconcile().unwrap();
+        assert!(!fixture.record().exists());
+        for resource in resources {
+            assert!(!resource.path.exists());
+        }
+        assert_eq!(
+            fs::read(fixture.cache.join("cache.img")).unwrap(),
+            b"retained cache"
+        );
+    }
+}
+
+#[test]
+fn missing_sandbox_before_removal_intent_keeps_quarantine() {
+    for index in 0..3 {
+        let mut fixture = Fixture::with_sandbox(true);
+        fixture.checkpoint(CleanupPhase::Stopped);
+        let sandbox = fixture.sandbox.clone().unwrap();
+        let resources = [
+            &sandbox.container,
+            sandbox.scripts.as_ref().unwrap(),
+            &sandbox.bundle,
+        ];
+        fs::remove_dir_all(&resources[index].path).unwrap();
+        fixture.abandon();
+        assert!(fixture.reconcile().is_err());
+        assert!(fixture.record().exists());
+        for (other, resource) in resources.iter().enumerate() {
+            if other != index {
+                assert!(resource.path.exists());
+            }
+        }
     }
 }
 

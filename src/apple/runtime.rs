@@ -83,6 +83,7 @@ impl supervisor::Runtime for AppleRuntime {
             None
         };
         let session = Session::new(prepared.launch.boot_id.clone(), settings.cache_inspection());
+        let executable = prepared.executable.clone();
         Ok(Some(Boot {
             prepared: Some(prepared),
             ownership,
@@ -91,7 +92,7 @@ impl supervisor::Runtime for AppleRuntime {
             worker: Some(worker),
             settings,
             session,
-            executable: apple.executable.clone(),
+            executable,
             executor: None,
             attempted: false,
             stopped: false,

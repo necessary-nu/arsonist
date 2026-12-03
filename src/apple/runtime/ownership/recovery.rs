@@ -24,6 +24,8 @@ pub(super) struct Cleanup {
     phase: CleanupPhase,
     boot: Disposal,
     cache: Option<Recovery>,
+    #[serde(default)]
+    sandbox: Option<crate::apple::sandbox::cleanup::Cleanup>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -88,6 +90,9 @@ impl Ownership {
                 && record.boot_id.starts_with(&format!("{slot}-")),
             "cleanup boot binding changed"
         );
+        if let Some(sandbox) = &record.cleanup.sandbox {
+            sandbox.verify_boot(&record.boot_id, &record.directory, uid)?;
+        }
         let _store = if let Some(cache) = &record.cleanup.cache {
             ensure!(
                 cache.boot_path == record.directory
@@ -108,10 +113,17 @@ impl Ownership {
     pub fn dispose(&mut self, prepared: &Prepared, cache: Option<&Lease>) -> Result<()> {
         self.verify()?;
         if self.cleanup.is_none() {
+            prepared.sandbox.verify_boot(
+                &prepared.launch.boot_id,
+                &prepared.launch.directory,
+                prepared.uid,
+            )?;
+            prepared.sandbox.check_present()?;
             let cleanup = Cleanup {
                 phase: CleanupPhase::Stopped,
                 boot: Disposal::capture(prepared)?,
                 cache: cache.map(Recovery::capture).transpose()?,
+                sandbox: Some(prepared.sandbox.clone()),
             };
             self.save_cleanup(&cleanup)?;
             self.cleanup = Some(cleanup);
@@ -150,12 +162,19 @@ impl Ownership {
         }
         if cleanup.phase == CleanupPhase::Stopped {
             cleanup.boot.check_present()?;
+            if let Some(sandbox) = &cleanup.sandbox {
+                sandbox.check_present()?;
+            }
             cleanup.phase = CleanupPhase::Removing;
             self.save_cleanup(&cleanup)?;
             self.cleanup = Some(cleanup.clone());
         }
         self.verify()?;
-        cleanup.boot.remove()
+        if let Some(sandbox) = &cleanup.sandbox {
+            sandbox.remove()
+        } else {
+            cleanup.boot.remove()
+        }
     }
 }
 

@@ -86,9 +86,12 @@ impl Generation {
 
 pub struct Prepared {
     pub launch: Launch,
+    pub executable: std::path::PathBuf,
     pub uid: u32,
     pub image: Meta,
     directory: files::Directory,
+    pub(crate) sandbox: super::sandbox::cleanup::Cleanup,
+    discard_started: std::cell::Cell<bool>,
 }
 
 pub(crate) mod disposal;
@@ -111,25 +114,8 @@ impl Prepared {
         let user = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid))?
             .context("slot identity has no account")?;
         generation.check_host()?;
-        let data = user
-            .dir
-            .join("Library/Containers/nu.necessary.arsonist.crabapple/Data");
-        let data_file = files::directory(&data)
-            .context("slot's signed executor sandbox has not been initialized")?;
-        let data_metadata = data_file.metadata()?;
-        ensure!(
-            data_metadata.uid() == uid && data_metadata.mode() & 0o022 == 0,
-            "slot sandbox must be controlled by its identity"
-        );
-        let boots = files::Directory::create(&data_file, &data, c"boots", true)?;
-        let owner = boots.file.metadata()?.uid();
-        ensure!(
-            owner == uid || owner == current.as_raw(),
-            "boot parent belongs to another identity"
-        );
-        files::assign(&boots.file, uid, user.gid.as_raw())?;
         let mut entropy = [0u8; 16];
-        // SAFETY: getentropy receives a live writable buffer of its exact size, below the 256-byte limit.
+        // SAFETY: The writable buffer is smaller than getentropy's 256-byte limit.
         ensure!(
             unsafe { libc::getentropy(entropy.as_mut_ptr().cast(), entropy.len()) } == 0,
             "creating boot identity: {}",
@@ -137,6 +123,27 @@ impl Prepared {
         );
         let suffix: String = entropy.iter().map(|byte| format!("{byte:02x}")).collect();
         let boot_id = format!("{}-{suffix}", slot.name);
+        let template = &config
+            .crabapple
+            .as_ref()
+            .context("missing Crabapple configuration")?
+            .executable;
+        let sandbox = super::sandbox::Sandbox::prepare(template, &boot_id, &user)?;
+        let data = &sandbox.data;
+        let data_file = files::directory(data)
+            .context("slot's signed executor sandbox has not been initialized")?;
+        let data_metadata = data_file.metadata()?;
+        ensure!(
+            data_metadata.uid() == uid && data_metadata.mode() & 0o022 == 0,
+            "slot sandbox must be controlled by its identity"
+        );
+        let boots = files::Directory::create(&data_file, data, c"boots", true)?;
+        let owner = boots.file.metadata()?.uid();
+        ensure!(
+            owner == uid || owner == current.as_raw(),
+            "boot parent belongs to another identity"
+        );
+        files::assign(&boots.file, uid, user.gid.as_raw())?;
         let directory = files::Directory::create(
             &boots.file,
             &boots.path,
@@ -204,14 +211,18 @@ impl Prepared {
         match result {
             Ok(launch) => Ok(Self {
                 launch,
+                executable: sandbox.executable,
                 uid,
                 image: generation.metadata.clone(),
                 directory,
+                sandbox: sandbox.cleanup,
+                discard_started: std::cell::Cell::new(false),
             }),
             Err(error) => {
                 directory
                     .remove()
                     .context("removing incomplete boot preparation")?;
+                sandbox.cleanup.remove()?;
                 Err(error)
             }
         }
@@ -219,7 +230,13 @@ impl Prepared {
 
     /// Only call before launching or after the supervisor establishes that the VM has stopped.
     pub fn discard(&self) -> Result<()> {
-        self.directory.remove()
+        self.sandbox
+            .verify_boot(&self.launch.boot_id, &self.launch.directory, self.uid)?;
+        if !self.discard_started.get() {
+            self.sandbox.check_present()?;
+            self.discard_started.set(true);
+        }
+        self.sandbox.remove()
     }
 }
 

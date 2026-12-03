@@ -460,11 +460,35 @@ These are separate parts of the design. See Apple's
 and [App Sandbox documentation](https://developer.apple.com/documentation/security/app-sandbox).
 
 Arsonist checks the executor's signature through Security.framework before
-launch. It requires the `nu.necessary.arsonist.crabapple` signing identifier,
+launch. The template requires the `nu.necessary.arsonist.crabapple` signing identifier,
 hardened runtime, and exactly the two entitlements above, both boolean true.
 Additional entitlements are rejected, including network and library-validation
 exceptions. The configured bundle is supplied by the operator; ad hoc signing
 is supported, so this check does not authenticate a distributor certificate.
+
+Each prepared boot gets a separate signed application identity:
+`nu.necessary.arsonist.crabapple.<boot-id>`. Arsonist reserves a new bundle
+directory under `/private/tmp/arsonist-executor-<boot-id>`, copies the template's
+executable and signing resources, and verifies the copy against the inspected
+template's code hash before changing its identifier and signing it ad hoc.
+The supervisor owns this bundle; the slot account gets read and execute access.
+The original template is unchanged. Existing bundles or containers for the
+chosen identity refuse preparation.
+
+Arsonist initializes the new sandbox by running the signed executor's help
+command under the slot identity, with the same environment clearing, credential
+drop and descriptor filtering as a VM launch. It then prepares disks inside that
+identity's private container. The VM launcher requires the exact boot-specific
+signing identifier as well as the existing entitlement and running-code checks.
+
+The termination checkpoint records the container, application-script directory
+and private bundle by filesystem identity. Cleanup returns configured caches
+first, records removal intent, then removes all three resources. It can resume
+after partial removal but refuses replacements, changed owners or changed
+parents. A preparation or initialization failure retains uncertain resources;
+existing ownership quarantine prevents slot reuse. Older cleanup records retain
+their existing boot-directory cleanup behavior and cannot authorize deletion of
+the former shared container.
 
 Before sending boot configuration, Arsonist verifies that the child's real,
 effective and saved UID/GID match its slot account and nonzero primary group,

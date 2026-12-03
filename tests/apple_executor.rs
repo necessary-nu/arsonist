@@ -20,6 +20,7 @@ use objc2_foundation::NSProcessInfo;
 mod apple_confinement;
 mod apple_service;
 mod executor_admission;
+mod sandbox_state;
 
 fn fingerprint(path: &Path) -> (u64, u64, i64, i64, i64, i64) {
     let metadata = fs::metadata(path).unwrap();
@@ -160,12 +161,12 @@ fn host_prepares_and_controls_a_real_signed_executor() {
         .collect();
     let (mut link, worker) = Link::new(config.network.subnet.slot(0).unwrap()).unwrap();
     let canary = apple_confinement::canary(&config.state_dir);
-    let mut executor = Executor::spawn(&executable, &boot.launch, worker, boot.uid).unwrap();
+    let mut executor = Executor::spawn(&boot.executable, &boot.launch, worker, boot.uid).unwrap();
     executor.command(Action::Start).unwrap();
     executor
         .wait_for(State::Running, Duration::from_secs(40))
         .unwrap();
-    let confinement = apple_confinement::inspect(&executable, std::process::id() as i32);
+    let confinement = apple_confinement::inspect(&boot.executable, std::process::id() as i32);
     let access = apple_confinement::verify(&boot.launch.directory);
     let deadline = Instant::now() + Duration::from_secs(90);
     while link.statistics.dhcp_acks == 0 {

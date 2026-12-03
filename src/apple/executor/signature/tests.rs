@@ -166,9 +166,12 @@ fn running_process_requires_pinned_code_and_slot_identity() {
     let fixture = Fixture::new("/bin/sleep");
     fixture.sign(REQUIRED, true, IDENTIFIER);
     let signature = Signature::inspect(&fixture.executable()).unwrap();
+    signature.check_copy(&fixture.executable()).unwrap();
+    assert!(Signature::inspect_as(&fixture.executable(), "another.boot").is_err());
     let replacement = Fixture::new("/bin/cat");
     replacement.sign(REQUIRED, true, IDENTIFIER);
     let different_code = Signature::inspect(&replacement.executable()).unwrap();
+    assert!(signature.check_copy(&replacement.executable()).is_err());
     let mut child = Command::new(fixture.executable())
         .arg("30")
         .env_clear()

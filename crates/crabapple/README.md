@@ -33,7 +33,13 @@ sh crates/crabapple/package.sh crates/crabapple/target/release/crabapple /path/t
 
 Packaging signs a background app with only the App Sandbox and virtualization
 entitlements. A third argument selects a signing identity; the default is ad hoc
-for local development. Run the signed bundle executable as an unprivileged user:
+for local development. Arsonist treats this bundle as a template. For each boot,
+it verifies a private copy against the template's code hash, signs it with a
+boot-specific application identifier and initializes its sandbox under the slot
+account. The running process must match that boot's signed identity. Private
+containers, application-script directories and copied bundles are removed after
+termination; configured caches are reclaimed separately. The operator's template
+is retained unchanged. The executor process uses:
 
 ```text
 Crabapple.app/Contents/MacOS/crabapple --control-fd FD --network-fd FD --supervisor-uid 0

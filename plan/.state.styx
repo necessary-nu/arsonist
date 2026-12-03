@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-03T10:55:46.90252Z
+last_sync_at 2026-12-03T11:21:49.775787Z
 
 rule_versions (
     {id crabapple.boundary, version 0}

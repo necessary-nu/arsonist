@@ -7,6 +7,7 @@ pub mod network;
 pub mod network_policy;
 mod permissions;
 pub mod runtime;
+pub mod sandbox;
 pub mod session;
 mod signing;
 pub mod status;

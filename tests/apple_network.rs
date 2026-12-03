@@ -57,6 +57,7 @@ tags = ["queue=synthetic"]
     )?;
     config.state_dir = root.clone();
     config.uid_base = uid.as_raw();
+    config.crabapple.as_mut().unwrap().executable = executable;
     let uplink = Uplink::new(&config.network)?;
     config.network.uplink = Some(uplink.name().into());
     config.network.dns = uplink.resolvers(&[])?;
@@ -126,7 +127,7 @@ printf 'input-ready\n'
     let settings = Settings::new(&config, &config.slots[0], &metadata, None)?;
     let mut session = Session::new(boot.launch.boot_id.clone(), None);
     let (mut link, worker) = Link::with_network(config.network.subnet.slot(0)?, &config.network)?;
-    let mut executor = Executor::spawn(&executable, &boot.launch, worker, boot.uid)?;
+    let mut executor = Executor::spawn(&boot.executable, &boot.launch, worker, boot.uid)?;
     let result = (|| -> Result<()> {
         executor.command(Action::Start)?;
         executor.wait_for(State::Running, Duration::from_secs(40))?;

@@ -21,7 +21,7 @@ fn network_admission_matches_actual_nat_access() {
         ["disk.img", "nvram.bin"].map(|name| fingerprint(&boot.launch.directory.join(name)));
     fs::write(boot.launch.directory.join("require-network-denial"), []).unwrap();
     let (_link, worker) = Link::new(config.network.subnet.slot(0).unwrap()).unwrap();
-    let result = Executor::spawn(&executable, &boot.launch, worker, boot.uid);
+    let result = Executor::spawn(&boot.executable, &boot.launch, worker, boot.uid);
     let report: serde_json::Value = serde_json::from_slice(
         &fs::read(boot.launch.directory.join("confinement-network.json")).unwrap(),
     )
@@ -54,5 +54,7 @@ fn network_admission_matches_actual_nat_access() {
         "network admission observed independent NAT startup={independent}; guest was never started"
     );
     boot.discard().unwrap();
+    assert!(!boot.executable.exists());
+    assert!(!boot.launch.directory.ancestors().nth(3).unwrap().exists());
     fs::remove_dir_all(config.state_dir).unwrap();
 }

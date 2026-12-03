@@ -69,7 +69,7 @@ pub fn exercise(path: &Path) -> anyhow::Result<()> {
     let directory = PathBuf::from(owned["directory"].as_str().unwrap());
     let supervisor = owned["supervisor_pid"].as_u64().unwrap() as i32;
     let confinement = super::apple_confinement::inspect(
-        &config.crabapple.as_ref().unwrap().executable,
+        &arsonist::apple::sandbox::executable(owned["boot_id"].as_str().unwrap())?,
         supervisor,
     );
     let access = super::apple_confinement::verify(&directory);

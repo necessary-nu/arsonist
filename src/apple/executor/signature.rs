@@ -12,10 +12,14 @@ use objc2_security::{
     kSecCodeInfoFlags, kSecCodeInfoIdentifier, kSecCodeInfoUnique, kSecGuestAttributePid,
 };
 
-pub(super) struct Signature(CFRetained<SecRequirement>);
+pub(in crate::apple) struct Signature(CFRetained<SecRequirement>);
 
 impl Signature {
     pub fn inspect(path: &Path) -> Result<Self> {
+        Self::inspect_as(path, "nu.necessary.arsonist.crabapple")
+    }
+
+    pub fn inspect_as(path: &Path, expected_identifier: &str) -> Result<Self> {
         let url = CFURL::from_file_path(path).context("invalid executor path")?;
         let mut code = std::ptr::null();
         // SAFETY: The URL and output storage remain valid; Create returns an owned reference.
@@ -54,7 +58,7 @@ impl Signature {
             )
         };
         ensure!(
-            identifier.to_string() == "nu.necessary.arsonist.crabapple",
+            identifier.to_string() == expected_identifier,
             "executor has an unexpected signing identifier"
         );
         let flags = flags.as_i64().context("invalid executor signing flags")?;
@@ -93,6 +97,31 @@ impl Signature {
             owned(status, requirement, "pinning executor code identity")?
         };
         Ok(Self(requirement))
+    }
+
+    pub fn check_copy(&self, path: &Path) -> Result<()> {
+        let url = CFURL::from_file_path(path).context("invalid copied executor path")?;
+        let mut code = std::ptr::null();
+        // SAFETY: Create returns an owned code reference into live output storage.
+        let code = unsafe {
+            let status =
+                SecStaticCode::create_with_path(&url, SecCSFlags(0), NonNull::from(&mut code));
+            owned(status, code, "reading copied executor signature")?
+        };
+        // SAFETY: The retained code and the template's pinned hash requirement remain live.
+        let status = unsafe {
+            code.check_validity(
+                SecCSFlags(
+                    kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate,
+                ),
+                Some(&self.0),
+            )
+        };
+        ensure!(
+            status == 0,
+            "copied executor differs from its validated template: OSStatus {status}"
+        );
+        Ok(())
     }
 
     pub fn check_process(&self, child: &Child, uid: u32, gid: u32) -> Result<()> {

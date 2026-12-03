@@ -18,7 +18,7 @@ use crabapple::{
     protocol::{self, Action, Event, EventKind, Launch, State, VERSION},
 };
 
-mod signature;
+pub(super) mod signature;
 
 pub struct Executor {
     child: Child,
@@ -60,79 +60,28 @@ impl Executor {
         launch.validate()?;
         ensure!(uid > 0, "the executor identity must be unprivileged");
         let current = nix::unistd::geteuid();
-        ensure!(
-            current == nix::unistd::getuid(),
-            "supervision rejects setuid execution"
-        );
-        ensure!(
-            current.is_root() || current.as_raw() == uid,
-            "cannot launch another slot identity without host authority"
-        );
-        let user = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid))?
-            .context("executor identity has no account record")?;
-        let gid = user.gid.as_raw();
-        ensure!(
-            gid > 0,
-            "executor account must have an unprivileged primary group"
-        );
-        let privileged = current.is_root();
-        let signature = signature::Signature::inspect(executable)?;
+        let signature = signature::Signature::inspect_as(
+            executable,
+            &super::sandbox::identifier(&launch.boot_id)?,
+        )?;
         let _validated = connected_socket(network.as_raw_fd(), libc::SOCK_DGRAM)?;
         let (control, worker_control) = UnixStream::pair()?;
         let control_fd = worker_control.as_raw_fd();
         let network_fd = network.as_raw_fd();
-        let descriptor_limit = descriptor_limit()?;
-        let mut command = Command::new(executable);
-        command
-            .args([
-                "--control-fd",
-                &control_fd.to_string(),
-                "--network-fd",
-                &network_fd.to_string(),
-                "--supervisor-uid",
-                &current.as_raw().to_string(),
-            ])
-            .env_clear()
-            .current_dir(&launch.directory)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit());
-        crate::signals::unblocked(&mut command);
-        // SAFETY: Post-fork setup uses only credential syscalls and fcntl.
-        // CLOEXEC preserves Rust's exec-error pipe until exec.
-        unsafe {
-            command.pre_exec(move || {
-                // Command::uid ignores EPERM from setgroups; a privileged launcher must not
-                // continue with its host groups after a failed group drop.
-                if privileged && libc::setgroups(1, &gid) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if libc::setgid(gid) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if libc::setuid(uid) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                for descriptor in 3..descriptor_limit as i32 {
-                    let flags = libc::fcntl(descriptor, libc::F_GETFD);
-                    if flags < 0 {
-                        if io::Error::last_os_error().raw_os_error() == Some(libc::EBADF) {
-                            continue;
-                        }
-                        return Err(io::Error::last_os_error());
-                    }
-                    let flags = if descriptor == control_fd || descriptor == network_fd {
-                        flags & !libc::FD_CLOEXEC
-                    } else {
-                        flags | libc::FD_CLOEXEC
-                    };
-                    if libc::fcntl(descriptor, libc::F_SETFD, flags) < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                }
-                Ok(())
-            });
-        }
+        let (mut command, gid) = command(
+            executable,
+            &launch.directory,
+            uid,
+            &[control_fd, network_fd],
+        )?;
+        command.args([
+            "--control-fd",
+            &control_fd.to_string(),
+            "--network-fd",
+            &network_fd.to_string(),
+            "--supervisor-uid",
+            &current.as_raw().to_string(),
+        ]);
         let channel = Channel::inherited(control.as_raw_fd(), current.as_raw())?;
         let child = command
             .spawn()
@@ -230,6 +179,78 @@ impl Executor {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+}
+
+pub(super) fn command(
+    executable: &Path,
+    directory: &Path,
+    uid: u32,
+    inherited: &[i32],
+) -> Result<(Command, u32)> {
+    ensure!(uid > 0, "executor identity must be unprivileged");
+    let current = nix::unistd::geteuid();
+    ensure!(
+        current == nix::unistd::getuid(),
+        "supervision rejects setuid execution"
+    );
+    ensure!(
+        current.is_root() || current.as_raw() == uid,
+        "cannot launch another slot identity without host authority"
+    );
+    let user = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid))?
+        .context("executor identity has no account record")?;
+    let gid = user.gid.as_raw();
+    ensure!(
+        gid > 0,
+        "executor account must have an unprivileged primary group"
+    );
+    let privileged = current.is_root();
+    let inherited = inherited.to_vec();
+    let descriptor_limit = descriptor_limit()?;
+    let mut command = Command::new(executable);
+    command
+        .env_clear()
+        .current_dir(directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    crate::signals::unblocked(&mut command);
+    // SAFETY: Post-fork setup uses only credential syscalls and fcntl.
+    // CLOEXEC preserves Rust's exec-error pipe until exec.
+    unsafe {
+        command.pre_exec(move || {
+            // Command::uid ignores EPERM from setgroups; a privileged launcher must not
+            // continue with its host groups after a failed group drop.
+            if privileged && libc::setgroups(1, &gid) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::setgid(gid) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::setuid(uid) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            for descriptor in 3..descriptor_limit as i32 {
+                let flags = libc::fcntl(descriptor, libc::F_GETFD);
+                if flags < 0 {
+                    if io::Error::last_os_error().raw_os_error() == Some(libc::EBADF) {
+                        continue;
+                    }
+                    return Err(io::Error::last_os_error());
+                }
+                let flags = if inherited.contains(&descriptor) {
+                    flags & !libc::FD_CLOEXEC
+                } else {
+                    flags | libc::FD_CLOEXEC
+                };
+                if libc::fcntl(descriptor, libc::F_SETFD, flags) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    Ok((command, gid))
 }
 
 impl Drop for Executor {
