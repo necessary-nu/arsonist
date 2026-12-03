@@ -1,6 +1,31 @@
-use std::{fs::File, io, os::fd::AsRawFd};
+use std::{
+    fs::{File, Metadata},
+    io,
+    os::{fd::AsRawFd, macos::fs::MetadataExt as _, unix::fs::MetadataExt as _},
+};
 
 use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Identity {
+    device: u64,
+    inode: u64,
+    birth_seconds: i64,
+    birth_nanoseconds: i64,
+}
+
+impl Identity {
+    pub fn of(metadata: &Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            birth_seconds: metadata.st_birthtime(),
+            birth_nanoseconds: metadata.st_birthtime_nsec(),
+        }
+    }
+}
 
 pub(super) fn require_no_acl(file: &File) -> Result<()> {
     let metadata = file.metadata()?;

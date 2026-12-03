@@ -91,6 +91,8 @@ pub struct Prepared {
     directory: files::Directory,
 }
 
+pub(crate) mod disposal;
+
 impl Prepared {
     // [spec:ars:req:crabapple.images.clone]
     pub fn for_slot(config: &Config, slot: &Slot, generation: &Generation) -> Result<Self> {

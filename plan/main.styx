@@ -770,6 +770,20 @@ children (
                         kind @note
                         text "Fixed two reproduced lifecycle failures: force left the assigned network endpoint usable until later disposal, and retrying completed private-directory removal failed with ENOENT. Terminal/start/error/ownership-loss paths now drop Link and its host TCP/UDP egress sockets together with broker grants before waiting for VM termination; graceful drain retains grants until completion. Executor::finish borrows the owned child so a timeout leaves it available for retry; disposal relinquishes the executor only after a successful reap. Directory removal records successful completion while still refusing moved/replacement paths. Ownership release tracks Held/Unlinked/Released, so a failed directory sync can be retried without unlinking a new owner's record; rebinding released ownership is refused. Native regressions prove closed Unix endpoints and host TCP connections, retained child handles, retry after directory permission failure, and replacement preservation. All 192 native workspace tests plus fmt/Clippy and all-target Linux musl cross-compilation pass. The real local-OpenBao VM suite passed four successive macOS boots (force, ownership loss, graceful drain, normal replacement) under UID/eUID 501; all stopped/reaped and removed private state while preserving source fingerprints. These are in-process retry checkpoints only: durable supervisor-restart reconciliation, sandbox-container residue, and full lifecycle acceptance remain open. No full lifecycle coverage annotation or version bump."
                     }
+
+                    {
+                        at 2026-12-03T02:35:23.446126Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "Persist termination checkpoints only after communication-grant revocation and observed VM stop plus successful executor reap, or for a boot that never attempted a spawn. Reconcile under the active ownership file's kernel lock before preparing image/cache state. Bind cleanup to exact filesystem identities and cache lease contents; persist private-removal intent before unlinking. Records without termination evidence, corrupt records and conflicting resource identities retain quarantine. PID disappearance alone grants no authority. The implementation and tests here do not claim the unresolved framework-helper boundary or sandbox-container residue cleanup."
+                    }
+
+                    {
+                        at 2026-12-03T02:39:32.428582Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Durable disposal recovery is implemented and verified. Four new native tests cover five interruption phases, live-owner exclusion, absent termination evidence, changed boot/cache/lease identities, modified records, and repeated cleanup failures. All 197 native workspace tests, Clippy and formatting passed; Linux all-target cross-compilation passed. The new apple_recovery test passed in 243.54s at UID/eUID 501 with two real macOS guests: first writes retained cache state, disposal records stop/reap but refuses a conflicting cache file, the parent kills the supervisor, recovery still refuses the conflict, then preserves the original cache and removes the old boot after the conflict is cleared; a fresh second guest verifies cache contents and completes disposal. Both private boots were absent afterward and source-image fingerprints were unchanged. Logs: /private/tmp/arsonist-recovery-checks.log, /private/tmp/arsonist-recovery-vm.log, /private/tmp/arsonist-recovery-linux.log. No privileged tests, version bumps, or full lifecycle annotations; uncertain termination and sandbox-container/helper cleanup remain open."
+                    }
                 )
             }
 

@@ -192,8 +192,28 @@ removal is remembered so retrying it does not fail merely because the path is
 gone; a moved directory or replacement at that path is still rejected.
 Ownership release separately tracks unlinking and directory synchronization,
 so retrying a failed synchronization cannot unlink a replacement owner's record.
-These are in-process retry checkpoints. Durable supervisor-restart
-reconciliation and sandbox-container residue cleanup remain open.
+Slot ownership also holds a nonblocking file lock. A restarted supervisor
+cannot reconcile a live owner, and it never treats a missing PID as proof of
+VM termination. After observing the stopped VM and successfully reaping its
+executor, disposal persists a cleanup record before returning the cache or
+removing private boot state. Pre-launch disposal can create the same record
+without an executor having been started.
+
+The record binds the boot directory, its parent, cache generation, disk and
+lease to their filesystem identities, including creation times. Reconciliation
+resumes cache return before preparing another generation, checks ownership and
+permissions again, and persists removal intent before deleting private state.
+It handles interruption before or after cache rename, lease unlink and private
+directory removal. Conflicting or replaced resources remain untouched and the
+slot stays unavailable. Existing records without termination evidence,
+malformed records and identity changes remain quarantined.
+
+The `apple_recovery` VM test interrupts disposal with a conflicting cache file,
+kills the supervising process after its termination checkpoint, and exercises
+reconciliation from a replacement supervisor. The guest writes retained cache
+state in the first boot and reads it from a fresh second boot. This does not
+establish confinement of Apple's helpers or cleanup of sandbox-container
+residue; those requirements remain open.
 
 The executor can attach an explicitly requested `cache.img` alongside the boot
 disk. Both images must be private, nonempty regular files under the prepared

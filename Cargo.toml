@@ -62,6 +62,10 @@ required-features = ["macos-vm-tests"]
 name = "apple_signing"
 required-features = ["macos-vm-tests"]
 
+[[test]]
+name = "apple_recovery"
+required-features = ["macos-vm-tests"]
+
 [profile.release]
 # The binary is also the guests' init, copied into every boot's initramfs.
 lto = true

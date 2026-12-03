@@ -8,13 +8,15 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use nix::{
     errno::Errno,
-    fcntl::{AtFlags, OFlag, open, openat},
+    fcntl::{AtFlags, Flock, FlockArg, OFlag, open, openat},
     sys::stat::{Mode, fstatat, mkdirat},
     unistd::{UnlinkatFlags, unlinkat},
 };
 use serde::Serialize;
 
 use crate::apple::permissions;
+
+mod recovery;
 
 #[derive(PartialEq, Eq)]
 enum Phase {
@@ -25,42 +27,29 @@ enum Phase {
 
 pub(super) struct Ownership {
     directory: File,
-    file: File,
+    file: Flock<File>,
     path: PathBuf,
     contents: Vec<u8>,
     phase: Phase,
+    cleanup: Option<recovery::Cleanup>,
 }
 
 impl Ownership {
     pub fn reserve(state: &Path, slot: &str) -> Result<Self> {
-        ensure!(
-            !slot.is_empty()
-                && slot
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
-            "invalid slot ownership name"
-        );
-        let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
-        let root = File::from(open(state, flags, Mode::empty())?);
-        let metadata = root.metadata()?;
-        ensure!(
-            metadata.uid() == nix::unistd::geteuid().as_raw() && metadata.mode() & 0o022 == 0,
-            "slot state must be controlled by the supervisor"
-        );
-        permissions::require_no_acl(&root)?;
-        let slots = private_directory(&root, "slots")?;
-        let directory = private_directory(&slots, slot)?;
+        let (directory, path) = location(state, slot)?;
         let file = File::from(openat(&directory, "active.json",
             OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
             Mode::S_IRUSR | Mode::S_IWUSR)
             .context("slot has unresolved ownership or its ownership record cannot be created; refusing reuse")?);
         permissions::require_no_acl(&file)?;
+        let file = lock(file)?;
         let mut ownership = Self {
             directory,
             file,
-            path: state.join("slots").join(slot).join("active.json"),
+            path,
             contents: vec![],
             phase: Phase::Held,
+            cleanup: None,
         };
         ownership.record(&serde_json::json!({"version": 1, "supervisor_pid": std::process::id(), "state": "preparing"}))?;
         ownership.directory.sync_all()?;
@@ -81,8 +70,8 @@ impl Ownership {
         self.file.seek(SeekFrom::Start(0))?;
         self.file.write_all(&bytes)?;
         self.file.set_len(bytes.len() as u64)?;
-        self.file.sync_all().context("persisting boot ownership")?;
         self.contents = bytes;
+        self.file.sync_all().context("persisting boot ownership")?;
         Ok(())
     }
 
@@ -139,6 +128,35 @@ impl Ownership {
         self.phase = Phase::Released;
         Ok(())
     }
+}
+
+fn lock(file: File) -> Result<Flock<File>> {
+    Flock::lock(file, FlockArg::LockExclusiveNonblock)
+        .map_err(|(_, error)| error)
+        .context("slot ownership is held by a live supervisor or reconciler")
+}
+
+fn location(state: &Path, slot: &str) -> Result<(File, PathBuf)> {
+    ensure!(
+        !slot.is_empty()
+            && slot
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
+        "invalid slot ownership name"
+    );
+    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let root = File::from(open(state, flags, Mode::empty())?);
+    let metadata = root.metadata()?;
+    ensure!(
+        metadata.uid() == nix::unistd::geteuid().as_raw() && metadata.mode() & 0o022 == 0,
+        "slot state must be controlled by the supervisor"
+    );
+    permissions::require_no_acl(&root)?;
+    let slots = private_directory(&root, "slots")?;
+    Ok((
+        private_directory(&slots, slot)?,
+        state.join("slots").join(slot).join("active.json"),
+    ))
 }
 
 fn private_directory(parent: &File, name: &str) -> Result<File> {

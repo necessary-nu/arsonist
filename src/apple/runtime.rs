@@ -38,6 +38,7 @@ impl supervisor::Runtime for AppleRuntime {
             .crabapple
             .as_ref()
             .context("missing Crabapple configuration")?;
+        Ownership::reconcile(&config.state_dir, &slot.name, config.slot_uid(slot))?;
         let Some(version) =
             images::current_version(&images::image_dir(config, &config.pool(slot).image))?
         else {
@@ -344,11 +345,9 @@ impl Boot {
             self.reaped = true;
             self.executor.take();
         }
-        if let Some(cache) = &mut self.cache {
-            cache.lease.reclaim()?;
-        }
         if let Some(prepared) = &self.prepared {
-            prepared.discard()?;
+            self.ownership
+                .dispose(prepared, self.cache.as_ref().map(|cache| &cache.lease))?;
         }
         self.prepared.take();
         self.cache.take();

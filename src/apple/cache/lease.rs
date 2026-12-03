@@ -18,6 +18,8 @@ use crate::apple::permissions;
 
 const FLAGS: OFlag = OFlag::O_NOFOLLOW.union(OFlag::O_CLOEXEC);
 
+pub(crate) mod recovery;
+
 #[derive(PartialEq, Eq)]
 enum Phase {
     Attached,
@@ -35,6 +37,7 @@ pub struct Lease {
     image: File,
     identity: Metadata,
     record: File,
+    contents: Vec<u8>,
     phase: Phase,
     slot_uid: u32,
 }
@@ -119,6 +122,7 @@ impl Lease {
             image,
             identity,
             record,
+            contents: bytes,
             phase: Phase::Attached,
             slot_uid,
         })
