@@ -92,6 +92,28 @@ state has been consumed. The Buildkite startup hook requires the registered
 agent IDs available in Buildkite 3.130 and later. Completion reports the agent's
 exit status; Buildkite owns the job result.
 
+In Buildkite 3.130, `--reflect-exit-status` propagates the job status when
+`--acquire-job` is used. A polling agent can exit successfully after reporting
+a failed job to Buildkite; Arsonist's completion event does not replace that
+job result.
+
+The opt-in native real-agent test runs the bootstrap CLI against a local
+Buildkite API fixture. It checks registration, readiness, configured files and
+environment, successful and failed jobs, refusal of a second dispatched job,
+drain while idle and while running, acquisition-mode exit status, disconnect,
+and refusal to restart a consumed boot. Run it as the current unprivileged user:
+
+```sh
+CRABAPPLE_TEST_BUILDKITE_AGENT=/absolute/path/to/buildkite-agent \
+  cargo test --locked --offline --features macos-vm-tests \
+  --test apple_guest real_agent_runs_one_job_and_drains -- --nocapture
+```
+
+This test passed with the official ARM64 Buildkite 3.130.0 binary on macOS
+27.2. It exercises the real agent and job subprocess on the current host;
+the service is a fixture. A Buildkite-dispatched job inside a fresh macOS VM
+and real CI pool acceptance remain separate requirements.
+
 Configured `files` use Arsonist's existing CPIO tree writer. The host reads
 their contents only after the private guest endpoint completes boot binding,
 then streams the pinned archive in bounded chunks. The guest validates the

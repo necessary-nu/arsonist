@@ -667,6 +667,13 @@ children (
                         kind @note
                         text "Implemented selected-uplink UDP forwarding and DHCP resolver advertisement. UDP sockets and response queues are bounded; replies preserve ports, checksums, and large-datagram fragmentation. Expiry and destination-policy revocation release sockets and pending replies. A real guest exposed starvation when macOS startup traffic filled all 128 UDP flows; replacing the least recently used flow fixed the DNS timeout without increasing the bound. Validation: formatting, Clippy, and all 173 native workspace tests pass; Linux all-target cross-compilation passes. The unprivileged apple_network fixture passed in 83.35s on host 27.2 / guest 26.3: direct DNS lookup, normal hostname-based HTTPS, denied access to a positively checked host listener, clean stop/reap/disposal, and unchanged source image. Actual Buildkite execution and framework-helper confinement remain unverified; this is progress toward the network rule, not its delivery."
                     }
+
+                    {
+                        at 2026-12-03T00:48:57.458911Z
+                        author "brendan@necessary.nu"
+                        kind @blocker
+                        text "The assigned endpoint now forwards TCP, UDP, DNS and HTTPS, with unprivileged real-guest evidence in 455eac8. The complete network requirement also forbids independent NAT/bridging by a compromised executor. The recorded framework NAT-startup counterexample remains unresolved under the allowed grants, so this rule cannot be delivered. Keep the existing confinement blocker and network acceptance criteria intact."
+                    }
                 )
             }
 
@@ -715,7 +722,29 @@ children (
                 implements {
                     main ([spec:ars:req:crabapple.guest.job])
                 }
-                deps (crabapple.guest crabapple.network)
+                deps (crabapple.guest)
+                log (
+                    {
+                        at 2026-12-03T00:48:57.62257Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "The worker needed outbound connectivity from crabapple.network; that prerequisite is now implemented and verified by 455eac8. Its remaining blocker is compromised-executor helper confinement, which does not prevent isolated worker development or unprivileged verification. Remove the dependency on the entire network-security delivery so the existing worker task can proceed. Lifecycle and final acceptance retain their network and confinement dependencies; no requirement or security claim is weakened."
+                    }
+
+                    {
+                        at 2026-12-03T00:49:05.479718Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-03T01:01:48.647214Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Verified the actual macOS bootstrap CLI with the official ARM64 Buildkite 3.130.0 agent against a local API fixture, all as UID/eUID 501. The release archive SHA-256 d5949a9fab83e274280c91949dea277b98315b1c45ec4e812859394ed56d7619 matches GitHub release metadata. Five cases pass: successful job, failed polling job, drain during an active job, failed acquired job, and idle drain. Assertions cover one registration and accepted job, configured environment/files/hooks, no inherited host canary, readiness before completion, job output/exit reported to the fixture, rejection of a second dispatched job, disconnect, and consumed-boot restart refusal. Real-agent and existing controlled-agent tests pass together in 12.87s; a shared test lock prevents their fixed bootstrap port from racing. Format, Clippy, and all 173 ordinary workspace tests pass. Upstream behavior is explicit: polling agents may exit cleanly after a failed job; --reflect-exit-status applies to --acquire-job, so the completion event remains agent status. No requirement coverage is claimed: these tests run on the current host with a fixture service, not in a VM against Buildkite. Real CI queue/token details were requested while independent verification continued. Framework-helper confinement remains blocked."
+                    }
+                )
             }
         )
     }

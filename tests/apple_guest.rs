@@ -20,6 +20,11 @@ use nix::{
     unistd::Pid,
 };
 
+#[cfg(feature = "macos-vm-tests")]
+mod buildkite_fixture;
+
+static GUEST_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct Process(Child);
 impl Process {
     fn finish(&mut self, success: bool) {
@@ -179,6 +184,7 @@ while :; do /bin/sleep 0.05; done
 
 #[test]
 fn guest_cli_controls_one_agent_and_refuses_restart() {
+    let _serial = GUEST_TEST.lock().unwrap();
     assert!(!nix::unistd::getuid().is_root());
     for mode in [
         "drain",
