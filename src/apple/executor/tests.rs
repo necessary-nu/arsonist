@@ -11,6 +11,7 @@ fn a_reap_timeout_preserves_the_child_for_retry() {
     let channel = Channel::inherited(control.as_raw_fd(), nix::unistd::geteuid().as_raw()).unwrap();
     let mut executor = Executor {
         child,
+        logs: Logs::pipe().unwrap().0,
         channel,
         boot: "test".into(),
         command_sequence: 1,

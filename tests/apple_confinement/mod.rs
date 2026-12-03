@@ -5,7 +5,8 @@
 ))]
 
 use std::{
-    fs::File,
+    fs::{File, OpenOptions},
+    io::{Read, Seek, Write},
     os::fd::{AsRawFd, FromRawFd},
     path::Path,
     process::{Command, ExitStatus},
@@ -25,14 +26,29 @@ pub fn seed_environment() -> Option<ExitStatus> {
         return None;
     }
     let fixture = resources::Fixture::new();
-    Some(
-        Command::new(std::env::current_exe().unwrap())
-            .args(std::env::args_os().skip(1))
-            .env(ENV_CANARY, "synthetic host secret")
-            .env(INPUT, &fixture.manifest)
-            .status()
-            .unwrap(),
-    )
+    let mut stderr = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(fixture.manifest.with_file_name("host-stderr"))
+        .unwrap();
+    stderr.write_all(b"synthetic host log secret\n").unwrap();
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(std::env::args_os().skip(1))
+        .env(ENV_CANARY, "synthetic host secret")
+        .env(INPUT, &fixture.manifest)
+        .stderr(stderr.try_clone().unwrap())
+        .status()
+        .unwrap();
+    stderr.rewind().unwrap();
+    let mut output = String::new();
+    stderr
+        .take(1024 * 1024)
+        .read_to_string(&mut output)
+        .unwrap();
+    assert!(output.starts_with("synthetic host log secret\n"));
+    eprint!("{output}");
+    Some(status)
 }
 
 pub fn canary(state: &Path) -> File {

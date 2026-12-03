@@ -125,6 +125,12 @@ pub fn verify(directory: &Path) -> Result<()> {
             record["phase"] == phase,
             "wrong confinement phase: {record}"
         );
+        ensure!(
+            record["stderr"]["access"] == libc::O_WRONLY
+                && record["stderr"]["read"] == libc::EBADF
+                && record["stderr"]["write"] == 0,
+            "executor log descriptor grants host reads or cannot write: {record}"
+        );
         for field in ["reads", "writes"] {
             let values = record[field]
                 .as_array()

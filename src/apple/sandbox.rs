@@ -66,15 +66,16 @@ impl Sandbox {
         let root = bundle_directory(boot);
         package(template, &root, &identifier)?;
         let executable = executable(boot)?;
-        let (mut command, _) =
+        let (mut command, _, mut logs) =
             executor::command(&executable, Path::new("/"), user.uid.as_raw(), &[])?;
         let mut child = command
             .arg("--help")
             .spawn()
             .context("initializing the new sandbox")?;
+        drop(command);
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            let status = match child.try_wait() {
+            let status = match logs.relay().and_then(|()| Ok(child.try_wait()?)) {
                 Ok(status) => status,
                 Err(error) => {
                     let _ = child.kill();
@@ -84,6 +85,7 @@ impl Sandbox {
                 }
             };
             if let Some(status) = status {
+                logs.relay()?;
                 ensure!(
                     status.success(),
                     "sandbox initialization failed; retaining its resources"

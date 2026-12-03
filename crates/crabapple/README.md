@@ -47,7 +47,9 @@ Crabapple.app/Contents/MacOS/crabapple --control-fd FD --network-fd FD --supervi
 
 Arsonist creates two private, connected Unix socket pairs: a stream for control
 and a datagram pair carrying guest Ethernet frames. It passes only the executor
-ends and closes unrelated descriptors before exec. The control socket's kernel
+ends and closes unrelated descriptors before exec. Standard input and output
+use `/dev/null`; standard error is a write-only pipe relayed by Arsonist. The
+executor never receives Arsonist's own log descriptor. The control socket's kernel
 peer UID must match `--supervisor-uid`; possession of the private endpoint is
 the boot-scoped authority. Named sockets and listeners are rejected. Boot IDs
 are correlation values, not credentials.

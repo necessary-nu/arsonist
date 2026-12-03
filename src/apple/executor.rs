@@ -18,10 +18,13 @@ use crabapple::{
     protocol::{self, Action, Event, EventKind, Launch, State, VERSION},
 };
 
+mod logs;
 pub(super) mod signature;
+pub(super) use logs::Logs;
 
 pub struct Executor {
     child: Child,
+    logs: Logs,
     channel: Channel,
     boot: String,
     command_sequence: u64,
@@ -68,7 +71,7 @@ impl Executor {
         let (control, worker_control) = UnixStream::pair()?;
         let control_fd = worker_control.as_raw_fd();
         let network_fd = network.as_raw_fd();
-        let (mut command, gid) = command(
+        let (mut command, gid, logs) = command(
             executable,
             &launch.directory,
             uid,
@@ -86,10 +89,12 @@ impl Executor {
         let child = command
             .spawn()
             .with_context(|| format!("launching {}", executable.display()))?;
+        drop(command);
         drop(worker_control);
         drop(network);
         let mut executor = Self {
             child,
+            logs,
             channel,
             boot: launch.boot_id.clone(),
             command_sequence: 1,
@@ -120,6 +125,7 @@ impl Executor {
     }
 
     pub fn poll(&mut self) -> Result<Option<Event>> {
+        self.logs.relay()?;
         match self.channel.poll()? {
             Frame::Pending => Ok(None),
             Frame::Closed => bail!("executor control connection closed"),
@@ -163,7 +169,12 @@ impl Executor {
     }
 
     pub fn exited(&mut self) -> Result<Option<ExitStatus>> {
-        self.child.try_wait().context("waiting for Crabapple")
+        self.logs.relay()?;
+        let status = self.child.try_wait().context("waiting for Crabapple")?;
+        if status.is_some() {
+            self.logs.relay()?;
+        }
+        Ok(status)
     }
 
     pub fn finish(&mut self, timeout: Duration) -> Result<ExitStatus> {
@@ -186,7 +197,7 @@ pub(super) fn command(
     directory: &Path,
     uid: u32,
     inherited: &[i32],
-) -> Result<(Command, u32)> {
+) -> Result<(Command, u32, Logs)> {
     ensure!(uid > 0, "executor identity must be unprivileged");
     let current = nix::unistd::geteuid();
     ensure!(
@@ -206,6 +217,7 @@ pub(super) fn command(
     );
     let privileged = current.is_root();
     let inherited = inherited.to_vec();
+    let (logs, writer) = Logs::pipe()?;
     let descriptor_limit = descriptor_limit()?;
     let mut command = Command::new(executable);
     command
@@ -213,7 +225,7 @@ pub(super) fn command(
         .current_dir(directory)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::inherit());
+        .stderr(writer);
     crate::signals::unblocked(&mut command);
     // SAFETY: Post-fork setup uses only credential syscalls and fcntl.
     // CLOEXEC preserves Rust's exec-error pipe until exec.
@@ -250,7 +262,7 @@ pub(super) fn command(
             Ok(())
         });
     }
-    Ok((command, gid))
+    Ok((command, gid, logs))
 }
 
 impl Drop for Executor {
@@ -259,6 +271,7 @@ impl Drop for Executor {
             let _ = self.child.kill();
         }
         let _ = self.child.wait();
+        let _ = self.logs.relay();
     }
 }
 

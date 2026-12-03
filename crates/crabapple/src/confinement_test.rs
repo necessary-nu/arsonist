@@ -86,6 +86,7 @@ pub fn record(directory: &Path, phase: &str) -> Result<()> {
         "connect": connect, "bind4": bind4, "bind6": bind6,
         "allowed_read": allowed_read, "allowed_write": allowed_write,
         "disk_access": disk_access,
+        "stderr": stderr_access(),
     });
     let mut output = OpenOptions::new()
         .create(true)
@@ -97,6 +98,28 @@ pub fn record(directory: &Path, phase: &str) -> Result<()> {
     output.write_all(b"\n")?;
     output.sync_all()?;
     Ok(())
+}
+
+fn stderr_access() -> serde_json::Value {
+    let mut byte = 0u8;
+    // SAFETY: Both reads use one writable byte. pread cannot wait for terminal input;
+    // read on a write-only descriptor must fail without consuming anything.
+    let (access, result) = unsafe {
+        let access = libc::fcntl(libc::STDERR_FILENO, libc::F_GETFL) & libc::O_ACCMODE;
+        let result = if access == libc::O_WRONLY {
+            libc::read(libc::STDERR_FILENO, (&mut byte as *mut u8).cast(), 1)
+        } else {
+            libc::pread(libc::STDERR_FILENO, (&mut byte as *mut u8).cast(), 1, 0)
+        };
+        (access, result)
+    };
+    let read_error = if result < 0 {
+        io::Error::last_os_error().raw_os_error().unwrap_or(-1)
+    } else {
+        0
+    };
+    let write_error = errno(io::stderr().write_all(b"crabapple stderr write control\n"));
+    serde_json::json!({"access": access, "read": read_error, "write": write_error})
 }
 
 fn errno<T>(result: io::Result<T>) -> i32 {

@@ -129,6 +129,9 @@ fn verify(text: &str) {
     assert_eq!(records.len(), 2);
     for (record, phase) in records.iter().zip(["before_vm", "running"]) {
         assert_eq!(record["phase"], phase);
+        assert_eq!(record["stderr"]["access"], libc::O_WRONLY, "{record}");
+        assert_eq!(record["stderr"]["read"], libc::EBADF, "{record}");
+        assert_eq!(record["stderr"]["write"], 0, "{record}");
         for field in ["reads", "writes"] {
             let attempts = record[field].as_array().unwrap();
             assert_eq!(attempts.len(), 2);
