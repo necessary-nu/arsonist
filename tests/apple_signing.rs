@@ -27,6 +27,7 @@ use signature::Signer;
 use ssh_agent_lib::ssh_key::{Signature, private::Ed25519Keypair};
 
 mod apple_fixture;
+mod signing_recovery;
 
 #[derive(Default)]
 struct Memory(AtomicUsize);

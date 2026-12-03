@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-03T01:15:00.195606Z
+last_sync_at 2026-12-03T01:48:43.954799Z
 
 rule_versions (
     {id crabapple.boundary, version 0}
@@ -134,12 +134,17 @@ assertions (
     {id crabapple.confinement, kind @blocked, reason "The selected App Sandbox policy demonstrably permits framework NAT startup under the exact production grants (regression 0d4ac54). Caller-only sandbox restrictions did not constrain the VM helper, and no enforced replacement boundary has been established. Keep confinement and its dependents incomplete while independent guest-bootstrap work proceeds; do not weaken the compromised-executor requirement.", author "brendan@necessary.nu", at 2026-12-02T20:19:21.0101Z}
     {id crabapple.network, kind @blocked, reason "The assigned endpoint now forwards TCP, UDP, DNS and HTTPS, with unprivileged real-guest evidence in 455eac8. The complete network requirement also forbids independent NAT/bridging by a compromised executor. The recorded framework NAT-startup counterexample remains unresolved under the allowed grants, so this rule cannot be delivered. Keep the existing confinement blocker and network acceptance criteria intact.", author "brendan@necessary.nu", at 2026-12-03T00:48:57.458911Z}
     {id crabapple.worker, kind @blocked, reason "The actual Buildkite agent passes native registration/job/drain/restart cases (db02455), and the real VM has verified bootstrap, files, caches and egress. Completing live Buildkite-dispatched VM acceptance needs a dedicated test queue and agent-token file; these were requested and are not yet supplied. Keep the worker rule uncovered.", author "brendan@necessary.nu", at 2026-12-03T01:07:35.933653Z}
-    {id crabapple.credentials, kind @doing, author "brendan@necessary.nu", at 2026-12-03T01:08:57.79485Z}
 )
 
 impl_evidence (
     {id crabapple.confinement}
-    {id crabapple.credentials}
+    {id crabapple.credentials, covered_rules (
+        crabapple.isolation.signing
+    ), covered_claims (
+        {impl_name main, rule crabapple.isolation.signing}
+    ), rule_versions_seen (
+        {id crabapple.isolation.signing, version 0}
+    )}
     {id crabapple.executor, covered_rules (
         crabapple.executor.config
         crabapple.executor.control

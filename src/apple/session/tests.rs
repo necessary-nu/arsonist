@@ -322,3 +322,45 @@ fn cache_paths_require_an_assigned_nonoverlapping_volume() {
     config.files[0].guest = "/".into();
     assert!(settings::Settings::new(&config, &config.slots[0], &image, Some(uuid)).is_err());
 }
+
+#[test]
+// [spec:ars:req:crabapple.isolation.signing/test]
+fn signing_configuration_never_serializes_host_credentials() {
+    let root = nix::unistd::mkdtemp("/tmp/arsonist-signing-settings-XXXXXX").unwrap();
+    let (mut config, image) = config();
+    config.buildkite.token_file = root.join("token");
+    std::fs::write(&config.buildkite.token_file, "synthetic-ci-token").unwrap();
+    let auth = root.join("absent-host-approle.json");
+    config.ssh_agent = Some(crate::config::SshAgent {
+        openbao: "http://127.0.0.1:1".into(),
+        key: "host-key-name".into(),
+        transit_mount: "host-transit-mount".into(),
+        approle_mount: "host-login-mount".into(),
+        approle_file: auth.clone(),
+    });
+    let settings = settings::Settings::new(&config, &config.slots[0], &image, None).unwrap();
+    let mut session = Session::new("current".into(), None);
+    session
+        .accept(event(0, GuestEvent::Hello {}), || settings.prepare())
+        .unwrap();
+    session
+        .accept(event(1, GuestEvent::BootstrapReady {}), || {
+            settings.prepare()
+        })
+        .unwrap();
+    assert!(session.signing.is_some());
+    assert!(!auth.exists());
+    let wire = String::from_utf8_lossy(&session.outgoing);
+    assert!(wire.contains("\"signing\":true"));
+    for private in [
+        "127.0.0.1",
+        "host-key-name",
+        "host-transit-mount",
+        "host-login-mount",
+        "absent-host-approle.json",
+    ] {
+        assert!(!wire.contains(private));
+    }
+    session.revoke().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}

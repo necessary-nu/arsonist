@@ -19,6 +19,7 @@ pub(super) struct Prepared {
     pub signing: Option<Arc<dyn bao_ssh_agent::KeyStore>>,
 }
 
+// [spec:ars:req:crabapple.isolation.signing]
 pub struct Settings {
     token_file: PathBuf,
     hostname: String,

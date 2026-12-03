@@ -129,6 +129,7 @@ struct Cached {
 }
 
 impl Boot {
+    // [spec:ars:req:crabapple.isolation.signing]
     fn require_ownership(&mut self) -> Result<()> {
         if let Err(error) = self.ownership.verify() {
             self.session.revoke()?;
@@ -137,6 +138,7 @@ impl Boot {
         Ok(())
     }
 
+    // [spec:ars:req:crabapple.isolation.signing]
     fn stop_vm(&mut self) -> Result<()> {
         self.stopping = true;
         self.session.revoke()?;

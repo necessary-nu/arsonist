@@ -26,6 +26,7 @@ struct Connection {
     pending: Option<Instant>,
 }
 
+// [spec:ars:req:crabapple.isolation.signing]
 impl Broker {
     pub fn new(store: Arc<dyn KeyStore>, boot: &str) -> Result<Self> {
         Ok(Self {

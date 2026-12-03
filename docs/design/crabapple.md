@@ -148,14 +148,36 @@ may finish after revocation, but its result cannot reach a revoked channel.
 Native tests cover signature verification, concurrent channels, framing limits,
 stale connection IDs, revocation and ownership-record changes. The opt-in
 `apple_signing` VM test runs macOS `ssh-add` and `ssh-keygen` against the real
-guest socket and host session using an in-memory host key store. Host OpenBao
-deployment, fault injection across live VM replacement, and the executor
-confinement counterexample remain separate acceptance work.
+guest socket and host session using an in-memory host key store.
 
 The signing VM test passed with a macOS 26.3 guest on macOS 27.2, running at
 UID 501. It verified the signature inside the guest, rejected polling after
 completion, stopped and reaped the executor, removed the private boot, and
 checked that the source disk and NVRAM fingerprints were unchanged.
+
+The recovery test uses a disposable, loopback-only OpenBao server and the
+production `AppleRuntime`, including its AppRole configuration. A Rust guest
+probe opens one SSH connection and repeatedly signs and verifies messages on
+it. Three successive VMs exercise forced stop, ownership loss, and normal
+completion after replacement. Changing the ownership record revokes the live
+session; restoring its exact bytes cannot revive it. The OpenBao audit log
+confirms that revoked sessions stop requesting signatures. Between boots the
+test rotates the key, verifies new boot identities, rejects competing slot
+ownership, checks disposal, and confirms that the image template is unchanged.
+This passed at UID/eUID 501 with OpenBao 2.7.2 and macOS 26.3 guests on macOS
+27.2. The executor confinement counterexample and dedicated-account/system
+service acceptance remain unresolved.
+
+```sh
+cargo build --locked --offline --example macos_signing_probe
+CRABAPPLE_TEST_OPENBAO=/absolute/path/to/bao \
+CRABAPPLE_TEST_SIGNING_PROBE="$PWD/target/debug/examples/macos_signing_probe" \
+CRABAPPLE_EXECUTABLE=/absolute/path/to/Crabapple.app/Contents/MacOS/crabapple \
+CRABAPPLE_TEST_GUEST_IMAGE=/absolute/path/to/provisioned-guest-fixture \
+CRABAPPLE_TEST_GUEST_HOME=/Users/admin \
+  cargo test --locked --offline --features macos-vm-tests --test apple_signing \
+  live_grants_end_before_a_replacement_boot -- --nocapture
+```
 
 The executor can attach an explicitly requested `cache.img` alongside the boot
 disk. Both images must be private, nonempty regular files under the prepared

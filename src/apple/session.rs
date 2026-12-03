@@ -69,6 +69,7 @@ impl Session {
 
     /// The caller must supply only this boot's private Link; boot IDs do not authenticate a peer.
     // [spec:ars:req:crabapple.guest.protocol]
+    // [spec:ars:req:crabapple.isolation.signing]
     pub fn poll(&mut self, link: &mut Link, settings: &settings::Settings) -> Result<()> {
         ensure!(!self.revoked, "guest session has been revoked");
         let result = self.poll_inner(link, settings);
@@ -78,6 +79,7 @@ impl Session {
         result
     }
 
+    // [spec:ars:req:crabapple.isolation.signing]
     pub fn revoke(&mut self) -> Result<()> {
         self.revoked = true;
         self.incoming.clear();

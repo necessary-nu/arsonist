@@ -163,14 +163,29 @@ fn session_revocation_discards_queued_replies_and_grants() {
     session
         .accept(event(4, GuestEvent::AgentReady {}), prepare)
         .unwrap();
+    assert!(session.drain().unwrap());
     session
-        .accept(event(5, GuestEvent::Completed { success: true }), prepare)
+        .accept(
+            event(
+                5,
+                GuestEvent::SigningRequest {
+                    channel: 1,
+                    data: request(),
+                },
+            ),
+            prepare,
+        )
+        .unwrap();
+    let response = reply(session.signing.as_mut().unwrap());
+    session.queue(response).unwrap();
+    session
+        .accept(event(6, GuestEvent::Completed { success: true }), prepare)
         .unwrap();
     assert!(session.outgoing.is_empty());
     assert!(session.signing.as_ref().unwrap().channels.is_empty());
     assert!(
         session
-            .accept(event(6, GuestEvent::SigningOpen { channel: 2 }), prepare)
+            .accept(event(7, GuestEvent::SigningOpen { channel: 2 }), prepare)
             .is_err()
     );
     let mut replacement = Broker::new(store.clone(), "replacement").unwrap();
@@ -180,7 +195,7 @@ fn session_revocation_discards_queued_replies_and_grants() {
         reply(&mut replacement),
         HostCommand::SigningReply { channel: 1, .. }
     ));
-    assert_eq!(store.0.load(Ordering::SeqCst), 2);
+    assert_eq!(store.0.load(Ordering::SeqCst), 3);
 }
 
 #[test]
@@ -206,4 +221,65 @@ fn protocol_failure_revokes_every_established_channel() {
     assert!(session.poll(&mut link, &settings).is_err());
     session.revoke().unwrap();
     assert!(!session.drain().unwrap());
+}
+
+#[test]
+// [spec:ars:req:crabapple.isolation.signing/test]
+fn stale_boot_requests_cannot_use_a_sibling_grant() {
+    use crate::apple::{
+        link::Link,
+        session::{
+            GuestEvent, Session,
+            settings::Settings,
+            tests::{config, event, job},
+        },
+    };
+    let (config, image) = config();
+    let settings = Settings::new(&config, &config.slots[0], &image, None).unwrap();
+    let stores = [Arc::new(Memory::default()), Arc::new(Memory::default())];
+    let mut sessions = vec![];
+    for (name, store) in ["previous", "current"].into_iter().zip(&stores) {
+        let mut session = Session::new(name.into(), None);
+        for (sequence, kind) in [
+            GuestEvent::Hello {},
+            GuestEvent::BootstrapReady {},
+            GuestEvent::SigningOpen { channel: 1 },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut message = event(sequence as u64, kind);
+            message.boot_id = (sequence != 0).then(|| name.into());
+            session
+                .accept(message, || {
+                    let mut prepared = job()?;
+                    prepared.job.signing = true;
+                    prepared.signing = Some(store.clone());
+                    Ok(prepared)
+                })
+                .unwrap();
+        }
+        sessions.push(session);
+    }
+    let mut stale = event(
+        3,
+        GuestEvent::SigningRequest {
+            channel: 1,
+            data: request(),
+        },
+    );
+    stale.boot_id = Some("previous".into());
+    sessions[1].incoming = serde_json::to_vec(&stale).unwrap();
+    sessions[1].incoming.push(b'\n');
+    let (mut link, _worker) = Link::new(config.network.subnet.slot(1).unwrap()).unwrap();
+    assert!(sessions[1].poll(&mut link, &settings).is_err());
+    assert!(sessions[1].signing.as_ref().unwrap().channels.is_empty());
+    assert_eq!(stores[1].0.load(Ordering::SeqCst), 0);
+    sessions[0].accept(stale, job).unwrap();
+    assert!(matches!(
+        reply(sessions[0].signing.as_mut().unwrap()),
+        HostCommand::SigningReply { channel: 1, .. }
+    ));
+    assert_eq!(stores[0].0.load(Ordering::SeqCst), 1);
+    sessions[0].revoke().unwrap();
 }
