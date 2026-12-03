@@ -730,10 +730,32 @@ children (
                     main ([spec:ars:req:crabapple.lifecycle.drain] [spec:ars:req:crabapple.lifecycle.recovery] [spec:ars:req:crabapple.lifecycle.dispose])
                 }
                 deps (
-                    crabapple.confinement
-                    crabapple.network
+                    crabapple.guest
                     crabapple.credentials
-                    crabapple.worker
+                    crabapple.executor
+                    crabapple.images
+                )
+                log (
+                    {
+                        at 2026-12-03T01:52:00.645912Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "Proceed with lifecycle implementation and unprivileged failure-path testing using the delivered executor, private images, guest channel and revocable broker. These operations control Arsonist-owned processes/endpoints and do not require resolving the separate framework-helper NAT counterexample or a live Buildkite queue first. Inspection found that stopping/error paths retain Link's host egress sockets until later disposal, and retryable disposal/restart reconciliation still need work. Replace the whole confinement/network/worker prerequisites with the delivered component prerequisites; retain all three explicitly on crabapple.acceptance. No lifecycle, confinement, network or CI acceptance requirement is removed or weakened; partial implementation will not receive full coverage claims."
+                    }
+
+                    {
+                        at 2026-12-03T01:54:15.212021Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-03T02:04:53.263311Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Fixed two reproduced lifecycle failures: force left the assigned network endpoint usable until later disposal, and retrying completed private-directory removal failed with ENOENT. Terminal/start/error/ownership-loss paths now drop Link and its host TCP/UDP egress sockets together with broker grants before waiting for VM termination; graceful drain retains grants until completion. Executor::finish borrows the owned child so a timeout leaves it available for retry; disposal relinquishes the executor only after a successful reap. Directory removal records successful completion while still refusing moved/replacement paths. Ownership release tracks Held/Unlinked/Released, so a failed directory sync can be retried without unlinking a new owner's record; rebinding released ownership is refused. Native regressions prove closed Unix endpoints and host TCP connections, retained child handles, retry after directory permission failure, and replacement preservation. All 192 native workspace tests plus fmt/Clippy and all-target Linux musl cross-compilation pass. The real local-OpenBao VM suite passed four successive macOS boots (force, ownership loss, graceful drain, normal replacement) under UID/eUID 501; all stopped/reaped and removed private state while preserving source fingerprints. These are in-process retry checkpoints only: durable supervisor-restart reconciliation, sandbox-container residue, and full lifecycle acceptance remain open. No full lifecycle coverage annotation or version bump."
+                    }
                 )
             }
 
@@ -750,7 +772,12 @@ children (
                 id crabapple.acceptance
                 title "Exercise macOS CI pools and preserve Linux behavior"
                 kind @test
-                deps (crabapple.isolation)
+                deps (
+                    crabapple.isolation
+                    crabapple.confinement
+                    crabapple.network
+                    crabapple.worker
+                )
             }
 
             {

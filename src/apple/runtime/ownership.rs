@@ -16,12 +16,19 @@ use serde::Serialize;
 
 use crate::apple::permissions;
 
+#[derive(PartialEq, Eq)]
+enum Phase {
+    Held,
+    Unlinked,
+    Released,
+}
+
 pub(super) struct Ownership {
     directory: File,
     file: File,
     path: PathBuf,
     contents: Vec<u8>,
-    released: bool,
+    phase: Phase,
 }
 
 impl Ownership {
@@ -53,7 +60,7 @@ impl Ownership {
             file,
             path: state.join("slots").join(slot).join("active.json"),
             contents: vec![],
-            released: false,
+            phase: Phase::Held,
         };
         ownership.record(&serde_json::json!({"version": 1, "supervisor_pid": std::process::id(), "state": "preparing"}))?;
         ownership.directory.sync_all()?;
@@ -61,6 +68,7 @@ impl Ownership {
     }
 
     pub fn bind(&mut self, boot: &str, directory: &Path) -> Result<()> {
+        self.verify()?;
         self.record(&serde_json::json!({
             "version": 1, "supervisor_pid": std::process::id(), "state": "owned",
             "boot_id": boot, "directory": directory,
@@ -79,7 +87,10 @@ impl Ownership {
     }
 
     pub fn verify(&self) -> Result<()> {
-        ensure!(!self.released, "slot ownership has been released");
+        ensure!(
+            self.phase == Phase::Held,
+            "slot ownership has been released"
+        );
         let named = File::from(
             open(
                 &self.path,
@@ -110,19 +121,22 @@ impl Ownership {
 
     /// Release only after private state is removed and the VM and executor are known absent.
     pub fn release(&mut self) -> Result<()> {
-        if self.released {
+        if self.phase == Phase::Released {
             return Ok(());
         }
-        self.verify()?;
-        let named = fstatat(&self.directory, "active.json", AtFlags::AT_SYMLINK_NOFOLLOW)?;
-        let owned = self.file.metadata()?;
-        ensure!(
-            named.st_dev as u64 == owned.dev() && named.st_ino == owned.ino(),
-            "slot ownership changed; refusing to remove its record"
-        );
-        unlinkat(&self.directory, "active.json", UnlinkatFlags::NoRemoveDir)?;
+        if self.phase == Phase::Held {
+            self.verify()?;
+            let named = fstatat(&self.directory, "active.json", AtFlags::AT_SYMLINK_NOFOLLOW)?;
+            let owned = self.file.metadata()?;
+            ensure!(
+                named.st_dev as u64 == owned.dev() && named.st_ino == owned.ino(),
+                "slot ownership changed; refusing to remove its record"
+            );
+            unlinkat(&self.directory, "active.json", UnlinkatFlags::NoRemoveDir)?;
+            self.phase = Phase::Unlinked;
+        }
         self.directory.sync_all()?;
-        self.released = true;
+        self.phase = Phase::Released;
         Ok(())
     }
 }

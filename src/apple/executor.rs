@@ -196,7 +196,7 @@ impl Executor {
         self.child.try_wait().context("waiting for Crabapple")
     }
 
-    pub fn finish(mut self, timeout: Duration) -> Result<ExitStatus> {
+    pub fn finish(&mut self, timeout: Duration) -> Result<ExitStatus> {
         let deadline = Instant::now() + timeout;
         loop {
             if let Some(status) = self.exited()? {

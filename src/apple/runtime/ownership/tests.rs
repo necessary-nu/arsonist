@@ -67,6 +67,22 @@ fn disposal_releases_only_the_record_it_owns() {
 }
 
 #[test]
+fn release_retry_never_unlinks_a_replacement_owner() {
+    let fixture = Fixture::new();
+    let mut first = Ownership::reserve(&fixture.0, "mac-1").unwrap();
+    unlinkat(&first.directory, "active.json", UnlinkatFlags::NoRemoveDir).unwrap();
+    first.phase = Phase::Unlinked;
+    let mut replacement = Ownership::reserve(&fixture.0, "mac-1").unwrap();
+    replacement.bind("new", Path::new("/private/new")).unwrap();
+    assert!(first.verify().is_err());
+    assert!(first.bind("old", Path::new("/private/old")).is_err());
+    first.release().unwrap();
+    first.release().unwrap();
+    replacement.verify().unwrap();
+    replacement.release().unwrap();
+}
+
+#[test]
 fn altered_or_unlinked_bindings_lose_ownership() {
     for mode in ["contents", "removed", "mode", "link", "parent"] {
         let fixture = Fixture::new();

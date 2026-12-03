@@ -105,6 +105,27 @@ fn source_links_and_replaced_directories_are_rejected() {
 }
 
 #[test]
+fn interrupted_directory_removal_is_safe_to_retry() {
+    let path = temporary();
+    let parent = directory(&path).unwrap();
+    let owned = Directory::create(&parent, &path, c"owned", false).unwrap();
+    let locked = owned.path.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("private-state"), "job data").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(owned.remove().is_err());
+    assert!(locked.join("private-state").exists());
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    owned.remove().unwrap();
+    owned.remove().unwrap();
+    fs::create_dir(&owned.path).unwrap();
+    fs::write(owned.path.join("replacement"), "keep").unwrap();
+    assert!(owned.remove().is_err());
+    assert_eq!(fs::read(owned.path.join("replacement")).unwrap(), b"keep");
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn acl_grants_cannot_bypass_private_mode_bits() {
     let uid = nix::unistd::getuid();
     assert!(!uid.is_root() && uid == nix::unistd::geteuid());

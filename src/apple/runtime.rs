@@ -129,10 +129,16 @@ struct Cached {
 }
 
 impl Boot {
+    fn revoke(&mut self) -> Result<()> {
+        self.link.take();
+        self.worker.take();
+        self.session.revoke()
+    }
+
     // [spec:ars:req:crabapple.isolation.signing]
     fn require_ownership(&mut self) -> Result<()> {
         if let Err(error) = self.ownership.verify() {
-            self.session.revoke()?;
+            self.revoke()?;
             return Err(error);
         }
         Ok(())
@@ -141,7 +147,7 @@ impl Boot {
     // [spec:ars:req:crabapple.isolation.signing]
     fn stop_vm(&mut self) -> Result<()> {
         self.stopping = true;
-        self.session.revoke()?;
+        self.revoke()?;
         if !self.stopped
             && self.stop_deadline.is_none()
             && let Some(executor) = &mut self.executor
@@ -177,8 +183,57 @@ impl Boot {
     }
 }
 
+#[cfg(test)]
+mod tests;
+
 impl supervisor::Boot for Boot {
     fn start(&mut self) -> Result<()> {
+        let result = self.start_boot();
+        if result.is_err() {
+            self.revoke()?;
+        }
+        result
+    }
+
+    fn poll(&mut self) -> Result<Option<bool>> {
+        let result = self.poll_boot();
+        if result.is_err() {
+            self.revoke()?;
+        }
+        result
+    }
+
+    fn drain(&mut self) -> Result<()> {
+        self.require_ownership()?;
+        if !self.stopping {
+            match self.session.drain() {
+                Ok(true) => {}
+                Ok(false) => self.stop_vm()?,
+                Err(error) => {
+                    self.revoke()?;
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn force(&mut self) -> Result<()> {
+        self.stop_vm()
+    }
+
+    fn dispose(&mut self) -> Result<()> {
+        self.revoke()?;
+        self.dispose_boot()
+    }
+
+    fn poll_interval(&self) -> Option<Duration> {
+        Some(Duration::from_millis(5))
+    }
+}
+
+impl Boot {
+    fn start_boot(&mut self) -> Result<()> {
         self.require_ownership()?;
         ensure!(
             !self.attempted && !self.disposed && !self.stopping,
@@ -209,37 +264,6 @@ impl supervisor::Boot for Boot {
         Ok(())
     }
 
-    fn poll(&mut self) -> Result<Option<bool>> {
-        let result = self.poll_boot();
-        if result.is_err() {
-            self.session.revoke()?;
-        }
-        result
-    }
-
-    fn drain(&mut self) -> Result<()> {
-        self.require_ownership()?;
-        if !self.stopping && !self.session.drain()? {
-            self.stop_vm()?;
-        }
-        Ok(())
-    }
-
-    fn force(&mut self) -> Result<()> {
-        self.stop_vm()
-    }
-
-    fn dispose(&mut self) -> Result<()> {
-        self.session.revoke()?;
-        self.dispose_boot()
-    }
-
-    fn poll_interval(&self) -> Option<Duration> {
-        Some(Duration::from_millis(5))
-    }
-}
-
-impl Boot {
     fn poll_boot(&mut self) -> Result<Option<bool>> {
         ensure!(!self.disposed, "Apple boot is disposed");
         self.require_ownership()?;
@@ -247,12 +271,15 @@ impl Boot {
             self.poll_executor()?;
         }
         if self.stopped {
-            self.session.revoke()?;
+            self.revoke()?;
             return Ok(Some(self.session.completed().unwrap_or(false)));
         }
-        let link = self.link.as_mut().context("Apple boot has no guest link")?;
-        link.poll()?;
         if !self.stopping {
+            let link = self
+                .link
+                .as_mut()
+                .context("boot communication grants have been revoked")?;
+            link.poll()?;
             let was_ready = self.session.ready();
             self.session.poll(link, &self.settings)?;
             if self.session.ready() && !was_ready {
@@ -306,7 +333,7 @@ impl Boot {
             }
             let status = self
                 .executor
-                .take()
+                .as_mut()
                 .expect("checked executor")
                 .finish(Duration::from_secs(10))?;
             ensure!(
@@ -314,9 +341,8 @@ impl Boot {
                 "executor did not exit cleanly; slot remains quarantined"
             );
             self.reaped = true;
+            self.executor.take();
         }
-        self.worker.take();
-        self.link.take();
         if let Some(cache) = &mut self.cache {
             cache.lease.reclaim()?;
         }

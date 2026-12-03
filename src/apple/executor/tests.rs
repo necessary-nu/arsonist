@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn a_reap_timeout_preserves_the_child_for_retry() {
+    let child = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let (control, _peer) = UnixStream::pair().unwrap();
+    let channel = Channel::inherited(control.as_raw_fd(), nix::unistd::geteuid().as_raw()).unwrap();
+    let mut executor = Executor {
+        child,
+        channel,
+        boot: "test".into(),
+        command_sequence: 1,
+        event_sequence: 1,
+        state: Some(State::Stopped),
+    };
+    assert!(executor.finish(Duration::ZERO).is_err());
+    assert!(executor.exited().unwrap().is_none());
+    executor.child.stdin.take();
+    assert!(executor.finish(Duration::from_secs(2)).unwrap().success());
+    assert!(executor.finish(Duration::ZERO).unwrap().success());
+}
+
+#[test]
 fn invalid_events_cannot_advance_current_boot() {
     let mut state = Some(State::Starting);
     let mut sequence = 2;

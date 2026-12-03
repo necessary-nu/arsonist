@@ -102,7 +102,7 @@ printf 'input-ready\n'
     let mut runtime = AppleRuntime;
     let record = root.join("slots/macos-1/active.json");
     let mut previous = std::collections::BTreeSet::new();
-    for mode in ["force", "ownership", "complete"] {
+    for mode in ["force", "ownership", "drain", "complete"] {
         fs::write(input.join("key.pub"), server.public_key()?)?;
         config.pools[0].env.insert(
             "FIXTURE_SIGNING_MODE".into(),
@@ -210,7 +210,9 @@ fn exercise(
                 .err()
                 .context("restoring ownership revived the old signing session")?;
             ensure!(
-                failure.to_string().contains("session has been revoked"),
+                failure
+                    .to_string()
+                    .contains("communication grants have been revoked"),
                 "unexpected revoked-session failure: {failure:#}"
             );
             std::thread::sleep(Duration::from_millis(5));
@@ -220,9 +222,20 @@ fn exercise(
             "revoked guest reached OpenBao again"
         );
     }
-    boot.force()?;
+    if mode == "drain" {
+        boot.drain()?;
+    } else {
+        boot.force()?;
+    }
     let deadline = Instant::now() + Duration::from_secs(45);
-    while boot.poll()?.is_none() {
+    loop {
+        if let Some(success) = boot.poll()? {
+            ensure!(
+                success == (mode == "drain"),
+                "unexpected completion after {mode}"
+            );
+            break;
+        }
         ensure!(Instant::now() < deadline, "forced VM stop timed out");
         std::thread::sleep(Duration::from_millis(5));
     }

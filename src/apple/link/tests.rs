@@ -1,6 +1,39 @@
 use super::*;
 use std::time::Duration;
 
+#[test]
+fn dropping_a_link_closes_its_host_egress_connection() {
+    use std::{
+        io::Read,
+        net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
+    };
+    let address = "172.30.0.0/16"
+        .parse::<crate::net::Subnet>()
+        .unwrap()
+        .slot(0)
+        .unwrap();
+    let (mut link, _worker) = Link::new(address.clone()).unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let host = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    host.set_nonblocking(true).unwrap();
+    let (mut remote, _) = listener.accept().unwrap();
+    remote
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    assert!(link.egress.admit(
+        policy::TcpRoute {
+            destination: SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 1), 443),
+            source_port: 40000,
+            syn: true,
+        },
+        address.guest_ip,
+        &mut link.sockets,
+        |_| Ok(host)
+    ));
+    drop(link);
+    assert_eq!(remote.read(&mut [0]).unwrap(), 0);
+}
+
 struct Client {
     endpoint: UnixDatagram,
     device: device::Packets,

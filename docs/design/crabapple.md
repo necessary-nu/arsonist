@@ -158,7 +158,7 @@ checked that the source disk and NVRAM fingerprints were unchanged.
 The recovery test uses a disposable, loopback-only OpenBao server and the
 production `AppleRuntime`, including its AppRole configuration. A Rust guest
 probe opens one SSH connection and repeatedly signs and verifies messages on
-it. Three successive VMs exercise forced stop, ownership loss, and normal
+it. Successive VMs exercise forced stop, ownership loss, graceful drain, and normal
 completion after replacement. Changing the ownership record revokes the live
 session; restoring its exact bytes cannot revive it. The OpenBao audit log
 confirms that revoked sessions stop requesting signatures. Between boots the
@@ -178,6 +178,22 @@ CRABAPPLE_TEST_GUEST_HOME=/Users/admin \
   cargo test --locked --offline --features macos-vm-tests --test apple_signing \
   live_grants_end_before_a_replacement_boot -- --nocapture
 ```
+
+Terminal lifecycle paths drop the assigned network endpoint and its native
+egress sockets together with the signing grants, before waiting for VM
+termination. Graceful drain keeps these channels available until the agent
+completes. The separate executor control connection remains available to
+request and observe shutdown. A failed launch or polling error also revokes
+the boot's communication grants.
+
+Cleanup retains the executor handle when its exit wait times out, allowing a
+later disposal attempt to reap the same child. Successful private-directory
+removal is remembered so retrying it does not fail merely because the path is
+gone; a moved directory or replacement at that path is still rejected.
+Ownership release separately tracks unlinking and directory synchronization,
+so retrying a failed synchronization cannot unlink a replacement owner's record.
+These are in-process retry checkpoints. Durable supervisor-restart
+reconciliation and sandbox-container residue cleanup remain open.
 
 The executor can attach an explicitly requested `cache.img` alongside the boot
 disk. Both images must be private, nonempty regular files under the prepared

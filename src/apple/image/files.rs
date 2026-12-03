@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     ffi::CStr,
     fs::{self, File, OpenOptions},
     io,
@@ -67,6 +68,7 @@ pub(super) fn immutable_file(directory: &File, name: &CStr) -> Result<File> {
 pub(super) struct Directory {
     pub path: PathBuf,
     pub file: File,
+    removed: Cell<bool>,
 }
 
 impl Directory {
@@ -95,17 +97,27 @@ impl Directory {
         Ok(Self {
             path: parent_path.join(name.to_str()?),
             file,
+            removed: Cell::new(false),
         })
     }
 
     pub fn remove(&self) -> Result<()> {
-        let named = fs::symlink_metadata(&self.path)?;
+        let named = match fs::symlink_metadata(&self.path) {
+            Ok(named) => named,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && self.removed.get() => {
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        };
         let owned = self.file.metadata()?;
         ensure!(
             named.is_dir() && (named.dev(), named.ino()) == (owned.dev(), owned.ino()),
             "boot directory was replaced; refusing to remove it"
         );
-        fs::remove_dir_all(&self.path).with_context(|| format!("removing {}", self.path.display()))
+        fs::remove_dir_all(&self.path)
+            .with_context(|| format!("removing {}", self.path.display()))?;
+        self.removed.set(true);
+        Ok(())
     }
 }
 
