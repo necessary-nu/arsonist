@@ -683,7 +683,29 @@ children (
                 implements {
                     main ([spec:ars:req:crabapple.isolation.signing])
                 }
-                deps (crabapple.guest crabapple.confinement security.agent)
+                deps (crabapple.guest security.agent)
+                log (
+                    {
+                        at 2026-12-03T01:07:36.053605Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "Implement boot-bound signing transport and revocation using the existing broker while framework-helper confinement remains blocked. The bootstrap endpoint and broker prerequisites are delivered; the missing helper NAT restriction does not prevent implementing or unprivileged testing of credential-channel revocation with in-memory test keys. Remove the dependency on the whole confinement delivery; lifecycle and acceptance continue to depend on both confinement and credentials. Existing Linux listener-lifetime semantics remain unchanged."
+                    }
+
+                    {
+                        at 2026-12-03T01:08:57.79485Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-03T01:14:15.43446Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Added Background::serve_channel and Grant to the existing host signing broker. A supplied authenticated Unix connection uses the existing Agent/KeyStore implementation with strict complete SSH framing capped at 32 KiB. Explicit revoke, handle drop, dispatcher termination and runtime teardown shut down established sockets; aborting an in-flight request prevents its reply from reaching the revoked peer even if the backend operation finishes. The existing listener API and its deliberately persistent accepted connections are unchanged. Three unprivileged tests verify signatures, per-channel independence, idempotent revocation, replacement isolation, in-flight signing cancellation at the channel, runtime teardown, partial/coalesced framing and invalid/oversized frames. The first malformed-frame test exposed a retained shutdown descriptor keeping the connection open; a dispatcher lifetime guard fixed it. Format, Clippy, all 176 workspace tests and Linux all-target cross-compilation pass. Only Tokio's I/O feature and its existing bytes dependency edge were enabled; no package or protocol versions changed. This is the broker primitive, not complete macOS signing: boot-endpoint authentication, guest Unix socket transport, and ownership/lifecycle revocation wiring remain open, so the signing rule is not claimed covered."
+                    }
+                )
             }
 
             {
@@ -743,6 +765,13 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "Verified the actual macOS bootstrap CLI with the official ARM64 Buildkite 3.130.0 agent against a local API fixture, all as UID/eUID 501. The release archive SHA-256 d5949a9fab83e274280c91949dea277b98315b1c45ec4e812859394ed56d7619 matches GitHub release metadata. Five cases pass: successful job, failed polling job, drain during an active job, failed acquired job, and idle drain. Assertions cover one registration and accepted job, configured environment/files/hooks, no inherited host canary, readiness before completion, job output/exit reported to the fixture, rejection of a second dispatched job, disconnect, and consumed-boot restart refusal. Real-agent and existing controlled-agent tests pass together in 12.87s; a shared test lock prevents their fixed bootstrap port from racing. Format, Clippy, and all 173 ordinary workspace tests pass. Upstream behavior is explicit: polling agents may exit cleanly after a failed job; --reflect-exit-status applies to --acquire-job, so the completion event remains agent status. No requirement coverage is claimed: these tests run on the current host with a fixture service, not in a VM against Buildkite. Real CI queue/token details were requested while independent verification continued. Framework-helper confinement remains blocked."
+                    }
+
+                    {
+                        at 2026-12-03T01:07:35.933653Z
+                        author "brendan@necessary.nu"
+                        kind @blocker
+                        text "The actual Buildkite agent passes native registration/job/drain/restart cases (db02455), and the real VM has verified bootstrap, files, caches and egress. Completing live Buildkite-dispatched VM acceptance needs a dedicated test queue and agent-token file; these were requested and are not yet supplied. Keep the worker rule uncovered."
                     }
                 )
             }

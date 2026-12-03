@@ -59,7 +59,15 @@ bao write -f auth/approle/role/bao-ssh-agent/secret-id
 `Agent` is an ssh-agent-lib `Session` over any `KeyStore`, of which
 `Transit` is the real one. A program without an async runtime of its own
 can serve agents from a `Background`, one `Serving` per listener, which
-stops listening when dropped. arsonist does that for each VM it boots.
+stops listening when dropped. Established connections keep working until
+their clients disconnect. Arsonist's Linux backend uses this listener API.
+
+For a connection whose owner is already authenticated, `Background::serve_channel`
+returns a `Grant`. Revoking or dropping it shuts down the connection, including
+pending replies; an already-running OpenBao call may finish without delivering
+its result. Each SSH message is bounded to 32 KiB. The caller must establish
+the connection's ownership and revoke every grant belonging to a terminated
+owner. This API opens no listener and does not authenticate boot identifiers.
 
 ## Testing
 
