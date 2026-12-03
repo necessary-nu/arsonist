@@ -660,6 +660,13 @@ children (
                         kind @note
                         text "Integrate bounded TCP forwarding with the private NIC and slot runtime. New connections require validated guest MAC/IP, IP/TCP checksums, a SYN and an admitted interface-bound destination; fragments, IPv4 options and IPv6 are rejected. Limit each boot to 128 flows with 64 KiB buffers per direction and 30-second connection/handshake deadlines. Preserve backpressure, concurrent streams, half-close in either direction and closing TCP tuples. Restrict ARP to the gateway so AnyIP cannot claim the guest address. Native gates pass: 157 library tests, guest CLI and signal integration tests, and eight broker tests; Linux all-target cross-compilation passes. The real nine-boot macOS regression passed in 1025.75 seconds at UID/eUID 501, including all five supervisor cases with forwarding enabled. This verifies bootstrap/cache/drain/disposal regression; UDP forwarding, DNS and actual external guest egress acceptance are still open, as is framework-helper confinement. No package or protocol version changed."
                     }
+
+                    {
+                        at 2026-12-03T00:47:10.526488Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Implemented selected-uplink UDP forwarding and DHCP resolver advertisement. UDP sockets and response queues are bounded; replies preserve ports, checksums, and large-datagram fragmentation. Expiry and destination-policy revocation release sockets and pending replies. A real guest exposed starvation when macOS startup traffic filled all 128 UDP flows; replacing the least recently used flow fixed the DNS timeout without increasing the bound. Validation: formatting, Clippy, and all 173 native workspace tests pass; Linux all-target cross-compilation passes. The unprivileged apple_network fixture passed in 83.35s on host 27.2 / guest 26.3: direct DNS lookup, normal hostname-based HTTPS, denied access to a positively checked host listener, clean stop/reap/disposal, and unchanged source image. Actual Buildkite execution and framework-helper confinement remain unverified; this is progress toward the network rule, not its delivery."
+                    }
                 )
             }
 

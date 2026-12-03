@@ -259,9 +259,34 @@ including rejection of datagrams from another peer and invalid interface
 bindings. A simulated guest exchanges 250 KB requests and 200 KB responses
 with native TCP peers, closing either direction first; further cases check
 concurrent streams, limits, timeout cleanup, malformed packets and gateway-only
-ARP replies. UDP forwarding, DNS configuration and real-guest egress validation
-remain open. These tests do not establish the executor's framework-helper
-confinement.
+ARP replies.
+
+UDP forwarding retains at most 128 connected flows, expires idle flows after
+60 seconds, and evicts the least recently used flow when a new one needs space.
+This keeps macOS startup traffic from starving later DNS requests. Replies
+are accepted only from each flow's destination. Host
+interface addresses are refreshed during polling; destinations that become
+forbidden lose their UDP flow and pending reply. The outgoing frame queue is
+bounded, with at most one additional reply waiting for space. Replies up to
+65,507 bytes are emitted in IPv4 fragments that fit the private NIC's MTU.
+Guest-originated fragments and IPv4 options remain unsupported and are denied.
+Native tests cover complete datagrams, empty replies, unrelated peers, maximum
+size replies, congestion, limits, expiry and policy revocation.
+
+DHCP advertises one to three resolvers from `network.dns`. When it is empty,
+Arsonist reads DHCP resolvers from the selected uplink; if DHCP supplies none,
+it uses the existing host resolver discovery. Resolver addresses must pass the
+same egress policy as other destinations. No host resolver proxy or alternate
+uplink is introduced. Duplicate resolvers are removed; invalid or excessive
+resolver configuration fails before boot.
+
+The opt-in `apple_network` test uses the same detached guest fixture as
+`apple_bootstrap`. It performs a DNS lookup and HTTPS request to
+`one.one.one.one` inside one fresh guest. A host listener is first checked
+locally, then must receive no connection from that guest. Agent readiness is
+reported only after those checks pass. Use the same `CRABAPPLE_*` fixture
+variables and select `--test apple_network`. These tests do not establish the
+executor's framework-helper confinement.
 
 ## Host commands and upgrades
 

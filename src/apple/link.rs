@@ -14,6 +14,7 @@ use smoltcp::{
 
 use crate::{apple::network::Uplink, net::SlotAddress};
 
+mod datagrams;
 mod device;
 mod dhcp;
 mod egress;
@@ -43,6 +44,8 @@ pub struct Link {
     next_connect: Instant,
     uplink: Option<Uplink>,
     egress: egress::Egress,
+    datagrams: datagrams::Datagrams,
+    dns: Vec<Ipv4Address>,
     pub statistics: Statistics,
 }
 
@@ -101,6 +104,8 @@ impl Link {
                 next_connect: Instant::now(),
                 uplink: None,
                 egress: egress::Egress::default(),
+                datagrams: datagrams::Datagrams::default(),
+                dns: vec![],
                 statistics: Statistics::default(),
             },
             worker,
@@ -112,13 +117,18 @@ impl Link {
         network: &crate::config::Network,
     ) -> Result<(Self, UnixDatagram)> {
         let uplink = Uplink::new(network)?;
+        let dns = uplink.resolvers(&network.dns)?;
         let (mut link, worker) = Self::new(address)?;
         link.interface.set_any_ip(true);
         link.uplink = Some(uplink);
+        link.dns = dns;
         Ok((link, worker))
     }
 
     pub fn poll(&mut self) -> Result<()> {
+        if let Some(uplink) = &mut self.uplink {
+            uplink.refresh()?;
+        }
         let control = self.sockets.get_mut::<tcp::Socket>(self.control);
         if !self.connected
             && control.state() == tcp::State::Closed
@@ -173,7 +183,26 @@ impl Link {
                     },
                 );
             }
-            if allowed && self.device.incoming.len() < device::BURST {
+            let forwarded = !allowed
+                && self.uplink.as_ref().is_some_and(|uplink| {
+                    policy::udp_route(
+                        &buffer[..length],
+                        &self.address,
+                        self.guest_mac,
+                        self.host_mac,
+                    )
+                    .is_some_and(|route| {
+                        uplink.allows(route.destination)
+                            && self.datagrams.send(route, |destination| {
+                                Ok(uplink
+                                    .connect(destination, nix::sys::socket::SockType::Datagram)?
+                                    .into())
+                            })
+                    })
+                });
+            if forwarded {
+                self.statistics.accepted_frames += 1;
+            } else if allowed && self.device.incoming.len() < device::BURST {
                 self.device.incoming.push_back(buffer[..length].to_vec());
                 self.statistics.accepted_frames += 1;
             } else {
@@ -195,7 +224,7 @@ impl Link {
                 continue;
             }
             if let Some((reply, ack)) =
-                dhcp::reply(&buffer[..length], &self.address, self.guest_mac)
+                dhcp::reply(&buffer[..length], &self.address, self.guest_mac, &self.dns)
             {
                 socket.send_slice(&reply, (Ipv4Address::BROADCAST, 68))?;
                 self.statistics.dhcp_acks += usize::from(ack);
@@ -203,6 +232,15 @@ impl Link {
         }
         self.interface
             .poll(now, &mut self.device, &mut self.sockets);
+        if let Some(uplink) = &self.uplink {
+            self.datagrams.poll(
+                &self.address,
+                self.guest_mac,
+                self.host_mac,
+                &mut self.device.outgoing,
+                |destination| uplink.allows(destination),
+            );
+        }
         while let Some(frame) = self.device.outgoing.front() {
             match self.endpoint.send(frame) {
                 Ok(written) => ensure!(written == frame.len(), "partial guest Ethernet datagram"),

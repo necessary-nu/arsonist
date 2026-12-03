@@ -6,8 +6,9 @@ pub(super) fn reply(
     bytes: &[u8],
     address: &SlotAddress,
     guest: EthernetAddress,
+    dns: &[Ipv4Address],
 ) -> Option<(Vec<u8>, bool)> {
-    if bytes.get(..3) != Some(&[1, 1, 6]) || !complete_options(bytes.get(240..)?) {
+    if dns.len() > 3 || bytes.get(..3) != Some(&[1, 1, 6]) || !complete_options(bytes.get(240..)?) {
         return None;
     }
     let packet = DhcpPacket::new_checked(bytes).ok()?;
@@ -52,7 +53,7 @@ pub(super) fn reply(
         client_identifier: request.client_identifier,
         server_identifier: Some(address.host_ip),
         parameter_request_list: None,
-        dns_servers: None,
+        dns_servers: (granted && !dns.is_empty()).then(|| dns.iter().copied().collect()),
         max_size: None,
         lease_duration: granted.then_some(3600),
         renew_duration: granted.then_some(1800),

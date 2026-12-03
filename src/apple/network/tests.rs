@@ -206,3 +206,47 @@ fn invalid_bindings_never_return_an_unbound_socket() {
     }
     assert!(socket::connect(if_nametoindex("lo0").unwrap(), destination, SockType::Raw).is_err());
 }
+
+#[test]
+fn resolver_selection_uses_the_egress_policy() {
+    let mut uplink = Uplink {
+        name: "synthetic".into(),
+        index: 1,
+        subnet: "172.30.0.0/16".parse().unwrap(),
+        current: Addresses::default(),
+    };
+    uplink.current.host.insert("192.168.1.2".parse().unwrap());
+    uplink
+        .current
+        .broadcast
+        .insert("192.168.1.255".parse().unwrap());
+    let candidates: Vec<_> = ["1.1.1.1", "192.168.1.1", "1.1.1.1", "9.9.9.9"]
+        .map(|s| s.parse().unwrap())
+        .into();
+    assert_eq!(
+        uplink.select_resolvers(&candidates).unwrap(),
+        candidates[..2]
+            .iter()
+            .copied()
+            .chain([candidates[3]])
+            .collect::<Vec<_>>()
+    );
+    for invalid in [
+        "127.0.0.1",
+        "0.0.0.0",
+        "169.254.1.1",
+        "192.168.1.2",
+        "192.168.1.255",
+        "172.30.0.2",
+        "224.0.0.1",
+    ] {
+        assert!(
+            uplink
+                .select_resolvers(&[invalid.parse().unwrap()])
+                .is_err()
+        );
+    }
+    assert!(uplink.select_resolvers(&[]).is_err());
+    let too_many = ["1.1.1.1", "1.0.0.1", "9.9.9.9", "8.8.8.8"].map(|s| s.parse().unwrap());
+    assert!(uplink.select_resolvers(&too_many).is_err());
+}

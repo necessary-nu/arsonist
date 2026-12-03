@@ -4,7 +4,7 @@ use smoltcp::{
     phy::ChecksumCapabilities,
     wire::{
         ArpPacket, ArpRepr, EthernetAddress, EthernetFrame, EthernetProtocol, IpProtocol,
-        Ipv4Packet, TcpControl, TcpPacket, TcpRepr, UdpPacket,
+        Ipv4Packet, TcpControl, TcpPacket, TcpRepr, UdpPacket, UdpRepr,
     },
 };
 
@@ -24,6 +24,65 @@ pub(super) fn tcp_route(
     guest: EthernetAddress,
     host: EthernetAddress,
 ) -> Option<TcpRoute> {
+    let ip = egress_ipv4(bytes, address, guest, host)?;
+    if ip.next_header() != IpProtocol::Tcp {
+        return None;
+    }
+    let packet = TcpPacket::new_checked(ip.payload()).ok()?;
+    let tcp = TcpRepr::parse(
+        &packet,
+        &ip.src_addr().into(),
+        &ip.dst_addr().into(),
+        &ChecksumCapabilities::default(),
+    )
+    .ok()?;
+    Some(TcpRoute {
+        destination: SocketAddrV4::new(ip.dst_addr(), tcp.dst_port),
+        source_port: tcp.src_port,
+        syn: tcp.control == TcpControl::Syn && tcp.ack_number.is_none(),
+    })
+}
+
+pub(super) struct UdpRoute<'a> {
+    pub destination: SocketAddrV4,
+    pub source_port: u16,
+    pub payload: &'a [u8],
+}
+
+pub(super) fn udp_route<'a>(
+    bytes: &'a [u8],
+    address: &SlotAddress,
+    guest: EthernetAddress,
+    host: EthernetAddress,
+) -> Option<UdpRoute<'a>> {
+    let ip = egress_ipv4(bytes, address, guest, host)?;
+    if ip.next_header() != IpProtocol::Udp {
+        return None;
+    }
+    let packet = UdpPacket::new_checked(ip.payload()).ok()?;
+    let udp = UdpRepr::parse(
+        &packet,
+        &ip.src_addr().into(),
+        &ip.dst_addr().into(),
+        &ChecksumCapabilities::default(),
+    )
+    .ok()?;
+    if udp.src_port == 0 || usize::from(packet.len()) != ip.payload().len() {
+        return None;
+    }
+    Some(UdpRoute {
+        destination: SocketAddrV4::new(ip.dst_addr(), udp.dst_port),
+        source_port: udp.src_port,
+        payload: packet.payload(),
+    })
+}
+
+fn egress_ipv4<'a>(
+    bytes: &'a [u8],
+    address: &SlotAddress,
+    guest: EthernetAddress,
+    host: EthernetAddress,
+) -> Option<Ipv4Packet<&'a [u8]>> {
     if bytes.len() > MTU {
         return None;
     }
@@ -43,26 +102,10 @@ pub(super) fn tcp_route(
         || ip.hop_limit() == 0
         || ip.src_addr() != address.guest_ip
         || ip.dst_addr() == address.host_ip
-        || ip.next_header() != IpProtocol::Tcp
     {
         return None;
     }
-    let packet = TcpPacket::new_checked(ip.payload()).ok()?;
-    let tcp = TcpRepr::parse(
-        &packet,
-        &ip.src_addr().into(),
-        &ip.dst_addr().into(),
-        &ChecksumCapabilities::default(),
-    )
-    .ok()?;
-    if tcp.src_port == 0 || tcp.dst_port == 0 {
-        return None;
-    }
-    Some(TcpRoute {
-        destination: SocketAddrV4::new(ip.dst_addr(), tcp.dst_port),
-        source_port: tcp.src_port,
-        syn: tcp.control == TcpControl::Syn && tcp.ack_number.is_none(),
-    })
+    Some(ip)
 }
 
 pub(super) fn allowed(

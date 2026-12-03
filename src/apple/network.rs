@@ -15,6 +15,7 @@ pub struct Uplink {
     name: String,
     index: u32,
     subnet: Subnet,
+    current: Addresses,
 }
 
 #[derive(Default)]
@@ -40,17 +41,71 @@ impl Uplink {
             "invalid network.uplink interface name"
         );
         let index = if_nametoindex(name.as_str()).context("finding the macOS uplink")?;
-        let uplink = Self {
+        let mut uplink = Self {
             name,
             index,
             subnet: network.subnet,
+            current: Addresses::default(),
         };
-        uplink.addresses()?;
+        uplink.refresh()?;
         Ok(uplink)
     }
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub(crate) fn refresh(&mut self) -> Result<()> {
+        self.current = self.addresses()?;
+        Ok(())
+    }
+
+    pub(crate) fn allows(&self, destination: SocketAddrV4) -> bool {
+        destination.port() != 0 && self.current.permits(self.subnet, *destination.ip())
+    }
+
+    pub fn resolvers(&self, configured: &[Ipv4Addr]) -> Result<Vec<Ipv4Addr>> {
+        let candidates = if configured.is_empty() {
+            let dhcp = Cmd::new("/usr/sbin/ipconfig")
+                .args(["getoption", &self.name, "domain_name_server"])
+                .run();
+            let servers = dhcp
+                .ok()
+                .map(|output| {
+                    output
+                        .stdout
+                        .split_whitespace()
+                        .filter_map(|word| word.parse::<Ipv4Addr>().ok())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if servers.is_empty() {
+                crate::net::host_resolvers()?
+            } else {
+                servers
+            }
+        } else {
+            configured.to_vec()
+        };
+        self.select_resolvers(&candidates)
+    }
+
+    fn select_resolvers(&self, candidates: &[Ipv4Addr]) -> Result<Vec<Ipv4Addr>> {
+        let mut servers = Vec::new();
+        for &server in candidates {
+            ensure!(
+                self.allows(SocketAddrV4::new(server, 53)),
+                "DNS resolver {server} is outside the guest egress policy; set network.dns"
+            );
+            if !servers.contains(&server) {
+                servers.push(server);
+            }
+        }
+        ensure!(
+            !servers.is_empty() && servers.len() <= 3,
+            "macOS guests require one to three eligible DNS resolvers; set network.dns"
+        );
+        Ok(servers)
     }
 
     /// The socket is nonblocking and bound to the selected interface before connect.

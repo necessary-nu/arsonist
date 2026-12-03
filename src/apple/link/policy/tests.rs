@@ -116,3 +116,66 @@ fn egress_rejects_spoofing_and_malformed_tcp() {
     checksums(&mut bytes);
     assert!(!tcp_route(&bytes, &address, guest, host).unwrap().syn);
 }
+
+fn udp_checksums(bytes: &mut [u8]) {
+    let mut ip = Ipv4Packet::new_unchecked(&mut bytes[14..]);
+    let source = ip.src_addr().into();
+    let destination = ip.dst_addr().into();
+    UdpPacket::new_unchecked(ip.payload_mut()).fill_checksum(&source, &destination);
+    ip.fill_checksum();
+}
+
+#[test]
+fn udp_egress_rejects_spoofing_and_malformed_packets() {
+    let (mut bytes, address, guest, host) = packet();
+    bytes[23] = 17;
+    bytes[30..34].copy_from_slice(&[203, 0, 113, 1]);
+    bytes[34..].fill(0);
+    bytes[34..36].copy_from_slice(&40000u16.to_be_bytes());
+    bytes[36..38].copy_from_slice(&53u16.to_be_bytes());
+    bytes[38..40].copy_from_slice(&20u16.to_be_bytes());
+    bytes[42..].copy_from_slice(b"query-bytes!");
+    udp_checksums(&mut bytes);
+    let route = udp_route(&bytes, &address, guest, host).unwrap();
+    assert_eq!(route.destination, "203.0.113.1:53".parse().unwrap());
+    assert_eq!(route.source_port, 40000);
+    assert_eq!(route.payload, b"query-bytes!");
+    for (offset, value) in [
+        (0, 255),
+        (6, 2),
+        (12, 0x86),
+        (14, 0x65),
+        (20, 0x20),
+        (21, 1),
+        (22, 0),
+        (26, 127),
+    ] {
+        let mut bad = bytes.clone();
+        bad[offset] = value;
+        udp_checksums(&mut bad);
+        assert!(
+            udp_route(&bad, &address, guest, host).is_none(),
+            "offset {offset}"
+        );
+    }
+    for length in 0..bytes.len() {
+        assert!(udp_route(&bytes[..length], &address, guest, host).is_none());
+    }
+    for port in [34..36, 36..38] {
+        let mut bad = bytes.clone();
+        bad[port].fill(0);
+        udp_checksums(&mut bad);
+        assert!(udp_route(&bad, &address, guest, host).is_none());
+    }
+    let mut bad = bytes.clone();
+    bad[24] ^= 1;
+    assert!(udp_route(&bad, &address, guest, host).is_none());
+    let mut bad = bytes.clone();
+    bad[40] ^= 1;
+    assert!(udp_route(&bad, &address, guest, host).is_none());
+    let mut bad = bytes.clone();
+    bad[39] = 21;
+    assert!(udp_route(&bad, &address, guest, host).is_none());
+    bytes[40..42].fill(0);
+    assert!(udp_route(&bytes, &address, guest, host).is_some());
+}

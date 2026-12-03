@@ -52,6 +52,10 @@ required-features = ["macos-vm-tests"]
 name = "apple_bootstrap"
 required-features = ["macos-vm-tests"]
 
+[[test]]
+name = "apple_network"
+required-features = ["macos-vm-tests"]
+
 [profile.release]
 # The binary is also the guests' init, copied into every boot's initramfs.
 lto = true
