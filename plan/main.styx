@@ -699,6 +699,13 @@ children (
                         kind @note
                         text "Connected per-boot application identities to production preparation. Each boot reserves a supervisor-owned bundle under /private/tmp, verifies the copied executable and signing resources against the inspected template's code hash, changes the application identifier, signs ad hoc with the same two allowed entitlements, and initializes its new container under the slot UID with cleared environment and descriptor filtering. VM launch requires that exact boot-specific signing identity. The template is unchanged. Existing names refuse preparation; initialization failures retain uncertain resources. The launcher now uses Prepared.executable, including current-user integration fixtures. Real sibling acceptance passed with two macOS VMs and a third fresh preparation: both denied the other's temporary/cache file reads and writes plus a foreign synthetic disk attachment, while their own file/disk controls and guest DHCP succeeded. After stop/reap, containers, Application Scripts directories and bundles were absent. The final run used umask 077 and verified bundle traversal permissions; it passed in 35.22s. Logs: /private/tmp/arsonist-private-sandbox-siblings.log. This closes the reused-container implementation gap but does not establish complete helper containment or the untested dedicated-account/system-domain boundary."
                     }
+
+                    {
+                        at 2026-12-03T11:37:53.333155Z
+                        author "brendan@necessary.nu"
+                        kind @blocker
+                        text "The independent implementation gaps found during the latest pass are fixed: private per-boot bundles and sandbox cleanup (64bbef6), and write-only executor logging (c31934f), with real concurrent-guest and recovery evidence. Remaining confinement proof needs a host where Apple's independent VM networking is actually denied and helper-resource retirement can be established. Read-only inspection still finds system/com.apple.NetworkSharing running, no disabled override, and no installed host policy record on this Mac. The dedicated-host disable/reboot candidate has not been applied or verified. No prepared test host has been supplied; tests must remain unprivileged and must not install or alter system services. Keep confinement, network, complete lifecycle/isolation and final acceptance unfinished."
+                    }
                 )
             }
 
