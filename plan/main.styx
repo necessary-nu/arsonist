@@ -678,6 +678,13 @@ children (
                         kind @note
                         text "Validation passed: repository format/lint/package gates, 202 native workspace tests plus 9 executor tests, and Linux all-target musl cross-compilation. The real guest signing regression passed in 100.60s using signed test executor SHA-256 8387e3183650d14e7f3f7a4f98809f9aeaeb063973969460984a117d214ca000; it verified bootstrap, delivered inputs, host-broker signatures, completion, stop/reap, private-boot disposal and source preservation. The separate diskless admission regression passed in 0.93s and refused the job before touching its disk or NVRAM when NAT started. All executed validation used UID/eUID 501. No package/protocol versions changed, no system service was disabled, and no restart or privileged test was performed. Logs: /private/tmp/arsonist-network-policy-checks.log, /private/tmp/arsonist-network-policy-linux.log, /private/tmp/arsonist-network-admission-vm.log, /private/tmp/arsonist-network-policy-guest.log."
                     }
+
+                    {
+                        at 2026-12-03T10:44:22.899783Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "A new regression reproduced an endpoint-binding gap: the accepted side of a named Unix stream connection passed the private-socket check because only the peer address was examined. Validate both local and peer addresses for control and network descriptors. Tests now reject both sides of named stream connections and named datagram endpoints while accepting actual socket pairs. Native format/lint/package checks pass with 202 workspace tests and 10 executor tests; the executor's Linux musl all-target cross-compilation passes. The signed diskless VM admission test passed in 1.09s as UID/eUID 501, with positive-control startup, expected NAT rejection of the job, unchanged job storage and disposal. Executor SHA-256 b221acc57e08feb0809d5dedd92689990417a269ef1170bfb87e52cb1e7113e8. No privileged tests, host changes, version changes or full confinement coverage claims. Logs: /private/tmp/arsonist-socket-boundary-checks.log, /private/tmp/crabapple-socket-boundary-linux.log, /private/tmp/arsonist-socket-boundary-vm.log."
+                    }
                 )
             }
 

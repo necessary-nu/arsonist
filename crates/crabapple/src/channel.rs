@@ -50,22 +50,38 @@ pub fn connected_socket(fd: i32, kind: i32) -> Result<OwnedFd> {
             && actual_kind == kind,
         "unexpected communication socket type"
     );
+    unnamed_endpoint(duplicate, false)?;
+    unnamed_endpoint(duplicate, true)?;
+    Ok(owned)
+}
+
+fn unnamed_endpoint(fd: i32, local: bool) -> Result<()> {
     // SAFETY: Zero is a valid initialized representation for this C address storage.
     let mut address: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
     let mut size = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-    // SAFETY: getpeername receives the writable address buffer and its actual size.
-    ensure!(
-        unsafe {
-            libc::getpeername(
-                duplicate,
+    // SAFETY: Both queries receive the writable address buffer and its actual size.
+    let status = unsafe {
+        if local {
+            libc::getsockname(
+                fd,
                 (&mut address as *mut libc::sockaddr_storage).cast(),
                 &mut size,
             )
-        } == 0,
-        "communication socket must be connected"
+        } else {
+            libc::getpeername(
+                fd,
+                (&mut address as *mut libc::sockaddr_storage).cast(),
+                &mut size,
+            )
+        }
+    };
+    ensure!(
+        status == 0,
+        "cannot inspect connected communication socket: {}",
+        std::io::Error::last_os_error()
     );
     let path_offset = offset_of!(libc::sockaddr_un, sun_path);
-    let unnamed = size as usize <= path_offset;
+    let unnamed = size as usize == path_offset;
     #[cfg(target_os = "macos")]
     let unnamed = unnamed
         || (size as usize == size_of::<libc::sockaddr>() && {
@@ -85,7 +101,7 @@ pub fn connected_socket(fd: i32, kind: i32) -> Result<OwnedFd> {
         address.ss_family as i32 == libc::AF_UNIX && unnamed,
         "communication requires an unnamed Unix socket pair"
     );
-    Ok(owned)
+    Ok(())
 }
 
 impl Channel {
@@ -234,13 +250,54 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
         assert!(connected_socket(listener.as_raw_fd(), libc::SOCK_STREAM).is_err());
         let client = UnixStream::connect(&path).unwrap();
-        let (_server, _) = listener.accept().unwrap();
-        // SAFETY: getuid is a read-only identity query.
-        let failure = Channel::inherited(client.as_raw_fd(), unsafe { libc::getuid() })
-            .err()
-            .expect("a matching UID must not authenticate a named endpoint");
-        assert!(failure.to_string().contains("unnamed Unix socket pair"));
+        let (server, _) = listener.accept().unwrap();
+        for endpoint in [&client, &server] {
+            // SAFETY: getuid is a read-only identity query.
+            let failure = Channel::inherited(endpoint.as_raw_fd(), unsafe { libc::getuid() })
+                .err()
+                .expect("a matching UID must not authenticate either end of a named connection");
+            assert!(
+                failure.to_string().contains("unnamed Unix socket pair"),
+                "{failure:#}"
+            );
+        }
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn network_endpoint_requires_both_ends_to_be_unnamed() {
+        use std::{os::unix::net::UnixDatagram, time::SystemTime};
+
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("crabapple-network-{}-{nonce}", std::process::id()));
+        let named = UnixDatagram::bind(&path).unwrap();
+        let (left, right) = UnixDatagram::pair().unwrap();
+        for endpoint in [&left, &right] {
+            connected_socket(endpoint.as_raw_fd(), libc::SOCK_DGRAM).unwrap();
+        }
+        left.connect(&path).unwrap();
+        let error = connected_socket(left.as_raw_fd(), libc::SOCK_DGRAM).unwrap_err();
+        assert!(
+            error.to_string().contains("unnamed Unix socket pair"),
+            "{error:#}"
+        );
+        let second_path = path.with_extension("peer");
+        let second = UnixDatagram::bind(&second_path).unwrap();
+        named.connect(&second_path).unwrap();
+        second.connect(&path).unwrap();
+        for endpoint in [&named, &second] {
+            let error = connected_socket(endpoint.as_raw_fd(), libc::SOCK_DGRAM).unwrap_err();
+            assert!(
+                error.to_string().contains("unnamed Unix socket pair"),
+                "{error:#}"
+            );
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(second_path).unwrap();
     }
 
     // [spec:ars:req:crabapple.executor.config/test]
