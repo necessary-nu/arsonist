@@ -89,6 +89,16 @@
 > A stop observed while waiting for Docker MUST wind down without launching
 > the agent.
 
+> [spec:ars:req:runtime.guest.oci-config]
+> When the boot carries an OCI `working_dir`, init MUST run the guest command
+> in that directory instead of `/`. When the boot carries an OCI `user`, init
+> MUST resolve numeric or named `user[:group]` against the switched root's
+> `/etc/passwd` and `/etc/group`, set the process's primary GID, supplementary
+> groups and UID before exec, and default `HOME` to that user's home directory
+> unless overridden by explicit environment entries. When no host or prepare
+> command is configured, the slot MUST fall back to the image's OCI
+> `entrypoint` followed by `cmd`, and fail preparation if that is still empty.
+
 > [spec:ars:req:runtime.guest.drain]
 > Init MUST route Ctrl-Alt-Del to itself as SIGINT. While the agent runs,
 > the first SIGINT or SIGTERM MUST deliver one SIGTERM to the agent.
@@ -115,20 +125,33 @@
 
 ## Slot supervision
 
-> [spec:ars:sem:runtime.slots.hostname]
-> The guest and Buildkite agent share a name derived from the first host
+> [spec:ars:sem:runtime.slots.hostname+1]
+> The guest and runner share a name derived from the first host
 > DNS label and the slot name, joined by a hyphen. Arsonist lowercases the
 > host label, replaces characters outside ASCII letters, digits and hyphens
 > with hyphens, and shortens the host portion to leave room for the slot in
 > a 63-byte label. It trims trailing hyphens from the resulting host portion.
 
-> [spec:ars:req:runtime.slots]
-> The slot MUST read a nonempty, trimmed Buildkite token before preparing
-> each boot. It MUST apply image environment entries first, then pool
-> entries, then the managed token, agent name and comma-joined pool tags,
-> followed by the signing socket when enabled. The command starts with
-> `buildkite-agent start --disconnect-after-job` and appends the configured
-> arguments. The guest receives the selected image and kernel references.
+> [spec:ars:req:runtime.slots+1]
+> Before preparing each boot, the slot MUST read every configured `env_files`
+> entry fresh from the host, trim surrounding whitespace and fail preparation
+> if any file is unreadable or empty. It MUST assemble the guest environment
+> in order: image entries, `ARSONIST_HOST`, `ARSONIST_SLOT`, `ARSONIST_POOL`
+> and `ARSONIST_HOSTNAME`, `[runner].env`, pool `env`, `[runner].env_files`,
+> pool `env_files`, optional `prepare` hook `env`, and `SSH_AUTH_SOCK` when
+> enabled. The guest command MUST resolve in order from the `prepare` hook,
+> pool `command`, `[runner].command`, or the image's OCI `entrypoint`/`cmd`,
+> and fail preparation if empty. The guest receives the selected image and
+> kernel references.
+
+> [spec:ars:req:runtime.slots.prepare]
+> When a pool or `[runner]` configures a nonempty `prepare` command (and the
+> pool does not clear it with `prepare = []`), the slot MUST execute that
+> command on the host during boot preparation with a 60-second timeout,
+> passing one JSON object (`slot`, `pool`, `host`, `hostname`, `image`) on
+> stdin and reading one JSON object (`command`, `env`, rejecting unknown
+> fields) from stdout. A nonzero exit, timeout, or malformed JSON MUST fail
+> boot preparation without launching a VM.
 
 > [spec:ars:req:runtime.slots.jail]
 > A boot MUST hard-link the selected kernel, read-only image and slot cache

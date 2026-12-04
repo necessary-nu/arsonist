@@ -1010,4 +1010,128 @@ children (
             }
         )
     }
+
+    {
+        id runner
+        title "Generalize Arsonist runners beyond Buildkite"
+        kind @feat
+        children (
+            {
+                id runner.spec
+                title "Revise runner specs and add prepare and OCI guest rules"
+                kind @docs
+                deps (
+                    host.config
+                    images.versions
+                    runtime.slots
+                    crabapple.guest
+                )
+                sealed true
+                log (
+                    {
+                        at 2026-12-04T23:34:28.326451Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-04T23:35:03.260416Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id runner.config
+                title "Replace Buildkite config with generic runner and OCI metadata"
+                kind @feat
+                deps (runner.spec)
+            }
+
+            {
+                id runner.oci-guest
+                title "Honour OCI USER, WORKDIR and entrypoint in Linux guest"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:runtime.guest.oci-config])
+                }
+                deps (runner.config)
+            }
+
+            {
+                id runner.prepare
+                title "Implement env files and host prepare hook on Linux and macOS"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:runtime.slots.prepare])
+                }
+                deps (runner.config)
+            }
+        )
+    }
+
+    {
+        id sandbox
+        title "On-demand ephemeral microVMs for multi-tenant workloads"
+        kind @feat
+        children (
+            {
+                id sandbox.spec
+                title "Specify on-demand sandbox lifecycle, IO, volumes, bridges, network and daemon"
+                kind @docs
+                deps (
+                    runner.prepare
+                    runner.oci-guest
+                    crabapple.lifecycle
+                    crabapple.isolation
+                    crabapple.confinement
+                )
+            }
+
+            {
+                id sandbox.volumes
+                title "Manage named per-tenant persistent volumes on Linux and macOS"
+                kind @feat
+                deps (sandbox.spec)
+            }
+
+            {
+                id sandbox.network
+                title "Support none, egress and allowlist network modes on Linux and macOS"
+                kind @feat
+                deps (sandbox.spec)
+            }
+
+            {
+                id sandbox.io
+                title "Stream guest stdio and scoped host-service bridges over vsock and Link"
+                kind @feat
+                deps (sandbox.spec)
+            }
+
+            {
+                id sandbox.runtime
+                title "Execute ephemeral on-demand VMs on Firecracker and Crabapple"
+                kind @feat
+                deps (sandbox.volumes sandbox.network sandbox.io)
+            }
+
+            {
+                id sandbox.daemon
+                title "Expose Unix-socket daemon API and CLI for on-demand runs and volumes"
+                kind @feat
+                deps (sandbox.runtime)
+            }
+
+            {
+                id sandbox.acceptance
+                title "Verify on-demand sandboxes end to end on macOS and Linux"
+                kind @test
+                deps (sandbox.daemon)
+            }
+        )
+    }
 )

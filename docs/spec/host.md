@@ -2,17 +2,21 @@
 
 ## Pools and slots
 
-> [spec:ars:req:host.config]
+> [spec:ars:req:host.config+1]
 > A minimal pool configuration MUST inherit the host defaults, including
 > `/var/lib/arsonist` for state, UID base 900000, and a 64 GiB scratch disk
-> and 200 GiB cache disk per slot. The default Buildkite arguments are
-> `--tags-from-host` and `--no-pty`, in that order.
+> and 200 GiB cache disk per slot. An optional `[runner]` table supplies the
+> default guest `command`, `env`, `env_files` and host `prepare` hook; every
+> pool MUST resolve a nonempty `command` or a host `prepare` hook, unless
+> the pool runs on Linux where the image's OCI `ENTRYPOINT`/`CMD` may supply
+> the command at boot.
 
-> [spec:ars:syn:host.config.pool-table]
+> [spec:ars:syn:host.config.pool-table+1]
 > A host configuration contains at least one TOML table named `[pools.<name>]`.
 > Each name consists of one or more groups of lowercase ASCII letters or digits,
 > joined by single hyphens, with a maximum length of 32 bytes. Each pool supplies
-> `image`, `count`, `memory` and a nonempty `tags` list. Unknown pool fields are errors.
+> `image`, `count` and `memory`, and may override `[runner]` with `command`,
+> `env`, `env_files` and `prepare`. Unknown pool fields are errors.
 
 > [spec:ars:def:host.config.slot-identity]
 > A slot has a name of the form `<pool>-<n>`, where `n` runs from one through

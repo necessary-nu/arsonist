@@ -51,8 +51,8 @@
 > [spec:ars:req:images.versions]
 > Before switching consumers to a new digest, conversion MUST finish the build and write `image.json` in a digest-specific staging directory. The updater MUST rename the completed directory into place and publish it by atomically replacing the relative `current` symlink. Resolving to the current digest MUST skip conversion. A previously completed generation may be selected again.
 
-> [spec:ars:def:images.versions.directory]
-> The kernel's versions live under `state_dir/kernel`. Pool image versions live under `state_dir/images/<ref>`, where the configured reference retains its tag, drops everything from `@` onward and replaces each character outside ASCII letters, digits, dot and hyphen with an underscore. Within either directory, a version is named by the manifest's hexadecimal SHA-256 digest. Its `image.json` records the pinned reference and environment pairs. An absent environment field reads as an empty list.
+> [spec:ars:def:images.versions.directory+1]
+> The kernel's versions live under `state_dir/kernel`. Pool image versions live under `state_dir/images/<ref>`, where the configured reference retains its tag, drops everything from `@` onward and replaces each character outside ASCII letters, digits, dot and hyphen with an underscore. Within either directory, a version is named by the manifest's hexadecimal SHA-256 digest. Its `image.json` records the pinned reference, environment pairs, and optional OCI execution metadata (`entrypoint`, `cmd`, `user`, `working_dir`). Absent fields default to empty.
 
 > [spec:ars:sem:images.versions.environment]
 > Image environment entries split at the first equals sign and retain their input order, including empty values and additional equals signs. Entries with an empty name or without an equals sign are discarded.
@@ -60,8 +60,8 @@
 > [spec:ars:req:images.versions.kernel]
 > Kernel conversion MUST extract the surviving regular-file contents of `/vmlinux`, check the four ELF magic bytes, and publish the file with mode 0644. A missing file, short header or magic mismatch MUST fail conversion.
 
-> [spec:ars:req:images.versions.rootfs]
-> Pool image conversion MUST reject a nonempty config OS or architecture other than `linux` or `amd64`, respectively. It MUST find an entry named `buildkite-agent` under an absolute component of the last image `PATH`, using the default system path when the image supplies none. It MUST stream the merged tar into `mkfs.erofs` and pass `fsck.erofs` before publishing `rootfs.erofs` with mode 0644.
+> [spec:ars:req:images.versions.rootfs+1]
+> Pool image conversion MUST reject a nonempty config OS or architecture other than `linux` or `amd64`, respectively. It MUST stream the merged tar into `mkfs.erofs` and pass `fsck.erofs` before publishing `rootfs.erofs` with mode 0644, without requiring any specific CI agent binary on `PATH`.
 
 > [spec:ars:req:images.versions.retention]
 > After switching `current`, pruning MUST keep the selected generation and at most one other completed generation, chosen by directory modification time. It MUST remove leftover partial directories. Hard links already held by a running jail keep that boot's files alive after their generation directory is removed.

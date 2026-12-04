@@ -67,12 +67,13 @@ Virtualization.framework. The [design](../design/crabapple.md) says how.
 > one control connection per boot and answer nothing at the gateway but DHCP
 > and ARP.
 
-> [spec:ars:req:crabapple.guest.job]
-> The guest MUST run one Buildkite agent with `--disconnect-after-job`, the
-> image's, pool's and Arsonist's environment, the configured arguments,
-> files and cache. It MUST tell the host when the agent runs and when it has
-> exited, after which the host powers the VM off. A drain from the host MUST
-> reach the agent as SIGTERM, which finishes the job first.
+> [spec:ars:req:crabapple.guest.job+1]
+> The guest MUST run the boot's configured command with the image's,
+> runner's, pool's, `env_files`, `prepare` hook and Arsonist's environment,
+> configured files and cache. It MUST tell the host when the process runs
+> and when it has exited, after which the host powers the VM off. A drain
+> from the host MUST reach the process as SIGTERM, which lets the job
+> finish first.
 
 ## Confinement and isolation
 
