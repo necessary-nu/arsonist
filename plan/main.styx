@@ -1075,6 +1075,14 @@ children (
                     main ([spec:ars:req:runtime.guest.oci-config])
                 }
                 deps (runner.config)
+                log (
+                    {
+                        at 2026-12-04T23:39:11.611021Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

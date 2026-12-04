@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-04T23:35:03.199652Z
+last_sync_at 2026-12-04T23:41:54.536516Z
 
 rule_versions (
     {id crabapple.boundary, version 0}
@@ -262,14 +262,11 @@ impl_evidence (
         {impl_name main, rule host.config.slot-identity}
         {impl_name main, rule host.config.ssh-agent}
         {impl_name main, rule host.config.vm-size}
-    ), lost_claims (
-        {impl_name main, rule host.config}
-        {impl_name main, rule host.config.pool-table}
     ), rule_versions_seen (
-        {id host.config, version 0}
+        {id host.config, version 1}
         {id host.config.capacity, version 0}
         {id host.config.guest-path, version 0}
-        {id host.config.pool-table, version 0}
+        {id host.config.pool-table, version 1}
         {id host.config.slot-identity, version 0}
         {id host.config.ssh-agent, version 0}
         {id host.config.vm-size, version 0}
@@ -386,18 +383,22 @@ impl_evidence (
         {impl_name main, rule images.versions.refresh}
         {impl_name main, rule images.versions.retention}
         {impl_name main, rule images.versions.rootfs}
-    ), lost_claims (
-        {impl_name main, rule images.versions.directory}
-        {impl_name main, rule images.versions.rootfs}
     ), rule_versions_seen (
         {id images.versions, version 0}
-        {id images.versions.directory, version 0}
+        {id images.versions.directory, version 1}
         {id images.versions.environment, version 0}
         {id images.versions.export, version 0}
         {id images.versions.kernel, version 0}
         {id images.versions.refresh, version 0}
         {id images.versions.retention, version 0}
-        {id images.versions.rootfs, version 0}
+        {id images.versions.rootfs, version 1}
+    )}
+    {id runner.oci-guest, covered_rules (
+        runtime.guest.oci-config
+    ), covered_claims (
+        {impl_name main, rule runtime.guest.oci-config}
+    ), rule_versions_seen (
+        {id runtime.guest.oci-config, version 0}
     )}
     {id runtime.boot, covered_rules (
         runtime.boot
@@ -475,11 +476,10 @@ impl_evidence (
         {impl_name main, rule runtime.slots.stop}
     ), lost_claims (
         {impl_name main, rule runtime.slots}
-        {impl_name main, rule runtime.slots.hostname}
     ), rule_versions_seen (
         {id runtime.slots, version 0}
         {id runtime.slots.cache, version 0}
-        {id runtime.slots.hostname, version 0}
+        {id runtime.slots.hostname, version 1}
         {id runtime.slots.jail, version 0}
         {id runtime.slots.ready-artifacts, version 0}
         {id runtime.slots.reload, version 0}

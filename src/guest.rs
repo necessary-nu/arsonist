@@ -15,7 +15,7 @@ use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
@@ -35,8 +35,8 @@ use nix::unistd::{Pid, chdir, chroot, sethostname, sync};
 
 use crate::images::DEFAULT_PATH;
 use crate::protocol::{
-    CACHE_LABEL, GuestConfig, INITRAMFS_CONFIG, INITRAMFS_DIR, SCRATCH_LABEL, SSH_AGENT_PORT,
-    SSH_AUTH_SOCK, VM_INFO_PATH, cache_subdir,
+    CACHE_LABEL, GuestConfig, GuestIdentity, INITRAMFS_CONFIG, INITRAMFS_DIR, SCRATCH_LABEL,
+    SSH_AGENT_PORT, SSH_AUTH_SOCK, VM_INFO_PATH, cache_subdir, resolve_user,
 };
 use crate::signals::{self, Signals};
 use crate::{error, info, log, warn};
@@ -365,6 +365,8 @@ fn bind_files(config: &GuestConfig) -> Result<()> {
 fn bridge_ssh_agent() -> Result<()> {
     let listener = UnixListener::bind(SSH_AUTH_SOCK)
         .with_context(|| format!("listening at {SSH_AUTH_SOCK}"))?;
+    // Allow non-root OCI users inside the guest to connect to the bridged agent.
+    fs::set_permissions(SSH_AUTH_SOCK, fs::Permissions::from_mode(0o666))?;
     thread::spawn(move || {
         for client in listener.incoming() {
             match client {
@@ -411,10 +413,14 @@ fn carry_to_host(client: UnixStream) -> Result<()> {
 /// Docker's defaults for a container's environment, then the image's, the
 /// pool's and the agent's, each overriding the ones before.
 // [spec:ars:req:runtime.guest]
-fn environment(config: &GuestConfig) -> HashMap<String, String> {
+// [spec:ars:req:runtime.guest.oci-config]
+fn environment(config: &GuestConfig, identity: Option<&GuestIdentity>) -> HashMap<String, String> {
+    let home = identity
+        .and_then(|id| id.home.as_deref())
+        .unwrap_or("/root");
     let mut env: HashMap<String, String> = [
         ("PATH", DEFAULT_PATH),
-        ("HOME", "/root"),
+        ("HOME", home),
         ("HOSTNAME", &config.hostname),
     ]
     .into_iter()
@@ -613,7 +619,16 @@ fn run() -> Result<()> {
         bridge_ssh_agent()?;
     }
 
-    let env = environment(&config);
+    let identity = config
+        .user
+        .as_deref()
+        .map(|spec| {
+            let passwd = fs::read_to_string("/etc/passwd").unwrap_or_default();
+            let group = fs::read_to_string("/etc/group").unwrap_or_default();
+            resolve_user(spec, &passwd, &group)
+        })
+        .transpose()?;
+    let env = environment(&config, identity.as_ref());
     let mut children = Children::default();
     let mut stopping = false;
 
@@ -629,12 +644,33 @@ fn run() -> Result<()> {
     let program = config.agent.first().context("no agent command")?;
     let program = find_on_path(program, &env)
         .with_context(|| format!("{program} is not on the image's PATH"))?;
-    let agent = signals::unblocked(&mut Command::new(&program))
-        .args(&config.agent[1..])
+    let workdir = config.working_dir.as_deref().unwrap_or("/");
+    let mut cmd = Command::new(&program);
+    signals::unblocked(&mut cmd);
+    cmd.args(&config.agent[1..])
         .env_clear()
         .envs(&env)
-        .current_dir("/")
-        .stdin(Stdio::null())
+        .current_dir(workdir)
+        .stdin(Stdio::null());
+    if let Some(id) = identity {
+        // SAFETY: setgroups/setgid/setuid are async-signal-safe and `id.groups`
+        // is allocated before fork.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::setgroups(id.groups.len(), id.groups.as_ptr()) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::setgid(id.gid) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::setuid(id.uid) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    let agent = cmd
         .spawn()
         .with_context(|| format!("starting {}", program.display()))?;
     let agent = Pid::from_raw(agent.id() as i32);

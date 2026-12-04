@@ -287,6 +287,8 @@ fn guest_config(
         files: config.files.iter().map(|f| f.guest.clone()).collect(),
         discard: pool.io_engine == IoEngine::Sync,
         ssh_agent: config.ssh_agent.is_some(),
+        user: image.meta.user.clone(),
+        working_dir: image.meta.working_dir.clone(),
         info: VmInfo {
             slot: slot.name.clone(),
             host: host_name(),
@@ -503,5 +505,44 @@ impl supervisor::Boot for Boot {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // [spec:ars:req:runtime.guest.oci-config/test]
+    #[test]
+    fn oci_entrypoint_and_cmd_supply_fallback_command() {
+        let config = Config::parse(
+            "[pools.a]\nimage = \"x\"\ncount = 1\nmemory = \"1G\"\n",
+            Path::new("c.toml"),
+            2,
+        )
+        .unwrap();
+        let with_oci = Version {
+            dir: PathBuf::from("/tmp"),
+            meta: images::Meta {
+                image: "x@sha256:1".into(),
+                entrypoint: vec!["/usr/bin/env".into()],
+                cmd: vec!["node".into(), "worker.js".into()],
+                user: Some("node".into()),
+                working_dir: Some("/app".into()),
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            agent_args(&config, &config.slots[0], &with_oci).unwrap(),
+            ["/usr/bin/env", "node", "worker.js"]
+        );
+        let empty = Version {
+            dir: PathBuf::from("/tmp"),
+            meta: images::Meta {
+                image: "x@sha256:2".into(),
+                ..Default::default()
+            },
+        };
+        assert!(agent_args(&config, &config.slots[0], &empty).is_err());
     }
 }
