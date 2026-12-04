@@ -10,13 +10,18 @@
 # Slot n (counting across pools, in file order) runs as uid/gid uid_base + n.
 # uid_base = 900000
 
-[buildkite]
-# Read at every boot.
-# token_file = "/etc/arsonist/agent-token"
-# Added to `buildkite-agent start --disconnect-after-job`. Without --no-pty a
-# job gets a terminal nobody can type into, and a prompt holds the slot until
-# the job times out.
-# args = ["--tags-from-host", "--no-pty"]
+[runner]
+# Guest command for one job (for example a Buildkite agent, a GitHub Actions
+# ephemeral runner, or any custom one-shot worker). Omit to fall back to the
+# OCI image's ENTRYPOINT/CMD on Linux.
+command = ["buildkite-agent", "start", "--disconnect-after-job", "--tags-from-host", "--no-pty"]
+# Static environment inherited by every pool.
+# env = { BUILDKITE_GIT_CLONE_FLAGS = "-v" }
+# Host files read fresh and trimmed on every boot into guest environment vars.
+env_files = { BUILDKITE_AGENT_TOKEN = "/etc/arsonist/agent-token" }
+# Optional host pre-boot hook: receives {"slot","pool","host","hostname","image"}
+# on stdin and writes {"command":[...],"env":{...}} on stdout (e.g. for JIT tokens).
+# prepare = ["/usr/local/bin/arsonist-prepare"]
 
 [network]
 # Each slot takes a /30 of this: host .1, guest .2.
@@ -99,14 +104,16 @@ count = 4
 memory = "24G"
 scratch = "64G"
 cache = "300G"
-tags = ["queue=linux"]
 # vcpus = 16
 # io_engine = "Sync"   # or "Async" (io_uring, a developer preview in Firecracker)
-# env = { BUILDKITE_GIT_CLONE_FLAGS = "-v" }
+env = { BUILDKITE_AGENT_TAGS = "queue=linux" }
+# command = [...]      # overrides [runner].command
+# env_files = { ... }  # merges over [runner].env_files
+# prepare = []         # overrides [runner].prepare ([] disables it for this pool)
 
 # [pools.linux-large]
 # image = "ghcr.io/divvun/divvun-actions:ubuntu-latest"
 # count = 2
 # memory = "32G"
 # cache = "500G"
-# tags = ["queue=linux", "size=large"]
+# env = { BUILDKITE_AGENT_TAGS = "queue=linux,size=large" }

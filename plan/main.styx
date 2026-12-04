@@ -1049,6 +1049,22 @@ children (
                 title "Replace Buildkite config with generic runner and OCI metadata"
                 kind @feat
                 deps (runner.spec)
+                sealed true
+                log (
+                    {
+                        at 2026-12-04T23:35:21.824853Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-04T23:38:24.351742Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

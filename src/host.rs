@@ -120,12 +120,11 @@ pub fn status(config: &Config) -> Result<()> {
     for pool in config.pools.values() {
         let image = images::current_version(&images::image_dir(config, &pool.image))?;
         println!(
-            "pool    {}: {} x {} vCPU, {} GiB, tags {}",
+            "pool    {}: {} x {} vCPU, {} GiB",
             pool.name,
             pool.count,
             pool.vcpus(),
             pool.memory_mib() / 1024,
-            pool.tags.join(",")
         );
         println!(
             "        image {}",

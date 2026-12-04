@@ -73,6 +73,14 @@ pub struct ImageConfig {
 pub struct ContainerConfig {
     #[serde(rename = "Env", default)]
     pub env: Option<Vec<String>>,
+    #[serde(rename = "Entrypoint", default)]
+    pub entrypoint: Option<Vec<String>>,
+    #[serde(rename = "Cmd", default)]
+    pub cmd: Option<Vec<String>>,
+    #[serde(rename = "User", default)]
+    pub user: Option<String>,
+    #[serde(rename = "WorkingDir", default)]
+    pub working_dir: Option<String>,
 }
 
 /// An image resolved to the requested platform's manifest.

@@ -26,14 +26,22 @@ pub const KERNEL_FILE: &str = "vmlinux";
 pub const ROOTFS_FILE: &str = "rootfs.erofs";
 pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-// [spec:ars:def:images.versions.directory]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// [spec:ars:def:images.versions.directory+1]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
     /// `registry/repository@sha256:…`
     pub image: String,
     /// The image config's `Env`, which Docker would have set.
     #[serde(default)]
     pub env: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entrypoint: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cmd: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macos: Option<macos::Metadata>,
 }
@@ -49,7 +57,7 @@ pub fn kernel_dir(config: &Config) -> PathBuf {
 }
 
 /// One directory per configured ref, tag included, digest left out.
-// [spec:ars:def:images.versions.directory]
+// [spec:ars:def:images.versions.directory+1]
 pub fn image_dir(config: &Config, image: &str) -> PathBuf {
     let without_digest = image.split('@').next().unwrap_or(image);
     let name: String = without_digest
@@ -223,8 +231,7 @@ fn build_kernel(
     fs::set_permissions(&dest, fs::Permissions::from_mode(0o644))?;
     Ok(Meta {
         image: r.pinned(&resolved.digest),
-        env: vec![],
-        macos: None,
+        ..Default::default()
     })
 }
 
@@ -257,7 +264,7 @@ pub fn make_erofs(
     Ok(())
 }
 
-// [spec:ars:req:images.versions.rootfs]
+// [spec:ars:req:images.versions.rootfs+1]
 fn build_image(
     client: &mut Client,
     r: &Reference,
@@ -274,17 +281,6 @@ fn build_image(
 
     let blobs = download_layers(client, r, resolved, dir)?;
     let plan = layers::plan(&blobs)?;
-    let path = env
-        .iter()
-        .rev()
-        .find(|(k, _)| k == "PATH")
-        .map_or(DEFAULT_PATH, |(_, v)| v.as_str());
-    if !path
-        .split(':')
-        .any(|d| d.starts_with('/') && plan.contains(&format!("{d}/buildkite-agent")))
-    {
-        bail!("{r} cannot run jobs: no buildkite-agent on its PATH ({path})");
-    }
 
     let rootfs = dir.join(ROOTFS_FILE);
     make_erofs(&blobs, &plan, &rootfs, compression)?;
@@ -303,6 +299,10 @@ fn build_image(
     Ok(Meta {
         image: r.pinned(&resolved.digest),
         env,
+        entrypoint: image_config.config.entrypoint.unwrap_or_default(),
+        cmd: image_config.config.cmd.unwrap_or_default(),
+        user: image_config.config.user.filter(|s| !s.is_empty()),
+        working_dir: image_config.config.working_dir.filter(|s| !s.is_empty()),
         macos: None,
     })
 }
@@ -405,11 +405,11 @@ mod tests {
         );
     }
 
-    // [spec:ars:def:images.versions.directory/test]
+    // [spec:ars:def:images.versions.directory+1/test]
     #[test]
     fn each_configured_ref_gets_its_own_directory() {
         let config = Config::parse(
-            "[pools.a]\nimage = \"x\"\ncount = 1\nmemory = \"1G\"\ntags = [\"q\"]\n",
+            "[pools.a]\nimage = \"x\"\ncount = 1\nmemory = \"1G\"\n",
             Path::new("c.toml"),
             2,
         )
@@ -425,5 +425,13 @@ mod tests {
             image_dir(&config, "ghcr.io/divvun/divvun-actions:alpine-latest"),
             image_dir(&config, "ghcr.io/divvun/divvun-actions:ubuntu-latest")
         );
+        let parsed: Meta = serde_json::from_str(
+            r#"{"image":"x@sha256:1","entrypoint":["/bin/app"],"cmd":["--once"],"user":"node","working_dir":"/work"}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.entrypoint, ["/bin/app"]);
+        assert_eq!(parsed.cmd, ["--once"]);
+        assert_eq!(parsed.user.as_deref(), Some("node"));
+        assert_eq!(parsed.working_dir.as_deref(), Some("/work"));
     }
 }

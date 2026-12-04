@@ -147,6 +147,7 @@ assertions (
     {id crabapple.worker, kind @blocked, reason "The actual Buildkite agent passes native registration/job/drain/restart cases (db02455), and the real VM has verified bootstrap, files, caches and egress. Completing live Buildkite-dispatched VM acceptance needs a dedicated test queue and agent-token file; these were requested and are not yet supplied. Keep the worker rule uncovered.", author "brendan@necessary.nu", at 2026-12-03T01:07:35.933653Z}
     {id crabapple.simplify, kind @complete, author "brendan@necessary.nu", at 2026-12-04T22:50:17.324921Z}
     {id runner.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-04T23:35:03.260416Z}
+    {id runner.config, kind @complete, author "brendan@necessary.nu", at 2026-12-04T23:38:24.351742Z}
 )
 
 impl_evidence (

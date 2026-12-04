@@ -17,7 +17,7 @@ pub const KERNEL_IMAGE: &str = "ghcr.io/necessary-nu/arsonist-kernel:latest";
 const MAX_POOL_NAME: usize = 32;
 const MAX_VCPUS: u32 = 32;
 
-// [spec:ars:req:host.config]
+// [spec:ars:req:host.config+1]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -37,7 +37,7 @@ pub struct Config {
     #[serde(default)]
     pub firecracker: Firecracker,
     #[serde(default)]
-    pub buildkite: Buildkite,
+    pub runner: Runner,
     #[serde(default)]
     pub network: Network,
     #[serde(default)]
@@ -96,26 +96,17 @@ impl Default for Firecracker {
     }
 }
 
-#[derive(Debug, Deserialize)]
+/// Default workload settings inherited by every pool unless overridden.
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
-pub struct Buildkite {
-    /// Read at every boot, so a new token needs no restart.
-    pub token_file: PathBuf,
-    /// Added to `buildkite-agent start --disconnect-after-job`. The default
-    /// runs jobs without a terminal: in a VM nobody can type into it, so a
-    /// prompt (ssh's host key question, git asking for a password) would only
-    /// hold the slot until the job times out, where without one the tool
-    /// fails at once.
-    pub args: Vec<String>,
-}
-
-impl Default for Buildkite {
-    fn default() -> Self {
-        Buildkite {
-            token_file: PathBuf::from("/etc/arsonist/agent-token"),
-            args: vec!["--tags-from-host".into(), "--no-pty".into()],
-        }
-    }
+pub struct Runner {
+    /// Guest argv for one job.
+    pub command: Vec<String>,
+    pub env: IndexMap<String, String>,
+    /// Host files read fresh and trimmed on every boot into guest env vars.
+    pub env_files: IndexMap<String, PathBuf>,
+    /// Host command run before each boot to supply per-boot command/env JSON.
+    pub prepare: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -257,7 +248,7 @@ pub enum IoEngine {
     Async,
 }
 
-// [spec:ars:syn:host.config.pool-table]
+// [spec:ars:syn:host.config.pool-table+1]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pool {
@@ -272,11 +263,14 @@ pub struct Pool {
     pub scratch: Size,
     #[serde(default = "default_cache")]
     pub cache: Size,
-    pub tags: Vec<String>,
     #[serde(default = "default_io_engine")]
     pub io_engine: IoEngine,
+    pub command: Option<Vec<String>>,
     #[serde(default)]
     pub env: IndexMap<String, String>,
+    #[serde(default)]
+    pub env_files: IndexMap<String, PathBuf>,
+    pub prepare: Option<Vec<String>>,
 }
 
 fn default_scratch() -> Size {
@@ -372,7 +366,7 @@ pub fn default_vcpus(host_cpus: u32) -> u32 {
     if n <= 1 { 1 } else { n - n % 2 }
 }
 
-// [spec:ars:syn:host.config.pool-table]
+// [spec:ars:syn:host.config.pool-table+1]
 fn valid_pool_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_POOL_NAME
@@ -419,13 +413,19 @@ impl Config {
         Ok(config)
     }
 
-    // [spec:ars:syn:host.config.pool-table]
+    // [spec:ars:syn:host.config.pool-table+1]
     // [spec:ars:def:host.config.slot-identity]
     // [spec:ars:req:host.config.capacity]
     // [spec:ars:req:host.config.vm-size]
     fn validate(&mut self, host_cpus: u32) -> Result<()> {
         if self.pools.is_empty() {
             bail!("no [pools.<name>] tables");
+        }
+        if self.runner.command.first().is_some_and(String::is_empty) {
+            bail!("runner.command: first element must be nonempty");
+        }
+        if self.runner.prepare.first().is_some_and(String::is_empty) {
+            bail!("runner.prepare: first element must be nonempty");
         }
         if !(self.cache.reset_usage > 0.0 && self.cache.reset_usage <= 1.0) {
             bail!("cache.reset_usage: a fraction above 0, at most 1");
@@ -479,8 +479,23 @@ impl Config {
             if self.backend == Backend::Crabapple && pool.memory_mib() < 4096 {
                 bail!("{field}.memory: macOS guests require at least 4G");
             }
-            if pool.tags.is_empty() {
-                bail!(r#"{field}.tags: give at least the queue, e.g. ["queue=linux"]"#);
+            if let Some(command) = &pool.command
+                && (command.is_empty() || command[0].is_empty())
+            {
+                bail!("{field}.command: must be nonempty when set");
+            }
+            if let Some(prepare) = &pool.prepare
+                && prepare.first().is_some_and(String::is_empty)
+            {
+                bail!("{field}.prepare: first element must be nonempty");
+            }
+            let effective_command = pool.command.as_deref().unwrap_or(&self.runner.command);
+            let effective_prepare = pool.prepare.as_deref().unwrap_or(&self.runner.prepare);
+            if self.backend == Backend::Crabapple
+                && effective_command.is_empty()
+                && effective_prepare.is_empty()
+            {
+                bail!("{field}: set command or prepare (here or under [runner]) for macOS pools");
             }
         }
 
@@ -509,6 +524,14 @@ impl Config {
 
     pub fn pool(&self, slot: &Slot) -> &Pool {
         &self.pools[slot.pool]
+    }
+
+    pub fn pool_command<'a>(&'a self, pool: &'a Pool) -> &'a [String] {
+        pool.command.as_deref().unwrap_or(&self.runner.command)
+    }
+
+    pub fn pool_prepare<'a>(&'a self, pool: &'a Pool) -> &'a [String] {
+        pool.prepare.as_deref().unwrap_or(&self.runner.prepare)
     }
 
     pub fn find_slot(&self, name: &str) -> Result<&Slot> {
@@ -548,11 +571,13 @@ mod tests {
     }
 
     const MINIMAL: &str = r#"
+[runner]
+command = ["buildkite-agent", "start", "--disconnect-after-job", "--no-pty"]
+
 [pools.linux]
 image = "ghcr.io/divvun/divvun-actions:ubuntu-latest"
 count = 2
 memory = "24G"
-tags = ["queue=linux"]
 
 [pools.linux-large]
 image = "ghcr.io/divvun/divvun-actions:ubuntu-latest"
@@ -560,7 +585,6 @@ count = 1
 vcpus = 8
 memory = "32G"
 cache = "500G"
-tags = ["queue=linux", "size=large"]
 "#;
 
     // [spec:ars:def:host.config.slot-identity/test]
@@ -580,7 +604,7 @@ tags = ["queue=linux", "size=large"]
         );
     }
 
-    // [spec:ars:req:host.config/test]
+    // [spec:ars:req:host.config+1/test]
     #[test]
     fn defaults_fill_everything_outside_the_pools() {
         let c = parse(MINIMAL).unwrap();
@@ -592,8 +616,18 @@ tags = ["queue=linux", "size=large"]
         assert_eq!(c.pools["linux-large"].cache, Size(500 << 30));
         assert_eq!(c.state_dir, Path::new("/var/lib/arsonist"));
         assert_eq!(c.kernel.image, KERNEL_IMAGE);
-        assert_eq!(c.buildkite.args, ["--tags-from-host", "--no-pty"]);
+        assert_eq!(
+            c.pool_command(linux),
+            [
+                "buildkite-agent",
+                "start",
+                "--disconnect-after-job",
+                "--no-pty"
+            ]
+        );
         assert!(c.cache.reset_on_image_change);
+        let oci_default = parse("[pools.a]\nimage = \"x\"\ncount = 1\nmemory = \"1G\"\n").unwrap();
+        assert!(oci_default.pool_command(&oci_default.pools["a"]).is_empty());
     }
 
     // [spec:ars:req:crabapple.host.platform/test]
@@ -610,6 +644,12 @@ tags = ["queue=linux", "size=large"]
         assert!(parse(&text.replace("24G", "2G")).is_err());
         assert!(parse(&text.replace("vcpus = 8", "vcpus = 1")).is_err());
         assert!(parse(&text.replace("vcpus = 8", "vcpus = 7")).is_ok());
+        assert!(
+            parse(
+                "backend = \"crabapple\"\n[pools.m]\nimage = \"x\"\ncount = 1\nmemory = \"8G\"\n"
+            )
+            .is_err()
+        );
         assert_eq!(parse(&text).unwrap().slots.len(), 3);
     }
 
@@ -646,7 +686,7 @@ tags = ["queue=linux", "size=large"]
         assert!(format!("{:#}", parse(&odd).unwrap_err()).contains("even number"));
     }
 
-    // [spec:ars:syn:host.config.pool-table/test]
+    // [spec:ars:syn:host.config.pool-table+1/test]
     // [spec:ars:req:host.config.capacity/test]
     // [spec:ars:syn:host.config.guest-path/test]
     #[test]
@@ -655,8 +695,8 @@ tags = ["queue=linux", "size=large"]
         assert!(format!("{:#}", parse(&typo).unwrap_err()).contains("cuont"));
         let bad_name = MINIMAL.replace("[pools.linux]", "[pools.Linux_1]");
         assert!(format!("{:#}", parse(&bad_name).unwrap_err()).contains("pool names"));
-        let no_tags = MINIMAL.replace(r#"tags = ["queue=linux"]"#, "tags = []");
-        assert!(format!("{:#}", parse(&no_tags).unwrap_err()).contains("queue"));
+        let empty_cmd = MINIMAL.replace("count = 2", "count = 2\ncommand = []");
+        assert!(format!("{:#}", parse(&empty_cmd).unwrap_err()).contains("nonempty"));
         let relative = format!("[cache]\npaths = [\"var/lib/docker\"]\n{MINIMAL}");
         assert!(format!("{:#}", parse(&relative).unwrap_err()).contains("absolute"));
         let small_subnet = format!("[network]\nsubnet = \"10.0.0.0/29\"\n{MINIMAL}");

@@ -31,8 +31,8 @@ const GUEST_CID: u32 = 3;
 
 const HOSTNAME_MAX: usize = 63;
 
-/// `<host>-<slot>`, which is also the agent's name in Buildkite.
-// [spec:ars:sem:runtime.slots.hostname]
+/// `<host>-<slot>`, shared by the guest hostname and runner identity.
+// [spec:ars:sem:runtime.slots.hostname+1]
 pub fn guest_hostname(host: &str, slot: &str) -> String {
     let host: String = host
         .split('.')
@@ -154,7 +154,6 @@ mod tests {
 image = "ghcr.io/divvun/divvun-actions:ubuntu-latest"
 count = 4
 memory = "24G"
-tags = ["queue=linux"]
 "#,
             Path::new("c.toml"),
             16,
@@ -162,7 +161,7 @@ tags = ["queue=linux"]
         .unwrap()
     }
 
-    // [spec:ars:sem:runtime.slots.hostname/test]
+    // [spec:ars:sem:runtime.slots.hostname+1/test]
     #[test]
     fn guest_hostnames_are_one_valid_label() {
         assert_eq!(

@@ -10,8 +10,10 @@ uid_base = 600
 # Signed with crates/crabapple/package.sh.
 executable = "/Applications/Crabapple.app/Contents/MacOS/crabapple"
 
-[buildkite]
-token_file = "/etc/arsonist/agent-token"
+[runner]
+command = ["buildkite-agent", "start", "--disconnect-after-job", "--no-pty"]
+env_files = { BUILDKITE_AGENT_TOKEN = "/etc/arsonist/agent-token" }
+# prepare = ["/usr/local/bin/arsonist-prepare"]
 
 [images]
 auth_file = "/etc/arsonist/auth.json"
@@ -31,4 +33,4 @@ image = "registry.example/arsonist/macos:latest"
 count = 1
 vcpus = 4
 memory = "8G"
-tags = ["queue=macos"]
+env = { BUILDKITE_AGENT_TAGS = "queue=macos" }

@@ -32,6 +32,7 @@ pub(in crate::images) fn build(
         image: reference.pinned(&resolved.digest),
         env: parse_env(config.config.env.as_deref().unwrap_or_default()),
         macos: Some(metadata),
+        ..Default::default()
     })
 }
 

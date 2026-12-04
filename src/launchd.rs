@@ -127,11 +127,12 @@ mod tests {
             r#"
 backend = "crabapple"
 state_dir = "/var/arsonist"
+[runner]
+command = ["buildkite-agent", "start", "--disconnect-after-job"]
 [pools.macos]
 image = "macos-image"
 count = 2
 memory = "8G"
-tags = ["queue=macos"]
 "#,
             Path::new("/etc/arsonist/config.toml"),
             4,

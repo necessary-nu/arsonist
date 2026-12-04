@@ -15,9 +15,9 @@ fn the_job_line_is_followed_by_its_files() {
         &format!(
             r#"
 backend = "crabapple"
-[buildkite]
-token_file = "{dir}/token"
-args = ["--no-pty"]
+[runner]
+command = ["buildkite-agent", "start", "--disconnect-after-job", "--no-pty"]
+env_files = {{ BUILDKITE_AGENT_TOKEN = "{dir}/token" }}
 [cache]
 paths = ["/Users/admin/Library/Caches"]
 [[files]]
@@ -30,7 +30,7 @@ guest = "/opt/buildkite/hooks"
 image = "macos-image"
 count = 1
 memory = "8G"
-tags = ["queue=macos"]
+env = {{ BUILDKITE_AGENT_TAGS = "queue=macos" }}
 "#,
             dir = dir.display()
         ),
@@ -43,7 +43,7 @@ tags = ["queue=macos"]
         meta: images::Meta {
             image: "macos-image@sha256:1".into(),
             env: vec![("LANG".into(), "en_US.UTF-8".into())],
-            macos: None,
+            ..Default::default()
         },
     };
     let mut bytes = job(&config, &config.slots[0], &image, "host-macos-1", true).unwrap();
@@ -68,7 +68,7 @@ tags = ["queue=macos"]
     );
     assert!(
         job.env
-            .contains(&("BUILDKITE_AGENT_NAME".into(), "host-macos-1".into()))
+            .contains(&("ARSONIST_HOSTNAME".into(), "host-macos-1".into()))
     );
     assert_eq!(job.cache.unwrap().paths, ["/Users/admin/Library/Caches"]);
     assert!(job.ssh_agent);

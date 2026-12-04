@@ -77,9 +77,9 @@ state_dir = "{state}"
 uid_base = {uid}
 [crabapple]
 executable = "{crabapple}"
-[buildkite]
-token_file = "{state}/token"
-args = ["--no-pty"]
+[runner]
+command = ["buildkite-agent", "start", "--disconnect-after-job", "--no-pty"]
+env_files = {{ BUILDKITE_AGENT_TOKEN = "{state}/token" }}
 [cache]
 paths = ["{home}/cache"]
 [[files]]
@@ -89,7 +89,6 @@ guest = "{home}/.arsonist-fixture/input/file"
 image = "fixture"
 count = 1
 memory = "8G"
-tags = ["queue=macos"]
 env = {{ PATH = "{home}/.arsonist-fixture:/usr/bin:/bin:/usr/sbin:/sbin", FIXTURE_CACHE = "{home}/cache", FIXTURE_DENIED = "{denied}", {pool_env} }}
 "#,
             state = state.display(),
@@ -112,8 +111,8 @@ env = {{ PATH = "{home}/.arsonist-fixture:/usr/bin:/bin:/usr/sbin:/sbin", FIXTUR
         serde_json::from_slice(&fs::read(fixture.join("macos.json")).unwrap()).unwrap();
     let meta = Meta {
         image: "fixture@sha256:0".into(),
-        env: vec![],
         macos: Some(macos),
+        ..Default::default()
     };
     fs::write(
         version.join("image.json"),

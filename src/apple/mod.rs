@@ -185,7 +185,7 @@ fn job(
     };
     let job = Job {
         env: slot::agent_env(config, slot, image, hostname)?,
-        agent: slot::agent_args(config),
+        agent: slot::agent_args(config, slot, image)?,
         cache: (!config.cache.paths.is_empty()).then(|| protocol::Cache {
             paths: config.cache.paths.clone(),
             reset_usage: config.cache.reset_usage,

@@ -12,7 +12,7 @@ use clap::{Parser, Subcommand};
 use arsonist::config::{Config, DEFAULT_CONFIG_PATH, Images};
 use arsonist::{error, host, images, info, log, net, slot};
 
-/// Buildkite agents in single-use VMs, booted from OCI images.
+/// Single-use VMs, booted from OCI images.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {

@@ -1,8 +1,7 @@
 use super::*;
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
-const CONFIG: &str =
-    "[pools.test]\nimage = 'test-image'\ncount = 1\nmemory = '8G'\ntags = ['queue=test']\n";
+const CONFIG: &str = "[runner]\ncommand = ['echo', 'ok']\n[pools.test]\nimage = 'test-image'\ncount = 1\nmemory = '8G'\n";
 
 struct World {
     now: Instant,

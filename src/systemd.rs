@@ -52,7 +52,7 @@ WantedBy=multi-user.target
             format!(
                 "{header}
 [Unit]
-Description=arsonist: Buildkite microVM slot %i
+Description=arsonist: microVM slot %i
 Requires={NETWORK_UNIT}
 After={NETWORK_UNIT}
 

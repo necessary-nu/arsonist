@@ -168,8 +168,8 @@ struct Boot {
     ssh_agent: Option<Serving>,
 }
 
-/// The agent's environment, in order: the image's, the pool's, then what
-/// arsonist sets. The guest puts its own defaults before these.
+/// The runner's environment, in order: image, Arsonist identity, `[runner].env`,
+/// pool `env`, `[runner].env_files` and pool `env_files`.
 pub fn agent_env(
     config: &Config,
     slot: &Slot,
@@ -177,28 +177,54 @@ pub fn agent_env(
     hostname: &str,
 ) -> Result<Vec<(String, String)>> {
     let pool = config.pool(slot);
-    let token_file = &config.buildkite.token_file;
-    let token = fs::read_to_string(token_file)
-        .with_context(|| format!("reading {}", token_file.display()))?;
-    let token = token.trim();
-    if token.is_empty() {
-        bail!("{} is empty", token_file.display());
-    }
     let mut env = image.meta.env.clone();
+    env.push(("ARSONIST_HOST".into(), host_name()));
+    env.push(("ARSONIST_SLOT".into(), slot.name.clone()));
+    env.push(("ARSONIST_POOL".into(), pool.name.clone()));
+    env.push(("ARSONIST_HOSTNAME".into(), hostname.into()));
+    env.extend(
+        config
+            .runner
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
     env.extend(pool.env.iter().map(|(k, v)| (k.clone(), v.clone())));
-    env.push(("BUILDKITE_AGENT_TOKEN".into(), token.into()));
-    env.push(("BUILDKITE_AGENT_NAME".into(), hostname.into()));
-    env.push(("BUILDKITE_AGENT_TAGS".into(), pool.tags.join(",")));
+    for (name, path) in config.runner.env_files.iter().chain(&pool.env_files) {
+        let value = fs::read_to_string(path)
+            .with_context(|| format!("reading {name} from {}", path.display()))?;
+        let value = value.trim();
+        if value.is_empty() {
+            bail!("{} ({name}) is empty", path.display());
+        }
+        env.push((name.clone(), value.into()));
+    }
     Ok(env)
 }
 
-/// The agent's whole argv: one job, then gone.
-pub fn agent_args(config: &Config) -> Vec<String> {
-    let mut agent: Vec<String> = ["buildkite-agent", "start", "--disconnect-after-job"]
-        .map(String::from)
-        .into();
-    agent.extend(config.buildkite.args.iter().cloned());
-    agent
+/// The runner's whole argv: pool command, `[runner].command`, or OCI entrypoint/cmd.
+pub fn agent_args(config: &Config, slot: &Slot, image: &Version) -> Result<Vec<String>> {
+    let pool = config.pool(slot);
+    let configured = config.pool_command(pool);
+    let command = if !configured.is_empty() {
+        configured.to_vec()
+    } else {
+        image
+            .meta
+            .entrypoint
+            .iter()
+            .chain(&image.meta.cmd)
+            .cloned()
+            .collect()
+    };
+    if command.is_empty() {
+        bail!(
+            "{}: no runner command configured and {} has no ENTRYPOINT or CMD",
+            slot.name,
+            image.meta.image
+        );
+    }
+    Ok(command)
 }
 
 /// The host's side of the guests' ssh agent, kept from boot to boot, with
@@ -245,7 +271,7 @@ fn guest_config(
     if config.ssh_agent.is_some() {
         env.push(("SSH_AUTH_SOCK".into(), SSH_AUTH_SOCK.into()));
     }
-    let agent = agent_args(config);
+    let agent = agent_args(config, slot, image)?;
 
     let dns = if config.network.dns.is_empty() {
         net::host_resolvers()?
