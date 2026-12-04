@@ -144,7 +144,7 @@ impl supervisor::Runtime for AppleRuntime {
                 started: false,
                 exited: None,
                 drained: false,
-                stopped: false,
+                stopped: None,
                 failed: false,
                 deadline: Instant::now() + STARTUP,
                 ssh_agent,
@@ -231,7 +231,7 @@ pub struct Boot {
     started: bool,
     exited: Option<bool>,
     drained: bool,
-    stopped: bool,
+    stopped: Option<Instant>,
     failed: bool,
     deadline: Instant,
     ssh_agent: Option<(Serving, PathBuf)>,
@@ -240,10 +240,10 @@ pub struct Boot {
 impl Boot {
     /// Ask Crabapple to power the VM off, once.
     fn stop(&mut self) -> Result<()> {
-        if !self.stopped
+        if self.stopped.is_none()
             && let Some(child) = &mut self.child
         {
-            self.stopped = true;
+            self.stopped = Some(Instant::now());
             terminate(child)?;
         }
         Ok(())
@@ -349,9 +349,13 @@ impl supervisor::Boot for Boot {
                 !self.failed && self.exited.is_some() && status.success(),
             ));
         }
+        if self.stopped.is_some_and(|at| at.elapsed() >= STOP) {
+            warn!("{}: Crabapple did not exit after SIGTERM", self.slot);
+            return Ok(Some(false));
+        }
         // Once Crabapple is told to stop, there is nothing left to say.
         if !self.failed
-            && !self.stopped
+            && self.stopped.is_none()
             && let Err(e) = self.talk()
         {
             error!("{}: {e:#}", self.slot);

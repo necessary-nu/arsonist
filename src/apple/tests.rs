@@ -129,3 +129,38 @@ fn slot_command_clears_env_and_extra_fds() {
     assert!(!fd_check.status.success());
     drop(leaked);
 }
+
+// [spec:ars:req:crabapple.lifecycle.recovery/test]
+#[test]
+fn guest_hangup_before_exit_fails_boot() {
+    let address = "172.30.0.0/16"
+        .parse::<crate::net::Subnet>()
+        .unwrap()
+        .slot(0)
+        .unwrap();
+    let (link, worker) = link::Link::new(address, None, vec![], None).unwrap();
+    let (host_control, guest_control) = UnixStream::pair().unwrap();
+    host_control.set_nonblocking(true).unwrap();
+    drop(guest_control);
+
+    let mut boot = Boot {
+        slot: "macos-1".into(),
+        dir: PathBuf::from("/nonexistent"),
+        command: Command::new("/usr/bin/true"),
+        link,
+        worker: Some(worker),
+        child: None,
+        control: Some(host_control),
+        outgoing: vec![],
+        incoming: vec![],
+        started: true,
+        exited: None,
+        drained: false,
+        stopped: None,
+        failed: false,
+        deadline: Instant::now() + STARTUP,
+        ssh_agent: None,
+    };
+    let error = boot.talk().unwrap_err();
+    assert!(error.to_string().contains("hung up"));
+}

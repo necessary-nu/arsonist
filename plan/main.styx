@@ -903,6 +903,13 @@ children (
                         kind @unblock
                         text "The blocker depended on enforcing a framework-helper boundary and on the ownership/quarantine machinery, both removed. Disposal is now: SIGTERM Crabapple, SIGKILL after 30s, drop the link and agent, remove the boot directory; the next boot starts from a fresh directory."
                     }
+
+                    {
+                        at 2026-12-04T22:57:17.914096Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
                 )
             }
 

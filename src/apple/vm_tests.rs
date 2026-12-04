@@ -275,3 +275,52 @@ fn crabapple_confines_env_fds_and_entitlements() {
     assert!(!boot.dir.exists());
     fs::remove_dir_all(state).unwrap();
 }
+
+// [spec:ars:req:crabapple.lifecycle.recovery/test/e2e]
+#[test]
+fn a_failed_boot_recovers_cleanly() {
+    let (config, state) = setup("");
+    reset_cache(&config, &config.slots[0]).unwrap();
+    let mut runtime = AppleRuntime::default();
+
+    let user = SlotUser::new(&config, &config.slots[0]).unwrap();
+    let stale_dir = user
+        .container(&config.crabapple.executable)
+        .unwrap()
+        .join("boot");
+    fs::create_dir_all(&stale_dir).unwrap();
+    let stale = stale_dir.join("stale-from-crash");
+    fs::write(&stale, "leftover").unwrap();
+
+    let mut timed_out = runtime.prepare(&config, &config.slots[0]).unwrap().unwrap();
+    assert!(!stale.exists());
+    timed_out.deadline = Instant::now() + Duration::from_secs(2);
+    timed_out.start().unwrap();
+    let result = loop {
+        if let Some(ok) = timed_out.poll().unwrap() {
+            break ok;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(!result);
+    assert!(timed_out.failed);
+    assert!(timed_out.stopped.is_some());
+    timed_out.dispose().unwrap();
+    assert!(!timed_out.dir.exists());
+
+    let mut crashed = runtime.prepare(&config, &config.slots[0]).unwrap().unwrap();
+    crashed.start().unwrap();
+    crashed.child.as_mut().unwrap().kill().unwrap();
+    let result = loop {
+        if let Some(ok) = crashed.poll().unwrap() {
+            break ok;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(!result);
+    crashed.dispose().unwrap();
+    assert!(!crashed.dir.exists());
+
+    assert_eq!(boot(&mut runtime, &config, false), (true, Some(true)));
+    fs::remove_dir_all(state).unwrap();
+}
