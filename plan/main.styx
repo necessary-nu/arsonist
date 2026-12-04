@@ -920,6 +920,21 @@ children (
                     main ([spec:ars:req:crabapple.isolation.freshness] [spec:ars:req:crabapple.isolation.cache])
                 }
                 deps (crabapple.lifecycle)
+                log (
+                    {
+                        at 2026-12-04T22:59:18.026662Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-04T23:01:10.820142Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Verified fresh boot isolation and persistent APFS slot cache across two sequential real macOS guests in a_guest_runs_jobs_keeping_its_cache, plus clean drain in a_drained_guest_finishes_its_job_first (95.75s total, UID 501). Both boots removed their boot directories after exit; the second boot saw a fresh disk and the cache marker written by the first."
+                    }
+                )
             }
 
             {

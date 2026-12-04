@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-04T22:58:53.696442Z
+last_sync_at 2026-12-04T23:01:10.873016Z
 
 rule_versions (
     {id crabapple.boundary, version 0}
@@ -195,6 +195,16 @@ impl_evidence (
         {id crabapple.host.compatibility, version 0}
         {id crabapple.images.bundle, version 0}
         {id crabapple.images.clone, version 0}
+    )}
+    {id crabapple.isolation, covered_rules (
+        crabapple.isolation.cache
+        crabapple.isolation.freshness
+    ), covered_claims (
+        {impl_name main, rule crabapple.isolation.cache}
+        {impl_name main, rule crabapple.isolation.freshness}
+    ), rule_versions_seen (
+        {id crabapple.isolation.cache, version 0}
+        {id crabapple.isolation.freshness, version 0}
     )}
     {id crabapple.lifecycle, covered_rules (
         crabapple.lifecycle.dispose
