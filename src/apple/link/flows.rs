@@ -19,11 +19,7 @@ use smoltcp::{
 
 use super::policy::TcpRoute;
 
-// Under macOS's default 256-fd soft limit, opening 256 sockets in parallel tests hits EMFILE.
-#[cfg(not(test))]
 const MAX_FLOWS: usize = 128;
-#[cfg(test)]
-const MAX_FLOWS: usize = 16;
 const BUFFER: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -74,6 +70,18 @@ impl Upstream {
 #[derive(Default)]
 pub(super) struct Flows {
     flows: Vec<Flow>,
+    #[cfg(test)]
+    limit: Option<usize>,
+}
+
+impl Flows {
+    fn limit(&self) -> usize {
+        #[cfg(test)]
+        if let Some(limit) = self.limit {
+            return limit;
+        }
+        MAX_FLOWS
+    }
 }
 
 struct Flow {
@@ -104,7 +112,7 @@ impl Flows {
         }) {
             return true;
         }
-        if !route.syn || self.flows.len() >= MAX_FLOWS {
+        if !route.syn || self.flows.len() >= self.limit() {
             return false;
         }
         let upstream = match connect(route.destination) {
@@ -137,7 +145,7 @@ impl Flows {
         upstream: Upstream,
     ) -> Result<SocketHandle> {
         ensure!(
-            self.flows.len() < MAX_FLOWS,
+            self.flows.len() < self.limit(),
             "too many connections with the guest"
         );
         let mut socket = socket();

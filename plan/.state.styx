@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-04T00:45:16.533288Z
+last_sync_at 2026-12-04T22:56:48.701981Z
 
 rule_versions (
     {id crabapple.boundary, version 0}
@@ -136,7 +136,16 @@ assertions (
 )
 
 impl_evidence (
-    {id crabapple.confinement}
+    {id crabapple.confinement, covered_rules (
+        crabapple.confinement.identity
+        crabapple.confinement.resources
+    ), covered_claims (
+        {impl_name main, rule crabapple.confinement.identity}
+        {impl_name main, rule crabapple.confinement.resources}
+    ), rule_versions_seen (
+        {id crabapple.confinement.identity, version 0}
+        {id crabapple.confinement.resources, version 0}
+    )}
     {id crabapple.credentials, covered_rules (
         crabapple.isolation.signing
     ), covered_claims (

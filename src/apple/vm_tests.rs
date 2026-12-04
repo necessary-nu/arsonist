@@ -196,3 +196,82 @@ fn a_drained_guest_finishes_its_job_first() {
     assert_eq!(boot(&mut runtime, &config, true), (true, Some(true)));
     fs::remove_dir_all(state).unwrap();
 }
+
+// [spec:ars:req:crabapple.confinement.resources/test/e2e]
+#[test]
+fn crabapple_confines_env_fds_and_entitlements() {
+    use std::os::fd::AsRawFd;
+
+    let crabapple = env("CRABAPPLE");
+    let entitlements = crate::cmd::Cmd::new("/usr/bin/codesign")
+        .args(["-d", "--entitlements", ":-", "--xml", &crabapple])
+        .run()
+        .unwrap()
+        .stdout;
+    assert!(entitlements.contains("<key>com.apple.security.app-sandbox</key><true/>"));
+    assert!(entitlements.contains("<key>com.apple.security.virtualization</key><true/>"));
+    assert_eq!(entitlements.matches("<key>").count(), 2);
+
+    let (config, state) = setup("");
+    reset_cache(&config, &config.slots[0]).unwrap();
+
+    let unsandboxed = state.join("crabapple-unsandboxed");
+    fs::copy(&crabapple, &unsandboxed).unwrap();
+    fs::set_permissions(&unsandboxed, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::cmd::Cmd::new("/usr/bin/codesign")
+        .args(["-s", "-", "--force"])
+        .arg(&unsandboxed)
+        .run()
+        .unwrap();
+    let refused = Command::new(&unsandboxed).arg("--init").output().unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("App Sandbox"));
+
+    let outside = state.join("outside.json");
+    fs::write(&outside, "{}").unwrap();
+    let denied = Command::new(&crabapple).arg(&outside).output().unwrap();
+    assert!(!denied.status.success());
+
+    let mut runtime = AppleRuntime::default();
+    let mut boot = runtime.prepare(&config, &config.slots[0]).unwrap().unwrap();
+    let envs: Vec<_> = boot
+        .command
+        .get_envs()
+        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.is_some()))
+        .collect();
+    assert_eq!(envs, vec![("HOME".into(), true), ("USER".into(), true)]);
+
+    let canary_path = state.join("leaked-canary");
+    fs::write(&canary_path, "secret").unwrap();
+    let leaked = fs::File::open(&canary_path).unwrap();
+    // SAFETY: clear FD_CLOEXEC on our own file to simulate a leaked descriptor.
+    assert_eq!(
+        unsafe { libc::fcntl(leaked.as_raw_fd(), libc::F_SETFD, 0) },
+        0
+    );
+
+    boot.start().unwrap();
+    let pid = boot.child.as_ref().unwrap().id().to_string();
+    let lsof = crate::cmd::Cmd::new("/usr/sbin/lsof")
+        .args(["-nP", "-a", "-p", &pid])
+        .run()
+        .unwrap()
+        .stdout;
+    assert!(!lsof.contains("leaked-canary"));
+    assert!(!lsof.contains("IPv4") && !lsof.contains("IPv6"));
+    drop(leaked);
+
+    let started = Instant::now();
+    let success = loop {
+        if let Some(success) = boot.poll().unwrap() {
+            break success;
+        }
+        assert!(boot.started || started.elapsed() < Duration::from_secs(150));
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    boot.dispose().unwrap();
+    assert!(success);
+    assert_eq!(boot.exited, Some(true));
+    assert!(!boot.dir.exists());
+    fs::remove_dir_all(state).unwrap();
+}

@@ -713,6 +713,13 @@ children (
                         kind @unblock
                         text "The user challenged the request for a host where network isolation was already solved. Resume implementation work on the missing enforcement boundary; the current host-wide disable candidate is not a completed solution. Evaluate private service namespaces and host enforcement owned by Arsonist. Continue only unprivileged experiments, preserve the compromised-executor requirement, and do not treat a preconfigured host as a substitute for implementing confinement."
                     }
+
+                    {
+                        at 2026-12-04T22:52:47.3241Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
                 )
             }
 

@@ -331,9 +331,12 @@ fn concurrent_peers_keep_streams_separate() {
 #[test]
 fn flow_limit_and_handshake_timeout_release_resources() {
     let mut fixture = Fixture::new();
+    // Stay below macOS's default 256-fd soft limit when opening both ends of each flow.
+    let limit = 16;
+    fixture.flows.limit = Some(limit);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let mut peers = vec![];
-    for index in 0..MAX_FLOWS {
+    for index in 0..limit {
         let route = TcpRoute {
             destination: SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 1), 40000 + index as u16),
             source_port: 40000,
@@ -351,7 +354,7 @@ fn flow_limit_and_handshake_timeout_release_resources() {
             }
         ));
     }
-    assert_eq!(fixture.flows.flows.len(), MAX_FLOWS);
+    assert_eq!(fixture.flows.flows.len(), limit);
     let route = TcpRoute {
         destination: "203.0.113.1:443".parse().unwrap(),
         source_port: 40000,

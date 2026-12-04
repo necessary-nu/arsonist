@@ -88,3 +88,44 @@ tags = ["queue=macos"]
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+// [spec:ars:req:crabapple.confinement.resources/test]
+#[test]
+fn slot_command_clears_env_and_extra_fds() {
+    use std::os::fd::AsRawFd;
+
+    let uid = nix::unistd::getuid().as_raw();
+    let user = SlotUser {
+        user: User::from_uid(Uid::from_raw(uid)).unwrap().unwrap(),
+        root: false,
+    };
+    let leaked = fs::File::open("/dev/null").unwrap();
+    let fd = leaked.as_raw_fd();
+    assert!(fd > 2);
+    // SAFETY: clear FD_CLOEXEC on our own file to simulate a leaked descriptor.
+    assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }, 0);
+
+    let env_out = user.command(Path::new("/usr/bin/env")).output().unwrap();
+    assert!(env_out.status.success());
+    let mut vars: Vec<_> = String::from_utf8(env_out.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    vars.sort();
+    assert_eq!(
+        vars,
+        vec![
+            format!("HOME={}", user.user.dir.display()),
+            format!("USER={}", user.user.name),
+        ]
+    );
+
+    let fd_check = user
+        .command(Path::new("/bin/sh"))
+        .args(["-c", &format!("exec <&{fd}")])
+        .output()
+        .unwrap();
+    assert!(!fd_check.status.success());
+    drop(leaked);
+}

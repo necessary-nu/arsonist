@@ -310,7 +310,9 @@ impl supervisor::Boot for Boot {
     fn start(&mut self) -> Result<()> {
         let worker = self.worker.take().context("boot already started")?;
         let fd = std::os::fd::AsRawFd::as_raw_fd(&worker);
-        // SAFETY: dup2 and fcntl are async-signal-safe, as is all of this.
+        let extra = inheritable_fds_above(crabapple::NETWORK_FD);
+        // SAFETY: dup2 and fcntl are async-signal-safe, and `extra` is
+        // allocated before fork.
         unsafe {
             self.command.pre_exec(move || {
                 let moved = if fd == crabapple::NETWORK_FD {
@@ -320,6 +322,9 @@ impl supervisor::Boot for Boot {
                 };
                 if moved < 0 {
                     return Err(io::Error::last_os_error());
+                }
+                for &other in &extra {
+                    libc::fcntl(other, libc::F_SETFD, libc::FD_CLOEXEC);
                 }
                 Ok(())
             });
@@ -471,6 +476,16 @@ impl SlotUser {
                 .gid(self.user.gid.as_raw());
         }
         crate::signals::unblocked(&mut command);
+        let extra = inheritable_fds_above(2);
+        // SAFETY: fcntl is async-signal-safe, and `extra` is allocated before fork.
+        unsafe {
+            command.pre_exec(move || {
+                for &other in &extra {
+                    libc::fcntl(other, libc::F_SETFD, libc::FD_CLOEXEC);
+                }
+                Ok(())
+            });
+        }
         command
     }
 
@@ -485,6 +500,23 @@ impl SlotUser {
         }
         Ok(())
     }
+}
+
+/// Open descriptors above `min` lacking FD_CLOEXEC, so pre_exec can close them
+/// at exec without touching Rust's internal spawn pipe.
+fn inheritable_fds_above(min: i32) -> Vec<i32> {
+    let Ok(entries) = fs::read_dir("/dev/fd") else {
+        return vec![];
+    };
+    entries
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|&fd| fd > min)
+        .filter(|&fd| {
+            // SAFETY: F_GETFD only queries descriptor flags.
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            flags >= 0 && (flags & libc::FD_CLOEXEC) == 0
+        })
+        .collect()
 }
 
 /// SIGTERM, which Crabapple takes as pulling the VM's plug. Only while the

@@ -189,7 +189,7 @@ fn flow_limits_and_revocation_release_sockets() {
         destination: oldest.destination,
     }));
     assert!(datagrams.pending.is_empty() && datagrams.pending_key.is_none());
-    assert!(UdpSocket::bind(local).is_ok());
+    assert_port_free(local);
     for flow in datagrams.flows.values_mut() {
         flow.last_used = Instant::now() - IDLE_TIMEOUT;
     }
@@ -210,8 +210,23 @@ fn flow_limits_and_revocation_release_sockets() {
         datagrams.poll(&address, guest, host, &mut outgoing, |_| expire);
         assert!(datagrams.flows.is_empty());
         assert!(datagrams.pending.is_empty() && outgoing.is_empty());
-        assert!(UdpSocket::bind(local).is_ok());
+        assert_port_free(local);
     }
     assert!(!datagrams.send(route(40000, b"request"), |_| anyhow::bail!("policy denied")));
     assert!(datagrams.flows.is_empty());
+}
+
+/// Concurrent tests using `pre_exec` fork briefly before `exec` closes
+/// `O_CLOEXEC` sockets, which can delay port release by a few milliseconds.
+fn assert_port_free(local: SocketAddr) {
+    let deadline = Instant::now() + Duration::from_millis(200);
+    loop {
+        match UdpSocket::bind(local) {
+            Ok(_) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => panic!("port {local} still bound: {e}"),
+        }
+    }
 }
