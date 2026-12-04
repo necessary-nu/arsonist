@@ -1,12 +1,13 @@
 //! Host commands that are not the slot loop: setup, status, registry login.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
+use crate::backend::Backend;
 use crate::cmd::Cmd;
 use crate::config::{Config, DEFAULT_CONFIG_PATH};
 use crate::registry::{Credential, Credentials};
@@ -25,37 +26,24 @@ const EXAMPLE_CONFIG: &str = include_str!("../config.example.toml");
 const EXAMPLE_CONFIG: &str = include_str!("../config.macos.example.toml");
 
 pub fn install(config: &Config, print: bool) -> Result<()> {
-    config.backend.check_host()?;
-    #[cfg(target_os = "linux")]
-    {
-        if print {
-            let exe = std::env::current_exe()?;
+    let exe = std::env::current_exe()?;
+    match (config.backend, print) {
+        #[cfg(target_os = "macos")]
+        (Backend::Crabapple, true) => {
+            for (label, plist) in crate::launchd::render(&exe, config)? {
+                println!("# {label}\n{}", serde_json::to_string_pretty(&plist)?);
+            }
+            Ok(())
+        }
+        #[cfg(target_os = "macos")]
+        (Backend::Crabapple, false) => crate::launchd::install(config),
+        (_, true) => {
             for (name, text) in systemd::render_units(&exe, &config.path) {
                 println!("# {name}\n{text}");
             }
             Ok(())
-        } else {
-            systemd::install(config)
         }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let uid = nix::unistd::getuid();
-        let user = nix::unistd::User::from_uid(uid)?.context("host user has no account record")?;
-        let services = crate::launchd::Services::new(
-            config,
-            &std::env::current_exe()?,
-            uid.as_raw(),
-            &user.dir,
-        )?;
-        if print {
-            for job in &services.jobs {
-                println!("{}", serde_json::to_string_pretty(&job.plist)?);
-            }
-            Ok(())
-        } else {
-            crate::launchd::install(config, &services)
-        }
+        (_, false) => systemd::install(config),
     }
 }
 
@@ -93,33 +81,22 @@ pub fn setup(config_path: &Path) -> Result<()> {
     if config_path == Path::new(DEFAULT_CONFIG_PATH) {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
-    let mut file = match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(config_path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            anyhow::ensure!(
-                fs::symlink_metadata(config_path)?.file_type().is_file(),
-                "configuration must be a regular file"
-            );
-            info!("kept existing configuration at {}", config_path.display());
-            return Ok(());
-        }
-        Err(error) => return Err(error).context("creating host configuration"),
-    };
-    file.write_all(EXAMPLE_CONFIG.as_bytes())?;
-    file.sync_all()?;
-    info!(
-        "wrote {} from the example. Edit it, put the agent token in the token_file, log in to the registries with `arsonist auth login`, then run `arsonist install`.",
-        config_path.display()
-    );
+    if !config_path.exists() {
+        fs::write(config_path, EXAMPLE_CONFIG)?;
+        info!(
+            "wrote {} from the example. Edit it, put the agent token in the token_file, log in to the registries with `arsonist auth login`, then run `arsonist install`.",
+            config_path.display()
+        );
+    }
     Ok(())
 }
 
-fn unit_state(slot: &str) -> String {
+fn slot_state(config: &Config, slot: &str) -> String {
+    #[cfg(target_os = "macos")]
+    if config.backend == Backend::Crabapple {
+        return crate::launchd::state(&crate::launchd::slot_label(slot));
+    }
+    let _ = config;
     Cmd::new("systemctl")
         .args(["is-active", &systemd::slot_unit(slot)])
         .ok_codes(&[1, 3, 4])
@@ -130,19 +107,16 @@ fn unit_state(slot: &str) -> String {
 
 // [spec:ars:req:host.operations]
 pub fn status(config: &Config) -> Result<()> {
-    config.backend.check_host()?;
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    if config.backend == crate::backend::Backend::Crabapple {
-        return crate::apple::status::show(config);
+    if config.backend == Backend::Firecracker {
+        let kernel = images::current_version(&images::kernel_dir(config))?;
+        println!(
+            "kernel  {}",
+            kernel.map_or_else(
+                || format!("{}, not converted yet", config.kernel.image),
+                |k| k.meta.image
+            )
+        );
     }
-    let kernel = images::current_version(&images::kernel_dir(config))?;
-    println!(
-        "kernel  {}",
-        kernel.map_or_else(
-            || format!("{}, not converted yet", config.kernel.image),
-            |k| k.meta.image
-        )
-    );
     for pool in config.pools.values() {
         let image = images::current_version(&images::image_dir(config, &pool.image))?;
         println!(
@@ -164,7 +138,9 @@ pub fn status(config: &Config) -> Result<()> {
     println!();
     for slot in &config.slots {
         let disk = cache_paths(config, slot).disk;
-        let cache = if disk.exists() {
+        let cache = if config.backend == Backend::Crabapple {
+            "in the guest".into()
+        } else if disk.exists() {
             match ext4_usage(&disk) {
                 Ok((used, total)) => format!("{}/{} GiB used", used >> 30, total >> 30),
                 Err(_) => "unreadable".into(),
@@ -175,7 +151,7 @@ pub fn status(config: &Config) -> Result<()> {
         println!(
             "{:<24} {:<12} cache {cache}",
             slot.name,
-            unit_state(&slot.name)
+            slot_state(config, &slot.name)
         );
     }
     Ok(())
@@ -217,56 +193,4 @@ pub fn login(auth_file: &Path, registry: &str, username: &str) -> Result<()> {
         auth_file.display()
     );
     Ok(())
-}
-
-#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
-mod tests {
-    use super::*;
-
-    // [spec:ars:req:crabapple.host.platform/test]
-    #[test]
-    fn setup_preserves_configuration_and_rejects_redirects() {
-        let directory = std::env::temp_dir().join(format!("arsonist-setup-{}", std::process::id()));
-        fs::create_dir(&directory).unwrap();
-        let path = directory.join("config.toml");
-        setup(&path).unwrap();
-        let mut config = Config::load(&path).unwrap();
-        assert_eq!(config.backend, crate::backend::Backend::Crabapple);
-        assert_eq!(config.slots.len(), 1);
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        let edited = EXAMPLE_CONFIG.replace("count = 1", "count = 0");
-        fs::write(&path, &edited).unwrap();
-        setup(&path).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
-        let redirected = directory.join("redirected.toml");
-        std::os::unix::fs::symlink(&path, &redirected).unwrap();
-        assert!(setup(&redirected).is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
-        config.state_dir = directory.clone();
-        let slot = &config.slots[0];
-        let cache = crate::slot::cache_paths(&config, slot).disk;
-        fs::create_dir(cache.parent().unwrap()).unwrap();
-        fs::write(&cache, b"unrelated Linux cache").unwrap();
-        crate::slot::reset_cache(&config, slot).unwrap();
-        assert_eq!(fs::read(&cache).unwrap(), b"unrelated Linux cache");
-        let network = &config.network;
-        let address = network.subnet.slot(0).unwrap();
-        for result in [
-            crate::net::network_up(network.subnet, network.uplink.as_deref()),
-            crate::net::network_down(),
-            crate::net::tap_up(&address, nix::unistd::getuid().as_raw()),
-            crate::net::tap_down(&address),
-        ] {
-            assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("Firecracker requires")
-            );
-        }
-        fs::remove_dir_all(directory).unwrap();
-    }
 }

@@ -418,9 +418,9 @@ children (
 
             {
                 id crabapple.executor
-                title "Implement one-process Apple VM execution and control"
+                title "Implement one-process Apple VM execution"
                 implements {
-                    main ([spec:ars:req:crabapple.executor.process] [spec:ars:req:crabapple.executor.config] [spec:ars:req:crabapple.executor.control])
+                    main ([spec:ars:req:crabapple.executor.process] [spec:ars:req:crabapple.executor.config])
                 }
                 deps (crabapple.confinement-design)
                 log (
@@ -706,6 +706,13 @@ children (
                         kind @blocker
                         text "The independent implementation gaps found during the latest pass are fixed: private per-boot bundles and sandbox cleanup (64bbef6), and write-only executor logging (c31934f), with real concurrent-guest and recovery evidence. Remaining confinement proof needs a host where Apple's independent VM networking is actually denied and helper-resource retirement can be established. Read-only inspection still finds system/com.apple.NetworkSharing running, no disabled override, and no installed host policy record on this Mac. The dedicated-host disable/reboot candidate has not been applied or verified. No prepared test host has been supplied; tests must remain unprivileged and must not install or alter system services. Keep confinement, network, complete lifecycle/isolation and final acceptance unfinished."
                     }
+
+                    {
+                        at 2026-12-03T11:40:44.746676Z
+                        author "brendan@necessary.nu"
+                        kind @unblock
+                        text "The user challenged the request for a host where network isolation was already solved. Resume implementation work on the missing enforcement boundary; the current host-wide disable candidate is not a completed solution. Evaluate private service namespaces and host enforcement owned by Arsonist. Continue only unprivileged experiments, preserve the compromised-executor requirement, and do not treat a preconfigured host as a substitute for implementing confinement."
+                    }
                 )
             }
 
@@ -750,6 +757,13 @@ children (
                         author "brendan@necessary.nu"
                         kind @blocker
                         text "The assigned endpoint now forwards TCP, UDP, DNS and HTTPS, with unprivileged real-guest evidence in 455eac8. The complete network requirement also forbids independent NAT/bridging by a compromised executor. The recorded framework NAT-startup counterexample remains unresolved under the allowed grants, so this rule cannot be delivered. Keep the existing confinement blocker and network acceptance criteria intact."
+                    }
+
+                    {
+                        at 2026-12-03T23:57:50.469509Z
+                        author "brendan@necessary.nu"
+                        kind @unblock
+                        text "The blocker was the requirement that a compromised Crabapple could not start Apple's own VM NAT. Apple's Virtualization helper provides that NAT, under Apple's sandbox, and no Crabapple confinement prevents it; the rule now says what Arsonist enforces (its own link is the guest's only network) and documents the helper as outside the boundary, with the host-wide disable as the option for hosts that need it."
                     }
                 )
             }
@@ -875,6 +889,13 @@ children (
                         kind @note
                         text "Cleanup now records each boot's private sandbox container, Application Scripts directory and signed bundle alongside the existing cache/boot checkpoint. All resources must match their captured identities, parents, owners and modes before removal intent; missing state before that intent retains quarantine. After intent, partial deletion can resume without requiring the already-removed boot's parent. Retained caches are reclaimed first. Legacy checkpoints keep their old boot-directory-only behavior and never authorize deleting the former shared container. Native regressions cover each partial-removal boundary, replaced resources, missing state before removal intent and failed cleanup. The actual supervisor-restart/cache-retention test passed with two sequential macOS guests in 136.74s; old and replacement containers and bundles were confirmed absent. The real guest signing regression passed in 48.69s, and diskless admission/disposal passed in 1.35s. Final repository checks pass with 207 native workspace tests; Linux all-target cross-compilation passes. All execution used UID/eUID 501. No privileged tests, accounts, system services, package/protocol version changes or full requirement-coverage claims. Logs: /private/tmp/arsonist-private-sandbox-checks.log, /private/tmp/arsonist-private-sandbox-linux.log, /private/tmp/arsonist-private-sandbox-guest.log, /private/tmp/arsonist-private-sandbox-recovery.log, /private/tmp/arsonist-private-sandbox-admission.log. Framework network enforcement and complete helper-resource release remain unverified."
                     }
+
+                    {
+                        at 2026-12-03T23:57:50.565898Z
+                        author "brendan@necessary.nu"
+                        kind @unblock
+                        text "The blocker depended on enforcing a framework-helper boundary and on the ownership/quarantine machinery, both removed. Disposal is now: SIGTERM Crabapple, SIGKILL after 30s, drop the link and agent, remove the boot directory; the next boot starts from a fresh directory."
+                    }
                 )
             }
 
@@ -933,6 +954,20 @@ children (
                         author "brendan@necessary.nu"
                         kind @blocker
                         text "The actual Buildkite agent passes native registration/job/drain/restart cases (db02455), and the real VM has verified bootstrap, files, caches and egress. Completing live Buildkite-dispatched VM acceptance needs a dedicated test queue and agent-token file; these were requested and are not yet supplied. Keep the worker rule uncovered."
+                    }
+                )
+            }
+
+            {
+                id crabapple.simplify
+                title "Cut the Apple backend down to what one job needs"
+                kind @refactor
+                log (
+                    {
+                        at 2026-12-04T10:22:10.116557Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
                     }
                 )
             }

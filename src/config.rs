@@ -11,8 +11,6 @@ use serde::{Deserialize, Deserializer, de};
 use crate::backend::Backend;
 use crate::net::Subnet;
 
-pub mod apple;
-
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/arsonist/config.toml";
 pub const KERNEL_IMAGE: &str = "ghcr.io/necessary-nu/arsonist-kernel:latest";
 
@@ -25,7 +23,8 @@ const MAX_VCPUS: u32 = 32;
 pub struct Config {
     #[serde(default)]
     pub backend: Backend,
-    pub crabapple: Option<apple::Apple>,
+    #[serde(default)]
+    pub crabapple: Crabapple,
     #[serde(skip)]
     pub path: PathBuf,
     /// Images, kernels, cache disks and jails. One filesystem, because VMs
@@ -63,6 +62,22 @@ fn default_state_dir() -> PathBuf {
 
 fn default_uid_base() -> u32 {
     900_000
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Crabapple {
+    /// The executable in the Crabapple.app that crates/crabapple/package.sh
+    /// signs.
+    pub executable: PathBuf,
+}
+
+impl Default for Crabapple {
+    fn default() -> Self {
+        Crabapple {
+            executable: PathBuf::from("/Applications/Crabapple.app/Contents/MacOS/crabapple"),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -409,12 +424,6 @@ impl Config {
     // [spec:ars:req:host.config.capacity]
     // [spec:ars:req:host.config.vm-size]
     fn validate(&mut self, host_cpus: u32) -> Result<()> {
-        match (self.backend, &self.crabapple) {
-            (Backend::Crabapple, Some(apple)) => apple.validate()?,
-            (Backend::Crabapple, None) => bail!("backend = crabapple requires a [crabapple] table"),
-            (Backend::Firecracker, Some(_)) => bail!("[crabapple] requires backend = crabapple"),
-            (Backend::Firecracker, None) => {}
-        }
         if self.pools.is_empty() {
             bail!("no [pools.<name>] tables");
         }
@@ -576,7 +585,6 @@ tags = ["queue=linux", "size=large"]
     fn defaults_fill_everything_outside_the_pools() {
         let c = parse(MINIMAL).unwrap();
         assert_eq!(c.backend, Backend::Firecracker);
-        assert!(c.crabapple.is_none());
         let linux = &c.pools["linux"];
         assert_eq!(linux.vcpus(), 16);
         assert_eq!(linux.memory_mib(), 24 * 1024);
@@ -590,20 +598,15 @@ tags = ["queue=linux", "size=large"]
 
     // [spec:ars:req:crabapple.host.platform/test]
     #[test]
-    fn apple_selection_is_explicit_and_validated() {
-        let apple =
-            "[crabapple]\nexecutable = \"/Applications/Crabapple.app/Contents/MacOS/crabapple\"\n";
-        assert!(parse(&format!("{apple}{MINIMAL}")).is_err());
-        assert!(parse(&format!("backend = \"crabapple\"\n{MINIMAL}")).is_err());
+    fn macos_pools_are_sized_for_macos() {
         assert!(parse(&format!("backend = \"unknown\"\n{MINIMAL}")).is_err());
-        let text = format!("backend = \"crabapple\"\n{apple}{MINIMAL}");
+        let text = format!("backend = \"crabapple\"\n{MINIMAL}");
         let config = parse(&text).unwrap();
         assert_eq!(config.backend, Backend::Crabapple);
         assert_eq!(
-            config.crabapple.unwrap().service_domain,
-            apple::ServiceDomain::System
+            config.crabapple.executable,
+            Path::new("/Applications/Crabapple.app/Contents/MacOS/crabapple")
         );
-        assert!(parse(&text.replace("/Applications/", "relative/")).is_err());
         assert!(parse(&text.replace("24G", "2G")).is_err());
         assert!(parse(&text.replace("vcpus = 8", "vcpus = 1")).is_err());
         assert!(parse(&text.replace("vcpus = 8", "vcpus = 7")).is_ok());

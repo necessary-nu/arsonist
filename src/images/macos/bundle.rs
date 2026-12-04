@@ -47,7 +47,10 @@ fn extract(blobs: &[PathBuf], directory: &Path) -> Result<Metadata> {
     );
     let metadata: Metadata =
         serde_json::from_slice(&metadata.bytes).context("invalid /macos.json")?;
-    metadata.validate()?;
+    ensure!(
+        !metadata.hardware_model.is_empty(),
+        "/macos.json has no hardware_model"
+    );
     for name in ["disk.img", "nvram.bin"] {
         let file = OpenOptions::new()
             .write(true)

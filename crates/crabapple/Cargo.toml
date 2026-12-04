@@ -4,26 +4,17 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 license = "EUPL-1.2"
-description = "Arsonist's single-boot macOS VM executor"
-
-[workspace]
-
-[features]
-vm-tests = []
+description = "Arsonist's macOS VM executor: boots one VM and exits when it stops"
 
 [dependencies]
 anyhow = "1.0.104"
-base64 = "0.23.1"
-libc = "0.2.191"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+base64 = "0.23.1"
 block2 = "0.6.2"
+libc = "0.2.191"
 objc2 = "0.6.4"
 objc2-foundation = "0.3.2"
 objc2-virtualization = "0.3.2"
-
-[[test]]
-name = "macos_vm"
-required-features = ["vm-tests"]
+serde_json = "1.0.154"

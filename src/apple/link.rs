@@ -1,33 +1,45 @@
+//! The guest's network card, in userspace: Crabapple hands its Ethernet
+//! frames to Arsonist over a datagram socket, and this answers them. It is
+//! the guest's DHCP server and gateway, carries its TCP and UDP out through
+//! the uplink as the host's own sockets, and dials the guest's control and
+//! ssh agent ports from the gateway. Anything else is dropped.
+//!
+//! The host dials, not the guest, because macOS's local network privacy
+//! stops a launch agent connecting to its own network, the gateway's, but
+//! lets it listen.
+
 use std::{
     io,
-    os::unix::net::UnixDatagram,
+    net::SocketAddrV4,
+    os::unix::net::{UnixDatagram, UnixStream},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
+use nix::sys::socket::SockType;
 use smoltcp::{
     iface::{Config, Interface, SocketHandle, SocketSet},
     socket::{tcp, udp},
-    time::{Duration as StackDuration, Instant as StackInstant},
+    time::Instant as StackInstant,
     wire::{EthernetAddress, IpCidr, Ipv4Address},
 };
 
-use crate::{apple::network::Uplink, net::SlotAddress};
+use super::{
+    network::Uplink,
+    protocol::{CONTROL_PORT, SSH_AGENT_PORT},
+};
+use crate::net::SlotAddress;
 
 mod datagrams;
 mod device;
 mod dhcp;
-mod egress;
+mod flows;
 mod policy;
 
-pub const CONTROL_PORT: u16 = 27222;
-
-#[derive(Default)]
-pub struct Statistics {
-    pub dhcp_acks: usize,
-    pub accepted_frames: usize,
-    pub denied_frames: usize,
-}
+const REFRESH: Duration = Duration::from_secs(1);
+/// How often to try the guest's control port until it listens.
+const REDIAL: Duration = Duration::from_secs(1);
 
 pub struct Link {
     endpoint: UnixDatagram,
@@ -37,38 +49,50 @@ pub struct Link {
     device: device::Packets,
     interface: Interface,
     sockets: SocketSet<'static>,
-    control: SocketHandle,
     dhcp: SocketHandle,
     clock: Instant,
-    connected: bool,
-    next_connect: Instant,
     uplink: Option<Uplink>,
-    egress: egress::Egress,
+    refreshed: Instant,
+    flows: flows::Flows,
     datagrams: datagrams::Datagrams,
     dns: Vec<Ipv4Address>,
-    pub statistics: Statistics,
+    pub(super) ssh_agent: Option<PathBuf>,
+    control: Control,
+    next_port: u16,
+}
+
+/// One control connection per boot.
+enum Control {
+    Dialing {
+        at: Instant,
+    },
+    Connecting {
+        ours: UnixStream,
+        handle: SocketHandle,
+    },
+    Connected(UnixStream),
+    Taken,
 }
 
 impl Link {
-    // [spec:ars:req:crabapple.guest.protocol]
-    pub fn new(address: SlotAddress) -> Result<(Self, UnixDatagram)> {
+    /// The link, and the socket to give Crabapple for the guest's NIC.
+    pub fn new(
+        address: SlotAddress,
+        uplink: Option<Uplink>,
+        dns: Vec<Ipv4Address>,
+        ssh_agent: Option<PathBuf>,
+    ) -> Result<(Self, UnixDatagram)> {
+        ensure!(dns.len() <= 3, "DHCP offers at most three DNS servers");
         let (endpoint, worker) = UnixDatagram::pair()?;
         endpoint.set_nonblocking(true)?;
         let guest_mac = address
             .guest_mac
             .parse::<EthernetAddress>()
-            .map_err(|()| anyhow::anyhow!("invalid assigned MAC"))?;
+            .map_err(|()| anyhow::anyhow!("invalid guest MAC"))?;
         let [a, b, c, d] = address.host_ip.octets();
         let host_mac = EthernetAddress([6, 1, a, b, c, d]);
         let mut config = Config::new(host_mac.into());
-        let mut seed = [0; 8];
-        // SAFETY: getentropy writes exactly the live eight-byte buffer.
-        ensure!(
-            unsafe { libc::getentropy(seed.as_mut_ptr().cast(), seed.len()) } == 0,
-            "seeding the guest TCP connection: {}",
-            io::Error::last_os_error()
-        );
-        config.random_seed = u64::from_ne_bytes(seed);
+        config.random_seed = rand_seed()?;
         let mut device = device::Packets::default();
         let mut interface = Interface::new(config, &mut device, StackInstant::ZERO);
         interface.update_ip_addrs(|addresses| {
@@ -76,14 +100,9 @@ impl Link {
                 .push(IpCidr::new(address.host_ip.into(), 30))
                 .expect("one address fits");
         });
+        // Answer for whatever the guest connects to, as its gateway does.
+        interface.set_any_ip(true);
         let mut sockets = SocketSet::new(vec![]);
-        let mut control = tcp::Socket::new(
-            tcp::SocketBuffer::new(vec![0; 64 * 1024]),
-            tcp::SocketBuffer::new(vec![0; 64 * 1024]),
-        );
-        control.set_timeout(Some(StackDuration::from_secs(30)));
-        control.set_keep_alive(Some(StackDuration::from_secs(5)));
-        let control = sockets.add(control);
         let buffer = || udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 8], vec![0; 8192]);
         let mut dhcp = udp::Socket::new(buffer(), buffer());
         dhcp.bind(67)?;
@@ -97,54 +116,95 @@ impl Link {
                 device,
                 interface,
                 sockets,
-                control,
                 dhcp,
                 clock: Instant::now(),
-                connected: false,
-                next_connect: Instant::now(),
-                uplink: None,
-                egress: egress::Egress::default(),
+                uplink,
+                refreshed: Instant::now(),
+                flows: flows::Flows::default(),
                 datagrams: datagrams::Datagrams::default(),
-                dns: vec![],
-                statistics: Statistics::default(),
+                dns,
+                ssh_agent,
+                control: Control::Dialing { at: Instant::now() },
+                next_port: 49152,
             },
             worker,
         ))
     }
 
-    pub fn with_network(
-        address: SlotAddress,
-        network: &crate::config::Network,
-    ) -> Result<(Self, UnixDatagram)> {
-        let uplink = Uplink::new(network)?;
-        let dns = uplink.resolvers(&network.dns)?;
-        let (mut link, worker) = Self::new(address)?;
-        link.interface.set_any_ip(true);
-        link.uplink = Some(uplink);
-        link.dns = dns;
-        Ok((link, worker))
+    /// The guest's control connection, once it has answered.
+    pub fn take_control(&mut self) -> Option<UnixStream> {
+        match std::mem::replace(&mut self.control, Control::Taken) {
+            Control::Connected(stream) => Some(stream),
+            other => {
+                self.control = other;
+                None
+            }
+        }
     }
 
-    pub fn poll(&mut self) -> Result<()> {
-        if let Some(uplink) = &mut self.uplink {
-            uplink.refresh()?;
-        }
-        let control = self.sockets.get_mut::<tcp::Socket>(self.control);
-        if !self.connected
-            && control.state() == tcp::State::Closed
-            && Instant::now() >= self.next_connect
+    // [spec:ars:req:crabapple.isolation.signing]
+    /// Dial the guest's ssh agent port for a connection to the host's.
+    pub fn dial_ssh_agent(&mut self) -> Result<()> {
+        let socket = self
+            .ssh_agent
+            .as_ref()
+            .context("this boot has no ssh agent")?;
+        let stream = UnixStream::connect(socket)
+            .with_context(|| format!("connecting to {}", socket.display()))?;
+        stream.set_nonblocking(true)?;
+        self.dial(SSH_AGENT_PORT, flows::Upstream::Unix(stream))?;
+        Ok(())
+    }
+
+    fn dial(&mut self, port: u16, upstream: flows::Upstream) -> Result<SocketHandle> {
+        let local = SocketAddrV4::new(self.address.host_ip, self.next_port);
+        self.next_port = self.next_port.checked_add(1).unwrap_or(49152);
+        self.flows.dial(
+            &mut self.interface,
+            &mut self.sockets,
+            local,
+            SocketAddrV4::new(self.address.guest_ip, port),
+            upstream,
+        )
+    }
+
+    fn redial_control(&mut self) -> Result<()> {
+        self.control = match std::mem::replace(&mut self.control, Control::Taken) {
+            Control::Dialing { at } if Instant::now() >= at => {
+                let (ours, theirs) = UnixStream::pair()?;
+                ours.set_nonblocking(true)?;
+                theirs.set_nonblocking(true)?;
+                let handle = self.dial(CONTROL_PORT, flows::Upstream::Unix(theirs))?;
+                Control::Connecting { ours, handle }
+            }
+            Control::Connecting { handle, .. } if !self.flows.contains(handle) => {
+                Control::Dialing {
+                    at: Instant::now() + REDIAL,
+                }
+            }
+            Control::Connecting { ours, handle }
+                if self.sockets.get::<tcp::Socket>(handle).state() == tcp::State::Established =>
+            {
+                Control::Connected(ours)
+            }
+            other => other,
+        };
+        Ok(())
+    }
+
+    /// Move whatever is waiting, in both directions. Returns whether any
+    /// frame moved, so the caller can come straight back while it is busy.
+    pub fn poll(&mut self) -> Result<bool> {
+        self.redial_control()?;
+        if let Some(uplink) = &mut self.uplink
+            && self.refreshed.elapsed() >= REFRESH
         {
-            control.connect(
-                self.interface.context(),
-                (self.address.guest_ip, CONTROL_PORT),
-                (self.address.host_ip, CONTROL_PORT),
-            )?;
-            self.next_connect = Instant::now() + Duration::from_secs(1);
+            uplink.refresh()?;
+            self.refreshed = Instant::now();
         }
-        let now = StackInstant::from_millis(
-            self.clock.elapsed().as_millis().min(i64::MAX as u128) as i64
-        );
-        self.egress.poll(&mut self.sockets);
+        let now = StackInstant::from_millis(self.clock.elapsed().as_millis() as i64);
+        let mut moved = false;
+        self.flows.poll(&mut self.sockets);
         self.interface
             .poll(now, &mut self.device, &mut self.sockets);
         let mut buffer = [0; 65536];
@@ -157,79 +217,15 @@ impl Link {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) => return Err(error).context("receiving guest Ethernet"),
             };
-            let mut allowed = policy::allowed(
-                &buffer[..length],
-                &self.address,
-                self.guest_mac,
-                self.host_mac,
-            );
-            if !allowed
-                && let Some(uplink) = &self.uplink
-                && let Some(route) = policy::tcp_route(
-                    &buffer[..length],
-                    &self.address,
-                    self.guest_mac,
-                    self.host_mac,
-                )
-            {
-                allowed = self.egress.admit(
-                    route,
-                    self.address.guest_ip,
-                    &mut self.sockets,
-                    |destination| {
-                        Ok(uplink
-                            .connect(destination, nix::sys::socket::SockType::Stream)?
-                            .into())
-                    },
-                );
-            }
-            let forwarded = !allowed
-                && self.uplink.as_ref().is_some_and(|uplink| {
-                    policy::udp_route(
-                        &buffer[..length],
-                        &self.address,
-                        self.guest_mac,
-                        self.host_mac,
-                    )
-                    .is_some_and(|route| {
-                        uplink.allows(route.destination)
-                            && self.datagrams.send(route, |destination| {
-                                Ok(uplink
-                                    .connect(destination, nix::sys::socket::SockType::Datagram)?
-                                    .into())
-                            })
-                    })
-                });
-            if forwarded {
-                self.statistics.accepted_frames += 1;
-            } else if allowed && self.device.incoming.len() < device::BURST {
-                self.device.incoming.push_back(buffer[..length].to_vec());
-                self.statistics.accepted_frames += 1;
-            } else {
-                self.statistics.denied_frames += 1;
-            }
+            moved = true;
+            self.accept(&buffer[..length]);
             self.interface
                 .poll(now, &mut self.device, &mut self.sockets);
         }
-        self.egress.poll(&mut self.sockets);
+        self.flows.poll(&mut self.sockets);
         self.interface
             .poll(now, &mut self.device, &mut self.sockets);
-        let socket = self.sockets.get_mut::<udp::Socket>(self.dhcp);
-        for _ in 0..8 {
-            if !socket.can_recv() || !socket.can_send() {
-                break;
-            }
-            let (length, remote) = socket.recv_slice(&mut buffer)?;
-            if remote.endpoint.port != 68 {
-                continue;
-            }
-            if let Some((reply, ack)) =
-                dhcp::reply(&buffer[..length], &self.address, self.guest_mac, &self.dns)
-            {
-                socket.send_slice(&reply, (Ipv4Address::BROADCAST, 68))?;
-                self.statistics.dhcp_acks += usize::from(ack);
-            }
-        }
+        self.answer_dhcp(&mut buffer)?;
         self.interface
             .poll(now, &mut self.device, &mut self.sockets);
         if let Some(uplink) = &self.uplink {
@@ -244,7 +240,7 @@ impl Link {
         while let Some(frame) = self.device.outgoing.front() {
             match self.endpoint.send(frame) {
                 Ok(written) => ensure!(written == frame.len(), "partial guest Ethernet datagram"),
-                // Darwin reports ENOBUFS when a Unix datagram peer's receive queue is full.
+                // Darwin says ENOBUFS when the peer's receive queue is full.
                 Err(error)
                     if error.kind() == io::ErrorKind::WouldBlock
                         || error.raw_os_error() == Some(libc::ENOBUFS) =>
@@ -254,38 +250,75 @@ impl Link {
                 Err(error) => return Err(error).context("sending guest Ethernet"),
             }
             self.device.outgoing.pop_front();
+            moved = true;
         }
-        let control = self.sockets.get::<tcp::Socket>(self.control);
-        if control.may_send() || control.can_recv() {
-            self.connected = true;
+        Ok(moved)
+    }
+
+    // [spec:ars:req:crabapple.isolation.network]
+    /// Queue one frame from the guest for the stack, forward it, or drop it.
+    fn accept(&mut self, frame: &[u8]) {
+        let (address, guest, host) = (&self.address, self.guest_mac, self.host_mac);
+        let mut allowed = policy::allowed(frame, address, guest, host);
+        if !allowed && let Some(route) = policy::tcp_route(frame, address, guest, host) {
+            let uplink = &self.uplink;
+            allowed = self
+                .flows
+                .admit(route, address.guest_ip, &mut self.sockets, |destination| {
+                    ensure!(
+                        *destination.ip() != address.host_ip,
+                        "the guest may not connect to the gateway"
+                    );
+                    let uplink = uplink.as_ref().context("this link has no uplink")?;
+                    Ok(flows::Upstream::Tcp(
+                        uplink.connect(destination, SockType::Stream)?.into(),
+                    ))
+                });
+        }
+        if !allowed
+            && let Some(uplink) = &self.uplink
+            && let Some(route) = policy::udp_route(frame, address, guest, host)
+            && uplink.allows(route.destination)
+            && self.datagrams.send(route, |destination| {
+                Ok(uplink.connect(destination, SockType::Datagram)?.into())
+            })
+        {
+            return;
+        }
+        if allowed && self.device.incoming.len() < device::BURST {
+            self.device.incoming.push_back(frame.to_vec());
+        }
+    }
+
+    fn answer_dhcp(&mut self, buffer: &mut [u8]) -> Result<()> {
+        let socket = self.sockets.get_mut::<udp::Socket>(self.dhcp);
+        for _ in 0..8 {
+            if !socket.can_recv() || !socket.can_send() {
+                break;
+            }
+            let (length, remote) = socket.recv_slice(buffer)?;
+            if remote.endpoint.port != 68 {
+                continue;
+            }
+            if let Some(reply) =
+                dhcp::reply(&buffer[..length], &self.address, self.guest_mac, &self.dns)
+            {
+                socket.send_slice(&reply, (Ipv4Address::BROADCAST, 68))?;
+            }
         }
         Ok(())
     }
+}
 
-    pub fn receive(&mut self, buffer: &mut [u8]) -> Result<Option<usize>> {
-        let socket = self.sockets.get_mut::<tcp::Socket>(self.control);
-        if socket.can_recv() {
-            return Ok(Some(socket.recv_slice(buffer)?));
-        }
-        ensure!(
-            !self.connected || socket.may_recv(),
-            "guest control connection closed"
-        );
-        Ok(None)
-    }
-
-    pub fn send(&mut self, bytes: &[u8]) -> Result<usize> {
-        let socket = self.sockets.get_mut::<tcp::Socket>(self.control);
-        ensure!(
-            !self.connected || socket.may_send(),
-            "guest control connection closed"
-        );
-        if socket.can_send() {
-            Ok(socket.send_slice(bytes)?)
-        } else {
-            Ok(0)
-        }
-    }
+fn rand_seed() -> Result<u64> {
+    let mut seed = [0; 8];
+    // SAFETY: getentropy fills exactly the buffer it is given.
+    ensure!(
+        unsafe { libc::getentropy(seed.as_mut_ptr().cast(), seed.len()) } == 0,
+        "getentropy: {}",
+        io::Error::last_os_error()
+    );
+    Ok(u64::from_ne_bytes(seed))
 }
 
 #[cfg(test)]

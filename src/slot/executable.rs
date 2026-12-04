@@ -20,9 +20,11 @@ impl Executable {
         }
         #[cfg(target_os = "macos")]
         {
+            let path = std::env::current_exe()?;
+            let running = fs::metadata(&path)?;
             Ok(Self {
-                path: std::env::current_exe()?,
-                running: macos::loaded_identity()?,
+                path,
+                running: (running.dev(), running.ino()),
             })
         }
     }
@@ -32,9 +34,6 @@ impl Executable {
             .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) != self.running)
     }
 }
-
-#[cfg(target_os = "macos")]
-mod macos;
 
 #[cfg(test)]
 mod tests {

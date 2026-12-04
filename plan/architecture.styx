@@ -13,7 +13,7 @@ elements (
         name "Pool configuration and slot inventory"
         kind @module
         lifecycle @active
-        exposes (src/config.rs src/config/ src/backend.rs)
+        exposes (src/config.rs src/backend.rs)
         owns ([spec:ars:req:host.config])
         depends_on ([arch:ars:network] [arch:ars:signing])
     }
@@ -54,14 +54,13 @@ elements (
     }
     {
         id [arch:ars:crabapple]
-        name "Confined Apple VM executor"
+        name "Apple VM executor"
         kind @boundary
         lifecycle @provisional
         exposes (crates/crabapple/src/ crates/crabapple/bundle/ crates/crabapple/package.sh)
         owns (
             [spec:ars:req:crabapple.executor.process]
             [spec:ars:req:crabapple.executor.config]
-            [spec:ars:req:crabapple.executor.control]
             [spec:ars:req:crabapple.confinement.identity]
             [spec:ars:req:crabapple.confinement.resources]
         )
@@ -72,7 +71,7 @@ elements (
         name "Arsonist macOS platform adapters"
         kind @subsystem
         lifecycle @provisional
-        exposes (src/apple/ src/launchd.rs src/launchd/ src/signals/macos.rs)
+        exposes (src/apple/mod.rs src/apple/cache.rs src/apple/link.rs src/apple/link/ src/apple/network.rs src/apple/network/ src/apple/tests.rs src/apple/vm_tests.rs src/launchd.rs src/signals/macos.rs)
         owns (
             [spec:ars:req:crabapple.boundary]
             [spec:ars:req:crabapple.host.platform]
@@ -96,7 +95,7 @@ elements (
         name "macOS CI guest bootstrap"
         kind @service
         lifecycle @provisional
-        exposes (src/apple/guest.rs src/apple/guest/)
+        exposes (src/apple/guest.rs src/apple/protocol.rs)
         owns ([spec:ars:req:crabapple.guest.protocol] [spec:ars:req:crabapple.guest.job])
         decisions ([dec:ars:macos-backend] [dec:ars:macos-vm-verification])
     }

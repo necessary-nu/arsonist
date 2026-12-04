@@ -51,10 +51,6 @@ impl Uplink {
         Ok(uplink)
     }
 
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
     pub(crate) fn refresh(&mut self) -> Result<()> {
         self.current = self.addresses()?;
         Ok(())
@@ -110,6 +106,7 @@ impl Uplink {
 
     /// The socket is nonblocking and bound to the selected interface before connect.
     /// TCP callers must finish the pending connection before forwarding guest data.
+    // [spec:ars:req:crabapple.isolation.network]
     pub fn connect(&self, destination: SocketAddrV4, kind: SockType) -> Result<OwnedFd> {
         let addresses = self.addresses()?;
         ensure!(

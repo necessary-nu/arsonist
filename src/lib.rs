@@ -13,6 +13,7 @@ pub mod guest;
 pub mod host;
 pub mod images;
 pub mod initramfs;
+#[cfg(target_os = "macos")]
 pub mod launchd;
 pub mod layers;
 pub mod log;

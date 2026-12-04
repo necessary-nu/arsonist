@@ -133,15 +133,9 @@ fn prepare_cache(config: &Config, slot: &Slot, image: &Version) -> Result<()> {
 
 // [spec:ars:sem:runtime.slots.cache]
 pub fn reset_cache(config: &Config, slot: &Slot) -> Result<()> {
-    config.backend.check_host()?;
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if config.backend == crate::backend::Backend::Crabapple {
-        crate::apple::cache::store::request_reset(&config.state_dir, &slot.name)?;
-        info!(
-            "{} will replace its macOS cache at the next boot",
-            slot.name
-        );
-        return Ok(());
+        return crate::apple::reset_cache(config, slot);
     }
     let paths = cache_paths(config, slot);
     match fs::remove_file(&paths.disk) {
@@ -158,7 +152,7 @@ pub fn reset_cache(config: &Config, slot: &Slot) -> Result<()> {
     Ok(())
 }
 
-fn host_name() -> String {
+pub fn host_name() -> String {
     nix::unistd::gethostname()
         .map(|h| h.to_string_lossy().into_owned())
         .unwrap_or_else(|_| "localhost".into())
@@ -174,15 +168,14 @@ struct Boot {
     ssh_agent: Option<Serving>,
 }
 
-// [spec:ars:req:runtime.slots]
-// [spec:ars:req:runtime.boot.discard]
-fn guest_config(
+/// The agent's environment, in order: the image's, the pool's, then what
+/// arsonist sets. The guest puts its own defaults before these.
+pub fn agent_env(
     config: &Config,
     slot: &Slot,
     image: &Version,
-    kernel: &Version,
     hostname: &str,
-) -> Result<GuestConfig> {
+) -> Result<Vec<(String, String)>> {
     let pool = config.pool(slot);
     let token_file = &config.buildkite.token_file;
     let token = fs::read_to_string(token_file)
@@ -196,14 +189,63 @@ fn guest_config(
     env.push(("BUILDKITE_AGENT_TOKEN".into(), token.into()));
     env.push(("BUILDKITE_AGENT_NAME".into(), hostname.into()));
     env.push(("BUILDKITE_AGENT_TAGS".into(), pool.tags.join(",")));
-    if config.ssh_agent.is_some() {
-        env.push(("SSH_AUTH_SOCK".into(), SSH_AUTH_SOCK.into()));
-    }
+    Ok(env)
+}
 
+/// The agent's whole argv: one job, then gone.
+pub fn agent_args(config: &Config) -> Vec<String> {
     let mut agent: Vec<String> = ["buildkite-agent", "start", "--disconnect-after-job"]
         .map(String::from)
         .into();
     agent.extend(config.buildkite.args.iter().cloned());
+    agent
+}
+
+/// The host's side of the guests' ssh agent, kept from boot to boot, with
+/// its OpenBao login, while the config asks for the same key.
+#[derive(Default)]
+pub struct SshAgents {
+    transit: Option<(SshAgent, Arc<Transit>)>,
+    background: Option<Background>,
+}
+
+impl SshAgents {
+    /// The agent for the slot's next boot, if the config wants one.
+    pub fn agent(&mut self, config: &Config, slot: &Slot) -> Result<Option<(&Background, Agent)>> {
+        self.transit = match (&config.ssh_agent, self.transit.take()) {
+            (Some(wanted), Some((had, kept))) if had == *wanted => Some((had, kept)),
+            (Some(wanted), _) => Some((wanted.clone(), Arc::new(wanted.transit()?))),
+            (None, _) => None,
+        };
+        if self.transit.is_some() && self.background.is_none() {
+            self.background = Some(Background::new().context("starting the ssh agent")?);
+        }
+        Ok(self
+            .transit
+            .as_ref()
+            .zip(self.background.as_ref())
+            .map(|((_, transit), background)| {
+                let store: Arc<dyn KeyStore> = transit.clone();
+                (background, Agent::new(store, &slot.name))
+            }))
+    }
+}
+
+// [spec:ars:req:runtime.slots]
+// [spec:ars:req:runtime.boot.discard]
+fn guest_config(
+    config: &Config,
+    slot: &Slot,
+    image: &Version,
+    kernel: &Version,
+    hostname: &str,
+) -> Result<GuestConfig> {
+    let pool = config.pool(slot);
+    let mut env = agent_env(config, slot, image, hostname)?;
+    if config.ssh_agent.is_some() {
+        env.push(("SSH_AUTH_SOCK".into(), SSH_AUTH_SOCK.into()));
+    }
+    let agent = agent_args(config);
 
     let dns = if config.network.dns.is_empty() {
         net::host_resolvers()?
@@ -342,35 +384,24 @@ fn prepare_boot(
 /// First stop drains the current job; a second stop terminates its VM.
 // [spec:ars:req:crabapple.host.platform]
 pub fn run(config_path: &Path, slot_name: &str) -> Result<supervisor::Exit> {
-    let config = Config::load(config_path)?;
-    if config.backend == crate::backend::Backend::Crabapple {
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        {
-            crate::apple::executor::Executor::check_admission()?;
-            return supervisor::run(
-                config_path,
-                slot_name,
-                &mut crate::apple::runtime::AppleRuntime,
-            );
-        }
-        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-        bail!("Crabapple requires an Apple silicon macOS host");
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if Config::load(config_path)?.backend == crate::backend::Backend::Crabapple {
+        let mut runtime = crate::apple::AppleRuntime::default();
+        return supervisor::run(config_path, slot_name, &mut runtime);
     }
     crate::backend::Backend::Firecracker.check_host()?;
     let init = fs::read("/proc/self/exe").context("reading this binary to boot guests with")?;
     elf::check_static(&init)?;
     let mut runtime = LinuxRuntime {
         init,
-        transit: None,
-        background: None,
+        ssh_agents: SshAgents::default(),
     };
     supervisor::run(config_path, slot_name, &mut runtime)
 }
 
 struct LinuxRuntime {
     init: Vec<u8>,
-    transit: Option<(SshAgent, Arc<Transit>)>,
-    background: Option<Background>,
+    ssh_agents: SshAgents,
 }
 
 impl supervisor::Runtime for LinuxRuntime {
@@ -383,20 +414,7 @@ impl supervisor::Runtime for LinuxRuntime {
         let (Some(kernel), Some(image)) = (kernel, image) else {
             return Ok(None);
         };
-        self.transit = match (&config.ssh_agent, self.transit.take()) {
-            (Some(wanted), Some((had, kept))) if had == *wanted => Some((had, kept)),
-            (Some(wanted), _) => Some((wanted.clone(), Arc::new(wanted.transit()?))),
-            (None, _) => None,
-        };
-        if self.transit.is_some() && self.background.is_none() {
-            self.background = Some(Background::new().context("starting the ssh agent")?);
-        }
-        let ssh_agent = self.transit.as_ref().zip(self.background.as_ref()).map(
-            |((_, transit), background)| {
-                let store: Arc<dyn KeyStore> = transit.clone();
-                (background, Agent::new(store, &slot.name))
-            },
-        );
+        let ssh_agent = self.ssh_agents.agent(config, slot)?;
         match prepare_boot(config, slot, &kernel, &image, &self.init, ssh_agent) {
             Ok(boot) => Ok(Some(boot)),
             Err(error) => {

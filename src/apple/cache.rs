@@ -1,124 +1,96 @@
-use std::{
-    fs::{self, File, OpenOptions},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-    path::{Path, PathBuf},
-};
+//! The slot's cache disk: a raw image holding one APFS volume, kept in the
+//! slot's sandbox container from boot to boot. The guest mounts it, and
+//! empties it itself once it is too full; the host only ever replaces it.
 
-use anyhow::{Context, Result, ensure};
+use std::{fs, io, path::Path};
+
+use anyhow::{Context, Result};
 use serde_json::Value;
 
-use crate::cmd::Cmd;
+use super::protocol::{CACHE_DATA, CACHE_VOLUME};
+use crate::{cmd::Cmd, info, slot::cache::Policy};
 
-pub mod lease;
-pub mod store;
+pub const DISK: &str = "cache.img";
 
-/// Create a new APFS cache with a guest-writable data directory. Existing caches are never mounted.
-pub fn create(path: &Path, bytes: u64, volume_name: &str) -> Result<String> {
-    ensure!(path.is_absolute(), "cache image path must be absolute");
-    ensure!(
-        bytes >= 128 * 1024 * 1024 && bytes.is_multiple_of(4096),
-        "invalid APFS cache size"
-    );
-    ensure!(
-        !volume_name.is_empty()
-            && volume_name.len() <= 80
-            && volume_name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
-        "invalid cache volume name"
-    );
-    let parent = path.parent().context("cache image has no parent")?;
-    let directory = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(parent)?;
-    let owner = directory.metadata()?;
-    ensure!(
-        owner.uid() == nix::unistd::geteuid().as_raw() && owner.mode() & 0o077 == 0,
-        "cache creation requires a private directory owned by the supervisor"
-    );
-    super::permissions::require_no_acl(&directory)?;
-    ensure!(
-        fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
-        "cache image already exists or cannot be inspected"
-    );
-    Cmd::new("/usr/sbin/diskutil")
-        .args([
-            "image", "create", "blank", "--format", "RAW", "--fs", "APFS", "--size",
-        ])
-        .arg(bytes.to_string())
-        .arg("--volumeName")
-        .arg(volume_name)
-        .arg(path)
-        .run()?;
-    let image = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)?;
-    let metadata = image.metadata()?;
-    ensure!(
-        metadata.is_file()
-            && metadata.uid() == owner.uid()
-            && metadata.nlink() == 1
-            && metadata.len() == bytes,
-        "cache creator returned an unexpected image"
-    );
-    image.set_permissions(fs::Permissions::from_mode(0o600))?;
-    super::permissions::require_no_acl(&image)?;
-    let devices = plist(
-        Cmd::new("/usr/bin/hdiutil")
-            .args(["attach", "-nomount", "-noverify", "-noautofsck", "-plist"])
-            .arg(path),
-    )?;
-    let entities = devices["system-entities"]
-        .as_array()
-        .context("missing cache attachment devices")?;
-    let whole = entities
-        .iter()
-        .find(|e| e["content-hint"] == "GUID_partition_scheme")
-        .and_then(|e| e["dev-entry"].as_str())
-        .context("missing cache image device")?;
-    let mut attachment = Attachment {
-        device: Some(whole.into()),
-        mount: None,
+// [spec:ars:req:crabapple.isolation.cache]
+// [spec:ars:sem:runtime.slots.cache]
+pub fn prepare(disk: &Path, policy: &Policy) -> Result<()> {
+    let marker = disk.with_extension("image");
+    let existing = fs::metadata(disk).ok().map(|meta| meta.len());
+    let made_for = fs::read_to_string(&marker).unwrap_or_default();
+    let Some(reason) = policy.identity(existing, &made_for) else {
+        return Ok(());
     };
-    let volumes: Vec<_> = entities
-        .iter()
-        .filter(|e| e["volume-kind"] == "apfs")
-        .collect();
-    ensure!(volumes.len() == 1, "new cache must contain one APFS volume");
-    let volume = volumes[0]["dev-entry"]
-        .as_str()
-        .context("missing APFS cache device")?;
-    let mount = nix::unistd::mkdtemp(&parent.join("cache-mount-XXXXXX"))?.canonicalize()?;
-    attachment.mount = Some(mount.clone());
-    Cmd::new("/usr/sbin/diskutil")
-        .args(["mount", "-mountOptions", "noowners", "-mountPoint"])
-        .arg(&mount)
-        .arg(volume)
-        .run()?;
-    let info = plist(Cmd::new("/usr/sbin/diskutil").args(["info", "-plist", volume]))?;
-    ensure!(
-        info["MountPoint"].as_str() == mount.to_str() && info["FilesystemType"] == "apfs",
-        "cache volume did not mount at its private location"
-    );
-    let uuid = info["VolumeUUID"]
-        .as_str()
-        .context("missing cache volume identity")?
-        .to_owned();
-    let data = mount.join("data");
-    fs::create_dir(&data)?;
-    // Guest UIDs come from the image, independently of the host slot account.
-    fs::set_permissions(&data, fs::Permissions::from_mode(0o1777))?;
-    File::open(data)?.sync_all()?;
-    File::open(&mount)?.sync_all()?;
-    attachment.detach()?;
-    image.sync_all()?;
-    directory.sync_all()?;
-    Ok(uuid)
+    info!("making a new cache disk at {}: {reason}", disk.display());
+    match fs::remove_file(disk) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    create(disk, policy.bytes)?;
+    fs::write(marker, format!("{}\n", policy.image))?;
+    Ok(())
 }
 
-pub(super) fn plist(command: Cmd) -> Result<Value> {
+fn create(disk: &Path, bytes: u64) -> Result<()> {
+    Cmd::new("/usr/sbin/diskutil")
+        .args([
+            "image", "create", "blank", "--format", "RAW", "--fs", "APFS",
+        ])
+        .arg("--size")
+        .arg(bytes.to_string())
+        .args(["--volumeName", CACHE_VOLUME])
+        .arg(disk)
+        .run()?;
+    // A new volume's root is root's, and the guest's user is not. Mount it
+    // here, ignoring ownership, to make it a directory anyone can write.
+    let attached = plist(
+        Cmd::new("/usr/bin/hdiutil")
+            .args(["attach", "-nomount", "-noverify", "-noautofsck", "-plist"])
+            .arg(disk),
+    )?;
+    let entities = attached["system-entities"]
+        .as_array()
+        .context("hdiutil attach listed no devices")?;
+    let device = |pick: &dyn Fn(&Value) -> bool| {
+        entities
+            .iter()
+            .find(|e| pick(e))
+            .and_then(|e| e["dev-entry"].as_str())
+            .map(String::from)
+    };
+    let whole = device(&|e| e["content-hint"] == "GUID_partition_scheme")
+        .context("the new cache disk has no partition map")?;
+    let result = (|| {
+        let volume = device(&|e| e["volume-kind"] == "apfs")
+            .context("the new cache disk has no APFS volume")?;
+        let mount = nix::unistd::mkdtemp(&disk.with_extension("mount.XXXXXX"))?;
+        Cmd::new("/usr/sbin/diskutil")
+            .args(["mount", "-mountOptions", "noowners", "-mountPoint"])
+            .arg(&mount)
+            .arg(&volume)
+            .run()?;
+        let data = mount.join(CACHE_DATA);
+        let made = fs::create_dir(&data)
+            .and_then(|()| {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&data, fs::Permissions::from_mode(0o1777))
+            })
+            .with_context(|| format!("making {}", data.display()));
+        Cmd::new("/usr/sbin/diskutil")
+            .arg("unmount")
+            .arg(&volume)
+            .run()?;
+        fs::remove_dir(&mount)?;
+        made
+    })();
+    Cmd::new("/usr/bin/hdiutil")
+        .arg("detach")
+        .arg(&whole)
+        .run()?;
+    result
+}
+
+fn plist(command: Cmd) -> Result<Value> {
     let xml = command.run()?.stdout;
     let json = Cmd::new("/usr/bin/plutil")
         .args(["-convert", "json", "-o", "-", "-"])
@@ -126,80 +98,4 @@ pub(super) fn plist(command: Cmd) -> Result<Value> {
         .run()?
         .stdout;
     Ok(serde_json::from_str(&json)?)
-}
-
-struct Attachment {
-    device: Option<String>,
-    mount: Option<PathBuf>,
-}
-
-impl Attachment {
-    fn detach(&mut self) -> Result<()> {
-        if let Some(device) = &self.device {
-            Cmd::new("/usr/bin/hdiutil")
-                .arg("detach")
-                .arg(device)
-                .run()
-                .context("cache image remains attached; it must not be handed to a VM")?;
-            self.device = None;
-        }
-        if let Some(mount) = &self.mount {
-            fs::remove_dir(mount)?;
-            self.mount = None;
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Attachment {
-    fn drop(&mut self) {
-        if let Err(error) = self.detach() {
-            crate::warn!("cache preparation cleanup failed: {error:#}");
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::symlink;
-
-    #[test]
-    fn creation_refuses_shared_redirected_or_existing_resources() {
-        let root = nix::unistd::mkdtemp("/tmp/arsonist-cache-creation-XXXXXX").unwrap();
-        let disk = root.join("cache.img");
-        let size = 512 * 1024 * 1024;
-        for bytes in [0, 4096, size + 1] {
-            assert!(create(&disk, bytes, "cache").is_err());
-            assert!(!disk.exists());
-        }
-        for name in ["", "../cache", "cache volume", "-cache;command"] {
-            assert!(create(&disk, size, name).is_err());
-            assert!(!disk.exists());
-        }
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(
-            create(&disk, size, "cache")
-                .unwrap_err()
-                .to_string()
-                .contains("private directory")
-        );
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-        let alias = root.join("alias");
-        symlink(&root, &alias).unwrap();
-        assert!(create(&alias.join("cache.img"), size, "cache").is_err());
-        fs::write(&disk, b"existing cache").unwrap();
-        assert!(
-            create(&disk, size, "cache")
-                .unwrap_err()
-                .to_string()
-                .contains("already exists")
-        );
-        assert_eq!(fs::read(&disk).unwrap(), b"existing cache");
-        let target = root.join("link.img");
-        symlink(&disk, &target).unwrap();
-        assert!(create(&target, size, "cache").is_err());
-        assert_eq!(fs::read(&disk).unwrap(), b"existing cache");
-        fs::remove_dir_all(root).unwrap();
-    }
 }

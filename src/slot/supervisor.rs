@@ -75,12 +75,7 @@ impl Control for Host<'_> {
 }
 
 pub fn run(config_path: &Path, slot: &str, runtime: &mut impl Runtime) -> Result<Exit> {
-    let signals = Signals::block(&[
-        Signal::SIGTERM,
-        Signal::SIGINT,
-        Signal::SIGCHLD,
-        Signal::SIGUSR1,
-    ])?;
+    let signals = Signals::block(&[Signal::SIGTERM, Signal::SIGINT, Signal::SIGCHLD])?;
     let executable = Executable::current()?;
     run_with(
         &mut Host {
@@ -192,11 +187,10 @@ fn supervise(
             (poll, retry) => poll.or(retry),
         };
         match control.wait(timeout)? {
-            Some(Signal::SIGTERM | Signal::SIGINT | Signal::SIGUSR1) if !*stopping => {
+            Some(Signal::SIGTERM | Signal::SIGINT) if !*stopping => {
                 info!("{name}: stopping once the running job finishes");
                 *stopping = true;
             }
-            // Reconciliation retries SIGUSR1; only repeated interactive stop signals force a boot.
             Some(Signal::SIGTERM | Signal::SIGINT) => {
                 warn!("{name}: second stop signal, terminating the VM");
                 boot.force()?;
@@ -210,7 +204,7 @@ fn supervise(
 
 fn take_stop(control: &mut impl Control, stopping: &mut bool) -> Result<()> {
     while let Some(signal) = control.wait(Some(Duration::ZERO))? {
-        if matches!(signal, Signal::SIGTERM | Signal::SIGINT | Signal::SIGUSR1) {
+        if matches!(signal, Signal::SIGTERM | Signal::SIGINT) {
             *stopping = true;
         }
     }
@@ -238,9 +232,7 @@ fn sleep(control: &mut impl Control, duration: Duration, stopping: &mut bool) ->
         if left.is_zero() {
             break;
         }
-        if let Some(Signal::SIGTERM | Signal::SIGINT | Signal::SIGUSR1) =
-            control.wait(Some(left))?
-        {
+        if let Some(Signal::SIGTERM | Signal::SIGINT) = control.wait(Some(left))? {
             *stopping = true;
         }
     }

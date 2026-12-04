@@ -49,9 +49,9 @@ impl Drop for Fixture {
     }
 }
 
-const META: &[u8] =
-    br#"{"format_version":1,"hardware_model":"AQ==","minimum_host_version":"26.2"}"#;
+const META: &[u8] = br#"{"hardware_model":"AQ=="}"#;
 
+// [spec:ars:req:crabapple.images.bundle/test]
 #[test]
 fn bundles_follow_layer_precedence_and_publish_private_files() {
     let fixture = Fixture::new();
@@ -66,7 +66,7 @@ fn bundles_follow_layer_precedence_and_publish_private_files() {
     let second = fixture.layer("next.tar", &[("disk.img", b"updated")]);
     let output = fixture.output("complete");
     let meta = extract(&[first, second], &output).unwrap();
-    assert_eq!(meta.minimum_host_version, "26.2");
+    assert_eq!(meta.hardware_model, "AQ==");
     assert_eq!(fs::read(output.join("disk.img")).unwrap(), b"updated");
     assert_eq!(fs::read(output.join("nvram.bin")).unwrap(), b"nvram");
     for name in ["disk.img", "nvram.bin"] {

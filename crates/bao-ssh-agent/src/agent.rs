@@ -16,11 +16,6 @@ use tokio::task::spawn_blocking;
 
 use crate::openbao::Transit;
 
-#[cfg(unix)]
-mod grant;
-#[cfg(unix)]
-pub use grant::{Grant, MAX_CHANNEL_MESSAGE};
-
 /// Where the key is, which signs for the agent: OpenBao's transit engine,
 /// or in tests, memory. Called from a blocking thread.
 // [spec:ars:req:security.agent]

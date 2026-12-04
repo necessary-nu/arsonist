@@ -1,0 +1,57 @@
+//! What a macOS guest and its host say to each other. Both ends are one
+//! build.
+//!
+//! The guest listens on [`CONTROL_PORT`], and the host connects from the
+//! gateway and sends one [`ToGuest::Job`] line, then the job's files as a
+//! tar of [`Job::files`] bytes. The guest answers [`ToHost::Started`] once
+//! the agent runs and [`ToHost::Exited`] when it is done, after which the
+//! host powers the VM off. The host may send [`ToGuest::Drain`] at any point
+//! after the job. For each client of its ssh agent socket the guest sends
+//! [`ToHost::SshAgent`], and the host connects to its [`SSH_AGENT_PORT`] to
+//! carry that client to the host's agent.
+
+use serde::{Deserialize, Serialize};
+
+/// Unprivileged: macOS lets only root bind a lower port to an address.
+pub const CONTROL_PORT: u16 = 27222;
+pub const SSH_AGENT_PORT: u16 = 27223;
+/// The cache disk's APFS volume, as the guest finds it mounted.
+pub const CACHE_VOLUME: &str = "arsonist-cache";
+/// The directory on the cache volume the guest user can write.
+pub const CACHE_DATA: &str = "data";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToGuest {
+    Job(Job),
+    Drain,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToHost {
+    SshAgent,
+    Started,
+    Exited { success: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Job {
+    /// In order; a later entry overrides an earlier one with the same name.
+    pub env: Vec<(String, String)>,
+    /// The agent's whole argv.
+    pub agent: Vec<String>,
+    pub cache: Option<Cache>,
+    /// Bytes of tar that follow the job's line, entries named by guest path.
+    pub files: u64,
+    /// The host carries ssh agent clients to its agent.
+    pub ssh_agent: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Cache {
+    /// Guest paths that live on the cache volume.
+    pub paths: Vec<String>,
+    /// Empty the volume first when it is at least this full.
+    pub reset_usage: f64,
+}

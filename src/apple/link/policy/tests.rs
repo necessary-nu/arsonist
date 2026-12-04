@@ -18,39 +18,25 @@ fn packet() -> (Vec<u8>, SlotAddress, EthernetAddress, EthernetAddress) {
     packet[23] = 6;
     packet[26..30].copy_from_slice(&address.guest_ip.octets());
     packet[30..34].copy_from_slice(&address.host_ip.octets());
-    packet[34..36].copy_from_slice(&CONTROL_PORT.to_be_bytes());
-    packet[36..38].copy_from_slice(&CONTROL_PORT.to_be_bytes());
+    packet[34..36].copy_from_slice(&40000u16.to_be_bytes());
+    packet[36..38].copy_from_slice(&1023u16.to_be_bytes());
     packet[46] = 0x50;
     (packet, address, guest, host)
 }
 
+// [spec:ars:req:crabapple.isolation.network/test]
 #[test]
-fn only_the_assigned_control_destination_is_accepted() {
-    let (packet, address, guest, host) = packet();
-    assert!(allowed(&packet, &address, guest, host));
-    for (offset, replacement) in [
-        (6, 2),
-        (26, 127),
-        (30, 8),
-        (34, 0),
-        (36, 0),
-        (12, 0x86),
-        (20, 0x20),
-        (21, 1),
-    ] {
-        let mut bad = packet.clone();
-        bad[offset] = replacement;
-        assert!(!allowed(&bad, &address, guest, host), "offset {offset}");
-    }
+fn gateway_tcp_goes_through_flows() {
+    let (mut packet, address, guest, host) = packet();
+    packet[47] = 2;
+    checksums(&mut packet);
+    assert!(!allowed(&packet, &address, guest, host));
+    let route = tcp_route(&packet, &address, guest, host).unwrap();
+    assert_eq!(route.destination, SocketAddrV4::new(address.host_ip, 1023));
+    assert!(route.syn);
     let mut oversized = packet.clone();
     oversized.resize(MTU + 1, 0);
-    assert!(!allowed(&oversized, &address, guest, host));
-    for length in 0..packet.len() {
-        assert!(
-            !allowed(&packet[..length], &address, guest, host),
-            "length {length}"
-        );
-    }
+    assert!(tcp_route(&oversized, &address, guest, host).is_none());
 }
 
 #[test]
@@ -75,6 +61,7 @@ fn checksums(bytes: &mut [u8]) {
     ip.fill_checksum();
 }
 
+// [spec:ars:req:crabapple.isolation.network/test]
 #[test]
 fn egress_rejects_spoofing_and_malformed_tcp() {
     let (mut bytes, address, guest, host) = packet();
@@ -84,7 +71,7 @@ fn egress_rejects_spoofing_and_malformed_tcp() {
     checksums(&mut bytes);
     let route = tcp_route(&bytes, &address, guest, host).unwrap();
     assert_eq!(route.destination, "203.0.113.1:443".parse().unwrap());
-    assert_eq!(route.source_port, CONTROL_PORT);
+    assert_eq!(route.source_port, 40000);
     assert!(route.syn);
     for (offset, value) in [
         (0, 255),

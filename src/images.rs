@@ -7,6 +7,7 @@ use std::io::{BufWriter, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -17,10 +18,10 @@ use crate::layers;
 use crate::registry::{Client, Credentials, Platform, Reference, Resolved};
 use crate::{error, info};
 
+/// The current version and the one before it.
+const VERSIONS_KEPT: usize = 2;
 const META: &str = "image.json";
 pub mod macos;
-mod publication;
-use publication::update;
 pub const KERNEL_FILE: &str = "vmlinux";
 pub const ROOTFS_FILE: &str = "rootfs.erofs";
 pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -80,6 +81,87 @@ pub fn current_version(dir: &Path) -> Result<Option<Version>> {
         dir: version_dir,
         meta,
     }))
+}
+
+fn set_current(dir: &Path, name: &str) -> Result<()> {
+    let next = dir.join("current.next");
+    let _ = fs::remove_file(&next);
+    std::os::unix::fs::symlink(name, &next)?;
+    fs::rename(&next, dir.join("current"))?;
+    Ok(())
+}
+
+/// A running VM boots from hard links (Linux) or clones (macOS) of its
+/// version's files, so removing that version does not pull the disk out
+/// from under it.
+// [spec:ars:req:images.versions.retention]
+fn prune(dir: &Path) -> Result<()> {
+    let current = fs::read_link(dir.join("current"))?;
+    let mut versions: Vec<(SystemTime, String)> = vec![];
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".partial") {
+            fs::remove_dir_all(entry.path())?;
+            continue;
+        }
+        versions.push((entry.metadata()?.modified()?, name));
+    }
+    versions.sort_by_key(|v| std::cmp::Reverse(v.0));
+    let mut keep = vec![current.to_string_lossy().into_owned()];
+    for (_, name) in &versions {
+        if keep.len() >= VERSIONS_KEPT {
+            break;
+        }
+        if !keep.contains(name) {
+            keep.push(name.clone());
+        }
+    }
+    for (_, name) in versions {
+        if !keep.contains(&name) {
+            info!("removing {}", dir.join(&name).display());
+            fs::remove_dir_all(dir.join(&name))?;
+        }
+    }
+    Ok(())
+}
+
+type Build<'a> = &'a mut dyn FnMut(&mut Client, &Reference, &Resolved, &Path) -> Result<Meta>;
+
+/// Point `dir/current` at the conversion of the digest `image` resolves to,
+/// converting it first if it is new. Returns whether `current` moved.
+// [spec:ars:req:images.versions]
+fn update(client: &mut Client, dir: &Path, image: &str, build: Build) -> Result<bool> {
+    let reference = Reference::parse(image)?;
+    let resolved = client.resolve(&reference)?;
+    let hex = &resolved.digest["sha256:".len()..];
+    let version_dir = dir.join(hex);
+    if let Some(current) = current_version(dir)?
+        && current.dir == version_dir
+    {
+        return Ok(false);
+    }
+
+    fs::create_dir_all(dir)?;
+    if !version_dir.join(META).exists() {
+        let partial = dir.join(format!("{hex}.partial"));
+        let _ = fs::remove_dir_all(&partial);
+        fs::create_dir_all(&partial)?;
+        let pinned = reference.pinned(&resolved.digest);
+        info!("converting {pinned}");
+        let started = Instant::now();
+        let meta = build(client, &reference, &resolved, &partial)?;
+        fs::write(partial.join(META), serde_json::to_vec_pretty(&meta)?)?;
+        fs::rename(&partial, &version_dir)?;
+        info!("converted {pinned} in {}s", started.elapsed().as_secs());
+    }
+    set_current(dir, hex)?;
+    info!("{}: current is now {}", dir.display(), resolved.digest);
+    prune(dir)?;
+    Ok(true)
 }
 
 /// Download every layer into `dir/blobs`, base layer first.

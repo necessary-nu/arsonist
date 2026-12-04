@@ -1,18 +1,26 @@
-use super::*;
-use std::time::Duration;
+use std::{
+    io::{Read, Write},
+    net::{Ipv4Addr, TcpListener, TcpStream},
+    os::unix::net::UnixListener,
+    time::Duration,
+};
 
-#[test]
-fn dropping_a_link_closes_its_host_egress_connection() {
-    use std::{
-        io::Read,
-        net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
-    };
-    let address = "172.30.0.0/16"
+use smoltcp::socket::tcp;
+
+use super::*;
+
+fn address() -> SlotAddress {
+    "172.30.0.0/16"
         .parse::<crate::net::Subnet>()
         .unwrap()
         .slot(0)
-        .unwrap();
-    let (mut link, _worker) = Link::new(address.clone()).unwrap();
+        .unwrap()
+}
+
+#[test]
+fn dropping_a_link_closes_its_host_egress_connection() {
+    let address = address();
+    let (mut link, _worker) = Link::new(address.clone(), None, vec![], None).unwrap();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let host = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     host.set_nonblocking(true).unwrap();
@@ -20,7 +28,7 @@ fn dropping_a_link_closes_its_host_egress_connection() {
     remote
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();
-    assert!(link.egress.admit(
+    assert!(link.flows.admit(
         policy::TcpRoute {
             destination: SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 1), 443),
             source_port: 40000,
@@ -28,7 +36,7 @@ fn dropping_a_link_closes_its_host_egress_connection() {
         },
         address.guest_ip,
         &mut link.sockets,
-        |_| Ok(host)
+        |_| Ok(flows::Upstream::Tcp(host))
     ));
     drop(link);
     assert_eq!(remote.read(&mut [0]).unwrap(), 0);
@@ -39,8 +47,8 @@ struct Client {
     device: device::Packets,
     interface: Interface,
     sockets: SocketSet<'static>,
-    handle: SocketHandle,
     clock: Instant,
+    port: u16,
 }
 
 impl Client {
@@ -57,21 +65,40 @@ impl Client {
                 .push(IpCidr::new(address.guest_ip.into(), 30))
                 .unwrap();
         });
-        let mut socket = tcp::Socket::new(
-            tcp::SocketBuffer::new(vec![0; 65536]),
-            tcp::SocketBuffer::new(vec![0; 65536]),
-        );
-        socket.listen((address.guest_ip, CONTROL_PORT)).unwrap();
-        let mut sockets = SocketSet::new(vec![]);
-        let handle = sockets.add(socket);
         Self {
             endpoint,
             device,
             interface,
-            sockets,
-            handle,
+            sockets: SocketSet::new(vec![]),
             clock: Instant::now(),
+            port: 49152,
         }
+    }
+
+    fn listen(&mut self, address: &SlotAddress, port: u16) -> SocketHandle {
+        let mut socket = tcp::Socket::new(
+            tcp::SocketBuffer::new(vec![0; 65536]),
+            tcp::SocketBuffer::new(vec![0; 65536]),
+        );
+        socket.listen((address.guest_ip, port)).unwrap();
+        self.sockets.add(socket)
+    }
+
+    /// Start a TCP connection to the gateway's `port`.
+    fn dial(&mut self, address: &SlotAddress, port: u16) -> SocketHandle {
+        let mut socket = tcp::Socket::new(
+            tcp::SocketBuffer::new(vec![0; 65536]),
+            tcp::SocketBuffer::new(vec![0; 65536]),
+        );
+        self.port += 1;
+        socket
+            .connect(
+                self.interface.context(),
+                (address.host_ip, port),
+                (address.guest_ip, self.port),
+            )
+            .unwrap();
+        self.sockets.add(socket)
     }
 
     fn poll(&mut self) {
@@ -94,81 +121,112 @@ impl Client {
     }
 }
 
+/// Run both stacks until `done` says so.
+fn drive(
+    link: &mut Link,
+    client: &mut Client,
+    mut done: impl FnMut(&mut Link, &mut Client) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done(link, client) {
+        assert!(Instant::now() < deadline, "timed out");
+        client.poll();
+        link.poll().unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn send(client: &mut Client, handle: SocketHandle, bytes: &[u8]) -> bool {
+    let socket = client.sockets.get_mut::<tcp::Socket>(handle);
+    socket.can_send() && socket.send_slice(bytes).unwrap() == bytes.len()
+}
+
+fn received(client: &mut Client, handle: SocketHandle, into: &mut Vec<u8>) {
+    let socket = client.sockets.get_mut::<tcp::Socket>(handle);
+    if socket.can_recv() {
+        let mut bytes = [0; 64];
+        let n = socket.recv_slice(&mut bytes).unwrap();
+        into.extend_from_slice(&bytes[..n]);
+    }
+}
+
+// [spec:ars:req:crabapple.guest.protocol/test]
+// [spec:ars:req:crabapple.isolation.network/test]
+// [spec:ars:req:crabapple.isolation.signing/test]
 #[test]
-fn private_endpoint_carries_one_tcp_connection() {
-    let address = "172.30.0.0/16"
-        .parse::<crate::net::Subnet>()
-        .unwrap()
-        .slot(0)
-        .unwrap();
-    let (mut link, endpoint) = Link::new(address.clone()).unwrap();
+fn the_host_dials_guest_control_and_agent() {
+    let address = address();
+    let dir = nix::unistd::mkdtemp("/tmp/arsonist-link-XXXXXX").unwrap();
+    let agent = UnixListener::bind(dir.join("agent.sock")).unwrap();
+    let (mut link, endpoint) =
+        Link::new(address.clone(), None, vec![], Some(dir.join("agent.sock"))).unwrap();
     let mut client = Client::new(endpoint, &address);
-    client.sockets.get_mut::<tcp::Socket>(client.handle).abort();
-    let listen_at = Instant::now() + Duration::from_millis(200);
-    let mut listening = false;
-    let mut sent = false;
-    let mut received = vec![];
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while received.len() < 12 {
-        assert!(Instant::now() < deadline);
-        if !listening && Instant::now() >= listen_at {
-            client
-                .sockets
-                .get_mut::<tcp::Socket>(client.handle)
-                .listen((address.guest_ip, CONTROL_PORT))
-                .unwrap();
-            listening = true;
+
+    // The guest is not listening yet; the host keeps trying until it is.
+    let until = Instant::now() + Duration::from_millis(300);
+    drive(&mut link, &mut client, |_, _| Instant::now() >= until);
+    assert!(link.take_control().is_none());
+    let control = client.listen(&address, CONTROL_PORT);
+    let mut stream = None;
+    drive(&mut link, &mut client, |link, _| {
+        stream = stream.take().or_else(|| link.take_control());
+        stream.is_some()
+    });
+    let mut stream = stream.unwrap();
+    stream.write_all(b"host hello\n").unwrap();
+    let mut heard = vec![];
+    drive(&mut link, &mut client, |_, client| {
+        received(client, control, &mut heard);
+        heard == b"host hello\n"
+    });
+    drive(&mut link, &mut client, |_, client| {
+        send(client, control, b"guest reply\n")
+    });
+    let mut reply = vec![];
+    drive(&mut link, &mut client, |_, _| {
+        let mut bytes = [0; 64];
+        if let Ok(n) = stream.read(&mut bytes) {
+            reply.extend_from_slice(&bytes[..n]);
         }
-        client.poll();
-        link.poll().unwrap();
-        let socket = client.sockets.get_mut::<tcp::Socket>(client.handle);
-        if socket.can_send() && !sent {
-            assert_eq!(socket.send_slice(b"guest hello\n").unwrap(), 12);
-            sent = true;
+        reply == b"guest reply\n"
+    });
+
+    // The guest connecting to the gateway gets no answer.
+    let refused = client.dial(&address, CONTROL_PORT);
+    let until = Instant::now() + Duration::from_millis(300);
+    drive(&mut link, &mut client, |_, _| Instant::now() >= until);
+    assert_eq!(
+        client.sockets.get::<tcp::Socket>(refused).state(),
+        tcp::State::SynSent
+    );
+    assert!(link.take_control().is_none());
+
+    let ssh = client.listen(&address, SSH_AGENT_PORT);
+    link.dial_ssh_agent().unwrap();
+    let (mut served, _) = agent.accept().unwrap();
+    served.set_nonblocking(true).unwrap();
+    drive(&mut link, &mut client, |_, client| {
+        send(client, ssh, b"agent request")
+    });
+    let mut request = vec![];
+    drive(&mut link, &mut client, |_, _| {
+        let mut bytes = [0; 64];
+        if let Ok(n) = served.read(&mut bytes) {
+            request.extend_from_slice(&bytes[..n]);
         }
-        let mut bytes = [0; 32];
-        if let Some(length) = link.receive(&mut bytes).unwrap() {
-            received.extend_from_slice(&bytes[..length]);
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assert_eq!(received, b"guest hello\n");
-    assert_eq!(link.send(b"host reply\n").unwrap(), 11);
-    let mut received = vec![];
-    while received.len() < 11 {
-        assert!(Instant::now() < deadline);
-        client.poll();
-        link.poll().unwrap();
-        let socket = client.sockets.get_mut::<tcp::Socket>(client.handle);
-        let mut bytes = [0; 32];
-        if socket.can_recv() {
-            let length = socket.recv_slice(&mut bytes).unwrap();
-            received.extend_from_slice(&bytes[..length]);
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assert_eq!(received, b"host reply\n");
-    client.sockets.get_mut::<tcp::Socket>(client.handle).abort();
-    while link.receive(&mut [0; 32]).is_ok() {
-        assert!(Instant::now() < deadline);
-        client.poll();
-        link.poll().unwrap();
-    }
-    client
-        .sockets
-        .get_mut::<tcp::Socket>(client.handle)
-        .listen((address.guest_ip, CONTROL_PORT))
-        .unwrap();
-    link.next_connect = Instant::now();
-    for _ in 0..10 {
-        link.poll().unwrap();
-        client.poll();
-        assert!(link.receive(&mut [0; 32]).is_err());
-        assert_eq!(
-            client.sockets.get::<tcp::Socket>(client.handle).state(),
-            tcp::State::Listen
-        );
-    }
+        request == b"agent request"
+    });
+    served.write_all(b"agent reply").unwrap();
+    let mut reply = vec![];
+    drive(&mut link, &mut client, |_, client| {
+        received(client, ssh, &mut reply);
+        reply == b"agent reply"
+    });
+    fs_cleanup(&dir);
+}
+
+fn fs_cleanup(dir: &std::path::Path) {
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -178,10 +236,10 @@ fn full_buffers_preserve_frames_until_the_peer_reads() {
         .unwrap()
         .slot(0)
         .unwrap();
-    let (mut link, endpoint) = Link::new(address).unwrap();
+    let (mut link, endpoint) = Link::new(address, None, vec![], None).unwrap();
+    link.control = Control::Taken;
     endpoint.set_nonblocking(true).unwrap();
     nix::sys::socket::setsockopt(&endpoint, nix::sys::socket::sockopt::RcvBuf, &4096).unwrap();
-    link.next_connect = Instant::now() + Duration::from_secs(60);
     for index in 0..device::BURST {
         link.device
             .outgoing
@@ -229,9 +287,8 @@ fn anyip_never_claims_the_guest_address() {
         .unwrap()
         .slot(0)
         .unwrap();
-    let (mut link, endpoint) = Link::new(address.clone()).unwrap();
-    link.interface.set_any_ip(true);
-    link.next_connect = Instant::now() + Duration::from_secs(60);
+    let (mut link, endpoint) = Link::new(address.clone(), None, vec![], None).unwrap();
+    link.control = Control::Taken;
     endpoint.set_nonblocking(true).unwrap();
     for destination in [
         address.guest_ip,

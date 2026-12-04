@@ -1,13 +1,511 @@
-pub mod cache;
-pub mod executor;
+//! The macOS backend. A boot is a Crabapple process, run as the slot's user,
+//! booting a clone of the pool's image from inside Crabapple's App Sandbox
+//! container in that user's home. The guest's network is [`link::Link`],
+//! over which the host gives the guest's `arsonist macos-guest` its job.
+
+use std::{
+    fs,
+    io::{self, Read, Write},
+    os::unix::{
+        fs::{DirBuilderExt, PermissionsExt},
+        net::{UnixDatagram, UnixListener, UnixStream},
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, ensure};
+use bao_ssh_agent::Serving;
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::{Pid, Uid, User},
+};
+
+use crate::{
+    config::{Config, Slot},
+    error, images, info,
+    slot::{self, SshAgents, supervisor},
+    vm, warn,
+};
+
+mod cache;
 pub mod guest;
-pub mod image;
-pub mod link;
-pub mod network;
-pub mod network_policy;
-mod permissions;
-pub mod runtime;
-pub mod sandbox;
-pub mod session;
-mod signing;
-pub mod status;
+mod link;
+mod network;
+pub mod protocol;
+
+use protocol::{Job, ToGuest, ToHost};
+
+/// How long a guest has from power on to running its agent.
+const STARTUP: Duration = Duration::from_secs(300);
+/// How long Crabapple has to stop the VM once asked.
+const STOP: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+pub struct AppleRuntime {
+    ssh_agents: SshAgents,
+}
+
+impl supervisor::Runtime for AppleRuntime {
+    type Boot = Boot;
+
+    // [spec:ars:req:crabapple.isolation.freshness]
+    // [spec:ars:req:crabapple.boundary]
+    // [spec:ars:req:crabapple.images.clone]
+    fn prepare(&mut self, config: &Config, slot: &Slot) -> Result<Option<Boot>> {
+        let image = images::current_version(&images::image_dir(config, &config.pool(slot).image))?;
+        let Some(image) = image else {
+            return Ok(None);
+        };
+        let macos = image
+            .meta
+            .macos
+            .as_ref()
+            .with_context(|| format!("{} is not a macOS image", image.meta.image))?;
+        let user = SlotUser::new(config, slot)?;
+        let data = user.container(&config.crabapple.executable)?;
+        let dir = data.join("boot");
+        remove(&dir)?;
+        let result = (|| {
+            fs::DirBuilder::new().mode(0o700).create(&dir)?;
+            let disk = dir.join("disk.img");
+            let nvram = dir.join("nvram.bin");
+            // std's copy is a clonefile on APFS: instant, and shares the blocks.
+            for (from, to) in [("disk.img", &disk), ("nvram.bin", &nvram)] {
+                fs::copy(image.dir.join(from), to)
+                    .with_context(|| format!("cloning {}", image.dir.join(from).display()))?;
+                fs::set_permissions(to, fs::Permissions::from_mode(0o600))?;
+            }
+            let cache = if config.cache.paths.is_empty() {
+                None
+            } else {
+                let disk = data.join(cache::DISK);
+                let policy = slot::cache::Policy::new(config, slot, &image.meta.image);
+                cache::prepare(&disk, &policy)?;
+                user.own(&disk)?;
+                Some(disk)
+            };
+            let pool = config.pool(slot);
+            let address = config.network.subnet.slot(slot.index)?;
+            let vm = crabapple::Config {
+                cpus: pool.vcpus().try_into()?,
+                memory_mib: pool.memory_mib(),
+                hardware_model: macos.hardware_model.clone(),
+                mac_address: address.guest_mac.clone(),
+                disk,
+                nvram,
+                cache,
+            };
+            fs::write(
+                dir.join(crabapple::CONFIG_FILE),
+                serde_json::to_vec_pretty(&vm)?,
+            )?;
+            for path in [&dir, &vm.disk, &vm.nvram, &dir.join(crabapple::CONFIG_FILE)] {
+                user.own(path)?;
+            }
+
+            let uplink = network::Uplink::new(&config.network)?;
+            let dns = uplink.resolvers(&config.network.dns)?;
+            let ssh_agent = match self.ssh_agents.agent(config, slot)? {
+                Some((background, agent)) => {
+                    let run = config.state_dir.join("run");
+                    fs::DirBuilder::new()
+                        .recursive(true)
+                        .mode(0o700)
+                        .create(&run)?;
+                    let socket = run.join(format!("{}.ssh-agent.sock", slot.name));
+                    let _ = fs::remove_file(&socket);
+                    let listener = UnixListener::bind(&socket)
+                        .with_context(|| format!("listening at {}", socket.display()))?;
+                    Some((background.serve(listener, agent)?, socket))
+                }
+                None => None,
+            };
+            let (link, worker) = link::Link::new(
+                address,
+                Some(uplink),
+                dns,
+                ssh_agent.as_ref().map(|(_, socket)| socket.clone()),
+            )?;
+            let hostname = vm::guest_hostname(&slot::host_name(), &slot.name);
+            info!("booting {} as {hostname}: {}", slot.name, image.meta.image);
+            Ok(Boot {
+                slot: slot.name.clone(),
+                dir: dir.clone(),
+                command: user.command(&config.crabapple.executable),
+                link,
+                worker: Some(worker),
+                child: None,
+                control: None,
+                outgoing: job(config, slot, &image, &hostname, ssh_agent.is_some())?,
+                incoming: vec![],
+                started: false,
+                exited: None,
+                drained: false,
+                stopped: false,
+                failed: false,
+                deadline: Instant::now() + STARTUP,
+                ssh_agent,
+            })
+        })();
+        if result.is_err() {
+            let _ = remove(&dir);
+        }
+        result.map(Some)
+    }
+}
+
+/// The control connection's first words: the job, then its files.
+fn job(
+    config: &Config,
+    slot: &Slot,
+    image: &images::Version,
+    hostname: &str,
+    ssh_agent: bool,
+) -> Result<Vec<u8>> {
+    let mut files = tar::Builder::new(vec![]);
+    files.follow_symlinks(false);
+    for file in &config.files {
+        let name = file.guest.trim_start_matches('/');
+        if fs::symlink_metadata(&file.host)
+            .with_context(|| format!("{}", file.host.display()))?
+            .is_dir()
+        {
+            files.append_dir_all(name, &file.host)?;
+        } else {
+            files.append_path_with_name(&file.host, name)?;
+        }
+    }
+    let files = if config.files.is_empty() {
+        vec![]
+    } else {
+        files.into_inner()?
+    };
+    let job = Job {
+        env: slot::agent_env(config, slot, image, hostname)?,
+        agent: slot::agent_args(config),
+        cache: (!config.cache.paths.is_empty()).then(|| protocol::Cache {
+            paths: config.cache.paths.clone(),
+            reset_usage: config.cache.reset_usage,
+        }),
+        files: files.len() as u64,
+        ssh_agent,
+    };
+    let mut bytes = serde_json::to_vec(&ToGuest::Job(job))?;
+    bytes.push(b'\n');
+    bytes.extend(files);
+    Ok(bytes)
+}
+
+/// `arsonist slot reset-cache` for a macOS slot: the next boot makes a new
+/// disk, as on Linux.
+// [spec:ars:sem:runtime.slots.cache]
+pub fn reset_cache(config: &Config, slot: &Slot) -> Result<()> {
+    let user = SlotUser::new(config, slot)?;
+    let disk = user.data().join(cache::DISK);
+    match fs::remove_file(&disk) {
+        Ok(()) => info!(
+            "removed {}; {} starts a new one at its next boot",
+            disk.display(),
+            slot.name
+        ),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => info!("{} has no cache disk", slot.name),
+        Err(e) => return Err(e).with_context(|| format!("{}", disk.display())),
+    }
+    Ok(())
+}
+
+pub struct Boot {
+    slot: String,
+    dir: PathBuf,
+    command: Command,
+    link: link::Link,
+    /// Crabapple's end of the guest's network, until it starts.
+    worker: Option<UnixDatagram>,
+    child: Option<Child>,
+    control: Option<UnixStream>,
+    outgoing: Vec<u8>,
+    incoming: Vec<u8>,
+    started: bool,
+    exited: Option<bool>,
+    drained: bool,
+    stopped: bool,
+    failed: bool,
+    deadline: Instant,
+    ssh_agent: Option<(Serving, PathBuf)>,
+}
+
+impl Boot {
+    /// Ask Crabapple to power the VM off, once.
+    fn stop(&mut self) -> Result<()> {
+        if !self.stopped
+            && let Some(child) = &mut self.child
+        {
+            self.stopped = true;
+            terminate(child)?;
+        }
+        Ok(())
+    }
+
+    fn talk(&mut self) -> Result<()> {
+        ensure!(
+            self.started || Instant::now() < self.deadline,
+            "the guest did not start its agent within {}s",
+            STARTUP.as_secs()
+        );
+        for _ in 0..16 {
+            if !self.link.poll()? {
+                break;
+            }
+        }
+        if self.control.is_none() {
+            self.control = self.link.take_control();
+        }
+        let Some(control) = &mut self.control else {
+            return Ok(());
+        };
+        while !self.outgoing.is_empty() {
+            match control.write(&self.outgoing) {
+                Ok(n) => drop(self.outgoing.drain(..n)),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e).context("writing to the guest"),
+            }
+        }
+        let mut buffer = [0; 4096];
+        let hung_up = loop {
+            match control.read(&mut buffer) {
+                Ok(0) => break true,
+                Ok(n) => self.incoming.extend_from_slice(&buffer[..n]),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break false,
+                Err(e) => return Err(e).context("reading from the guest"),
+            }
+        };
+        while let Some(end) = self.incoming.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.incoming.drain(..=end).collect();
+            match serde_json::from_slice(&line).context("a message from the guest")? {
+                ToHost::SshAgent => self.link.dial_ssh_agent()?,
+                ToHost::Started => {
+                    self.started = true;
+                    info!("{}: the agent is running", self.slot);
+                }
+                ToHost::Exited { success } => {
+                    self.exited = Some(success);
+                    info!(
+                        "{}: the agent is done{}",
+                        self.slot,
+                        if success { "" } else { ", unsuccessfully" }
+                    );
+                    self.stop()?;
+                }
+            }
+        }
+        ensure!(!hung_up || self.exited.is_some(), "the guest hung up");
+        Ok(())
+    }
+}
+
+impl supervisor::Boot for Boot {
+    fn start(&mut self) -> Result<()> {
+        let worker = self.worker.take().context("boot already started")?;
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&worker);
+        // SAFETY: dup2 and fcntl are async-signal-safe, as is all of this.
+        unsafe {
+            self.command.pre_exec(move || {
+                let moved = if fd == crabapple::NETWORK_FD {
+                    libc::fcntl(fd, libc::F_SETFD, 0)
+                } else {
+                    libc::dup2(fd, crabapple::NETWORK_FD)
+                };
+                if moved < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        self.command.arg(self.dir.join(crabapple::CONFIG_FILE));
+        self.child = Some(
+            self.command
+                .spawn()
+                .with_context(|| format!("starting {:?}", self.command.get_program()))?,
+        );
+        Ok(())
+    }
+
+    // [spec:ars:req:crabapple.lifecycle.recovery]
+    fn poll(&mut self) -> Result<Option<bool>> {
+        let child = self.child.as_mut().context("boot has not started")?;
+        if let Some(status) = child.try_wait()? {
+            if !status.success() {
+                warn!("{}: Crabapple exited {status}", self.slot);
+            }
+            return Ok(Some(
+                !self.failed && self.exited.is_some() && status.success(),
+            ));
+        }
+        // Once Crabapple is told to stop, there is nothing left to say.
+        if !self.failed
+            && !self.stopped
+            && let Err(e) = self.talk()
+        {
+            error!("{}: {e:#}", self.slot);
+            self.failed = true;
+            self.stop()?;
+        }
+        Ok(None)
+    }
+
+    // [spec:ars:req:crabapple.lifecycle.drain]
+    fn drain(&mut self) -> Result<()> {
+        if self.control.is_none() {
+            info!("{}: the guest has no job yet; stopping it", self.slot);
+            return self.stop();
+        }
+        if !self.drained {
+            self.drained = true;
+            self.outgoing.extend(serde_json::to_vec(&ToGuest::Drain)?);
+            self.outgoing.push(b'\n');
+        }
+        Ok(())
+    }
+
+    fn force(&mut self) -> Result<()> {
+        self.stop()
+    }
+
+    // [spec:ars:req:crabapple.lifecycle.dispose]
+    fn dispose(&mut self) -> Result<()> {
+        if let Some(mut child) = self.child.take() {
+            terminate(&mut child)?;
+            let deadline = Instant::now() + STOP;
+            while child.try_wait()?.is_none() {
+                if Instant::now() >= deadline {
+                    warn!("{}: Crabapple did not stop; killing it", self.slot);
+                    child.kill()?;
+                    child.wait()?;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        self.control = None;
+        if let Some((serving, socket)) = self.ssh_agent.take() {
+            drop(serving);
+            let _ = fs::remove_file(socket);
+        }
+        remove(&self.dir)
+    }
+
+    fn poll_interval(&self) -> Option<Duration> {
+        // The guest's network is polled, not woken for.
+        Some(Duration::from_millis(5))
+    }
+}
+
+/// The slot's account: Crabapple runs as it, and macOS keeps its sandbox
+/// container in its home.
+// [spec:ars:req:crabapple.confinement.identity]
+struct SlotUser {
+    user: User,
+    root: bool,
+}
+
+impl SlotUser {
+    fn new(config: &Config, slot: &Slot) -> Result<Self> {
+        let uid = config.slot_uid(slot);
+        let root = nix::unistd::geteuid().is_root();
+        ensure!(
+            root || nix::unistd::geteuid().as_raw() == uid,
+            "{} runs as uid {uid}: run arsonist as root, or as uid {uid}",
+            slot.name
+        );
+        let user = User::from_uid(Uid::from_raw(uid))?.with_context(|| {
+            format!(
+                "{} runs as uid {uid}, which has no account; Crabapple's sandbox lives in its home",
+                slot.name
+            )
+        })?;
+        Ok(Self { user, root })
+    }
+
+    fn data(&self) -> PathBuf {
+        self.user
+            .dir
+            .join("Library/Containers")
+            .join(crabapple::BUNDLE_ID)
+            .join("Data")
+    }
+
+    /// The sandbox container's data directory, made by running Crabapple
+    /// once if this user never has.
+    fn container(&self, executable: &Path) -> Result<PathBuf> {
+        let data = self.data();
+        if !data.is_dir() {
+            let status = self
+                .command(executable)
+                .arg("--init")
+                .status()
+                .with_context(|| format!("starting {}", executable.display()))?;
+            ensure!(status.success(), "{} --init failed", executable.display());
+            ensure!(
+                data.is_dir(),
+                "running Crabapple did not make its sandbox at {}",
+                data.display()
+            );
+        }
+        Ok(data)
+    }
+
+    // [spec:ars:req:crabapple.confinement.resources]
+    fn command(&self, executable: &Path) -> Command {
+        let mut command = Command::new(executable);
+        command
+            .env_clear()
+            .env("HOME", &self.user.dir)
+            .env("USER", &self.user.name)
+            .stdin(Stdio::null());
+        if self.root {
+            command
+                .uid(self.user.uid.as_raw())
+                .gid(self.user.gid.as_raw());
+        }
+        crate::signals::unblocked(&mut command);
+        command
+    }
+
+    fn own(&self, path: &Path) -> Result<()> {
+        if self.root {
+            std::os::unix::fs::chown(
+                path,
+                Some(self.user.uid.as_raw()),
+                Some(self.user.gid.as_raw()),
+            )
+            .with_context(|| format!("chown {}", path.display()))?;
+        }
+        Ok(())
+    }
+}
+
+/// SIGTERM, which Crabapple takes as pulling the VM's plug. Only while the
+/// child is unreaped, so its pid cannot be anyone else's.
+fn terminate(child: &mut Child) -> Result<()> {
+    if child.try_wait()?.is_none() {
+        kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).context("stopping Crabapple")?;
+    }
+    Ok(())
+}
+
+fn remove(dir: &Path) -> Result<()> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("removing {}", dir.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests;
+#[cfg(all(test, feature = "macos-vm-tests"))]
+mod vm_tests;

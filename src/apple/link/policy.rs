@@ -10,7 +10,7 @@ use smoltcp::{
 
 use crate::net::SlotAddress;
 
-use super::{CONTROL_PORT, device::MTU};
+use super::device::MTU;
 
 pub(super) struct TcpRoute {
     pub destination: SocketAddrV4,
@@ -24,7 +24,7 @@ pub(super) fn tcp_route(
     guest: EthernetAddress,
     host: EthernetAddress,
 ) -> Option<TcpRoute> {
-    let ip = egress_ipv4(bytes, address, guest, host)?;
+    let ip = from_guest(bytes, address, guest, host)?;
     if ip.next_header() != IpProtocol::Tcp {
         return None;
     }
@@ -55,8 +55,8 @@ pub(super) fn udp_route<'a>(
     guest: EthernetAddress,
     host: EthernetAddress,
 ) -> Option<UdpRoute<'a>> {
-    let ip = egress_ipv4(bytes, address, guest, host)?;
-    if ip.next_header() != IpProtocol::Udp {
+    let ip = from_guest(bytes, address, guest, host)?;
+    if ip.next_header() != IpProtocol::Udp || ip.dst_addr() == address.host_ip {
         return None;
     }
     let packet = UdpPacket::new_checked(ip.payload()).ok()?;
@@ -77,7 +77,9 @@ pub(super) fn udp_route<'a>(
     })
 }
 
-fn egress_ipv4<'a>(
+/// An IPv4 packet the guest sent the gateway, from the guest's own
+/// addresses, unfragmented and intact.
+fn from_guest<'a>(
     bytes: &'a [u8],
     address: &SlotAddress,
     guest: EthernetAddress,
@@ -101,13 +103,13 @@ fn egress_ipv4<'a>(
         || ip.frag_offset() != 0
         || ip.hop_limit() == 0
         || ip.src_addr() != address.guest_ip
-        || ip.dst_addr() == address.host_ip
     {
         return None;
     }
     Some(ip)
 }
 
+// [spec:ars:req:crabapple.isolation.network]
 pub(super) fn allowed(
     bytes: &[u8],
     address: &SlotAddress,
@@ -160,16 +162,6 @@ pub(super) fn allowed(
                             || packet.src_addr().is_unspecified())
                         && (packet.dst_addr() == address.host_ip
                             || packet.dst_addr().is_broadcast())
-                }
-                IpProtocol::Tcp => {
-                    let Ok(tcp) = TcpPacket::new_checked(packet.payload()) else {
-                        return false;
-                    };
-                    packet.src_addr() == address.guest_ip
-                        && packet.dst_addr() == address.host_ip
-                        && frame.dst_addr() == host
-                        && tcp.src_port() == CONTROL_PORT
-                        && tcp.dst_port() == CONTROL_PORT
                 }
                 _ => false,
             }

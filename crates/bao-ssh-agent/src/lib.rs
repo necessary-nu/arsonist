@@ -8,5 +8,5 @@ pub mod openbao;
 
 pub use agent::{Agent, KeyStore, public_key};
 #[cfg(unix)]
-pub use agent::{Background, Grant, MAX_CHANNEL_MESSAGE, Serving};
+pub use agent::{Background, Serving};
 pub use openbao::{Login, OpenBao, Transit};

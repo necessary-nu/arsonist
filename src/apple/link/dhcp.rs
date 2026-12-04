@@ -7,7 +7,7 @@ pub(super) fn reply(
     address: &SlotAddress,
     guest: EthernetAddress,
     dns: &[Ipv4Address],
-) -> Option<(Vec<u8>, bool)> {
+) -> Option<Vec<u8>> {
     if dns.len() > 3 || bytes.get(..3) != Some(&[1, 1, 6]) || !complete_options(bytes.get(240..)?) {
         return None;
     }
@@ -64,7 +64,7 @@ pub(super) fn reply(
     response
         .emit(&mut DhcpPacket::new_unchecked(&mut bytes))
         .ok()?;
-    Some((bytes, message_type == DhcpMessageType::Ack))
+    Some(bytes)
 }
 
 fn complete_options(mut bytes: &[u8]) -> bool {

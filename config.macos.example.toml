@@ -1,31 +1,32 @@
-# Slot UIDs must identify existing unprivileged accounts. Arsonist initializes
-# a fresh sandbox for each boot. setup does not create accounts or install services.
-# Ordinary launches also require the dedicated-host network policy and a restart.
-# Inspect the change with: arsonist network disable-apple-networking --print
+# arsonist on an Apple silicon Mac: macOS guests, one per slot, each booted
+# by Crabapple as the slot's user. Each slot's uid (uid_base + its index)
+# needs an account with a home directory, where macOS keeps Crabapple's
+# sandbox, the slot's boots and its cache disk.
 backend = "crabapple"
 state_dir = "/Library/Application Support/Arsonist"
-uid_base = 900000
+uid_base = 600
 
 [crabapple]
-# Build and sign this bundle with crates/crabapple/package.sh.
+# Signed with crates/crabapple/package.sh.
 executable = "/Applications/Crabapple.app/Contents/MacOS/crabapple"
-service_domain = "system"
-startup_timeout_secs = 180
 
 [buildkite]
 token_file = "/etc/arsonist/agent-token"
-args = ["--tags-from-host", "--no-pty"]
 
 [images]
 auth_file = "/etc/arsonist/auth.json"
 
 [network]
 subnet = "172.30.0.0/16"
-# Set uplink to the interface permitted by this host's egress policy.
+# The interface guests' traffic leaves by; the default route's if unset.
 # uplink = "en0"
 
+# Guest paths kept on the slot's cache disk from one job to the next.
+# [cache]
+# paths = ["/Users/admin/Library/Caches"]
+
 [pools.macos]
-# Publish a darwin/arm64 bundle as described in docs/design/crabapple.md.
+# A darwin/arm64 image as docs/design/crabapple.md describes.
 image = "registry.example/arsonist/macos:latest"
 count = 1
 vcpus = 4

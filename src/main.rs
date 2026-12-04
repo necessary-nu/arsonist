@@ -24,30 +24,23 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run the managed bootstrap inside a provisioned macOS guest.
+    /// Inside a macOS guest: get the job from the host and run its agent.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     MacosGuest {
+        /// The interface the host's network is on.
         #[arg(long, default_value = "en0")]
         interface: String,
-        #[arg(long)]
-        address: Option<std::net::Ipv4Addr>,
-        #[arg(long)]
-        gateway: Option<std::net::Ipv4Addr>,
-        #[arg(long)]
-        state_dir: PathBuf,
     },
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    #[command(hide = true)]
-    MacosGuestReady,
-    /// Prepare host prerequisites and write its example configuration.
+    /// Install what the host needs, and an example config.
     Setup,
-    /// Reconcile the host services with the configured slots.
+    /// Run exactly the configured slots: systemd units on Linux, launchd
+    /// daemons on macOS.
     Install {
-        /// Print the service definitions without installing them.
+        /// Print the definitions instead.
         #[arg(long)]
         print: bool,
     },
-    /// Image generations, host services, and each slot's state.
+    /// The converted images, and each slot's state.
     Status,
     #[command(subcommand)]
     Images(ImagesCommand),
@@ -63,7 +56,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ImagesCommand {
-    /// Publish new generations of the configured boot images.
+    /// Convert new releases of the kernel and the pools' images.
     Update,
     /// Write an image's flattened filesystem as a tar, as a guest would see it.
     Export {
@@ -77,16 +70,9 @@ enum ImagesCommand {
 
 #[derive(Subcommand)]
 enum NetworkCommand {
-    /// Enable Linux forwarding and load its NAT and firewall rules.
+    /// Enable forwarding and load the NAT and firewall rules.
     Up,
     Down,
-    /// Disable Apple's VM networking for every VM on a dedicated CI host; requires a restart.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    DisableAppleNetworking {
-        /// Describe the host change without applying it.
-        #[arg(long)]
-        print: bool,
-    },
 }
 
 #[derive(Subcommand)]
@@ -141,14 +127,7 @@ fn die_on_broken_pipe() {
 fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        Command::MacosGuest {
-            interface,
-            address,
-            gateway,
-            state_dir,
-        } => arsonist::apple::guest::run(&interface, address, gateway, &state_dir),
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        Command::MacosGuestReady => arsonist::apple::guest::notify_ready(),
+        Command::MacosGuest { interface } => arsonist::apple::guest::run(&interface),
         Command::Setup => host::setup(&cli.config),
         Command::Install { print } => host::install(&Config::load(&cli.config)?, print),
         Command::Status => {
@@ -177,10 +156,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
             net::network_up(network.subnet, network.uplink.as_deref())
         }
         Command::Network(NetworkCommand::Down) => net::network_down(),
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        Command::Network(NetworkCommand::DisableAppleNetworking { print }) => {
-            arsonist::apple::network_policy::configure(print)
-        }
         Command::Slot(SlotCommand::Run { slot }) => {
             let outcome = slot::run(&cli.config, &slot)?;
             // launchd restarts failed exits; systemd already restarts a replaced Linux supervisor.

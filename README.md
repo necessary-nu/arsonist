@@ -185,79 +185,28 @@ guest also reaches an ssh agent on the host over vsock, which needs
 server and logs in to sshd with it, before and after OpenBao revokes the
 agent's token.
 
-The Linux binary must be static: the initramfs holds nothing else, so the guest
-has no libc to load. Firecracker slot execution refuses a dynamically linked build.
+The binary must be static: the initramfs holds nothing else, so the guest
+has no libc to load. `arsonist slot run` refuses a dynamically linked build.
 
-## Planning and specifications
+## macOS guests
 
-The repository tracks its contracts in [`docs/spec`](docs/spec) and work in
-[`plan/main.styx`](plan/main.styx), using nplan with the `ars` rule namespace.
-The planned Apple backend is specified in [`docs/spec/crabapple.md`](docs/spec/crabapple.md).
-Implementation annotations identify the code responsible for a rule. Test
-annotations identify relevant assertions; they do not prove that every part
-of a rule is tested or that a VM integration test has been run.
+On an Apple silicon Mac, with `backend = "crabapple"`, slots boot macOS
+guests instead: [Crabapple](crates/crabapple) is the Firecracker, a process
+that boots one VM with Virtualization.framework, run as the slot's user in
+the App Sandbox. Arsonist gives the guest its network in userspace, and the
+guest's `arsonist macos-guest` takes the job from the host over it. Slots
+run as launchd daemons. See [the design](docs/design/crabapple.md) and
+[`config.macos.example.toml`](config.macos.example.toml).
 
-Use `nplan next` for ready work, `nplan spec status` for coverage, and
-`nplan audit` before reconciling with `nplan sync`. Commit tracked work through
-`nplan commit` so the plan and validation evidence stay together.
+`cargo test --features macos-vm-tests` adds tests that boot real macOS
+guests as the current user; [their docs](src/apple/vm_tests.rs) say how to
+make the signed Crabapple and the guest image they need.
 
-`nplan check` runs formatting, Clippy and workspace tests using the installed
-Rust toolchain on Linux and macOS:
+## Planning
 
-```sh
-nplan check
-```
-
-The QEMU guest and OpenBao integration scripts remain separate checks.
-Crabapple confinement, cross-job isolation and teardown requirements require
-`/test/e2e` evidence from real macOS VMs; unit tests or Linux guests do not
-satisfy that criterion.
-
-The macOS host commands and OCI bundle format are documented in
-[`docs/design/crabapple.md`](docs/design/crabapple.md), with configuration in
-[`config.macos.example.toml`](config.macos.example.toml). Real macOS VM tests
-are opt-in through `macos-vm-tests` and require `CRABAPPLE_EXECUTABLE` and
-`CRABAPPLE_TEST_IMAGE`. They run as the current unprivileged user; they never
-create system accounts or install system services.
-
-The host/executor acceptance test uses an executor built with its `vm-tests`
-feature. Package that executable with the normal signing identifier and the
-normal App Sandbox/virtualization entitlements:
-
-```sh
-cargo build --manifest-path crates/crabapple/Cargo.toml --locked --features vm-tests
-sh crates/crabapple/package.sh crates/crabapple/target/debug/crabapple /path/to/Crabapple.app
-CRABAPPLE_EXECUTABLE=/path/to/Crabapple.app/Contents/MacOS/crabapple \
-CRABAPPLE_TEST_IMAGE=/path/to/prepared-macos-image \
-cargo test --locked --features macos-vm-tests --test apple_executor -- --nocapture
-```
-
-The test exercises actual file, process, network and framework disk-access
-denials inside that executor before and during VM execution, directly and
-through a temporary current-user launchd service. Synthetic files, a disposable
-process and loopback listeners supply positive controls. Missing instrumentation
-fails the test. The additional code and fixture-copying path are excluded from
-normal builds. These assertions cover the attempted operations; separate-slot
-accounts and complete framework-helper containment remain unverified.
-
-This acceptance test currently fails its framework NAT-denial assertion on
-macOS 27.2 (26B123): the sandboxed executor can start an independent NAT
-attachment. The check uses diskless firmware VMs and never attaches the prepared
-guest disk to NAT. Cleanup runs before reporting the failure, both directly and
-through the user-domain service. See the [confinement findings](docs/design/crabapple.md)
-for the evidence and limits. Crabapple is not ready for CI deployment while
-this boundary remains unresolved.
-
-Run the complete OCI download/publication/boot test with optimized decompression:
-
-```sh
-cargo test --release --locked --features macos-vm-tests --lib images::publication::tests::native -- --nocapture
-```
-
-That test packages the source image into a disposable OCI layer. Set
-`CRABAPPLE_TEST_BUNDLE` to reuse a fixture bundle made from the same source
-image and host metadata; the registry download, integrity checks, publication,
-and VM boot still run.
+Contracts are in [`docs/spec`](docs/spec) and work in
+[`plan/main.styx`](plan/main.styx), tracked with nplan under the `ars` rule
+namespace. `nplan check` runs formatting, Clippy and the workspace's tests.
 
 ## Licence
 

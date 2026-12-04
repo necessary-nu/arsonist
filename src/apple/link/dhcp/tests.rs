@@ -18,12 +18,8 @@ fn leases_only_the_assigned_address() {
         .slot(7)
         .unwrap();
     let guest = address.guest_mac.parse().unwrap();
-    for (message, expected, ack) in [
-        (1, DhcpMessageType::Offer, false),
-        (3, DhcpMessageType::Ack, true),
-    ] {
-        let (bytes, acknowledged) = reply(&request(message, guest), &address, guest, &[]).unwrap();
-        assert_eq!(acknowledged, ack);
+    for (message, expected) in [(1, DhcpMessageType::Offer), (3, DhcpMessageType::Ack)] {
+        let bytes = reply(&request(message, guest), &address, guest, &[]).unwrap();
         let packet = DhcpPacket::new_checked(bytes.as_slice()).unwrap();
         let response = DhcpRepr::parse(&packet).unwrap();
         assert_eq!(response.message_type, expected);
@@ -35,8 +31,7 @@ fn leases_only_the_assigned_address() {
     let mut stale = request(3, guest);
     stale.pop();
     stale.extend_from_slice(&[50, 4, 10, 0, 0, 2, 255]);
-    let (bytes, ack) = reply(&stale, &address, guest, &[]).unwrap();
-    assert!(!ack);
+    let bytes = reply(&stale, &address, guest, &[]).unwrap();
     assert_eq!(
         DhcpRepr::parse(&DhcpPacket::new_checked(bytes.as_slice()).unwrap())
             .unwrap()
@@ -82,7 +77,7 @@ fn dns_is_advertised_only_with_a_valid_lease() {
     let guest = address.guest_mac.parse().unwrap();
     let dns = [Ipv4Address::new(1, 1, 1, 1), Ipv4Address::new(9, 9, 9, 9)];
     for message in [1, 3] {
-        let (bytes, _) = reply(&request(message, guest), &address, guest, &dns).unwrap();
+        let bytes = reply(&request(message, guest), &address, guest, &dns).unwrap();
         let packet = DhcpPacket::new_checked(bytes.as_slice()).unwrap();
         assert_eq!(
             DhcpRepr::parse(&packet)
@@ -97,7 +92,7 @@ fn dns_is_advertised_only_with_a_valid_lease() {
     let mut invalid = request(3, guest);
     invalid.pop();
     invalid.extend_from_slice(&[50, 4, 10, 0, 0, 2, 255]);
-    let (bytes, _) = reply(&invalid, &address, guest, &dns).unwrap();
+    let bytes = reply(&invalid, &address, guest, &dns).unwrap();
     let packet = DhcpPacket::new_checked(bytes.as_slice()).unwrap();
     assert!(DhcpRepr::parse(&packet).unwrap().dns_servers.is_none());
 }

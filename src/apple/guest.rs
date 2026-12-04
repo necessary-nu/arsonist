@@ -1,270 +1,241 @@
+//! `arsonist macos-guest`, which the guest image's launch agent runs at
+//! login: take the job from the host, run its one Buildkite agent, say when
+//! it is done. The host powers the VM off after that.
+//!
+//! The guest listens and the host connects: macOS's local network privacy
+//! would stop this launch agent connecting to the gateway.
+
 use std::{
-    io::{self, Read, Write},
-    net::{IpAddr, Ipv4Addr, TcpStream},
+    fs,
+    io::{self, BufRead, BufReader, Read, Write},
+    net::{IpAddr, Ipv4Addr, TcpListener, TcpStream},
+    os::unix::{
+        fs::{DirBuilderExt, symlink},
+        net::{UnixListener, UnixStream},
+    },
     path::{Path, PathBuf},
-    time::Duration,
+    process::Command,
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail, ensure};
-
-use super::session::protocol::{
-    CacheStatus, GuestEvent, GuestMessage, HostCommand, HostMessage, Job, MAX_FRAME, VERSION,
+use anyhow::{Context, Result, bail};
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::Pid,
 };
 
-mod agent;
-mod cache;
-mod hooks;
-mod inputs;
-mod paths;
-mod run;
-mod signing;
-mod state;
+use super::protocol::{
+    CACHE_DATA, CACHE_VOLUME, CONTROL_PORT, Cache, Job, SSH_AGENT_PORT, ToGuest, ToHost,
+};
+use crate::{cmd::Cmd, info, protocol::cache_subdir, warn};
 
-pub use hooks::notify_ready;
-pub use run::run;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase {
-    Challenge,
-    Configuration,
-    InspectingCache,
-    CacheReady,
-    Inputs,
-    Agent,
-    Running,
-    Finished,
-}
-
-pub enum Request {
-    InspectCache(String),
-    Configure(Box<Job>),
-    InputChunk { offset: u64, data: String },
-    InputsDone,
-    Drain,
-    SigningReply { channel: u64, data: String },
-    SigningClose(u64),
-}
-
-pub struct Bootstrap {
-    stream: TcpStream,
-    state: PathBuf,
-    boot: Option<String>,
-    phase: Phase,
-    draining: bool,
-    host_sequence: u64,
-    guest_sequence: u64,
-    input: Vec<u8>,
-    cache_uuid: Option<String>,
-}
+/// Before the image's and the job's, which can change it.
+const DEFAULT_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
 // [spec:ars:req:crabapple.guest.protocol]
-impl Bootstrap {
-    /// Accept only Arsonist's gateway on the assigned private NIC. The NIC's
-    /// endpoint binding authenticates the host; an IP address or boot ID alone cannot.
-    pub fn accept(stream: TcpStream, gateway: Ipv4Addr, state: &Path) -> Result<Self> {
-        ensure!(
-            stream.peer_addr()?.ip() == IpAddr::V4(gateway),
-            "unexpected bootstrap peer"
-        );
-        stream.set_nonblocking(false)?;
-        stream.set_read_timeout(Some(Duration::from_millis(25)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(1)))?;
-        let mut client = Self {
-            stream,
-            state: state.into(),
-            boot: None,
-            phase: Phase::Challenge,
-            draining: false,
-            host_sequence: 0,
-            guest_sequence: 0,
-            input: vec![],
-            cache_uuid: None,
-        };
-        client.send(GuestEvent::Hello {})?;
-        Ok(client)
+// [spec:ars:req:crabapple.guest.job]
+pub fn run(interface: &str) -> Result<()> {
+    let ipconfig = |args: &[&str]| {
+        let out = Cmd::new("/usr/sbin/ipconfig").args(args).run().ok()?;
+        out.stdout.trim().parse::<Ipv4Addr>().ok()
+    };
+    let (address, gateway) = within(Duration::from_secs(300), "DHCP lease", || {
+        Some((
+            ipconfig(&["getifaddr", interface])?,
+            ipconfig(&["getoption", interface, "router"])?,
+        ))
+    })?;
+    let listener = TcpListener::bind((address, CONTROL_PORT))
+        .with_context(|| format!("listening on {address}:{CONTROL_PORT}"))?;
+    let control = accept(&listener, gateway)?;
+    drop(listener);
+    let mut from_host = BufReader::new(control.try_clone()?);
+    let job = receive(&mut from_host, Path::new("/"))?;
+    if let Some(cache) = &job.cache {
+        mount_cache(cache)?;
     }
-
-    pub fn poll(&mut self) -> Result<Option<Request>> {
-        ensure!(
-            self.phase != Phase::Finished,
-            "bootstrap is already finished"
-        );
-        let Some(message) = self.receive()? else {
-            return Ok(None);
-        };
-        ensure!(message.version == VERSION, "unsupported bootstrap version");
-        ensure!(
-            message.sequence == self.host_sequence,
-            "replayed or out-of-order host command"
-        );
-        if self.phase == Phase::Challenge {
-            ensure!(
-                matches!(message.command, HostCommand::Challenge {})
-                    && !message.boot_id.is_empty()
-                    && message.boot_id.len() <= 128
-                    && message
-                        .boot_id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
-                "expected a valid boot challenge"
-            );
-            self.boot = Some(message.boot_id);
-            state::consume(&self.state, self.boot.as_deref().unwrap())?;
-            self.send(GuestEvent::BootstrapReady {})?;
-            self.phase = Phase::Configuration;
-            self.host_sequence += 1;
-            return Ok(None);
-        }
-        ensure!(
-            self.boot.as_deref() == Some(&message.boot_id),
-            "host command belongs to another boot"
-        );
-        let request = match (self.phase, message.command) {
-            (Phase::Configuration, HostCommand::InspectCache { volume_uuid }) => {
-                super::session::protocol::Cache::validate_uuid(&volume_uuid)?;
-                self.cache_uuid = Some(volume_uuid.clone());
-                self.phase = Phase::InspectingCache;
-                Some(Request::InspectCache(volume_uuid))
-            }
-            (Phase::Configuration | Phase::CacheReady, HostCommand::Configure { job }) => {
-                ensure!(
-                    job.cache.as_ref().map(|cache| &cache.volume_uuid) == self.cache_uuid.as_ref(),
-                    "job cache was not inspected for this boot"
-                );
-                self.phase = if job.inputs.is_some() {
-                    Phase::Inputs
-                } else {
-                    Phase::Agent
-                };
-                Some(Request::Configure(job))
-            }
-            (Phase::Inputs, HostCommand::InputChunk { offset, data }) => {
-                Some(Request::InputChunk { offset, data })
-            }
-            (Phase::Inputs, HostCommand::InputsDone {}) => {
-                self.phase = Phase::Agent;
-                Some(Request::InputsDone)
-            }
-            (Phase::Inputs | Phase::Agent | Phase::Running, HostCommand::Drain {}) => {
-                let first = !self.draining;
-                self.draining = true;
-                first.then_some(Request::Drain)
-            }
-            (Phase::Agent | Phase::Running, HostCommand::SigningReply { channel, data }) => {
-                Some(Request::SigningReply { channel, data })
-            }
-            (Phase::Agent | Phase::Running, HostCommand::SigningClose { channel }) => {
-                Some(Request::SigningClose(channel))
-            }
-            _ => bail!("host command is invalid in the current bootstrap state"),
-        };
-        self.host_sequence = self
-            .host_sequence
-            .checked_add(1)
-            .context("host sequence exhausted")?;
-        Ok(request)
+    let mut agent = Command::new(&job.agent[0]);
+    agent.args(&job.agent[1..]).env("PATH", DEFAULT_PATH);
+    agent.envs(job.env.iter().map(|(k, v)| (k, v)));
+    let to_host = Arc::new(Mutex::new(control));
+    if job.ssh_agent {
+        let socket = bridge_ssh_agent(address, gateway, to_host.clone())?;
+        agent.env("SSH_AUTH_SOCK", socket);
     }
+    let mut agent = agent
+        .spawn()
+        .with_context(|| format!("starting {}", job.agent[0]))?;
+    say(&to_host, ToHost::Started)?;
 
-    pub fn agent_ready(&mut self) -> Result<()> {
-        ensure!(
-            self.phase == Phase::Agent,
-            "agent readiness is out of order"
-        );
-        self.send(GuestEvent::AgentReady {})?;
-        self.phase = Phase::Running;
-        Ok(())
-    }
-
-    pub fn cache_status(&mut self, status: CacheStatus) -> Result<()> {
-        ensure!(
-            self.phase == Phase::InspectingCache,
-            "cache report is out of order"
-        );
-        let ready = matches!(status, CacheStatus::Ready { .. });
-        self.send(GuestEvent::CacheStatus {
-            volume_uuid: self
-                .cache_uuid
-                .clone()
-                .context("missing cache inspection identity")?,
-            status,
-        })?;
-        self.phase = if ready {
-            Phase::CacheReady
-        } else {
-            Phase::Finished
-        };
-        Ok(())
-    }
-
-    pub fn completed(&mut self, success: bool) -> Result<()> {
-        ensure!(
-            self.phase == Phase::Running,
-            "agent completed before readiness"
-        );
-        self.send(GuestEvent::Completed { success })?;
-        self.phase = Phase::Finished;
-        Ok(())
-    }
-
-    pub fn failed(&mut self, message: String) -> Result<()> {
-        ensure!(
-            self.boot.is_some() && self.phase != Phase::Finished,
-            "failure has no active boot"
-        );
-        ensure!(message.len() <= 2048, "bootstrap error exceeds limit");
-        self.send(GuestEvent::Failed { message })?;
-        self.phase = Phase::Finished;
-        Ok(())
-    }
-
-    fn send(&mut self, event: GuestEvent) -> Result<()> {
-        let mut bytes = serde_json::to_vec(&GuestMessage {
-            version: VERSION,
-            boot_id: self.boot.clone(),
-            sequence: self.guest_sequence,
-            event,
-        })?;
-        ensure!(bytes.len() <= MAX_FRAME, "guest event exceeds limit");
-        bytes.push(b'\n');
-        self.stream.write_all(&bytes)?;
-        self.guest_sequence = self
-            .guest_sequence
-            .checked_add(1)
-            .context("guest sequence exhausted")?;
-        Ok(())
-    }
-
-    fn receive(&mut self) -> Result<Option<HostMessage>> {
-        if !self.input.contains(&b'\n') {
-            ensure!(self.input.len() <= MAX_FRAME, "host command exceeds limit");
-            let mut buffer = [0; 4096];
-            let capacity = buffer.len().min(MAX_FRAME + 1 - self.input.len());
-            match self.stream.read(&mut buffer[..capacity]) {
-                Ok(0) => bail!("host control connection closed"),
-                Ok(count) => self.input.extend_from_slice(&buffer[..count]),
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    return Ok(None);
+    // The host may ask for a drain at any time; the agent finishes its job
+    // and exits on SIGTERM.
+    let pid = Pid::from_raw(agent.id() as i32);
+    thread::spawn(move || {
+        for line in from_host.lines() {
+            match line.map(|l| serde_json::from_str(&l)) {
+                Ok(Ok(ToGuest::Drain)) => {
+                    info!("draining: the agent stops after its job");
+                    let _ = kill(pid, Signal::SIGTERM);
                 }
-                Err(error) => return Err(error.into()),
+                Ok(_) => warn!("the host sent something unexpected"),
+                Err(_) => break,
             }
         }
-        let Some(end) = self.input.iter().position(|&b| b == b'\n') else {
-            ensure!(self.input.len() <= MAX_FRAME, "host command exceeds limit");
-            return Ok(None);
-        };
-        let message =
-            serde_json::from_slice(&self.input[..end]).context("invalid host control frame")?;
-        self.input.drain(..=end);
-        Ok(Some(message))
+    });
+    let status = agent.wait()?;
+    nix::unistd::sync();
+    say(
+        &to_host,
+        ToHost::Exited {
+            success: status.success(),
+        },
+    )?;
+    info!("the agent exited {status}");
+    Ok(())
+}
+
+/// The job, with its files unpacked under `root`.
+pub(super) fn receive(from_host: &mut impl BufRead, root: &Path) -> Result<Job> {
+    let mut line = String::new();
+    from_host.read_line(&mut line)?;
+    let ToGuest::Job(job) = serde_json::from_str(&line).context("reading the job")? else {
+        bail!("the host sent something before the job");
+    };
+    // The archive ends before its padding does; what follows is the host's.
+    let mut files = from_host.take(job.files);
+    if job.files > 0 {
+        tar::Archive::new(&mut files)
+            .unpack(root)
+            .context("unpacking the job's files")?;
+    }
+    io::copy(&mut files, &mut io::sink())?;
+    Ok(job)
+}
+
+fn say(to_host: &Mutex<TcpStream>, message: ToHost) -> Result<()> {
+    let mut line = serde_json::to_vec(&message)?;
+    line.push(b'\n');
+    let mut to_host = to_host.lock().unwrap_or_else(|e| e.into_inner());
+    to_host.write_all(&line).context("telling the host")
+}
+
+/// The next connection from the gateway, the only peer that is the host.
+fn accept(listener: &TcpListener, gateway: Ipv4Addr) -> Result<TcpStream> {
+    loop {
+        let (stream, peer) = listener.accept()?;
+        if peer.ip() == IpAddr::V4(gateway) {
+            return Ok(stream);
+        }
+        warn!("ignoring a connection from {peer}");
     }
 }
 
-#[cfg(test)]
-mod tests;
+fn within<T>(limit: Duration, what: &str, mut attempt: impl FnMut() -> Option<T>) -> Result<T> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(found) = attempt() {
+            return Ok(found);
+        }
+        if Instant::now() >= deadline {
+            bail!("no {what} after {}s", limit.as_secs());
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Point each cache path at its place on the cache volume, as Linux binds
+/// them. Whatever the image had there is gone for this boot either way.
+// [spec:ars:req:crabapple.isolation.cache]
+// [spec:ars:sem:runtime.slots.cache]
+fn mount_cache(cache: &Cache) -> Result<()> {
+    let volume = Path::new("/Volumes").join(CACHE_VOLUME);
+    let data = volume.join(CACHE_DATA);
+    within(Duration::from_secs(60), "cache volume", || {
+        data.is_dir().then_some(())
+    })?;
+    let stat = nix::sys::statvfs::statvfs(&volume)?;
+    let total = stat.blocks() as f64;
+    let used = total - stat.blocks_available() as f64;
+    if total > 0.0 && used / total >= cache.reset_usage {
+        info!(
+            "the cache is {:.0}% full; emptying it",
+            used / total * 100.0
+        );
+        for entry in fs::read_dir(&data)? {
+            let path = entry?.path();
+            if path.is_dir() && !path.is_symlink() {
+                fs::remove_dir_all(&path)?;
+            } else {
+                fs::remove_file(&path)?;
+            }
+        }
+    }
+    for path in &cache.paths {
+        let target = data.join(cache_subdir(path));
+        fs::create_dir_all(&target)?;
+        let link = Path::new(path);
+        match fs::symlink_metadata(link) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(link)?,
+            Ok(_) => fs::remove_file(link)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(link.parent().unwrap_or(Path::new("/")))?;
+            }
+            Err(e) => return Err(e).with_context(|| path.clone()),
+        }
+        symlink(&target, link).with_context(|| format!("linking {path} to the cache"))?;
+    }
+    Ok(())
+}
+
+/// Listen where the agent's jobs will look for an ssh agent, and have the
+/// host connect for each client to carry it to the host's.
+// [spec:ars:req:crabapple.isolation.signing]
+// [spec:ars:req:runtime.guest.ssh-agent]
+fn bridge_ssh_agent(
+    address: Ipv4Addr,
+    gateway: Ipv4Addr,
+    to_host: Arc<Mutex<TcpStream>>,
+) -> Result<PathBuf> {
+    let from_host = TcpListener::bind((address, SSH_AGENT_PORT))
+        .with_context(|| format!("listening on {address}:{SSH_AGENT_PORT}"))?;
+    let dir = std::env::temp_dir().join("arsonist");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    let socket = dir.join("ssh-agent.sock");
+    let _ = fs::remove_file(&socket);
+    let clients = UnixListener::bind(&socket)
+        .with_context(|| format!("listening at {}", socket.display()))?;
+    thread::spawn(move || {
+        for client in clients.incoming() {
+            let carried = client
+                .map_err(anyhow::Error::from)
+                .and_then(|client| {
+                    say(&to_host, ToHost::SshAgent)?;
+                    Ok((client, accept(&from_host, gateway)?))
+                })
+                .map(|(client, host)| thread::spawn(move || carry(client, host)));
+            if let Err(e) = carried {
+                warn!("ssh agent: {e:#}");
+            }
+        }
+    });
+    Ok(socket)
+}
+
+fn carry(client: UnixStream, host: TcpStream) {
+    let (Ok(mut from_client), Ok(mut from_host)) = (client.try_clone(), host.try_clone()) else {
+        return;
+    };
+    let (mut to_client, mut to_host) = (client, host);
+    let upstream = thread::spawn(move || {
+        let _ = io::copy(&mut from_client, &mut to_host);
+        let _ = to_host.shutdown(std::net::Shutdown::Write);
+    });
+    let _ = io::copy(&mut from_host, &mut to_client);
+    let _ = to_client.shutdown(std::net::Shutdown::Write);
+    let _ = upstream.join();
+}
