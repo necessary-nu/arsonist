@@ -1121,12 +1121,31 @@ children (
                     crabapple.isolation
                     crabapple.confinement
                 )
+                sealed true
+                log (
+                    {
+                        at 2026-12-04T23:45:08.780173Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-04T23:46:01.529054Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {
                 id sandbox.volumes
                 title "Manage named per-tenant persistent volumes on Linux and macOS"
                 kind @feat
+                implements {
+                    main ([spec:ars:req:sandbox.volumes])
+                }
                 deps (sandbox.spec)
             }
 
@@ -1134,6 +1153,9 @@ children (
                 id sandbox.network
                 title "Support none, egress and allowlist network modes on Linux and macOS"
                 kind @feat
+                implements {
+                    main ([spec:ars:req:sandbox.network])
+                }
                 deps (sandbox.spec)
             }
 
@@ -1141,6 +1163,9 @@ children (
                 id sandbox.io
                 title "Stream guest stdio and scoped host-service bridges over vsock and Link"
                 kind @feat
+                implements {
+                    main ([spec:ars:req:sandbox.stdio] [spec:ars:req:sandbox.bridges])
+                }
                 deps (sandbox.spec)
             }
 
@@ -1148,6 +1173,9 @@ children (
                 id sandbox.runtime
                 title "Execute ephemeral on-demand VMs on Firecracker and Crabapple"
                 kind @feat
+                implements {
+                    main ([spec:ars:req:sandbox.run])
+                }
                 deps (sandbox.volumes sandbox.network sandbox.io)
             }
 
@@ -1155,6 +1183,9 @@ children (
                 id sandbox.daemon
                 title "Expose Unix-socket daemon API and CLI for on-demand runs and volumes"
                 kind @feat
+                implements {
+                    main ([spec:ars:req:sandbox.daemon])
+                }
                 deps (sandbox.runtime)
             }
 

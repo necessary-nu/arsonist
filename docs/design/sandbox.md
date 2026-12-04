@@ -1,0 +1,111 @@
+# On-demand sandboxes: design
+
+The [spec](../spec/sandbox.md) defines the contract. This describes how
+Firecracker (Linux) and Crabapple (macOS) implement it while sharing the
+same slot isolation model as CI pools.
+
+## Architecture
+
+```text
+caller (Doop server / CLI `arsonist run`)
+  │  Unix socket (HTTP + NDJSON / stdio frames)
+  ▼
+arsonist serve                                  (root / host service)
+  ├─ leases ephemeral slot index (above static pools)
+  ├─ acquires exclusive flock on requested tenant volume(s)
+  ├─ enforces network mode (none / egress / allowlist)
+  ├─ opens scoped host-service bridges (e.g. Doop /acp/mcp/:id)
+  └─ boots Firecracker (Linux) or Crabapple (macOS)
+       ├─ vsock (Linux) / Link TCP (macOS):
+       │    • stdio stream (stdin/stdout/stderr + exit code)
+       │    • scoped host-service bridge connections
+       └─ guest runs OCI USER/WORKDIR command, then VM is destroyed
+```
+
+A multi-tenant service such as Doop's hosted ACP workers runs unprivileged,
+speaks to `arsonist serve` over a permission-restricted Unix socket, and
+gets one hardware-isolated VM per agent run:
+
+- **Streaming ACP over stdio**: the caller pipes JSON-RPC messages over
+  stdin/stdout directly into `agy acp` / `claude-agent-acp` / `codex-acp` /
+  `vibe-acp` inside the guest.
+- **Per-user credential isolation**: each tenant has a named volume
+  (`instance` or `user_<sha256>`), exclusively locked per run and mounted
+  at the tenant's profile home; deleting a user account calls the volume
+  delete endpoint.
+- **Scoped MCP callback**: a host-service bridge exposes only Doop's
+  loopback HTTP endpoint at a guest loopback port (for example
+  `127.0.0.1:4400`), so the guest reaches `/acp/mcp/:id` without any
+  general host or LAN network access.
+
+## Slot lease allocation
+
+Configured `[pools.*]` occupy slot indices `0 .. static_count`. An
+optional `[sandbox]` config table reserves `max_concurrent` dynamic slot
+indices starting at `static_count` (validated against `network.subnet` and
+`uid_base` at config load, using the same `/30` subnet and `uid_base + idx`
+scheme as static slots). Each active on-demand run leases one free dynamic
+index and releases it only after disposal completes.
+
+## Wire framing for stdio and bridges
+
+- **Linux (Firecracker vsock)**:
+  - Port `1022`: SSH agent bridge (existing).
+  - Port `1023`: Stdio stream (length-prefixed frames: `Stdin(bytes)`,
+    `StdinEof`, `Stdout(bytes)`, `Stderr(bytes)`, `Exit(i32)`).
+  - Port `1024 + i`: Scoped host-service bridge `i` (raw byte relay,
+    identical to `ssh_agent`).
+- **macOS (Crabapple Link)**:
+  - Port `27222`: Control connection (existing, extended with optional
+    stdio/bridge descriptors in `Job` and bridge-open requests in `ToHost`).
+  - Port `27223`: SSH agent bridge (existing).
+  - Port `27224`: Stdio stream (same length-prefixed frames as Linux).
+  - Port `27225`: Scoped host-service bridges (guest requests bridge `i`
+    over control, host dials `27225` and carries the connection to host
+    bridge `i`, matching the existing local-network-privacy direction).
+
+Both backends share the framing codec in a single portable module.
+
+## Named per-tenant volumes
+
+Volumes live under `<state_dir>/volumes/`:
+
+- `<name>.img` (ext4 on Linux, raw APFS on macOS)
+- `<name>.lock` (advisory `flock(LOCK_EX | LOCK_NB)` held for the run)
+
+On Linux, each requested volume is hard-linked into the Firecracker jail
+with label `arsonist-vol-<i:02>` and bind-mounted at the requested guest
+path. On macOS, Crabapple's `Config` accepts additional disk paths attached
+as virtio block devices, and `arsonist macos-guest` links each mounted
+volume's writable `data` directory to the requested guest path.
+
+## Network modes
+
+- **`none`**:
+  - Linux: omit the Firecracker NIC / TAP entirely.
+  - macOS: keep the Link for control/stdio/bridges only, with `uplink = None`
+    so every non-gateway frame is dropped.
+- **`egress`** (default): identical to today's slot isolation.
+- **`allowlist`**:
+  - Allowed destinations are IPv4 CIDRs and/or hostnames resolved on the
+    host at boot (or refreshed through the Link's DNS responder on macOS).
+  - Linux: per-slot nftables forward chain permitting only the resolved
+    IPv4 set on that slot's TAP, dropping everything else (still excluding
+    host, subnet, loopback, broadcast).
+  - macOS: `Uplink` checks `allows()` AND membership in the run's allowed
+    CIDR/IP set before opening any host TCP/UDP socket.
+
+## Local daemon API (`arsonist serve`)
+
+Listens on a configured Unix domain socket (default
+`/run/arsonist/daemon.sock`, mode `0660`, optional allowed peer UIDs
+checked via `SO_PEERCRED` / `LOCAL_PEERCRED`):
+
+- `POST /v1/runs` — request JSON (`image`, `command`, `env`, `files`,
+  `volumes`, `bridges`, `network`, `timeout_secs`, `vcpus`, `memory`);
+  streams NDJSON events (`started`, `stdout`, `stderr`, `exited`, `error`)
+  or upgrades to bidirectional framed stdio for interactive runs (like ACP).
+- `POST /v1/runs/{id}/cancel` — drains (SIGTERM) or forces (`?force=1`).
+- `GET /v1/volumes` — lists named volumes and sizes.
+- `DELETE /v1/volumes/{name}` — removes an unlocked volume (`409 Conflict`
+  if held by an active run).

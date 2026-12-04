@@ -1,0 +1,75 @@
+# On-demand sandboxes
+
+Alongside looping CI slots, Arsonist runs single-use ephemeral microVMs on
+demand — one VM per caller request, destroyed on exit — for multi-tenant
+workloads such as hosted ACP agent runs. The [design](../design/sandbox.md)
+describes the wire protocols and backend mechanics.
+
+## Execution lifecycle
+
+> [spec:ars:req:sandbox.run]
+> An on-demand run MUST boot a fresh microVM on the configured backend
+> (Firecracker on Linux or Crabapple on macOS) using a dynamically leased
+> slot index, UID and /30 subnet block that do not overlap any configured
+> static slot or concurrent run. The run MUST accept per-run `image`,
+> `command`, `env`, `files`, `volumes`, `bridges`, `network` and `timeout`
+> settings, propagate the guest process's exit code to the caller, deliver
+> one graceful SIGTERM on cancellation or timeout before forcing power-off,
+> and dispose of the VM, network, bridges, volume locks and boot directory
+> before releasing the slot lease.
+
+## Streaming stdio
+
+> [spec:ars:req:sandbox.stdio]
+> When an on-demand run enables streaming stdio, the host and guest MUST
+> carry stdin, stdout and stderr between the caller and the guest process
+> over the boot-private channel (Firecracker vsock on Linux; the guest
+> Link on macOS). The transport MUST preserve byte order, propagate stdin
+> EOF as half-close without aborting stdout/stderr, bound in-flight memory
+> with backpressure, and flush remaining output before reporting the guest
+> process's exit status.
+
+## Named per-tenant volumes
+
+> [spec:ars:req:sandbox.volumes]
+> Arsonist MUST manage named persistent volumes under `state_dir/volumes`,
+> accepting only path-safe names (lowercase ASCII letters, digits, hyphens
+> and underscores, up to 64 bytes). Each volume MUST be an isolated ext4
+> image on Linux or APFS image on macOS, held under an exclusive advisory
+> lock for the duration of a run so concurrent runs MUST NOT mount the same
+> volume simultaneously. Mounting a volume at a configured guest path MUST
+> preserve writes across runs for that volume only. Arsonist MUST support
+> listing and deleting volumes, refusing to delete a volume held by an
+> active run.
+
+## Scoped host-service bridges
+
+> [spec:ars:req:sandbox.bridges]
+> An on-demand run MAY declare host-service bridges that expose a named
+> host Unix socket or loopback TCP endpoint inside the guest at a guest
+> Unix socket or loopback TCP port, carried over vsock on Linux or the
+> guest Link on macOS. Each bridge MUST target only an endpoint permitted
+> by the host's configured bridge allowlist, MUST remain unreachable from
+> other runs, and MUST be revoked and closed when the run ends.
+
+## Per-run network policy
+
+> [spec:ars:req:sandbox.network]
+> An on-demand run MUST enforce one of three network modes on both Linux
+> and macOS: `none` (no outbound network connectivity; all egress dropped),
+> `egress` (uplink internet only, with the host, other slots, loopback and
+> broadcast denied), or `allowlist` (default-deny egress except explicitly
+> permitted IPv4 CIDRs and resolved allowlisted hostnames, still denying
+> the host, other slots, loopback and broadcast).
+
+## Local daemon and CLI
+
+> [spec:ars:req:sandbox.daemon]
+> `arsonist serve` MUST expose a local Unix-socket HTTP/NDJSON API for
+> creating and streaming on-demand runs, cancelling active runs, and
+> listing or deleting named volumes, enforcing configured socket
+> permissions and peer-UID access control so unprivileged services can
+> launch hardware-isolated VMs without root. `arsonist run` and
+> `arsonist volume` MUST provide a CLI covering the same operations,
+> connecting to the daemon socket when configured or running directly when
+> invoked with sufficient privileges.
