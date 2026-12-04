@@ -19,7 +19,11 @@ use smoltcp::{
 
 use super::policy::TcpRoute;
 
+// Under macOS's default 256-fd soft limit, opening 256 sockets in parallel tests hits EMFILE.
+#[cfg(not(test))]
 const MAX_FLOWS: usize = 128;
+#[cfg(test)]
+const MAX_FLOWS: usize = 16;
 const BUFFER: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
