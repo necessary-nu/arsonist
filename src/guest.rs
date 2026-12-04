@@ -38,6 +38,9 @@ use crate::protocol::{
     CACHE_LABEL, GuestConfig, GuestIdentity, INITRAMFS_CONFIG, INITRAMFS_DIR, SCRATCH_LABEL,
     SSH_AGENT_PORT, SSH_AUTH_SOCK, VM_INFO_PATH, cache_subdir, resolve_user,
 };
+use crate::sandbox::io::{
+    BRIDGE_VSOCK_BASE, GuestEndpoint, STDIO_VSOCK_PORT, relay_child_stdio, serve_guest_endpoint,
+};
 use crate::signals::{self, Signals};
 use crate::{error, info, log, warn};
 
@@ -372,7 +375,7 @@ fn bridge_ssh_agent() -> Result<()> {
             match client {
                 Ok(client) => {
                     thread::spawn(move || {
-                        if let Err(e) = carry_to_host(client) {
+                        if let Err(e) = carry_unix_to_vsock(client, SSH_AGENT_PORT) {
                             warn!("ssh agent: {e:#}");
                         }
                     });
@@ -384,8 +387,7 @@ fn bridge_ssh_agent() -> Result<()> {
     Ok(())
 }
 
-// [spec:ars:req:runtime.guest.ssh-agent]
-fn carry_to_host(client: UnixStream) -> Result<()> {
+fn connect_vsock(port: u32) -> Result<File> {
     let host = socket(
         AddressFamily::Vsock,
         SockType::Stream,
@@ -394,10 +396,14 @@ fn carry_to_host(client: UnixStream) -> Result<()> {
     )?;
     connect(
         host.as_raw_fd(),
-        &VsockAddr::new(libc::VMADDR_CID_HOST, SSH_AGENT_PORT),
+        &VsockAddr::new(libc::VMADDR_CID_HOST, port),
     )
-    .context("connecting to the host's ssh agent")?;
-    let host = File::from(host);
+    .with_context(|| format!("connecting to host vsock port {port}"))?;
+    Ok(File::from(host))
+}
+
+fn carry_unix_to_vsock(client: UnixStream, port: u32) -> Result<()> {
+    let host = connect_vsock(port)?;
     let (mut from_client, mut to_client) = (client.try_clone()?, client);
     let (mut from_host, mut to_host) = (host.try_clone()?, host);
     let upstream = thread::spawn(move || {
@@ -407,6 +413,41 @@ fn carry_to_host(client: UnixStream) -> Result<()> {
     let _ = io::copy(&mut from_host, &mut to_client);
     let _ = to_client.shutdown(std::net::Shutdown::Write);
     let _ = upstream.join();
+    Ok(())
+}
+
+fn carry_tcp_to_vsock(client: std::net::TcpStream, port: u32) -> Result<()> {
+    let host = connect_vsock(port)?;
+    let (mut from_client, mut to_client) = (client.try_clone()?, client);
+    let (mut from_host, mut to_host) = (host.try_clone()?, host);
+    let upstream = thread::spawn(move || {
+        let _ = io::copy(&mut from_client, &mut to_host);
+        let _ = shutdown(to_host.as_raw_fd(), Shutdown::Write);
+    });
+    let _ = io::copy(&mut from_host, &mut to_client);
+    let _ = to_client.shutdown(std::net::Shutdown::Write);
+    let _ = upstream.join();
+    Ok(())
+}
+
+// [spec:ars:req:sandbox.bridges]
+fn start_vsock_bridges(bridges: &[GuestEndpoint]) -> Result<()> {
+    for (index, endpoint) in bridges.iter().enumerate() {
+        let port = BRIDGE_VSOCK_BASE + index as u32;
+        serve_guest_endpoint(
+            endpoint,
+            move |client| {
+                if let Err(e) = carry_unix_to_vsock(client, port) {
+                    warn!("bridge {index}: {e:#}");
+                }
+            },
+            move |client| {
+                if let Err(e) = carry_tcp_to_vsock(client, port) {
+                    warn!("bridge {index}: {e:#}");
+                }
+            },
+        )?;
+    }
     Ok(())
 }
 
@@ -618,6 +659,9 @@ fn run() -> Result<()> {
     if config.ssh_agent {
         bridge_ssh_agent()?;
     }
+    if !config.bridges.is_empty() {
+        start_vsock_bridges(&config.bridges)?;
+    }
 
     let identity = config
         .user
@@ -650,8 +694,14 @@ fn run() -> Result<()> {
     cmd.args(&config.agent[1..])
         .env_clear()
         .envs(&env)
-        .current_dir(workdir)
-        .stdin(Stdio::null());
+        .current_dir(workdir);
+    if config.stdio {
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
     if let Some(id) = identity {
         // SAFETY: setgroups/setgid/setuid are async-signal-safe and `id.groups`
         // is allocated before fork.
@@ -670,25 +720,46 @@ fn run() -> Result<()> {
             });
         }
     }
-    let agent = cmd
+    let mut agent_child = cmd
         .spawn()
         .with_context(|| format!("starting {}", program.display()))?;
-    let agent = Pid::from_raw(agent.id() as i32);
+    let agent = Pid::from_raw(agent_child.id() as i32);
     children.agent = Some(agent);
     info!("started {} as {}", config.agent.join(" "), config.hostname);
 
-    let mut agent_signalled = false;
-    while children.agent_status.is_none() {
-        match signals.wait(None)? {
-            Some(Signal::SIGINT | Signal::SIGTERM) if !agent_signalled => {
+    let status = if config.stdio {
+        let stdio = connect_vsock(STDIO_VSOCK_PORT)?;
+        let from_host = stdio.try_clone()?;
+        let relay = thread::spawn(move || relay_child_stdio(&mut agent_child, from_host, stdio));
+        let mut agent_signalled = false;
+        while !relay.is_finished() {
+            if let Some(Signal::SIGINT | Signal::SIGTERM) =
+                signals.wait(Some(Duration::from_millis(100)))?
+                && !agent_signalled
+            {
                 info!("asked to stop; the agent finishes its job first");
                 let _ = kill(agent, Signal::SIGTERM);
                 agent_signalled = true;
             }
-            _ => children.reap(),
         }
-    }
-    let status = exit_status(children.agent_status.take().expect("loop ended on it"));
+        children.agent = None;
+        relay
+            .join()
+            .map_err(|_| anyhow::anyhow!("stdio relay panicked"))??
+    } else {
+        let mut agent_signalled = false;
+        while children.agent_status.is_none() {
+            match signals.wait(None)? {
+                Some(Signal::SIGINT | Signal::SIGTERM) if !agent_signalled => {
+                    info!("asked to stop; the agent finishes its job first");
+                    let _ = kill(agent, Signal::SIGTERM);
+                    agent_signalled = true;
+                }
+                _ => children.reap(),
+            }
+        }
+        exit_status(children.agent_status.take().expect("loop ended on it"))
+    };
     wind_down(&signals, &mut children, &mut stopping)?;
     if !status.success() {
         bail!("the agent exited with {status}");

@@ -12,9 +12,13 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::sandbox::io::GuestEndpoint;
+
 /// Unprivileged: macOS lets only root bind a lower port to an address.
 pub const CONTROL_PORT: u16 = 27222;
 pub const SSH_AGENT_PORT: u16 = 27223;
+pub const STDIO_PORT: u16 = 27224;
+pub const BRIDGE_PORT: u16 = 27225;
 /// The cache disk's APFS volume, as the guest finds it mounted.
 pub const CACHE_VOLUME: &str = "arsonist-cache";
 /// The directory on the cache volume the guest user can write.
@@ -31,8 +35,15 @@ pub enum ToGuest {
 #[serde(rename_all = "snake_case")]
 pub enum ToHost {
     SshAgent,
+    Bridge {
+        index: usize,
+    },
     Started,
-    Exited { success: bool },
+    Exited {
+        success: bool,
+        #[serde(default)]
+        code: Option<i32>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,6 +57,10 @@ pub struct Job {
     pub files: u64,
     /// The host carries ssh agent clients to its agent.
     pub ssh_agent: bool,
+    #[serde(default)]
+    pub stdio: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bridges: Vec<GuestEndpoint>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

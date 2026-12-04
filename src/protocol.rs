@@ -7,6 +7,8 @@ use std::net::Ipv4Addr;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::sandbox::io::GuestEndpoint;
+
 /// Where the initramfs holds the config and the shared files.
 pub const INITRAMFS_DIR: &str = "arsonist";
 pub const INITRAMFS_CONFIG: &str = "arsonist/config.json";
@@ -45,6 +47,10 @@ pub struct GuestConfig {
     pub user: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_dir: Option<String>,
+    #[serde(default)]
+    pub stdio: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bridges: Vec<GuestEndpoint>,
     pub info: VmInfo,
 }
 

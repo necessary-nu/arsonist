@@ -160,7 +160,57 @@ fn guest_hangup_before_exit_fails_boot() {
         failed: false,
         deadline: Instant::now() + STARTUP,
         ssh_agent: None,
+        bridges: vec![],
+        want_stdio: false,
+        stdio: None,
     };
     let error = boot.talk().unwrap_err();
     assert!(error.to_string().contains("hung up"));
+}
+
+// [spec:ars:req:sandbox.stdio/test]
+// [spec:ars:req:sandbox.bridges/test]
+#[test]
+fn boot_dials_stdio_and_rejects_unknown_bridge() {
+    let address = "172.30.0.0/16"
+        .parse::<crate::net::Subnet>()
+        .unwrap()
+        .slot(0)
+        .unwrap();
+    let (link, worker) = link::Link::new(address, None, vec![], None).unwrap();
+    let (host_control, mut guest_control) = UnixStream::pair().unwrap();
+    host_control.set_nonblocking(true).unwrap();
+
+    let mut boot = Boot {
+        slot: "macos-1".into(),
+        dir: PathBuf::from("/nonexistent"),
+        command: Command::new("/usr/bin/true"),
+        link,
+        worker: Some(worker),
+        child: None,
+        control: Some(host_control),
+        outgoing: vec![],
+        incoming: vec![],
+        started: false,
+        exited: None,
+        drained: false,
+        stopped: None,
+        failed: false,
+        deadline: Instant::now() + STARTUP,
+        ssh_agent: None,
+        bridges: vec![],
+        want_stdio: true,
+        stdio: None,
+    };
+
+    guest_control.write_all(b"\"started\"\n").unwrap();
+    boot.talk().unwrap();
+    assert!(boot.started);
+    assert!(boot.stdio.is_some());
+
+    guest_control
+        .write_all(b"{\"bridge\":{\"index\":0}}\n")
+        .unwrap();
+    let error = boot.talk().unwrap_err();
+    assert!(error.to_string().contains("unknown bridge index 0"));
 }

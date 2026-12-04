@@ -20,6 +20,7 @@ pub mod log;
 pub mod net;
 pub mod protocol;
 pub mod registry;
+pub mod sandbox;
 pub mod signals;
 pub mod slot;
 pub mod systemd;

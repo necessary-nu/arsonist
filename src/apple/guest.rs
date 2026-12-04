@@ -11,10 +11,10 @@ use std::{
     net::{IpAddr, Ipv4Addr, TcpListener, TcpStream},
     os::unix::{
         fs::{DirBuilderExt, symlink},
-        net::{UnixListener, UnixStream},
+        net::UnixListener,
     },
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -27,9 +27,19 @@ use nix::{
 };
 
 use super::protocol::{
-    CACHE_DATA, CACHE_VOLUME, CONTROL_PORT, Cache, Job, SSH_AGENT_PORT, ToGuest, ToHost,
+    BRIDGE_PORT, CACHE_DATA, CACHE_VOLUME, CONTROL_PORT, Cache, Job, SSH_AGENT_PORT, STDIO_PORT,
+    ToGuest, ToHost,
 };
-use crate::{cmd::Cmd, info, protocol::cache_subdir, warn};
+use crate::{
+    cmd::Cmd,
+    info,
+    protocol::cache_subdir,
+    sandbox::io::{
+        GuestEndpoint, copy_duplex_tcp, copy_duplex_unix_tcp, relay_child_stdio,
+        serve_guest_endpoint, status_code,
+    },
+    warn,
+};
 
 /// Before the image's and the job's, which can change it.
 const DEFAULT_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
@@ -64,6 +74,21 @@ pub fn run(interface: &str) -> Result<()> {
         let socket = bridge_ssh_agent(address, gateway, to_host.clone())?;
         agent.env("SSH_AUTH_SOCK", socket);
     }
+    if !job.bridges.is_empty() {
+        start_bridges(address, gateway, &job.bridges, to_host.clone())?;
+    }
+    let stdio_listener = if job.stdio {
+        agent
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Some(
+            TcpListener::bind((address, STDIO_PORT))
+                .with_context(|| format!("listening on {address}:{STDIO_PORT}"))?,
+        )
+    } else {
+        None
+    };
     let mut agent = agent
         .spawn()
         .with_context(|| format!("starting {}", job.agent[0]))?;
@@ -84,12 +109,20 @@ pub fn run(interface: &str) -> Result<()> {
             }
         }
     });
-    let status = agent.wait()?;
+    let status = if let Some(listener) = stdio_listener {
+        let stdio = accept(&listener, gateway)?;
+        drop(listener);
+        let from_host_stdio = stdio.try_clone()?;
+        relay_child_stdio(&mut agent, from_host_stdio, stdio)?
+    } else {
+        agent.wait()?
+    };
     nix::unistd::sync();
     say(
         &to_host,
         ToHost::Exited {
             success: status.success(),
+            code: Some(status_code(status)),
         },
     )?;
     info!("the agent exited {status}");
@@ -217,7 +250,7 @@ fn bridge_ssh_agent(
                     say(&to_host, ToHost::SshAgent)?;
                     Ok((client, accept(&from_host, gateway)?))
                 })
-                .map(|(client, host)| thread::spawn(move || carry(client, host)));
+                .map(|(client, host)| thread::spawn(move || copy_duplex_unix_tcp(client, host)));
             if let Err(e) = carried {
                 warn!("ssh agent: {e:#}");
             }
@@ -226,16 +259,47 @@ fn bridge_ssh_agent(
     Ok(socket)
 }
 
-fn carry(client: UnixStream, host: TcpStream) {
-    let (Ok(mut from_client), Ok(mut from_host)) = (client.try_clone(), host.try_clone()) else {
-        return;
-    };
-    let (mut to_client, mut to_host) = (client, host);
-    let upstream = thread::spawn(move || {
-        let _ = io::copy(&mut from_client, &mut to_host);
-        let _ = to_host.shutdown(std::net::Shutdown::Write);
-    });
-    let _ = io::copy(&mut from_host, &mut to_client);
-    let _ = to_client.shutdown(std::net::Shutdown::Write);
-    let _ = upstream.join();
+// [spec:ars:req:sandbox.bridges]
+fn start_bridges(
+    address: Ipv4Addr,
+    gateway: Ipv4Addr,
+    bridges: &[GuestEndpoint],
+    to_host: Arc<Mutex<TcpStream>>,
+) -> Result<()> {
+    let from_host = Arc::new(Mutex::new(
+        TcpListener::bind((address, BRIDGE_PORT))
+            .with_context(|| format!("listening on {address}:{BRIDGE_PORT}"))?,
+    ));
+    for (index, endpoint) in bridges.iter().enumerate() {
+        let host_listener = from_host.clone();
+        let control = to_host.clone();
+        let host_listener_tcp = from_host.clone();
+        let control_tcp = to_host.clone();
+        serve_guest_endpoint(
+            endpoint,
+            move |client| {
+                let conn = {
+                    let listener = host_listener.lock().unwrap_or_else(|e| e.into_inner());
+                    say(&control, ToHost::Bridge { index })
+                        .and_then(|()| accept(&listener, gateway))
+                };
+                match conn {
+                    Ok(host) => copy_duplex_unix_tcp(client, host),
+                    Err(e) => warn!("bridge {index}: {e:#}"),
+                }
+            },
+            move |client| {
+                let conn = {
+                    let listener = host_listener_tcp.lock().unwrap_or_else(|e| e.into_inner());
+                    say(&control_tcp, ToHost::Bridge { index })
+                        .and_then(|()| accept(&listener, gateway))
+                };
+                match conn {
+                    Ok(host) => copy_duplex_tcp(client, host),
+                    Err(e) => warn!("bridge {index}: {e:#}"),
+                }
+            },
+        )?;
+    }
+    Ok(())
 }

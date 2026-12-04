@@ -232,6 +232,8 @@ fn guest_config(
         ssh_agent: config.ssh_agent.is_some(),
         user: image.meta.user.clone(),
         working_dir: image.meta.working_dir.clone(),
+        stdio: false,
+        bridges: vec![],
         info: VmInfo {
             slot: slot.name.clone(),
             host: host_name(),

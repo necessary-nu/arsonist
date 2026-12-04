@@ -10,7 +10,7 @@
 
 use std::{
     io,
-    net::SocketAddrV4,
+    net::{Ipv4Addr, SocketAddrV4, TcpStream},
     os::unix::net::{UnixDatagram, UnixStream},
     path::PathBuf,
     time::{Duration, Instant},
@@ -27,9 +27,9 @@ use smoltcp::{
 
 use super::{
     network::Uplink,
-    protocol::{CONTROL_PORT, SSH_AGENT_PORT},
+    protocol::{BRIDGE_PORT, CONTROL_PORT, SSH_AGENT_PORT, STDIO_PORT},
 };
-use crate::net::SlotAddress;
+use crate::{net::SlotAddress, sandbox::io::HostEndpoint};
 
 mod datagrams;
 mod device;
@@ -153,6 +153,36 @@ impl Link {
             .with_context(|| format!("connecting to {}", socket.display()))?;
         stream.set_nonblocking(true)?;
         self.dial(SSH_AGENT_PORT, flows::Upstream::Unix(stream))?;
+        Ok(())
+    }
+
+    /// Dial the guest's framed stdio port and return the host's stream end.
+    // [spec:ars:req:sandbox.stdio]
+    pub fn dial_stdio(&mut self) -> Result<UnixStream> {
+        let (ours, theirs) = UnixStream::pair()?;
+        theirs.set_nonblocking(true)?;
+        self.dial(STDIO_PORT, flows::Upstream::Unix(theirs))?;
+        Ok(ours)
+    }
+
+    /// Dial the guest's bridge port to carry one client to a host endpoint.
+    // [spec:ars:req:sandbox.bridges]
+    pub fn dial_bridge(&mut self, target: &HostEndpoint) -> Result<()> {
+        let upstream = match target {
+            HostEndpoint::Unix { path } => {
+                let stream = UnixStream::connect(path)
+                    .with_context(|| format!("connecting to {}", path.display()))?;
+                stream.set_nonblocking(true)?;
+                flows::Upstream::Unix(stream)
+            }
+            HostEndpoint::Tcp { port } => {
+                let stream = TcpStream::connect(SocketAddrV4::new(Ipv4Addr::LOCALHOST, *port))
+                    .with_context(|| format!("connecting to 127.0.0.1:{port}"))?;
+                stream.set_nonblocking(true)?;
+                flows::Upstream::Tcp(stream)
+            }
+        };
+        self.dial(BRIDGE_PORT, upstream)?;
         Ok(())
     }
 

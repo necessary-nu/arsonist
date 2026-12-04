@@ -26,14 +26,15 @@ use nix::{
 use crate::{
     config::{Config, Slot},
     error, images, info,
+    sandbox::io::HostEndpoint,
     slot::{self, SshAgents, supervisor},
     vm, warn,
 };
 
-mod cache;
+pub(crate) mod cache;
 pub mod guest;
-mod link;
-mod network;
+pub(crate) mod link;
+pub(crate) mod network;
 pub mod protocol;
 
 use protocol::{Job, ToGuest, ToHost};
@@ -148,6 +149,9 @@ impl supervisor::Runtime for AppleRuntime {
                 failed: false,
                 deadline: Instant::now() + STARTUP,
                 ssh_agent,
+                bridges: vec![],
+                want_stdio: false,
+                stdio: None,
             })
         })();
         if result.is_err() {
@@ -193,6 +197,8 @@ fn job(
         }),
         files: files.len() as u64,
         ssh_agent,
+        stdio: false,
+        bridges: vec![],
     };
     let mut bytes = serde_json::to_vec(&ToGuest::Job(job))?;
     bytes.push(b'\n');
@@ -236,6 +242,9 @@ pub struct Boot {
     failed: bool,
     deadline: Instant,
     ssh_agent: Option<(Serving, PathBuf)>,
+    bridges: Vec<HostEndpoint>,
+    want_stdio: bool,
+    stdio: Option<UnixStream>,
 }
 
 impl Boot {
@@ -287,11 +296,21 @@ impl Boot {
             let line: Vec<u8> = self.incoming.drain(..=end).collect();
             match serde_json::from_slice(&line).context("a message from the guest")? {
                 ToHost::SshAgent => self.link.dial_ssh_agent()?,
+                ToHost::Bridge { index } => {
+                    let target = self
+                        .bridges
+                        .get(index)
+                        .with_context(|| format!("unknown bridge index {index}"))?;
+                    self.link.dial_bridge(target)?;
+                }
                 ToHost::Started => {
                     self.started = true;
+                    if self.want_stdio {
+                        self.stdio = Some(self.link.dial_stdio()?);
+                    }
                     info!("{}: the agent is running", self.slot);
                 }
-                ToHost::Exited { success } => {
+                ToHost::Exited { success, .. } => {
                     self.exited = Some(success);
                     info!(
                         "{}: the agent is done{}",

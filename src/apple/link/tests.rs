@@ -225,6 +225,61 @@ fn the_host_dials_guest_control_and_agent() {
     fs_cleanup(&dir);
 }
 
+// [spec:ars:req:sandbox.stdio/test]
+// [spec:ars:req:sandbox.bridges/test]
+#[test]
+fn the_host_dials_guest_stdio_and_bridge() {
+    let address = address();
+    let host_svc = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let host_port = host_svc.local_addr().unwrap().port();
+    let (mut link, endpoint) = Link::new(address.clone(), None, vec![], None).unwrap();
+    let mut client = Client::new(endpoint, &address);
+
+    let guest_stdio = client.listen(&address, STDIO_PORT);
+    let mut host_stdio = link.dial_stdio().unwrap();
+    host_stdio.set_nonblocking(true).unwrap();
+    host_stdio.write_all(b"stdin-bytes").unwrap();
+    let mut heard = vec![];
+    drive(&mut link, &mut client, |_, client| {
+        received(client, guest_stdio, &mut heard);
+        heard == b"stdin-bytes"
+    });
+    drive(&mut link, &mut client, |_, client| {
+        send(client, guest_stdio, b"stdout-bytes")
+    });
+    let mut reply = vec![];
+    drive(&mut link, &mut client, |_, _| {
+        let mut buf = [0u8; 32];
+        if let Ok(n) = host_stdio.read(&mut buf) {
+            reply.extend_from_slice(&buf[..n]);
+        }
+        reply == b"stdout-bytes"
+    });
+
+    let guest_bridge = client.listen(&address, BRIDGE_PORT);
+    link.dial_bridge(&HostEndpoint::Tcp { port: host_port })
+        .unwrap();
+    let (mut served, _) = host_svc.accept().unwrap();
+    served.set_nonblocking(true).unwrap();
+    drive(&mut link, &mut client, |_, client| {
+        send(client, guest_bridge, b"mcp-req")
+    });
+    let mut req = vec![];
+    drive(&mut link, &mut client, |_, _| {
+        let mut buf = [0u8; 32];
+        if let Ok(n) = served.read(&mut buf) {
+            req.extend_from_slice(&buf[..n]);
+        }
+        req == b"mcp-req"
+    });
+    served.write_all(b"mcp-res").unwrap();
+    let mut res = vec![];
+    drive(&mut link, &mut client, |_, client| {
+        received(client, guest_bridge, &mut res);
+        res == b"mcp-res"
+    });
+}
+
 fn fs_cleanup(dir: &std::path::Path) {
     std::fs::remove_dir_all(dir).unwrap();
 }

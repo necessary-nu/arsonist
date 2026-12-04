@@ -1167,6 +1167,14 @@ children (
                     main ([spec:ars:req:sandbox.stdio] [spec:ars:req:sandbox.bridges])
                 }
                 deps (sandbox.spec)
+                log (
+                    {
+                        at 2026-12-04T23:54:39.923057Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

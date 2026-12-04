@@ -496,6 +496,16 @@ impl_evidence (
         {id runtime.slots.retry, version 0}
         {id runtime.slots.stop, version 0}
     )}
+    {id sandbox.io, covered_rules (
+        sandbox.bridges
+        sandbox.stdio
+    ), covered_claims (
+        {impl_name main, rule sandbox.bridges}
+        {impl_name main, rule sandbox.stdio}
+    ), rule_versions_seen (
+        {id sandbox.bridges, version 0}
+        {id sandbox.stdio, version 0}
+    )}
     {id security.agent, covered_rules (
         security.agent
         security.agent.identity
