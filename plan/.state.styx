@@ -400,6 +400,13 @@ impl_evidence (
     ), rule_versions_seen (
         {id runtime.guest.oci-config, version 0}
     )}
+    {id runner.prepare, covered_rules (
+        runtime.slots.prepare
+    ), covered_claims (
+        {impl_name main, rule runtime.slots.prepare}
+    ), rule_versions_seen (
+        {id runtime.slots.prepare, version 0}
+    )}
     {id runtime.boot, covered_rules (
         runtime.boot
         runtime.boot.discard

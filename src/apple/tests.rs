@@ -3,7 +3,7 @@ use std::{io::BufRead, path::Path};
 use super::*;
 
 // [spec:ars:req:crabapple.guest.protocol/test]
-// [spec:ars:req:crabapple.guest.job/test]
+// [spec:ars:req:crabapple.guest.job+1/test]
 #[test]
 fn the_job_line_is_followed_by_its_files() {
     let dir = nix::unistd::mkdtemp("/tmp/arsonist-job-XXXXXX").unwrap();

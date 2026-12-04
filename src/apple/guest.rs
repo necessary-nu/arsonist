@@ -35,7 +35,7 @@ use crate::{cmd::Cmd, info, protocol::cache_subdir, warn};
 const DEFAULT_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
 // [spec:ars:req:crabapple.guest.protocol]
-// [spec:ars:req:crabapple.guest.job]
+// [spec:ars:req:crabapple.guest.job+1]
 pub fn run(interface: &str) -> Result<()> {
     let ipconfig = |args: &[&str]| {
         let out = Cmd::new("/usr/sbin/ipconfig").args(args).run().ok()?;

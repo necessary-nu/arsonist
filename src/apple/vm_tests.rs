@@ -166,7 +166,7 @@ fn boot(runtime: &mut AppleRuntime, config: &Config, drain: bool) -> (bool, Opti
 // [spec:ars:req:crabapple.executor.process/test/e2e]
 // [spec:ars:req:crabapple.images.clone/test/e2e]
 // [spec:ars:req:crabapple.guest.protocol/test/e2e]
-// [spec:ars:req:crabapple.guest.job/test/e2e]
+// [spec:ars:req:crabapple.guest.job+1/test/e2e]
 // [spec:ars:req:crabapple.confinement.identity/test/e2e]
 // [spec:ars:req:crabapple.isolation.network/test/e2e]
 // [spec:ars:req:crabapple.isolation.freshness/test/e2e]

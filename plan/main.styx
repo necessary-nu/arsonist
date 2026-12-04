@@ -1093,6 +1093,14 @@ children (
                     main ([spec:ars:req:runtime.slots.prepare])
                 }
                 deps (runner.config)
+                log (
+                    {
+                        at 2026-12-04T23:42:09.404811Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
         )
     }

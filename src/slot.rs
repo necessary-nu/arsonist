@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use bao_ssh_agent::{Agent, Background, KeyStore, Serving, Transit};
 
 use crate::cmd::Cmd;
@@ -24,6 +24,7 @@ use crate::{elf, firecracker, info, initramfs};
 
 pub mod cache;
 mod executable;
+pub mod prepare;
 pub mod supervisor;
 
 pub struct CachePaths {
@@ -168,65 +169,6 @@ struct Boot {
     ssh_agent: Option<Serving>,
 }
 
-/// The runner's environment, in order: image, Arsonist identity, `[runner].env`,
-/// pool `env`, `[runner].env_files` and pool `env_files`.
-pub fn agent_env(
-    config: &Config,
-    slot: &Slot,
-    image: &Version,
-    hostname: &str,
-) -> Result<Vec<(String, String)>> {
-    let pool = config.pool(slot);
-    let mut env = image.meta.env.clone();
-    env.push(("ARSONIST_HOST".into(), host_name()));
-    env.push(("ARSONIST_SLOT".into(), slot.name.clone()));
-    env.push(("ARSONIST_POOL".into(), pool.name.clone()));
-    env.push(("ARSONIST_HOSTNAME".into(), hostname.into()));
-    env.extend(
-        config
-            .runner
-            .env
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
-    env.extend(pool.env.iter().map(|(k, v)| (k.clone(), v.clone())));
-    for (name, path) in config.runner.env_files.iter().chain(&pool.env_files) {
-        let value = fs::read_to_string(path)
-            .with_context(|| format!("reading {name} from {}", path.display()))?;
-        let value = value.trim();
-        if value.is_empty() {
-            bail!("{} ({name}) is empty", path.display());
-        }
-        env.push((name.clone(), value.into()));
-    }
-    Ok(env)
-}
-
-/// The runner's whole argv: pool command, `[runner].command`, or OCI entrypoint/cmd.
-pub fn agent_args(config: &Config, slot: &Slot, image: &Version) -> Result<Vec<String>> {
-    let pool = config.pool(slot);
-    let configured = config.pool_command(pool);
-    let command = if !configured.is_empty() {
-        configured.to_vec()
-    } else {
-        image
-            .meta
-            .entrypoint
-            .iter()
-            .chain(&image.meta.cmd)
-            .cloned()
-            .collect()
-    };
-    if command.is_empty() {
-        bail!(
-            "{}: no runner command configured and {} has no ENTRYPOINT or CMD",
-            slot.name,
-            image.meta.image
-        );
-    }
-    Ok(command)
-}
-
 /// The host's side of the guests' ssh agent, kept from boot to boot, with
 /// its OpenBao login, while the config asks for the same key.
 #[derive(Default)]
@@ -257,7 +199,7 @@ impl SshAgents {
     }
 }
 
-// [spec:ars:req:runtime.slots]
+// [spec:ars:req:runtime.slots+1]
 // [spec:ars:req:runtime.boot.discard]
 fn guest_config(
     config: &Config,
@@ -267,11 +209,12 @@ fn guest_config(
     hostname: &str,
 ) -> Result<GuestConfig> {
     let pool = config.pool(slot);
-    let mut env = agent_env(config, slot, image, hostname)?;
+    let mut resolved = prepare::resolve(config, slot, image, hostname)?;
     if config.ssh_agent.is_some() {
-        env.push(("SSH_AUTH_SOCK".into(), SSH_AUTH_SOCK.into()));
+        resolved
+            .env
+            .push(("SSH_AUTH_SOCK".into(), SSH_AUTH_SOCK.into()));
     }
-    let agent = agent_args(config, slot, image)?;
 
     let dns = if config.network.dns.is_empty() {
         net::host_resolvers()?
@@ -281,8 +224,8 @@ fn guest_config(
     Ok(GuestConfig {
         hostname: hostname.into(),
         dns,
-        env,
-        agent,
+        env: resolved.env,
+        agent: resolved.command,
         cache_paths: config.cache.paths.clone(),
         files: config.files.iter().map(|f| f.guest.clone()).collect(),
         discard: pool.io_engine == IoEngine::Sync,
@@ -533,7 +476,9 @@ mod tests {
             },
         };
         assert_eq!(
-            agent_args(&config, &config.slots[0], &with_oci).unwrap(),
+            prepare::resolve(&config, &config.slots[0], &with_oci, "h-a-1")
+                .unwrap()
+                .command,
             ["/usr/bin/env", "node", "worker.js"]
         );
         let empty = Version {
@@ -543,6 +488,6 @@ mod tests {
                 ..Default::default()
             },
         };
-        assert!(agent_args(&config, &config.slots[0], &empty).is_err());
+        assert!(prepare::resolve(&config, &config.slots[0], &empty, "h-a-1").is_err());
     }
 }

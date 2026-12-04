@@ -183,9 +183,10 @@ fn job(
     } else {
         files.into_inner()?
     };
+    let resolved = slot::prepare::resolve(config, slot, image, hostname)?;
     let job = Job {
-        env: slot::agent_env(config, slot, image, hostname)?,
-        agent: slot::agent_args(config, slot, image)?,
+        env: resolved.env,
+        agent: resolved.command,
         cache: (!config.cache.paths.is_empty()).then(|| protocol::Cache {
             paths: config.cache.paths.clone(),
             reset_usage: config.cache.reset_usage,
