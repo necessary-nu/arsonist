@@ -1251,6 +1251,28 @@ children (
                     }
                 )
             }
+
+            {
+                id sandbox.daemon-close
+                title "Fix Linux HTTP 403 close race in sandbox daemon and update README timings"
+                kind @fix
+                sealed true
+                log (
+                    {
+                        at 2026-12-05T13:01:14.737636Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-05T13:01:34.622005Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 

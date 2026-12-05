@@ -297,6 +297,21 @@ fn write_error(stream: &mut UnixStream, status: u16, reason: &str, message: &str
     )
 }
 
+/// Half-close writes and briefly drain unread request bytes so Linux Unix
+/// sockets do not turn an early HTTP 403 into EPIPE/ECONNRESET on the client.
+fn linger_close(stream: &mut UnixStream) {
+    let _ = stream.shutdown(Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    let mut drain = [0u8; 1024];
+    let mut total = 0usize;
+    while total < 4096 {
+        match stream.read(&mut drain) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => total += n,
+        }
+    }
+}
+
 fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     query.split('&').find_map(|pair| {
         let (k, v) = pair.split_once('=')?;
@@ -312,7 +327,9 @@ fn handle_connection<B: SandboxBackend>(
 ) -> Result<()> {
     let uid = peer_uid(&stream)?;
     if !uid_permitted(uid, allowed_uids, server_uid) {
-        return write_error(&mut stream, 403, "Forbidden", "peer uid not permitted");
+        let res = write_error(&mut stream, 403, "Forbidden", "peer uid not permitted");
+        linger_close(&mut stream);
+        return res;
     }
 
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -629,17 +646,25 @@ impl Client {
     ) -> Result<(u16, String)> {
         let mut stream = self.connect()?;
         let payload = body.unwrap_or(&[]);
-        write!(
-            stream,
-            "{method} {target} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            payload.len()
-        )?;
-        if !payload.is_empty() {
-            stream.write_all(payload)?;
-        }
-        stream.flush()?;
+        let write_res = (|| -> io::Result<()> {
+            write!(
+                stream,
+                "{method} {target} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len()
+            )?;
+            if !payload.is_empty() {
+                stream.write_all(payload)?;
+            }
+            stream.flush()
+        })();
         let mut reader = BufReader::new(stream);
-        let head = read_response_head(&mut reader)?;
+        let head = match read_response_head(&mut reader) {
+            Ok(head) => head,
+            Err(read_err) => match write_res {
+                Err(write_err) => return Err(write_err.into()),
+                Ok(()) => return Err(read_err),
+            },
+        };
         let mut resp = String::new();
         reader.read_to_string(&mut resp)?;
         Ok((head.status, resp))
@@ -1004,7 +1029,10 @@ mod tests {
 
         let client = Client::new(sock.clone());
         let err = client.list_volumes().unwrap_err();
-        assert!(format!("{err:#}").contains("403"));
+        assert!(
+            format!("{err:#}").contains("403"),
+            "unexpected error: {err:#}"
+        );
 
         shutdown.store(true, Ordering::Release);
         server.join().unwrap();

@@ -141,6 +141,7 @@ derived_priorities (
     {id runtime.slots, priority 3, derived_at 2026-12-01T16:51:00.867298Z}
     {id sandbox.acceptance, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.daemon, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
+    {id sandbox.daemon-close, priority 0, derived_at 2026-12-05T13:01:48.764055Z}
     {id sandbox.io, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.network, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.runtime, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
@@ -172,6 +173,7 @@ assertions (
     {id snapshot.host, kind @complete, author "brendan@necessary.nu", at 2026-12-05T03:18:10.655589Z}
     {id snapshot.bench, kind @complete, author "brendan@necessary.nu", at 2026-12-05T02:55:31.461153Z}
     {id snapshot.hardening, kind @complete, author "brendan@necessary.nu", at 2026-12-05T03:19:39.75314Z}
+    {id sandbox.daemon-close, kind @complete, author "brendan@necessary.nu", at 2026-12-05T13:01:34.622005Z}
 )
 
 impl_evidence (
