@@ -40,6 +40,8 @@ mod policy;
 const REFRESH: Duration = Duration::from_secs(1);
 /// How often to try the guest's control port until it listens.
 const REDIAL: Duration = Duration::from_millis(50);
+/// Abort an unanswered control SYN quickly; smoltcp's TCP backoff otherwise stalls boot by seconds.
+const CONTROL_SYN_RETRY: Duration = Duration::from_millis(250);
 
 pub struct Link {
     endpoint: UnixDatagram,
@@ -69,6 +71,7 @@ enum Control {
     Connecting {
         ours: UnixStream,
         handle: SocketHandle,
+        at: Instant,
     },
     Connected(UnixStream),
     Taken,
@@ -205,14 +208,23 @@ impl Link {
                 ours.set_nonblocking(true)?;
                 theirs.set_nonblocking(true)?;
                 let handle = self.dial(CONTROL_PORT, flows::Upstream::Unix(theirs))?;
-                Control::Connecting { ours, handle }
+                Control::Connecting {
+                    ours,
+                    handle,
+                    at: Instant::now(),
+                }
             }
-            Control::Connecting { handle, .. } if !self.flows.contains(handle) => {
+            Control::Connecting { handle, at, .. }
+                if !self.flows.contains(handle)
+                    || (self.sockets.get::<tcp::Socket>(handle).state() == tcp::State::SynSent
+                        && at.elapsed() >= CONTROL_SYN_RETRY) =>
+            {
+                self.flows.abort(handle, &mut self.sockets);
                 Control::Dialing {
                     at: Instant::now() + REDIAL,
                 }
             }
-            Control::Connecting { ours, handle }
+            Control::Connecting { ours, handle, .. }
                 if self.sockets.get::<tcp::Socket>(handle).state() == tcp::State::Established =>
             {
                 Control::Connected(ours)

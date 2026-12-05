@@ -33,7 +33,7 @@ flowchart TB
     end
 
     subgraph macOS["macOS (Crabapple)"]
-        cb["App Sandbox + Virtualization.framework<br/>APFS clonefile · macos-guest<br/>smoltcp Link · APFS volumes"]
+        cb["App Sandbox + Virtualization.framework<br/>Warm VM snapshots · APFS clonefile<br/>smoltcp Link · USB hot-attach APFS volumes"]
     end
 
     core --> fc
@@ -135,7 +135,7 @@ If Docker also runs on the host, Arsonist inserts allowances in `DOCKER-USER`; o
 
 ### CI pools and sandboxes on macOS
 
-On Apple silicon, set `backend = "crabapple"` and sign [Crabapple](crates/crabapple) with `crates/crabapple/package.sh`. Each slot runs as its own macOS user (`uid_base + index`) inside Crabapple's App Sandbox container, with slots, image updates, and `arsonist serve` managed as launchd daemons by `arsonist install`. Logs go to Apple Unified Logging (`os_log`) under subsystem `nu.necessary.arsonist`. See [`docs/design/crabapple.md`](docs/design/crabapple.md) and [`config.macos.example.toml`](config.macos.example.toml).
+On Apple silicon, set `backend = "crabapple"` and sign [Crabapple](crates/crabapple) with `crates/crabapple/package.sh`. Each slot runs as its own macOS user (`uid_base + index`) inside Crabapple's App Sandbox container, with slots, image updates, and `arsonist serve` managed as launchd daemons by `arsonist install`. On first boot of an image digest + VM shape, Crabapple warms a local `VZVirtualMachine` snapshot (post-boot, pre-workload) and clones it via APFS `clonefile` on every subsequent run, hot-attaching cache and tenant APFS volumes over XHCI USB after resume for ~11–13× faster boots. Logs go to Apple Unified Logging (`os_log`) under subsystem `nu.necessary.arsonist`. See [`docs/design/crabapple.md`](docs/design/crabapple.md) and [`config.macos.example.toml`](config.macos.example.toml).
 
 ### OpenBao SSH agent
 

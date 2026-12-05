@@ -235,9 +235,17 @@ fn warm_in_staging(spec: &SnapshotSpec<'_>, staging: &Path, key: &str) -> Result
         spec.user.own(path)?;
     }
 
-    // No uplink during warming so the base snapshot VM has zero internet access,
-    // while DHCP still supplies the resolved DNS servers for later restored runs.
-    let (mut link, worker) = link::Link::new(spec.address.clone(), None, spec.dns.to_vec(), None)?;
+    // Permit only DNS to the advertised resolvers during warming so macOS boot
+    // never stalls on blackholed port-53 lookups, while dropping all other egress.
+    let uplink = if spec.dns.is_empty() {
+        None
+    } else {
+        let mut u = super::network::Uplink::new(&spec.config.network)?;
+        u.set_allowlist(vec![], spec.dns);
+        Some(u)
+    };
+    let (mut link, worker) =
+        link::Link::new(spec.address.clone(), uplink, spec.dns.to_vec(), None)?;
     let mut cmd = spec.user.command(&spec.config.crabapple.executable);
     let fd = worker.as_raw_fd();
     let extra = inheritable_fds_above(crabapple::NETWORK_FD);
@@ -294,6 +302,9 @@ fn warm_in_staging(spec: &SnapshotSpec<'_>, staging: &Path, key: &str) -> Result
             }
             if control.is_none() {
                 control = link.take_control();
+                if control.is_some() {
+                    info!("snapshot {key}: guest ready, sending snapshot probe");
+                }
             }
             if let Some(stream) = control.as_mut() {
                 while !outgoing.is_empty() {

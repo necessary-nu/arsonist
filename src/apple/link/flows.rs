@@ -159,6 +159,14 @@ impl Flows {
         self.flows.iter().any(|flow| flow.handle == handle)
     }
 
+    pub fn abort(&mut self, handle: SocketHandle, sockets: &mut SocketSet<'static>) {
+        if let Some(pos) = self.flows.iter().position(|flow| flow.handle == handle) {
+            self.flows.remove(pos);
+            sockets.get_mut::<tcp::Socket>(handle).abort();
+            sockets.remove(handle);
+        }
+    }
+
     fn push(&mut self, destination: SocketAddrV4, handle: SocketHandle, upstream: Upstream) {
         self.flows.push(Flow {
             destination,

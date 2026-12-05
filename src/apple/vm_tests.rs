@@ -205,6 +205,7 @@ fn a_guest_runs_jobs_keeping_its_cache() {
 }
 
 // [spec:ars:req:crabapple.lifecycle.drain/test/e2e]
+// [spec:ars:req:crabapple.snapshot/test/e2e]
 #[test]
 fn a_drained_guest_finishes_its_job_first() {
     let (config, state) = setup("FIXTURE_HOLD = \"1\"");
@@ -311,7 +312,8 @@ fn a_failed_boot_recovers_cleanly() {
 
     let mut timed_out = runtime.prepare(&config, &config.slots[0]).unwrap().unwrap();
     assert!(!stale.exists());
-    timed_out.deadline = Instant::now() + Duration::from_secs(2);
+    // Expire immediately so the test remains deterministic with fast warm snapshots.
+    timed_out.deadline = Instant::now();
     timed_out.start().unwrap();
     let result = loop {
         if let Some(ok) = timed_out.poll().unwrap() {
@@ -407,6 +409,7 @@ memory = "8G"
 // [spec:ars:req:sandbox.bridges/test/e2e]
 // [spec:ars:req:sandbox.network/test/e2e]
 // [spec:ars:req:sandbox.daemon/test/e2e]
+// [spec:ars:req:crabapple.snapshot/test/e2e]
 #[test]
 fn sandbox_daemon_verifies_stdio_volumes_bridges_and_network() {
     let mcp_listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();

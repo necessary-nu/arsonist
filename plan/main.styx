@@ -1390,6 +1390,22 @@ children (
                 id snapshot.bench
                 title "Verify and benchmark warm snapshot boots on real macOS VMs"
                 kind @test
+                sealed true
+                log (
+                    {
+                        at 2026-12-05T02:42:14.307287Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-05T02:55:31.461153Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }
