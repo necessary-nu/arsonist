@@ -2,6 +2,8 @@
 //! named per-tenant volumes, per-run network policies, runtime execution, and
 //! local Unix-socket daemon API.
 
+pub mod cli;
+pub mod daemon;
 pub mod io;
 pub mod network;
 pub mod runtime;

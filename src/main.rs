@@ -10,7 +10,9 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use arsonist::config::{Config, DEFAULT_CONFIG_PATH, Images};
+use arsonist::sandbox::{cli as sandbox_cli, network::NetworkMode, runtime::RunRequest};
 use arsonist::{error, host, images, info, log, net, slot};
+use indexmap::IndexMap;
 
 /// Single-use VMs, booted from OCI images.
 #[derive(Parser)]
@@ -52,6 +54,44 @@ enum Command {
     Auth(AuthCommand),
     #[command(subcommand)]
     SshAgent(SshAgentCommand),
+    /// Run the local Unix-socket daemon for on-demand sandboxes and volumes.
+    Serve {
+        /// Override the Unix socket path from [sandbox].socket.
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+    /// Boot one ephemeral microVM, stream stdio, and exit with its status.
+    Run {
+        #[arg(long)]
+        image: String,
+        #[arg(long = "env", value_name = "KEY=VALUE")]
+        envs: Vec<String>,
+        #[arg(long = "file", value_name = "HOST:GUEST[:MODE]")]
+        files: Vec<String>,
+        #[arg(long = "volume", value_name = "NAME:GUEST_PATH[:SIZE_MIB]")]
+        volumes: Vec<String>,
+        #[arg(long = "bridge", value_name = "NAME:tcp:PORT|unix:PATH")]
+        bridges: Vec<String>,
+        #[arg(long, default_value = "egress")]
+        network: String,
+        #[arg(long)]
+        vcpus: Option<u32>,
+        #[arg(long)]
+        memory_mib: Option<u64>,
+        #[arg(long)]
+        timeout: Option<u64>,
+        #[arg(long)]
+        no_stdio: bool,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+        #[arg(long)]
+        direct: bool,
+        #[arg(trailing_var_arg = true)]
+        command: Vec<String>,
+    },
+    /// Manage named persistent per-tenant sandbox volumes.
+    #[command(subcommand)]
+    Volume(VolumeCommand),
 }
 
 #[derive(Subcommand)]
@@ -101,6 +141,27 @@ enum SshAgentCommand {
     /// Answer as the guests' agent does, on a unix socket, to try it from
     /// the host: `SSH_AUTH_SOCK=<socket> ssh -T git@github.com`.
     Serve { socket: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum VolumeCommand {
+    /// List named persistent sandbox volumes.
+    List {
+        #[arg(long)]
+        socket: Option<PathBuf>,
+        #[arg(long)]
+        direct: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete an unlocked named sandbox volume.
+    Delete {
+        name: String,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+        #[arg(long)]
+        direct: bool,
+    },
 }
 
 fn ssh_agent_config(config_path: &Path) -> Result<arsonist::config::SshAgent> {
@@ -193,6 +254,66 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 std::thread::park();
             }
         }
+        Command::Serve { socket } => sandbox_cli::serve(&cli.config, socket.as_deref()),
+        Command::Run {
+            image,
+            envs,
+            files,
+            volumes,
+            bridges,
+            network,
+            vcpus,
+            memory_mib,
+            timeout,
+            no_stdio,
+            socket,
+            direct,
+            command,
+        } => {
+            let mut env = IndexMap::new();
+            for raw in envs {
+                let (k, v) = sandbox_cli::parse_env_arg(&raw)?;
+                env.insert(k, v);
+            }
+            let files = files
+                .iter()
+                .map(|raw| sandbox_cli::parse_file_arg(raw))
+                .collect::<Result<Vec<_>>>()?;
+            let volumes = volumes
+                .iter()
+                .map(|raw| sandbox_cli::parse_volume_arg(raw))
+                .collect::<Result<Vec<_>>>()?;
+            let bridges = bridges
+                .iter()
+                .map(|raw| sandbox_cli::parse_bridge_arg(raw))
+                .collect::<Result<Vec<_>>>()?;
+            let network: NetworkMode = sandbox_cli::parse_network_arg(&network)?;
+            let request = RunRequest {
+                image,
+                command: (!command.is_empty()).then_some(command),
+                env,
+                files,
+                volumes,
+                bridges,
+                network,
+                stdio: !no_stdio,
+                vcpus,
+                memory_mib,
+                timeout_secs: timeout,
+            };
+            let code = sandbox_cli::run_command(&cli.config, socket.as_deref(), direct, request)?;
+            return Ok(ExitCode::from(code.clamp(0, 255) as u8));
+        }
+        Command::Volume(VolumeCommand::List {
+            socket,
+            direct,
+            json,
+        }) => sandbox_cli::list_volumes(&cli.config, socket.as_deref(), direct, json),
+        Command::Volume(VolumeCommand::Delete {
+            name,
+            socket,
+            direct,
+        }) => sandbox_cli::delete_volume(&cli.config, socket.as_deref(), direct, &name),
     }
     .map(|()| ExitCode::SUCCESS)
 }

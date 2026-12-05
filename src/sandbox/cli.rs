@@ -1,0 +1,333 @@
+//! CLI argument parsing and execution helpers for `arsonist serve`,
+//! `arsonist run`, and `arsonist volume`.
+
+use std::{
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use nix::sys::signal::Signal;
+
+use crate::{
+    config::Config,
+    sandbox::{
+        daemon::{Client, serve_until},
+        io::{BridgeSpec, GuestEndpoint, MAX_FRAME},
+        network::NetworkMode,
+        runtime::{InlineFile, RunIo, RunRequest, SandboxManager, StdinInput},
+        volumes::{VolumeMount, VolumeStore, validate_name},
+    },
+    signals::Signals,
+};
+
+// [spec:ars:req:sandbox.daemon]
+pub fn parse_env_arg(raw: &str) -> Result<(String, String)> {
+    let (key, value) = raw
+        .split_once('=')
+        .with_context(|| format!("--env {raw:?}: expected KEY=VALUE"))?;
+    ensure!(!key.is_empty(), "--env {raw:?}: key must be nonempty");
+    Ok((key.to_owned(), value.to_owned()))
+}
+
+// [spec:ars:req:sandbox.daemon]
+pub fn parse_volume_arg(raw: &str) -> Result<VolumeMount> {
+    let parts: Vec<&str> = raw.split(':').collect();
+    match parts.as_slice() {
+        [name, guest_path] => {
+            validate_name(name)?;
+            Ok(VolumeMount {
+                name: (*name).to_owned(),
+                guest_path: (*guest_path).to_owned(),
+                size_mib: 1024,
+            })
+        }
+        [name, guest_path, size] => {
+            validate_name(name)?;
+            let size_mib: u64 = size
+                .parse()
+                .with_context(|| format!("--volume {raw:?}: invalid size_mib {size:?}"))?;
+            Ok(VolumeMount {
+                name: (*name).to_owned(),
+                guest_path: (*guest_path).to_owned(),
+                size_mib,
+            })
+        }
+        _ => bail!("--volume {raw:?}: expected NAME:GUEST_PATH[:SIZE_MIB]"),
+    }
+}
+
+// [spec:ars:req:sandbox.daemon]
+pub fn parse_bridge_arg(raw: &str) -> Result<BridgeSpec> {
+    let parts: Vec<&str> = raw.splitn(3, ':').collect();
+    let [name, kind, target] = parts.as_slice() else {
+        bail!("--bridge {raw:?}: expected NAME:tcp:PORT or NAME:unix:GUEST_PATH");
+    };
+    let guest = match *kind {
+        "tcp" => {
+            let port: u16 = target
+                .parse()
+                .with_context(|| format!("--bridge {raw:?}: invalid TCP port {target:?}"))?;
+            GuestEndpoint::Tcp { port }
+        }
+        "unix" => GuestEndpoint::Unix {
+            path: (*target).to_owned(),
+        },
+        other => bail!("--bridge {raw:?}: unknown kind {other:?} (use tcp or unix)"),
+    };
+    Ok(BridgeSpec {
+        name: (*name).to_owned(),
+        guest,
+    })
+}
+
+// [spec:ars:req:sandbox.daemon]
+pub fn parse_network_arg(raw: &str) -> Result<NetworkMode> {
+    match raw {
+        "none" => Ok(NetworkMode::None),
+        "egress" => Ok(NetworkMode::Egress),
+        other => {
+            let Some(rest) = other.strip_prefix("allowlist:") else {
+                bail!("--network {raw:?}: expected none, egress, or allowlist:<cidr-or-host>,...");
+            };
+            let mut cidrs = Vec::new();
+            let mut hosts = Vec::new();
+            for item in rest.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                if item.parse::<crate::sandbox::network::Ipv4Cidr>().is_ok() {
+                    cidrs.push(item.to_owned());
+                } else {
+                    hosts.push(item.to_owned());
+                }
+            }
+            ensure!(
+                !cidrs.is_empty() || !hosts.is_empty(),
+                "--network {raw:?}: allowlist requires at least one CIDR or hostname"
+            );
+            Ok(NetworkMode::Allowlist { cidrs, hosts })
+        }
+    }
+}
+
+// [spec:ars:req:sandbox.daemon]
+pub fn parse_file_arg(raw: &str) -> Result<InlineFile> {
+    let parts: Vec<&str> = raw.split(':').collect();
+    let (host_path, guest_path, mode) = match parts.as_slice() {
+        [host, guest] => (*host, *guest, 0o644u32),
+        [host, guest, mode_str] => {
+            let mode = u32::from_str_radix(mode_str.trim_start_matches("0o"), 8)
+                .with_context(|| format!("--file {raw:?}: invalid octal mode {mode_str:?}"))?;
+            (*host, *guest, mode)
+        }
+        _ => bail!("--file {raw:?}: expected HOST_PATH:GUEST_PATH[:OCTAL_MODE]"),
+    };
+    let bytes =
+        fs::read(host_path).with_context(|| format!("reading inline file {host_path:?}"))?;
+    Ok(InlineFile {
+        guest_path: guest_path.to_owned(),
+        content: None,
+        content_base64: Some(STANDARD.encode(bytes)),
+        mode,
+    })
+}
+
+pub fn resolve_daemon_socket(
+    config_path: &Path,
+    explicit: Option<&Path>,
+    direct: bool,
+) -> Option<PathBuf> {
+    if let Some(path) = explicit {
+        return Some(path.to_path_buf());
+    }
+    if direct {
+        return None;
+    }
+    let config = Config::load(config_path).ok()?;
+    let socket = config.sandbox?.socket;
+    socket.exists().then_some(socket)
+}
+
+// [spec:ars:req:sandbox.daemon]
+pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
+    let config = Arc::new(Config::load(config_path)?);
+    let sandbox = config
+        .sandbox
+        .clone()
+        .with_context(|| format!("no [sandbox] table in {}", config_path.display()))?;
+    let socket = socket_override
+        .map(Path::to_path_buf)
+        .unwrap_or(sandbox.socket);
+    let manager = Arc::new(SandboxManager::new(config)?);
+
+    let signals = Signals::block(&[Signal::SIGINT, Signal::SIGTERM])?;
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown_sig = shutdown.clone();
+    thread::spawn(move || {
+        let _ = signals.wait(None);
+        shutdown_sig.store(true, Ordering::Release);
+    });
+
+    serve_until(&socket, manager, sandbox.allowed_uids, shutdown)
+}
+
+// [spec:ars:req:sandbox.daemon]
+pub fn run_command(
+    config_path: &Path,
+    socket: Option<&Path>,
+    direct: bool,
+    request: RunRequest,
+) -> Result<i32> {
+    let (tx, rx) = mpsc::sync_channel::<StdinInput>(16);
+    if request.stdio {
+        thread::spawn(move || {
+            let mut stdin = io::stdin().lock();
+            let mut buf = vec![0u8; MAX_FRAME];
+            loop {
+                match stdin.read(&mut buf) {
+                    Ok(0) | Err(_) => {
+                        let _ = tx.send(StdinInput::Eof);
+                        break;
+                    }
+                    Ok(n) => {
+                        if tx.send(StdinInput::Data(buf[..n].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    } else {
+        let _ = tx.send(StdinInput::Eof);
+    }
+
+    let io = RunIo {
+        stdin: Some(rx),
+        on_stdout: Box::new(|bytes| {
+            let mut out = io::stdout().lock();
+            let _ = out.write_all(bytes);
+            let _ = out.flush();
+        }),
+        on_stderr: Box::new(|bytes| {
+            let mut err = io::stderr().lock();
+            let _ = err.write_all(bytes);
+            let _ = err.flush();
+        }),
+    };
+
+    if let Some(sock) = resolve_daemon_socket(config_path, socket, direct) {
+        let (_id, code) = Client::new(sock).run_framed(&request, io)?;
+        Ok(code)
+    } else {
+        let config = Arc::new(Config::load(config_path)?);
+        let manager = SandboxManager::new(config)?;
+        let outcome = manager.run_ephemeral(&request, io, |_| {})?;
+        Ok(outcome.exit_code)
+    }
+}
+
+// [spec:ars:req:sandbox.daemon]
+pub fn list_volumes(
+    config_path: &Path,
+    socket: Option<&Path>,
+    direct: bool,
+    json: bool,
+) -> Result<()> {
+    let volumes = if let Some(sock) = resolve_daemon_socket(config_path, socket, direct) {
+        Client::new(sock).list_volumes()?
+    } else {
+        let config = Config::load(config_path)?;
+        VolumeStore::new(&config.state_dir).list()?
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&volumes)?);
+    } else if volumes.is_empty() {
+        println!("no volumes");
+    } else {
+        for v in volumes {
+            let state = if v.locked { "locked" } else { "idle" };
+            println!("{}\t{} bytes\t{state}", v.name, v.bytes);
+        }
+    }
+    Ok(())
+}
+
+// [spec:ars:req:sandbox.daemon]
+pub fn delete_volume(
+    config_path: &Path,
+    socket: Option<&Path>,
+    direct: bool,
+    name: &str,
+) -> Result<()> {
+    let deleted = if let Some(sock) = resolve_daemon_socket(config_path, socket, direct) {
+        Client::new(sock).delete_volume(name)?
+    } else {
+        let config = Config::load(config_path)?;
+        VolumeStore::new(&config.state_dir).delete(name)?
+    };
+    ensure!(deleted, "volume {name:?} does not exist");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // [spec:ars:req:sandbox.daemon/test]
+    #[test]
+    fn cli_parsers_handle_sandbox_flags() {
+        assert_eq!(parse_env_arg("A=1=2").unwrap(), ("A".into(), "1=2".into()));
+        assert!(parse_env_arg("NOEQUALS").is_err());
+
+        let vol = parse_volume_arg("tenant_a:/home/user:256").unwrap();
+        assert_eq!(vol.name, "tenant_a");
+        assert_eq!(vol.guest_path, "/home/user");
+        assert_eq!(vol.size_mib, 256);
+        assert_eq!(parse_volume_arg("tenant_b:/data").unwrap().size_mib, 1024);
+        assert!(parse_volume_arg("bad").is_err());
+
+        assert_eq!(
+            parse_bridge_arg("doop-mcp:tcp:4400").unwrap(),
+            BridgeSpec {
+                name: "doop-mcp".into(),
+                guest: GuestEndpoint::Tcp { port: 4400 },
+            }
+        );
+        assert_eq!(
+            parse_bridge_arg("sock:unix:/run/mcp.sock").unwrap(),
+            BridgeSpec {
+                name: "sock".into(),
+                guest: GuestEndpoint::Unix {
+                    path: "/run/mcp.sock".into()
+                },
+            }
+        );
+        assert!(parse_bridge_arg("bad:udp:53").is_err());
+
+        assert_eq!(parse_network_arg("none").unwrap(), NetworkMode::None);
+        assert_eq!(parse_network_arg("egress").unwrap(), NetworkMode::Egress);
+        assert_eq!(
+            parse_network_arg("allowlist:203.0.113.0/24,api.example").unwrap(),
+            NetworkMode::Allowlist {
+                cidrs: vec!["203.0.113.0/24".into()],
+                hosts: vec!["api.example".into()],
+            }
+        );
+        assert!(parse_network_arg("allowlist:").is_err());
+
+        let dir = nix::unistd::mkdtemp("/tmp/arsonist-cli-XXXXXX").unwrap();
+        let file = dir.join("cfg.json");
+        fs::write(&file, b"{}").unwrap();
+        let inline = parse_file_arg(&format!("{}:/etc/cfg.json:0600", file.display())).unwrap();
+        assert_eq!(inline.guest_path, "/etc/cfg.json");
+        assert_eq!(inline.mode, 0o600);
+        assert_eq!(inline.decode().unwrap().data, b"{}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

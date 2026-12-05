@@ -1219,6 +1219,14 @@ children (
                     main ([spec:ars:req:sandbox.daemon])
                 }
                 deps (sandbox.runtime)
+                log (
+                    {
+                        at 2026-12-05T00:17:42.018305Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {
