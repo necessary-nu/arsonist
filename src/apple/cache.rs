@@ -26,19 +26,19 @@ pub fn prepare(disk: &Path, policy: &Policy) -> Result<()> {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
-    create(disk, policy.bytes)?;
+    create_apfs(disk, policy.bytes, CACHE_VOLUME)?;
     fs::write(marker, format!("{}\n", policy.image))?;
     Ok(())
 }
 
-fn create(disk: &Path, bytes: u64) -> Result<()> {
+pub(crate) fn create_apfs(disk: &Path, bytes: u64, volume_name: &str) -> Result<()> {
     Cmd::new("/usr/sbin/diskutil")
         .args([
             "image", "create", "blank", "--format", "RAW", "--fs", "APFS",
         ])
         .arg("--size")
         .arg(bytes.to_string())
-        .args(["--volumeName", CACHE_VOLUME])
+        .args(["--volumeName", volume_name])
         .arg(disk)
         .run()?;
     // A new volume's root is root's, and the guest's user is not. Mount it

@@ -3,3 +3,4 @@
 //! local Unix-socket daemon API.
 
 pub mod io;
+pub mod volumes;

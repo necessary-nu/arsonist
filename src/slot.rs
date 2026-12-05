@@ -234,6 +234,7 @@ fn guest_config(
         working_dir: image.meta.working_dir.clone(),
         stdio: false,
         bridges: vec![],
+        volumes: vec![],
         info: VmInfo {
             slot: slot.name.clone(),
             host: host_name(),

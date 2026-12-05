@@ -1,0 +1,308 @@
+//! Named per-tenant persistent volumes under `<state_dir>/volumes/`.
+//!
+//! Each volume is a raw filesystem image (ext4 on Linux, APFS on macOS) guarded
+//! by an exclusive `flock(2)` lock file so concurrent runs cannot corrupt the
+//! same block device and active volumes cannot be deleted.
+
+use std::{
+    fs::{self, File, OpenOptions},
+    io,
+    os::{
+        fd::AsRawFd,
+        unix::fs::{DirBuilderExt, PermissionsExt},
+    },
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+const MAX_VOLUME_NAME: usize = 64;
+const DEFAULT_VOLUME_MIB: u64 = 1024;
+
+// [spec:ars:req:sandbox.volumes]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeMount {
+    pub name: String,
+    pub guest_path: String,
+    #[serde(default = "default_volume_mib")]
+    pub size_mib: u64,
+}
+
+fn default_volume_mib() -> u64 {
+    DEFAULT_VOLUME_MIB
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestVolume {
+    pub label: String,
+    pub guest_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VolumeInfo {
+    pub name: String,
+    pub bytes: u64,
+    pub locked: bool,
+}
+
+// [spec:ars:req:sandbox.volumes]
+pub fn validate_name(name: &str) -> Result<()> {
+    ensure!(
+        !name.is_empty()
+            && name.len() <= MAX_VOLUME_NAME
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'),
+        "volume name {name:?}: use 1..={MAX_VOLUME_NAME} lowercase ASCII letters, digits, hyphens or underscores"
+    );
+    Ok(())
+}
+
+/// Deterministic 16-byte filesystem label valid for both ext4 and APFS.
+pub fn volume_label(name: &str) -> String {
+    let digest = Sha256::digest(name.as_bytes());
+    let mut hex = String::with_capacity(13);
+    for byte in &digest[..7] {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex.truncate(13);
+    format!("av-{hex}")
+}
+
+/// Exclusive lock on one named volume; releasing it unlocks the volume.
+// [spec:ars:req:sandbox.volumes]
+pub struct VolumeLease {
+    pub name: String,
+    pub label: String,
+    pub path: PathBuf,
+    _lock: File,
+}
+
+impl Drop for VolumeLease {
+    fn drop(&mut self) {
+        // SAFETY: `self._lock` is a valid open file descriptor owned by this lease.
+        unsafe {
+            libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+// [spec:ars:req:sandbox.volumes]
+#[derive(Debug, Clone)]
+pub struct VolumeStore {
+    root: PathBuf,
+}
+
+impl VolumeStore {
+    pub fn new(state_dir: &Path) -> Self {
+        Self {
+            root: state_dir.join("volumes"),
+        }
+    }
+
+    fn image_path(&self, name: &str) -> PathBuf {
+        self.root.join(format!("{name}.img"))
+    }
+
+    fn lock_path(&self, name: &str) -> PathBuf {
+        self.root.join(format!("{name}.lock"))
+    }
+
+    pub fn acquire(&self, name: &str, size_mib: u64) -> Result<VolumeLease> {
+        ensure!(
+            size_mib >= 16,
+            "volume {name:?}: size_mib must be at least 16"
+        );
+        let bytes = size_mib
+            .checked_mul(1024 * 1024)
+            .context("volume size overflows u64")?;
+        let label = volume_label(name);
+        self.acquire_with(name, &label, |path| {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            {
+                crate::apple::cache::create_apfs(path, bytes, &label)
+            }
+            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+            {
+                let f = File::create(path).with_context(|| format!("{}", path.display()))?;
+                f.set_len(bytes)?;
+                drop(f);
+                crate::cmd::Cmd::new("mkfs.ext4")
+                    .args(["-q", "-F", "-m", "0", "-L", &label])
+                    .args(["-E", "lazy_itable_init=1,lazy_journal_init=1,nodiscard"])
+                    .arg(path)
+                    .run()?;
+                Ok(())
+            }
+        })
+    }
+
+    pub(crate) fn acquire_with(
+        &self,
+        name: &str,
+        label: &str,
+        create: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<VolumeLease> {
+        validate_name(name)?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.root)
+            .with_context(|| format!("creating {}", self.root.display()))?;
+        let lock = open_lock(&self.lock_path(name), name)?;
+        let path = self.image_path(name);
+        if !path.exists() {
+            if let Err(err) = create(&path) {
+                let _ = fs::remove_file(&path);
+                return Err(err);
+            }
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(VolumeLease {
+            name: name.to_owned(),
+            label: label.to_owned(),
+            path,
+            _lock: lock,
+        })
+    }
+
+    pub fn list(&self) -> Result<Vec<VolumeInfo>> {
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", self.root.display())),
+        };
+        let mut out = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str().and_then(|s| s.strip_suffix(".img")) else {
+                continue;
+            };
+            if validate_name(name).is_err() {
+                continue;
+            }
+            let bytes = entry.metadata()?.len();
+            let locked = is_locked(&self.lock_path(name));
+            out.push(VolumeInfo {
+                name: name.to_owned(),
+                bytes,
+                locked,
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    pub fn delete(&self, name: &str) -> Result<bool> {
+        validate_name(name)?;
+        let image = self.image_path(name);
+        let lock_path = self.lock_path(name);
+        if !image.exists() && !lock_path.exists() {
+            return Ok(false);
+        }
+        let lock = open_lock(&lock_path, name)?;
+        let existed = match fs::remove_file(&image) {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e).with_context(|| format!("removing {}", image.display())),
+        };
+        let _ = fs::remove_file(&lock_path);
+        drop(lock);
+        Ok(existed)
+    }
+}
+
+fn open_lock(lock_path: &Path, name: &str) -> Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_path)
+        .with_context(|| format!("opening volume lock {}", lock_path.display()))?;
+    // SAFETY: `file` is a valid open descriptor; LOCK_EX | LOCK_NB is non-blocking.
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc != 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::WouldBlock {
+            bail!("volume {name:?} is currently in use by an active run");
+        }
+        return Err(err).with_context(|| format!("locking volume {name:?}"));
+    }
+    Ok(file)
+}
+
+fn is_locked(lock_path: &Path) -> bool {
+    let Ok(file) = OpenOptions::new().read(true).write(true).open(lock_path) else {
+        return false;
+    };
+    // SAFETY: probing with a fresh open file description detects active flock holders.
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 {
+        unsafe {
+            libc::flock(file.as_raw_fd(), libc::LOCK_UN);
+        }
+        false
+    } else {
+        io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // [spec:ars:req:sandbox.volumes/test]
+    #[test]
+    fn volume_store_validates_locks_lists_and_deletes() {
+        assert!(validate_name("user_abc-123").is_ok());
+        assert!(validate_name("../escape").is_err());
+        assert!(validate_name("Upper").is_err());
+        assert!(validate_name("").is_err());
+        assert!(validate_name(&"a".repeat(65)).is_err());
+        assert_eq!(volume_label("instance").len(), 16);
+        assert_ne!(volume_label("user_1"), volume_label("user_2"));
+
+        let dir = nix::unistd::mkdtemp("/tmp/arsonist-vol-XXXXXX").unwrap();
+        let store = VolumeStore::new(&dir);
+        assert!(store.list().unwrap().is_empty());
+
+        let label = volume_label("user_a");
+        let lease = store
+            .acquire_with("user_a", &label, |p| {
+                fs::write(p, b"disk-bytes")?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(lease.path.exists());
+
+        assert!(store.acquire_with("user_a", &label, |_| Ok(())).is_err());
+        assert!(store.delete("user_a").is_err());
+
+        let listed = store.list().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "user_a");
+        assert_eq!(listed[0].bytes, 10);
+        assert!(listed[0].locked);
+
+        drop(lease);
+        let listed = store.list().unwrap();
+        assert!(!listed[0].locked);
+
+        let lease2 = store
+            .acquire_with("user_a", &label, |_| panic!("should reuse existing image"))
+            .unwrap();
+        assert_eq!(fs::read(&lease2.path).unwrap(), b"disk-bytes");
+        drop(lease2);
+
+        assert!(store.delete("user_a").unwrap());
+        assert!(!store.delete("user_a").unwrap());
+        assert!(store.list().unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

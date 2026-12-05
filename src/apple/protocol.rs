@@ -12,7 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::sandbox::io::GuestEndpoint;
+use crate::sandbox::{io::GuestEndpoint, volumes::GuestVolume};
 
 /// Unprivileged: macOS lets only root bind a lower port to an address.
 pub const CONTROL_PORT: u16 = 27222;
@@ -61,6 +61,8 @@ pub struct Job {
     pub stdio: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bridges: Vec<GuestEndpoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<GuestVolume>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

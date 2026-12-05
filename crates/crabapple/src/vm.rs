@@ -143,7 +143,10 @@ fn machine(config: &Config) -> Result<Retained<VZVirtualMachine>> {
         ]));
 
         let mut disks = vec![];
-        for path in std::iter::once(&config.disk).chain(&config.cache) {
+        for path in std::iter::once(&config.disk)
+            .chain(&config.cache)
+            .chain(&config.volumes)
+        {
             let attachment = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_error(
                 VZDiskImageStorageDeviceAttachment::alloc(),
                 &*url(path)?,

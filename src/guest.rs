@@ -38,8 +38,11 @@ use crate::protocol::{
     CACHE_LABEL, GuestConfig, GuestIdentity, INITRAMFS_CONFIG, INITRAMFS_DIR, SCRATCH_LABEL,
     SSH_AGENT_PORT, SSH_AUTH_SOCK, VM_INFO_PATH, cache_subdir, resolve_user,
 };
-use crate::sandbox::io::{
-    BRIDGE_VSOCK_BASE, GuestEndpoint, STDIO_VSOCK_PORT, relay_child_stdio, serve_guest_endpoint,
+use crate::sandbox::{
+    io::{
+        BRIDGE_VSOCK_BASE, GuestEndpoint, STDIO_VSOCK_PORT, relay_child_stdio, serve_guest_endpoint,
+    },
+    volumes::GuestVolume,
 };
 use crate::signals::{self, Signals};
 use crate::{error, info, log, warn};
@@ -47,6 +50,7 @@ use crate::{error, info, log, warn};
 const NEW_ROOT: &str = "/newroot";
 const RUN_DIR: &str = "/run/arsonist";
 const CACHE_MOUNT: &str = "/run/arsonist/cache";
+const VOLUMES_DIR: &str = "/run/arsonist/volumes";
 const FILES_DIR: &str = "/run/arsonist/files";
 const DOCKER_SOCKET: &str = "/var/run/docker.sock";
 const DOCKERD_LOG: &str = "/var/log/dockerd.log";
@@ -111,7 +115,8 @@ fn mkdir(path: impl AsRef<Path>) -> Result<()> {
 struct Drives {
     rootfs: String,
     scratch: String,
-    cache: String,
+    cache: Option<String>,
+    volumes: HashMap<String, String>,
 }
 
 const EROFS_MAGIC: u32 = 0xE0F5_E1E2;
@@ -134,10 +139,11 @@ fn identify(dev: &Path) -> Option<String> {
 }
 
 // [spec:ars:req:runtime.guest.drive-discovery]
-fn find_drives() -> Result<Drives> {
+fn find_drives(need_cache: bool, volumes: &[GuestVolume]) -> Result<Drives> {
     let deadline = Instant::now() + DRIVE_WAIT;
     loop {
         let (mut rootfs, mut scratch, mut cache) = (None, None, None);
+        let mut found_volumes = HashMap::new();
         for entry in fs::read_dir("/sys/block")? {
             let name = entry?.file_name().to_string_lossy().into_owned();
             if !name.starts_with("vd") {
@@ -148,22 +154,33 @@ fn find_drives() -> Result<Drives> {
                 Some("") => rootfs = Some(dev),
                 Some(SCRATCH_LABEL) => scratch = Some(dev),
                 Some(CACHE_LABEL) => cache = Some(dev),
+                Some(label) if volumes.iter().any(|v| v.label == label) => {
+                    found_volumes.insert(label.to_owned(), dev);
+                }
                 _ => {}
             }
         }
-        if let (Some(rootfs), Some(scratch), Some(cache)) = (&rootfs, &scratch, &cache) {
+        let cache_ready = !need_cache || cache.is_some();
+        let volumes_ready = volumes.iter().all(|v| found_volumes.contains_key(&v.label));
+        if let (Some(rootfs), Some(scratch)) = (&rootfs, &scratch)
+            && cache_ready
+            && volumes_ready
+        {
             return Ok(Drives {
                 rootfs: rootfs.clone(),
                 scratch: scratch.clone(),
-                cache: cache.clone(),
+                cache,
+                volumes: found_volumes,
             });
         }
         if Instant::now() > deadline {
             bail!(
-                "drives missing: image {}, scratch {}, cache {}",
+                "drives missing: image {}, scratch {}, cache {}, volumes {}/{}",
                 rootfs.as_deref().unwrap_or("not found"),
                 scratch.as_deref().unwrap_or("not found"),
-                cache.as_deref().unwrap_or("not found")
+                cache.as_deref().unwrap_or("not found"),
+                found_volumes.len(),
+                volumes.len()
             );
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -325,15 +342,12 @@ fn set_up_system(config: &GuestConfig) -> Result<()> {
 // [spec:ars:sem:runtime.guest.bindings]
 // [spec:ars:req:runtime.boot.discard]
 fn mount_cache(config: &GuestConfig, drives: &Drives) -> Result<()> {
+    let Some(cache_dev) = drives.cache.as_deref() else {
+        return Ok(());
+    };
     let discard = if config.discard { "discard" } else { "" };
     mkdir(CACHE_MOUNT)?;
-    mnt(
-        &drives.cache,
-        CACHE_MOUNT,
-        "ext4",
-        MsFlags::empty(),
-        discard,
-    )?;
+    mnt(cache_dev, CACHE_MOUNT, "ext4", MsFlags::empty(), discard)?;
     for path in &config.cache_paths {
         let src = Path::new(CACHE_MOUNT).join(cache_subdir(path));
         mkdir(&src)?;
@@ -341,6 +355,33 @@ fn mount_cache(config: &GuestConfig, drives: &Drives) -> Result<()> {
         bind(&src, Path::new(path))?;
     }
     Ok(())
+}
+
+// [spec:ars:req:sandbox.volumes]
+fn mount_volumes(config: &GuestConfig, drives: &Drives) -> Result<Vec<PathBuf>> {
+    let discard = if config.discard { "discard" } else { "" };
+    let mut mounted = Vec::with_capacity(config.volumes.len());
+    for (index, volume) in config.volumes.iter().enumerate() {
+        let dev = drives
+            .volumes
+            .get(&volume.label)
+            .with_context(|| format!("volume drive {} not found", volume.label))?;
+        let mount_point = PathBuf::from(format!("{VOLUMES_DIR}/{index:02}"));
+        mkdir(&mount_point)?;
+        mnt(
+            dev,
+            &mount_point.to_string_lossy(),
+            "ext4",
+            MsFlags::empty(),
+            discard,
+        )?;
+        // Allow non-root OCI users to write to newly formatted persistent volumes.
+        let _ = fs::set_permissions(&mount_point, fs::Permissions::from_mode(0o1777));
+        mkdir(&volume.guest_path)?;
+        bind(&mount_point, Path::new(&volume.guest_path))?;
+        mounted.push(mount_point);
+    }
+    Ok(mounted)
 }
 
 // [spec:ars:sem:runtime.guest.bindings]
@@ -590,7 +631,13 @@ fn start_dockerd(
 
 /// Stop everything left, so the cache disk can be put away cleanly.
 // [spec:ars:sem:runtime.guest.reset]
-fn wind_down(signals: &Signals, children: &mut Children, stopping: &mut bool) -> Result<()> {
+fn wind_down(
+    signals: &Signals,
+    children: &mut Children,
+    stopping: &mut bool,
+    volume_mounts: &[PathBuf],
+    has_cache: bool,
+) -> Result<()> {
     if let Some(pid) = children.dockerd {
         children.dockerd_stopping = true;
         let _ = kill(pid, Signal::SIGTERM);
@@ -608,14 +655,27 @@ fn wind_down(signals: &Signals, children: &mut Children, stopping: &mut bool) ->
         c.none_left
     })?;
     sync();
-    if let Err(e) = mount(
-        None::<&str>,
-        CACHE_MOUNT,
-        None::<&str>,
-        MsFlags::MS_REMOUNT | MsFlags::MS_RDONLY,
-        None::<&str>,
-    ) {
+    if has_cache
+        && let Err(e) = mount(
+            None::<&str>,
+            CACHE_MOUNT,
+            None::<&str>,
+            MsFlags::MS_REMOUNT | MsFlags::MS_RDONLY,
+            None::<&str>,
+        )
+    {
         warn!("could not remount the cache disk read-only: {e}");
+    }
+    for path in volume_mounts {
+        if let Err(e) = mount(
+            None::<&str>,
+            path.as_path(),
+            None::<&str>,
+            MsFlags::MS_REMOUNT | MsFlags::MS_RDONLY,
+            None::<&str>,
+        ) {
+            warn!("could not remount volume {} read-only: {e}", path.display());
+        }
     }
     Ok(())
 }
@@ -644,10 +704,12 @@ fn run() -> Result<()> {
     let config_path = Path::new("/").join(INITRAMFS_CONFIG);
     let config: GuestConfig =
         serde_json::from_slice(&fs::read(&config_path)?).context("reading the boot's config")?;
-    let drives = find_drives()?;
+    let need_cache = !config.cache_paths.is_empty() || config.volumes.is_empty();
+    let drives = find_drives(need_cache, &config.volumes)?;
     enter_root(&config, &drives)?;
     set_up_system(&config)?;
     mount_cache(&config, &drives)?;
+    let volume_mounts = mount_volumes(&config, &drives)?;
     bind_files(&config)?;
     fs::write(VM_INFO_PATH, serde_json::to_vec_pretty(&config.info)?)?;
     fs::set_permissions(VM_INFO_PATH, fs::Permissions::from_mode(0o644))?;
@@ -681,7 +743,13 @@ fn run() -> Result<()> {
     }
 
     if stopping {
-        wind_down(&signals, &mut children, &mut stopping)?;
+        wind_down(
+            &signals,
+            &mut children,
+            &mut stopping,
+            &volume_mounts,
+            drives.cache.is_some(),
+        )?;
         return Ok(());
     }
 
@@ -760,7 +828,13 @@ fn run() -> Result<()> {
         }
         exit_status(children.agent_status.take().expect("loop ended on it"))
     };
-    wind_down(&signals, &mut children, &mut stopping)?;
+    wind_down(
+        &signals,
+        &mut children,
+        &mut stopping,
+        &volume_mounts,
+        drives.cache.is_some(),
+    )?;
     if !status.success() {
         bail!("the agent exited with {status}");
     }

@@ -98,6 +98,7 @@ impl supervisor::Runtime for AppleRuntime {
                 disk,
                 nvram,
                 cache,
+                volumes: vec![],
             };
             fs::write(
                 dir.join(crabapple::CONFIG_FILE),
@@ -199,6 +200,7 @@ fn job(
         ssh_agent,
         stdio: false,
         bridges: vec![],
+        volumes: vec![],
     };
     let mut bytes = serde_json::to_vec(&ToGuest::Job(job))?;
     bytes.push(b'\n');

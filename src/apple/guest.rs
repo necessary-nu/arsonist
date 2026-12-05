@@ -34,9 +34,12 @@ use crate::{
     cmd::Cmd,
     info,
     protocol::cache_subdir,
-    sandbox::io::{
-        GuestEndpoint, copy_duplex_tcp, copy_duplex_unix_tcp, relay_child_stdio,
-        serve_guest_endpoint, status_code,
+    sandbox::{
+        io::{
+            GuestEndpoint, copy_duplex_tcp, copy_duplex_unix_tcp, relay_child_stdio,
+            serve_guest_endpoint, status_code,
+        },
+        volumes::GuestVolume,
     },
     warn,
 };
@@ -65,6 +68,9 @@ pub fn run(interface: &str) -> Result<()> {
     let job = receive(&mut from_host, Path::new("/"))?;
     if let Some(cache) = &job.cache {
         mount_cache(cache)?;
+    }
+    if !job.volumes.is_empty() {
+        mount_volumes(&job.volumes)?;
     }
     let mut agent = Command::new(&job.agent[0]);
     agent.args(&job.agent[1..]).env("PATH", DEFAULT_PATH);
@@ -218,6 +224,30 @@ fn mount_cache(cache: &Cache) -> Result<()> {
             Err(e) => return Err(e).with_context(|| path.clone()),
         }
         symlink(&target, link).with_context(|| format!("linking {path} to the cache"))?;
+    }
+    Ok(())
+}
+
+// [spec:ars:req:sandbox.volumes]
+fn mount_volumes(volumes: &[GuestVolume]) -> Result<()> {
+    for vol in volumes {
+        let data = Path::new("/Volumes").join(&vol.label).join(CACHE_DATA);
+        within(
+            Duration::from_secs(60),
+            &format!("volume {}", vol.label),
+            || data.is_dir().then_some(()),
+        )?;
+        let link = Path::new(&vol.guest_path);
+        match fs::symlink_metadata(link) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(link)?,
+            Ok(_) => fs::remove_file(link)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(link.parent().unwrap_or(Path::new("/")))?;
+            }
+            Err(e) => return Err(e).with_context(|| vol.guest_path.clone()),
+        }
+        symlink(&data, link)
+            .with_context(|| format!("linking {} to volume {}", vol.guest_path, vol.label))?;
     }
     Ok(())
 }
