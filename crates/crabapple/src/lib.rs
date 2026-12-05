@@ -115,5 +115,14 @@ mod tests {
 
         save_with_vol.volumes.clear();
         save_with_vol.validate_snapshot_fields().unwrap();
+
+        let mut save_with_cache = save_with_vol.clone();
+        save_with_cache.cache = Some(PathBuf::from("/tmp/cache.img"));
+        assert!(save_with_cache.validate_snapshot_fields().is_err());
+
+        let mut cold = cfg;
+        cold.restore_state = None;
+        cold.machine_id = None;
+        cold.validate_snapshot_fields().unwrap();
     }
 }

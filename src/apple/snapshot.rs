@@ -37,6 +37,9 @@ use crate::{cmd::Cmd, config::Config, images, info, net::SlotAddress, warn};
 const SNAPSHOTS_DIR: &str = "snapshots";
 const STATE_FILE: &str = "state.vzvmsave";
 const READY_FILE: &str = "ready";
+/// Bump whenever Crabapple's virtual hardware topology changes so incompatible
+/// `.vzvmsave` files are not reused.
+const HARDWARE_SCHEMA: &str = "v2-virtio-rng";
 const SAVE_TIMEOUT: Duration = Duration::from_secs(90);
 
 // [spec:ars:req:crabapple.snapshot]
@@ -70,6 +73,8 @@ pub(super) fn snapshot_key(
     os_build: &str,
 ) -> String {
     let mut hasher = Sha256::new();
+    hasher.update(HARDWARE_SCHEMA.as_bytes());
+    hasher.update(b"\0");
     hasher.update(image.as_bytes());
     hasher.update(b"\0");
     hasher.update(cpus.to_be_bytes());

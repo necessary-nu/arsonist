@@ -139,7 +139,12 @@ USB mass storage (`VZXHCIControllerConfiguration` + `VZUSBMassStorageDevice`):
 4. Every subsequent boot APFS-clones the snapshotted `disk.img` and `nvram.bin`,
    restores `state.vzvmsave`, resumes, and hot-attaches any `cache` and
    per-tenant `volumes` as USB mass storage devices so macOS auto-mounts them
-   fresh with no stale page cache. If restore ever fails (for example after a
+   fresh with no stale page cache. Newly created APFS cache and tenant volumes
+   include `.metadata_never_index` at the volume root so Spotlight (`mds`) does
+   not index hot-attached disks. Each VM attaches a `VZVirtioEntropyDevice` and
+   receives a fresh 64-byte host entropy seed in `ToGuest::Job` (written to
+   `/dev/random` before the workload starts) so guests restored from the same
+   snapshot diverge immediately. If restore ever fails (for example after a
    host macOS update), Arsonist deletes the snapshot and falls back to a cold
    boot.
 

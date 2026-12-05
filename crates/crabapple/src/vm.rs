@@ -213,6 +213,9 @@ fn machine(config: &Config) -> Result<(Retained<VZVirtualMachine>, String)> {
         vm.setPointingDevices(&NSArray::<VZPointingDeviceConfiguration>::from_slice(&[
             &VZUSBScreenCoordinatePointingDeviceConfiguration::new(),
         ]));
+        vm.setEntropyDevices(&NSArray::<VZEntropyDeviceConfiguration>::from_slice(&[
+            &VZVirtioEntropyDeviceConfiguration::new(),
+        ]));
 
         // [spec:ars:req:crabapple.isolation.network]
         let nic = VZVirtioNetworkDeviceConfiguration::new();

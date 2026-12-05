@@ -20,15 +20,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
 };
 
 use super::protocol::{
-    BRIDGE_PORT, CACHE_DATA, CACHE_VOLUME, CONTROL_PORT, Cache, Job, SSH_AGENT_PORT, STDIO_PORT,
-    ToGuest, ToHost,
+    BRIDGE_PORT, CACHE_DATA, CACHE_VOLUME, CONTROL_PORT, Cache, Job, SPOTLIGHT_OPT_OUT,
+    SSH_AGENT_PORT, STDIO_PORT, ToGuest, ToHost,
 };
 use crate::{
     cmd::Cmd,
@@ -73,6 +74,9 @@ pub fn run(interface: &str) -> Result<()> {
         nix::unistd::sync();
     };
     drop(listener);
+    if let Some(seed) = &job.entropy_seed {
+        reseed_entropy(seed, Path::new("/dev/random"))?;
+    }
     if let Some(cache) = &job.cache {
         mount_cache(cache)?;
     }
@@ -189,6 +193,23 @@ fn say(to_host: &Mutex<TcpStream>, message: ToHost) -> Result<()> {
     to_host.write_all(&line).context("telling the host")
 }
 
+/// Mix host-provided randomness into `device` (`/dev/random`) so guests
+/// restored from a shared snapshot diverge before the workload runs.
+// [spec:ars:req:crabapple.snapshot]
+fn reseed_entropy(seed_b64: &str, device: &Path) -> Result<()> {
+    let bytes = STANDARD
+        .decode(seed_b64.trim())
+        .context("decoding host entropy seed")?;
+    ensure!(!bytes.is_empty(), "empty host entropy seed");
+    let mut rng = fs::OpenOptions::new()
+        .write(true)
+        .open(device)
+        .with_context(|| format!("opening {}", device.display()))?;
+    rng.write_all(&bytes)
+        .with_context(|| format!("writing entropy seed to {}", device.display()))?;
+    Ok(())
+}
+
 /// The next connection from the gateway, the only peer that is the host.
 fn accept(listener: &TcpListener, gateway: Ipv4Addr) -> Result<TcpStream> {
     loop {
@@ -223,6 +244,10 @@ fn mount_cache(cache: &Cache) -> Result<()> {
     within(Duration::from_secs(60), "cache volume", || {
         data.is_dir().then_some(())
     })?;
+    let _ = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(volume.join(SPOTLIGHT_OPT_OUT));
     let stat = nix::sys::statvfs::statvfs(&volume)?;
     let total = stat.blocks() as f64;
     let used = total - stat.blocks_available() as f64;
@@ -260,12 +285,17 @@ fn mount_cache(cache: &Cache) -> Result<()> {
 // [spec:ars:req:sandbox.volumes]
 fn mount_volumes(volumes: &[GuestVolume]) -> Result<()> {
     for vol in volumes {
-        let data = Path::new("/Volumes").join(&vol.label).join(CACHE_DATA);
+        let volume = Path::new("/Volumes").join(&vol.label);
+        let data = volume.join(CACHE_DATA);
         within(
             Duration::from_secs(60),
             &format!("volume {}", vol.label),
             || data.is_dir().then_some(()),
         )?;
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(volume.join(SPOTLIGHT_OPT_OUT));
         let link = Path::new(&vol.guest_path);
         match fs::symlink_metadata(link) {
             Ok(meta) if meta.is_dir() => fs::remove_dir_all(link)?,
@@ -361,4 +391,23 @@ fn start_bridges(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // [spec:ars:req:crabapple.snapshot/test]
+    #[test]
+    fn reseed_entropy_writes_bytes_and_rejects_bad_seeds() {
+        let dir = nix::unistd::mkdtemp("/tmp/arsonist-entropy-XXXXXX").unwrap();
+        let dev = dir.join("random");
+        fs::write(&dev, b"").unwrap();
+        let seed = super::super::protocol::fresh_entropy_seed().unwrap();
+        reseed_entropy(&seed, &dev).unwrap();
+        assert_eq!(fs::read(&dev).unwrap(), STANDARD.decode(&seed).unwrap());
+        assert!(reseed_entropy("", &dev).is_err());
+        assert!(reseed_entropy("!!!not-base64!!!", &dev).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -690,6 +690,7 @@ pub(crate) fn pack_job_payload(
         bridges,
         volumes,
         info,
+        entropy_seed: Some(super::protocol::fresh_entropy_seed()?),
     };
     let mut bytes = serde_json::to_vec(&ToGuest::Job(Box::new(job)))?;
     bytes.push(b'\n');
@@ -755,6 +756,7 @@ mod tests {
         assert_eq!(job.bridges, [GuestEndpoint::Tcp { port: 4400 }]);
         assert_eq!(job.volumes.len(), 1);
         assert_eq!(job.info.as_ref().unwrap().slot, "sandbox-1");
+        assert!(job.entropy_seed.as_ref().is_some_and(|s| !s.is_empty()));
         assert_eq!(
             fs::read(dir.join("private/tmp/inline.txt")).unwrap(),
             b"hello"

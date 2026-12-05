@@ -150,6 +150,7 @@ derived_priorities (
     {id security.transit, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
     {id snapshot.bench, priority 0, derived_at 2026-12-05T02:35:20.943309Z}
     {id snapshot.executor, priority 0, derived_at 2026-12-05T02:35:20.943309Z}
+    {id snapshot.hardening, priority 0, derived_at 2026-12-05T03:20:35.40956Z}
     {id snapshot.host, priority 0, derived_at 2026-12-05T02:35:20.943309Z}
     {id snapshot.spec, priority 0, derived_at 2026-12-05T02:35:20.943309Z}
 )
@@ -168,8 +169,9 @@ assertions (
     {id parity.readme, kind @complete, author "brendan@necessary.nu", at 2026-12-05T00:49:46.128084Z}
     {id snapshot.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-05T02:35:14.738121Z}
     {id snapshot.executor, kind @complete, author "brendan@necessary.nu", at 2026-12-05T02:36:38.497774Z}
-    {id snapshot.host, kind @doing, author "brendan@necessary.nu", at 2026-12-05T02:37:58.598832Z}
+    {id snapshot.host, kind @complete, author "brendan@necessary.nu", at 2026-12-05T03:18:10.655589Z}
     {id snapshot.bench, kind @complete, author "brendan@necessary.nu", at 2026-12-05T02:55:31.461153Z}
+    {id snapshot.hardening, kind @complete, author "brendan@necessary.nu", at 2026-12-05T03:19:39.75314Z}
 )
 
 impl_evidence (

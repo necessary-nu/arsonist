@@ -464,6 +464,9 @@ fn sandbox_daemon_verifies_stdio_volumes_bridges_and_network() {
 IFS= read -r line
 printf 'ACP:%s\n' "$line"
 printf 'INLINE:%s\n' "$(cat /tmp/acp-inline.json)"
+vol_root=$(dirname "$(readlink '{profile_path}')")
+test -f "$vol_root/.metadata_never_index"
+printf 'RNG:%s\n' "$(/usr/bin/head -c 16 /dev/urandom | /usr/bin/xxd -p)"
 printf 'secret-from-tenant-a' > '{profile_path}/token.txt'
 bridge_out=$(/usr/bin/curl -sf --max-time 5 http://127.0.0.1:4400/acp/mcp/1)
 printf 'BRIDGE:%s\n' "$bridge_out"
@@ -524,13 +527,20 @@ exit 7
     assert!(out_text.contains("BRIDGE:mcp-ready"));
     assert!(out_text.contains("NET_NONE_OK"));
     assert!(err_text.contains("stderr-marker"));
+    let rng1 = out_text
+        .lines()
+        .find_map(|l| l.strip_prefix("RNG:"))
+        .expect("guest printed RNG hex");
+    assert_eq!(rng1.len(), 32);
 
     let req2 = RunRequest {
         image: "fixture".into(),
         command: Some(vec![
             "/bin/sh".into(),
             "-c".into(),
-            format!("cat '{profile_path}/token.txt'"),
+            format!(
+                "printf '%s|%s' \"$(cat '{profile_path}/token.txt')\" \"$(/usr/bin/head -c 16 /dev/urandom | /usr/bin/xxd -p)\""
+            ),
         ]),
         env: Default::default(),
         files: vec![],
@@ -557,7 +567,14 @@ exit 7
         .unwrap();
     assert!(saw_started);
     assert_eq!(outcome2.exit_code, 0);
-    assert_eq!(String::from_utf8_lossy(&ndjson_out), "secret-from-tenant-a");
+    let out2 = String::from_utf8_lossy(&ndjson_out);
+    let (token2, rng2) = out2.split_once('|').expect("token|rng output");
+    assert_eq!(token2, "secret-from-tenant-a");
+    assert_eq!(rng2.len(), 32);
+    assert_ne!(
+        rng1, rng2,
+        "warm-restored guests must diverge in /dev/urandom"
+    );
 
     let req3 = RunRequest {
         image: "fixture".into(),

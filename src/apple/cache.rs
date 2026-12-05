@@ -7,7 +7,7 @@ use std::{fs, io, path::Path};
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-use super::protocol::{CACHE_DATA, CACHE_VOLUME};
+use super::protocol::{CACHE_DATA, CACHE_VOLUME, SPOTLIGHT_OPT_OUT};
 use crate::{cmd::Cmd, info, slot::cache::Policy};
 
 pub const DISK: &str = "cache.img";
@@ -69,13 +69,7 @@ pub(crate) fn create_apfs(disk: &Path, bytes: u64, volume_name: &str) -> Result<
             .arg(&mount)
             .arg(&volume)
             .run()?;
-        let data = mount.join(CACHE_DATA);
-        let made = fs::create_dir(&data)
-            .and_then(|()| {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&data, fs::Permissions::from_mode(0o1777))
-            })
-            .with_context(|| format!("making {}", data.display()));
+        let made = init_apfs_mount(&mount);
         Cmd::new("/usr/sbin/diskutil")
             .arg("unmount")
             .arg(&volume)
@@ -90,6 +84,20 @@ pub(crate) fn create_apfs(disk: &Path, bytes: u64, volume_name: &str) -> Result<
     result
 }
 
+fn init_apfs_mount(mount: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let data = mount.join(CACHE_DATA);
+    fs::create_dir(&data)
+        .and_then(|()| fs::set_permissions(&data, fs::Permissions::from_mode(0o1777)))
+        .with_context(|| format!("making {}", data.display()))?;
+    let opt_out = mount.join(SPOTLIGHT_OPT_OUT);
+    fs::write(&opt_out, [])
+        .and_then(|()| fs::set_permissions(&opt_out, fs::Permissions::from_mode(0o644)))
+        .with_context(|| format!("writing {}", opt_out.display()))?;
+    Ok(())
+}
+
 fn plist(command: Cmd) -> Result<Value> {
     let xml = command.run()?.stdout;
     let json = Cmd::new("/usr/bin/plutil")
@@ -98,4 +106,25 @@ fn plist(command: Cmd) -> Result<Value> {
         .run()?
         .stdout;
     Ok(serde_json::from_str(&json)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn init_apfs_mount_sets_up_data_and_spotlight() {
+        let mount = nix::unistd::mkdtemp("/tmp/arsonist-apfs-mount-XXXXXX").unwrap();
+        init_apfs_mount(&mount).unwrap();
+        let data = mount.join(CACHE_DATA);
+        assert!(data.is_dir());
+        assert_eq!(
+            fs::metadata(&data).unwrap().permissions().mode() & 0o7777,
+            0o1777
+        );
+        assert!(mount.join(SPOTLIGHT_OPT_OUT).is_file());
+        fs::remove_dir_all(mount).unwrap();
+    }
 }

@@ -1376,12 +1376,20 @@ children (
             {
                 id snapshot.host
                 title "Warm, restore and invalidate snapshots for macOS slots and sandboxes"
+                sealed true
                 log (
                     {
                         at 2026-12-05T02:37:58.598832Z
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-05T03:18:10.655589Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }
@@ -1401,6 +1409,28 @@ children (
 
                     {
                         at 2026-12-05T02:55:31.461153Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id snapshot.hardening
+                title "Reseed guest entropy on restore and disable Spotlight on APFS volumes"
+                kind @fix
+                sealed true
+                log (
+                    {
+                        at 2026-12-05T03:15:54.343283Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-05T03:19:39.75314Z
                         author "brendan@necessary.nu"
                         kind @status
                         text "Doing → Done (nplan complete)"

@@ -252,6 +252,7 @@ fn job(
             kernel: "darwin".into(),
             arsonist: env!("CARGO_PKG_VERSION").into(),
         }),
+        entropy_seed: Some(protocol::fresh_entropy_seed()?),
     };
     let mut bytes = serde_json::to_vec(&ToGuest::Job(Box::new(job)))?;
     bytes.push(b'\n');
