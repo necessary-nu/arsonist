@@ -358,6 +358,41 @@ pub fn delete_volume(
     Ok(())
 }
 
+fn require_daemon_socket(config_path: &Path, explicit: Option<&Path>) -> Result<PathBuf> {
+    if let Some(path) = explicit {
+        return Ok(path.to_path_buf());
+    }
+    let config = Config::load(config_path)?;
+    let sandbox = config
+        .sandbox
+        .with_context(|| format!("no [sandbox] table in {}", config_path.display()))?;
+    Ok(sandbox.socket)
+}
+
+// [spec:ars:req:sandbox.daemon]
+pub fn list_runs(config_path: &Path, socket: Option<&Path>, json: bool) -> Result<()> {
+    let sock = require_daemon_socket(config_path, socket)?;
+    let runs = Client::new(sock).list_runs()?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&runs)?);
+    } else if runs.is_empty() {
+        println!("no active runs");
+    } else {
+        for r in runs {
+            println!("{}\t{}\t{}", r.id, r.slot, r.image);
+        }
+    }
+    Ok(())
+}
+
+// [spec:ars:req:sandbox.daemon]
+pub fn cancel_run(config_path: &Path, socket: Option<&Path>, id: &str, force: bool) -> Result<()> {
+    let sock = require_daemon_socket(config_path, socket)?;
+    let cancelled = Client::new(sock).cancel_run(id, force)?;
+    ensure!(cancelled, "run {id:?} is not active");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

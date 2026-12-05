@@ -30,7 +30,7 @@ use crate::{
     info,
     sandbox::{
         io::{StdioFrame, read_frame, write_frame},
-        runtime::{RunIo, RunOutcome, RunRequest, SandboxManager, StdinInput},
+        runtime::{ActiveRunInfo, RunIo, RunOutcome, RunRequest, SandboxManager, StdinInput},
         volumes::{VolumeInfo, validate_name},
     },
     warn,
@@ -62,6 +62,13 @@ pub enum RunEvent {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthStatus {
+    pub ok: bool,
+    pub version: String,
+    pub active_runs: usize,
+}
+
 pub trait SandboxBackend: Send + Sync + 'static {
     fn run(
         &self,
@@ -71,6 +78,7 @@ pub trait SandboxBackend: Send + Sync + 'static {
     ) -> Result<RunOutcome>;
     fn cancel(&self, id: &str, force: bool) -> bool;
     fn cancel_all(&self, force: bool);
+    fn list_runs(&self) -> Vec<ActiveRunInfo>;
     fn list_volumes(&self) -> Result<Vec<VolumeInfo>>;
     fn delete_volume(&self, name: &str) -> Result<bool>;
 }
@@ -91,6 +99,10 @@ impl SandboxBackend for SandboxManager {
 
     fn cancel_all(&self, force: bool) {
         SandboxManager::cancel_all(self, force);
+    }
+
+    fn list_runs(&self) -> Vec<ActiveRunInfo> {
+        SandboxManager::list_runs(self)
     }
 
     fn list_volumes(&self) -> Result<Vec<VolumeInfo>> {
@@ -338,6 +350,15 @@ fn handle_connection<B: SandboxBackend>(
     };
 
     match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/v1/health") => {
+            let status = HealthStatus {
+                ok: true,
+                version: env!("CARGO_PKG_VERSION").into(),
+                active_runs: backend.list_runs().len(),
+            };
+            write_json_response(&mut stream, 200, "OK", &status)
+        }
+        ("GET", "/v1/runs") => write_json_response(&mut stream, 200, "OK", &backend.list_runs()),
         ("GET", "/v1/volumes") => match backend.list_volumes() {
             Ok(list) => write_json_response(&mut stream, 200, "OK", &list),
             Err(e) => write_error(&mut stream, 500, "Internal Server Error", &format!("{e:#}")),
@@ -670,6 +691,26 @@ impl Client {
         Ok((head.status, resp))
     }
 
+    pub fn health(&self) -> Result<HealthStatus> {
+        let (status, body) = self.send_json_request("GET", "/v1/health", None)?;
+        ensure!(
+            status == 200,
+            "daemon returned HTTP {status}: {}",
+            body.trim()
+        );
+        serde_json::from_str(&body).context("parsing health status from daemon")
+    }
+
+    pub fn list_runs(&self) -> Result<Vec<ActiveRunInfo>> {
+        let (status, body) = self.send_json_request("GET", "/v1/runs", None)?;
+        ensure!(
+            status == 200,
+            "daemon returned HTTP {status}: {}",
+            body.trim()
+        );
+        serde_json::from_str(&body).context("parsing active runs from daemon")
+    }
+
     pub fn list_volumes(&self) -> Result<Vec<VolumeInfo>> {
         let (status, body) = self.send_json_request("GET", "/v1/volumes", None)?;
         ensure!(
@@ -899,6 +940,15 @@ mod tests {
             self.cancelled.lock().unwrap().push(("*".into(), force));
         }
 
+        fn list_runs(&self) -> Vec<ActiveRunInfo> {
+            vec![ActiveRunInfo {
+                id: "run-1-sandbox-1".into(),
+                image: "ghcr.io/example/acp:latest".into(),
+                slot: "sandbox-1".into(),
+                started_at_unix: 1_700_000_000,
+            }]
+        }
+
         fn list_volumes(&self) -> Result<Vec<VolumeInfo>> {
             self.volumes.list()
         }
@@ -965,6 +1015,12 @@ mod tests {
         assert_eq!(mode, 0o660);
 
         let client = Client::new(sock.clone());
+        let health = client.health().unwrap();
+        assert!(health.ok);
+        assert_eq!(health.active_runs, 1);
+        let active = client.list_runs().unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, "run-1-sandbox-1");
 
         let mut events = Vec::new();
         let outcome = client

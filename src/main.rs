@@ -92,6 +92,12 @@ enum Command {
     /// Manage named persistent per-tenant sandbox volumes.
     #[command(subcommand)]
     Volume(VolumeCommand),
+    /// Inspect or cancel active runs on the sandbox daemon.
+    #[command(subcommand)]
+    Sandbox(SandboxCommand),
+    /// Manage host-local warm macOS VM snapshots.
+    #[command(subcommand)]
+    Snapshot(SnapshotCommand),
 }
 
 #[derive(Subcommand)]
@@ -173,6 +179,85 @@ enum VolumeCommand {
         #[arg(long)]
         direct: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum SandboxCommand {
+    /// List active sandbox runs on the local daemon.
+    List {
+        #[arg(long)]
+        socket: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Cancel an active sandbox run on the local daemon.
+    Cancel {
+        id: String,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum SnapshotCommand {
+    /// List cached warm macOS VM snapshots.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pre-warm macOS VM snapshots for configured slots or one sandbox image.
+    Warm {
+        /// Optional pulled image reference to pre-warm across sandbox slots.
+        #[arg(long)]
+        image: Option<String>,
+    },
+    /// Delete all cached warm macOS VM snapshots.
+    Prune,
+}
+
+fn run_snapshot(config_path: &Path, cmd: SnapshotCommand) -> Result<()> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let config = Config::load(config_path)?;
+        match cmd {
+            SnapshotCommand::List { json } => {
+                let snaps = arsonist::apple::snapshot::list_all(&config)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&snaps)?);
+                } else if snaps.is_empty() {
+                    println!("no snapshots");
+                } else {
+                    for s in snaps {
+                        let state = if s.ready { "ready" } else { "incomplete" };
+                        println!(
+                            "{}\t{}\t{:.1} GiB\t{state}",
+                            s.slot,
+                            s.key,
+                            (s.state_bytes >> 20) as f64 / 1024.0
+                        );
+                    }
+                }
+                Ok(())
+            }
+            SnapshotCommand::Warm { image } => {
+                let count = arsonist::apple::snapshot::warm_all(&config, image.as_deref())?;
+                println!("warmed {count} snapshot(s)");
+                Ok(())
+            }
+            SnapshotCommand::Prune => {
+                let removed = arsonist::apple::snapshot::prune_all(&config)?;
+                println!("removed {removed} snapshot(s)");
+                Ok(())
+            }
+        }
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        let _ = (config_path, cmd);
+        anyhow::bail!("warm VM snapshots are only supported on Apple silicon macOS")
+    }
 }
 
 fn ssh_agent_config(config_path: &Path) -> Result<arsonist::config::SshAgent> {
@@ -342,6 +427,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             socket,
             direct,
         }) => sandbox_cli::delete_volume(&cli.config, socket.as_deref(), direct, &name),
+        Command::Sandbox(SandboxCommand::List { socket, json }) => {
+            sandbox_cli::list_runs(&cli.config, socket.as_deref(), json)
+        }
+        Command::Sandbox(SandboxCommand::Cancel { id, force, socket }) => {
+            sandbox_cli::cancel_run(&cli.config, socket.as_deref(), &id, force)
+        }
+        Command::Snapshot(cmd) => run_snapshot(&cli.config, cmd),
     }
     .map(|()| ExitCode::SUCCESS)
 }

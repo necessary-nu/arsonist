@@ -136,10 +136,38 @@ pub fn status(config: &Config) -> Result<()> {
         );
     }
     println!();
+    let pool_images: std::collections::HashSet<&str> = config.pool_images().into_iter().collect();
+    let extra_images: Vec<_> = images::list_installed(config)?
+        .into_iter()
+        .filter(|(dir_name, _)| {
+            !pool_images.iter().any(|img| {
+                images::image_dir(config, img)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    == Some(dir_name.as_str())
+            })
+        })
+        .collect();
+    if !extra_images.is_empty() {
+        for (_dir, meta) in &extra_images {
+            println!("image   {}", meta.image);
+        }
+        println!();
+    }
     for slot in &config.slots {
         let disk = cache_paths(config, slot).disk;
         let cache = if config.backend == Backend::Crabapple {
-            "in the guest".into()
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            {
+                match crate::apple::cache_disk_bytes(config, slot) {
+                    Some(bytes) => format!("{} GiB image", bytes >> 30),
+                    None => "none yet".into(),
+                }
+            }
+            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+            {
+                "in the guest".into()
+            }
         } else if disk.exists() {
             match ext4_usage(&disk) {
                 Ok((used, total)) => format!("{}/{} GiB used", used >> 30, total >> 30),
@@ -152,6 +180,30 @@ pub fn status(config: &Config) -> Result<()> {
             "{:<24} {:<12} cache {cache}",
             slot.name,
             slot_state(config, &slot.name)
+        );
+    }
+    if let Some(sb) = &config.sandbox {
+        println!();
+        let daemon = match crate::sandbox::daemon::Client::new(sb.socket.clone()).health() {
+            Ok(h) => format!("running ({} active)", h.active_runs),
+            Err(_) => "stopped".into(),
+        };
+        let volumes = crate::sandbox::volumes::VolumeStore::new(&config.state_dir).list()?;
+        let vol_mib: u64 = volumes.iter().map(|v| v.bytes >> 20).sum();
+        println!(
+            "sandbox {daemon}, {} volumes ({vol_mib} MiB), socket {}",
+            volumes.len(),
+            sb.socket.display()
+        );
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if config.backend == Backend::Crabapple {
+        let snaps = crate::apple::snapshot::list_all(config)?;
+        let ready = snaps.iter().filter(|s| s.ready).count();
+        let state_mib: u64 = snaps.iter().map(|s| s.state_bytes >> 20).sum();
+        println!(
+            "snaps   {ready} ready ({:.1} GiB state)",
+            state_mib as f64 / 1024.0
         );
     }
     Ok(())

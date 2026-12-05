@@ -42,7 +42,7 @@ pub(crate) mod link;
 pub mod network;
 pub mod protocol;
 pub(crate) mod sandbox;
-pub(crate) mod snapshot;
+pub mod snapshot;
 
 use protocol::{Job, ToGuest, ToHost};
 
@@ -258,6 +258,18 @@ fn job(
     bytes.push(b'\n');
     bytes.extend(files);
     Ok(bytes)
+}
+
+/// Byte size of the slot's APFS cache disk inside its Crabapple container, if created.
+pub fn cache_disk_bytes(config: &Config, slot: &Slot) -> Option<u64> {
+    let user = User::from_uid(Uid::from_raw(config.slot_uid(slot))).ok()??;
+    let disk = user
+        .dir
+        .join("Library/Containers")
+        .join(crabapple::BUNDLE_ID)
+        .join("Data")
+        .join(cache::DISK);
+    fs::metadata(disk).ok().map(|m| m.len())
 }
 
 /// `arsonist slot reset-cache` for a macOS slot: the next boot makes a new

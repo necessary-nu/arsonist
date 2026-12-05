@@ -407,6 +407,196 @@ fn prune_other_snapshots(root: &Path, keep_key: &str) {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SnapshotInfo {
+    pub slot: String,
+    pub key: String,
+    pub state_bytes: u64,
+    pub ready: bool,
+}
+
+fn slot_containers(config: &Config) -> Vec<(String, PathBuf)> {
+    let mut targets: Vec<(String, u32)> = config
+        .slots
+        .iter()
+        .map(|s| (s.name.clone(), config.slot_uid(s)))
+        .collect();
+    if let Some(sb) = &config.sandbox {
+        let base_idx = config.slots.len() as u32;
+        for offset in 0..sb.max_concurrent {
+            let index = base_idx + offset;
+            let name = format!("sandbox-{}", offset + 1);
+            targets.push((name, config.uid_base + index));
+        }
+    }
+    let mut seen_dirs = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (name, uid) in targets {
+        let Ok(Some(user)) = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid)) else {
+            continue;
+        };
+        let data = user
+            .dir
+            .join("Library/Containers")
+            .join(crabapple::BUNDLE_ID)
+            .join("Data");
+        if seen_dirs.insert(data.clone()) {
+            out.push((name, data));
+        }
+    }
+    out
+}
+
+fn list_in_dir(slot: &str, data: &Path) -> Result<Vec<SnapshotInfo>> {
+    let root = data.join(SNAPSHOTS_DIR);
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", root.display())),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let key = entry.file_name().to_string_lossy().into_owned();
+        if key.contains(".staging.") {
+            continue;
+        }
+        let state_bytes = fs::metadata(path.join(STATE_FILE))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let ready = path.join(READY_FILE).is_file();
+        out.push(SnapshotInfo {
+            slot: slot.to_owned(),
+            key,
+            state_bytes,
+            ready,
+        });
+    }
+    out.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(out)
+}
+
+fn prune_in_dir(data: &Path) -> Result<usize> {
+    let root = data.join(SNAPSHOTS_DIR);
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", root.display())),
+    };
+    let mut removed = 0usize;
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            remove(&path)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+/// Inspect cached macOS warm snapshots across all configured slot containers.
+// [spec:ars:req:crabapple.snapshot]
+pub fn list_all(config: &Config) -> Result<Vec<SnapshotInfo>> {
+    let mut out = Vec::new();
+    for (slot, data) in slot_containers(config) {
+        out.extend(list_in_dir(&slot, &data)?);
+    }
+    Ok(out)
+}
+
+/// Remove all cached macOS warm snapshots across configured slot containers.
+// [spec:ars:req:crabapple.snapshot]
+pub fn prune_all(config: &Config) -> Result<usize> {
+    let mut removed = 0usize;
+    for (_slot, data) in slot_containers(config) {
+        removed += prune_in_dir(&data)?;
+    }
+    Ok(removed)
+}
+
+/// Pre-warm macOS snapshots for configured static slots, or for one sandbox
+/// image when `image_override` is provided.
+// [spec:ars:req:crabapple.snapshot]
+pub fn warm_all(config: &Config, image_override: Option<&str>) -> Result<usize> {
+    let uplink = super::network::Uplink::new(&config.network)?;
+    let dns = uplink.resolvers(&config.network.dns)?;
+    let mut warmed = 0usize;
+    if let Some(image_ref) = image_override {
+        let sb = config
+            .sandbox
+            .as_ref()
+            .context("warming a standalone image requires a [sandbox] table in config")?;
+        let image = images::current_version(&images::image_dir(config, image_ref))?
+            .with_context(|| format!("image {image_ref:?} is not pulled yet"))?;
+        let macos = image
+            .meta
+            .macos
+            .as_ref()
+            .with_context(|| format!("{} is not a macOS image", image.meta.image))?;
+        let base_idx = config.slots.len() as u32;
+        for offset in 0..sb.max_concurrent {
+            let index = base_idx + offset;
+            let name = format!("sandbox-{}", offset + 1);
+            let uid = config.uid_base + index;
+            let user = SlotUser::for_uid(uid, &name)?;
+            let data = user.container(&config.crabapple.executable)?;
+            let address = config.network.subnet.slot(index)?;
+            let snap = ensure(&SnapshotSpec {
+                config,
+                user: &user,
+                data: &data,
+                image: &image,
+                hardware_model: &macos.hardware_model,
+                address: &address,
+                dns: &dns,
+                cpus: sb.vcpus(),
+                memory_mib: sb.memory_mib(),
+            });
+            ensure!(snap.is_some(), "failed to warm snapshot for {name}");
+            warmed += 1;
+        }
+        return Ok(warmed);
+    }
+
+    for slot in &config.slots {
+        let pool = config.pool(slot);
+        let Some(image) = images::current_version(&images::image_dir(config, &pool.image))? else {
+            warn!(
+                "{}: image {} not converted yet; skipping",
+                slot.name, pool.image
+            );
+            continue;
+        };
+        let macos = image
+            .meta
+            .macos
+            .as_ref()
+            .with_context(|| format!("{} is not a macOS image", image.meta.image))?;
+        let user = SlotUser::for_uid(config.slot_uid(slot), &slot.name)?;
+        let data = user.container(&config.crabapple.executable)?;
+        let address = config.network.subnet.slot(slot.index)?;
+        let snap = ensure(&SnapshotSpec {
+            config,
+            user: &user,
+            data: &data,
+            image: &image,
+            hardware_model: &macos.hardware_model,
+            address: &address,
+            dns: &dns,
+            cpus: pool.vcpus(),
+            memory_mib: pool.memory_mib(),
+        });
+        ensure!(snap.is_some(), "failed to warm snapshot for {}", slot.name);
+        warmed += 1;
+    }
+    Ok(warmed)
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
@@ -452,6 +642,13 @@ mod tests {
         let loaded = load_ready(&dir, &k1).unwrap().unwrap();
         assert_eq!(loaded.machine_id, "AQID");
         assert_eq!(loaded.state, state);
+
+        let listed = list_in_dir("macos-1", &dir).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].ready);
+        assert_eq!(listed[0].state_bytes, 1);
+        assert_eq!(prune_in_dir(&dir).unwrap(), 1);
+        assert!(list_in_dir("macos-1", &dir).unwrap().is_empty());
 
         invalidate(&dir, &k1);
         assert!(load_ready(&dir, &k1).unwrap().is_none());

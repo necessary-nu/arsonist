@@ -238,6 +238,14 @@ pub struct RunOutcome {
     pub cancelled: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveRunInfo {
+    pub id: String,
+    pub image: String,
+    pub slot: String,
+    pub started_at_unix: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopAction {
     None,
@@ -422,6 +430,11 @@ pub fn validate_request(config: &Config, request: &RunRequest) -> Result<Validat
     })
 }
 
+struct ActiveRun {
+    cancel: CancelToken,
+    info: ActiveRunInfo,
+}
+
 /// Manages concurrent on-demand sandboxes, dynamic slot leases, volume locks,
 /// and active run cancellation tokens.
 // [spec:ars:req:sandbox.run]
@@ -429,13 +442,13 @@ pub struct SandboxManager {
     config: Arc<Config>,
     slots: SlotAllocator,
     volumes: VolumeStore,
-    active: Mutex<HashMap<String, CancelToken>>,
+    active: Mutex<HashMap<String, ActiveRun>>,
     linux_init: Mutex<Option<Arc<Vec<u8>>>>,
     next_id: AtomicU64,
 }
 
 struct ActiveRunGuard<'a> {
-    active: &'a Mutex<HashMap<String, CancelToken>>,
+    active: &'a Mutex<HashMap<String, ActiveRun>>,
     id: String,
 }
 
@@ -476,8 +489,8 @@ impl SandboxManager {
 
     pub fn cancel(&self, id: &str, force: bool) -> bool {
         let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(token) = guard.get(id) {
-            token.cancel(force);
+        if let Some(run) = guard.get(id) {
+            run.cancel.cancel(force);
             true
         } else {
             false
@@ -486,9 +499,16 @@ impl SandboxManager {
 
     pub fn cancel_all(&self, force: bool) {
         let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        for token in guard.values() {
-            token.cancel(force);
+        for run in guard.values() {
+            run.cancel.cancel(force);
         }
+    }
+
+    pub fn list_runs(&self) -> Vec<ActiveRunInfo> {
+        let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let mut runs: Vec<ActiveRunInfo> = guard.values().map(|r| r.info.clone()).collect();
+        runs.sort_by(|a, b| a.id.cmp(&b.id));
+        runs
     }
 
     fn load_linux_init(&self) -> Result<Arc<Vec<u8>>> {
@@ -516,11 +536,26 @@ impl SandboxManager {
         let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
         let run_id = format!("run-{seq}-{}", slot_lease.name);
         let cancel = CancelToken::default();
+        let started_at_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         {
             self.active
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(run_id.clone(), cancel.clone());
+                .insert(
+                    run_id.clone(),
+                    ActiveRun {
+                        cancel: cancel.clone(),
+                        info: ActiveRunInfo {
+                            id: run_id.clone(),
+                            image: validated.image.clone(),
+                            slot: slot_lease.name.clone(),
+                            started_at_unix,
+                        },
+                    },
+                );
         }
         let _active_guard = ActiveRunGuard {
             active: &self.active,
