@@ -1305,6 +1305,22 @@ children (
                 id parity.readme
                 title "Update README for full Linux and macOS parity"
                 kind @docs
+                sealed true
+                log (
+                    {
+                        at 2026-12-05T00:48:53.268117Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-05T00:49:46.128084Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

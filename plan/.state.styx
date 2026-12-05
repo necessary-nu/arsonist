@@ -161,6 +161,7 @@ assertions (
     {id sandbox.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-05T00:26:37.122413Z}
     {id parity.logging, kind @complete, author "brendan@necessary.nu", at 2026-12-05T00:46:04.378037Z}
     {id parity.services, kind @complete, author "brendan@necessary.nu", at 2026-12-05T00:48:21.774352Z}
+    {id parity.readme, kind @complete, author "brendan@necessary.nu", at 2026-12-05T00:49:46.128084Z}
 )
 
 impl_evidence (

@@ -125,7 +125,7 @@ sudo arsonist setup          # installs e2fsprogs, erofs-utils, iproute2, nftabl
 sudoedit /etc/arsonist/config.toml
 echo -n "$RUNNER_TOKEN" | sudo install -m 600 /dev/stdin /etc/arsonist/agent-token
 echo -n "$GHCR_TOKEN"   | sudo arsonist auth login ghcr.io -u <user>   # private registries only
-sudo arsonist install        # writes & enables systemd units (arsonist@<slot>, network, image timer)
+sudo arsonist install        # writes & enables systemd units (slots, network, image timer, and serve if [sandbox] is set)
 sudo arsonist status
 ```
 
@@ -135,7 +135,7 @@ If Docker also runs on the host, Arsonist inserts allowances in `DOCKER-USER`; o
 
 ### CI pools and sandboxes on macOS
 
-On Apple silicon, set `backend = "crabapple"` and sign [Crabapple](crates/crabapple) with `crates/crabapple/package.sh`. Each slot runs as its own macOS user (`uid_base + index`) inside Crabapple's App Sandbox container, with slots managed as launchd daemons. See [`docs/design/crabapple.md`](docs/design/crabapple.md) and [`config.macos.example.toml`](config.macos.example.toml).
+On Apple silicon, set `backend = "crabapple"` and sign [Crabapple](crates/crabapple) with `crates/crabapple/package.sh`. Each slot runs as its own macOS user (`uid_base + index`) inside Crabapple's App Sandbox container, with slots, image updates, and `arsonist serve` managed as launchd daemons by `arsonist install`. Logs go to Apple Unified Logging (`os_log`) under subsystem `nu.necessary.arsonist`. See [`docs/design/crabapple.md`](docs/design/crabapple.md) and [`config.macos.example.toml`](config.macos.example.toml).
 
 ### OpenBao SSH agent
 
@@ -148,19 +148,21 @@ sudo arsonist ssh-agent public-key   # register on your git host
 
 ## Operating
 
-Slots reload configuration between boots, and running VMs keep hard links to the image digest they booted from, so image updates and binary upgrades roll out with zero manual draining. Stopping a slot (`systemctl stop arsonist@<slot>`) sends Ctrl-Alt-Del / `Drain`, delivering one `SIGTERM` so the current job finishes cleanly before shutdown; a second stop forces power-off.
+Slots reload configuration between boots, and running VMs keep hard links to the image digest they booted from, so image updates and binary upgrades roll out with zero manual draining. Stopping a slot (`systemctl stop arsonist@<slot>` on Linux, `launchctl bootout system/nu.necessary.arsonist.slot.<slot>` on macOS) sends Ctrl-Alt-Del / `Drain`, delivering one `SIGTERM` so the current job finishes cleanly before shutdown; a second stop forces power-off.
+
+Host supervisor logs and guest stdout/stderr go to **journald** on Linux (`arsonist@<slot>.service`) and **Apple Unified Logging (`os_log`)** on macOS (subsystem `nu.necessary.arsonist`, category `slot.<slot>` / `images` / `serve`).
 
 | Task | Command |
 | --- | --- |
 | Host & slot status | `sudo arsonist status` |
-| Slot logs (Linux) | `journalctl -u arsonist@linux-1 -f` |
+| Follow slot logs (Linux & macOS) | `arsonist slot logs <slot> -f` |
+| Recent slot logs (Linux & macOS) | `arsonist slot logs <slot> --last 30m` |
 | Trigger image sync now | `sudo arsonist images update` |
-| Drain a slot after its job | `sudo systemctl stop arsonist@linux-1` |
-| Reset a slot's cache disk | `sudo arsonist slot reset-cache linux-1` |
+| Reset a slot's cache disk | `sudo arsonist slot reset-cache <slot>` |
 | Export flattened OCI rootfs | `arsonist images export <image> -o rootfs.tar` |
 | Show full Linux kernel boot | Set `[kernel] args = ""` and restart the slot |
 
-Inside Linux guests, `/run/arsonist/vm.json` records the slot name, host, image digest, kernel digest, and Arsonist version.
+Inside both Linux and macOS guests, `$ARSONIST_VM_INFO` points to a `vm.json` file (`/run/arsonist/vm.json` on Linux) recording the slot name, host, image digest, kernel, and Arsonist version.
 
 ## Developing
 
