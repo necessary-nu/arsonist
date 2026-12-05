@@ -10,11 +10,11 @@ use anyhow::{Context, Result, bail};
 use crate::backend::Backend;
 use crate::cmd::Cmd;
 use crate::config::{Config, DEFAULT_CONFIG_PATH};
+#[cfg(target_os = "linux")]
+use crate::firecracker;
 use crate::registry::{Credential, Credentials};
 use crate::slot::{cache_paths, ext4_usage};
-#[cfg(target_os = "linux")]
-use crate::{firecracker, warn};
-use crate::{images, info, systemd};
+use crate::{images, info, systemd, warn};
 
 #[cfg(target_os = "linux")]
 const BIN_DIR: &str = "/usr/local/bin";
@@ -89,7 +89,88 @@ pub fn setup(config_path: &Path) -> Result<()> {
             config_path.display()
         );
     }
+    #[cfg(target_os = "macos")]
+    if let Ok(config) = Config::load(config_path)
+        && config.backend == Backend::Crabapple
+    {
+        check_macos_preflight(&config);
+    }
     Ok(())
+}
+
+/// Verify Crabapple's codesign XML grants only App Sandbox and Virtualization.
+pub fn verify_crabapple_entitlements(xml: &str) -> Result<()> {
+    let compact: String = xml.chars().filter(|c| !c.is_whitespace()).collect();
+    if !compact.contains("<key>com.apple.security.app-sandbox</key><true/>") {
+        bail!("missing com.apple.security.app-sandbox entitlement");
+    }
+    if !compact.contains("<key>com.apple.security.virtualization</key><true/>") {
+        bail!("missing com.apple.security.virtualization entitlement");
+    }
+    if xml.matches("<key>").count() != 2 {
+        bail!("unexpected extra entitlements; expected only app-sandbox and virtualization");
+    }
+    Ok(())
+}
+
+/// Required macOS slot UIDs across static pools and dynamic sandbox slots.
+#[cfg(any(target_os = "macos", test))]
+fn configured_slot_uids(config: &Config) -> Vec<(String, u32)> {
+    let mut out: Vec<(String, u32)> = config
+        .slots
+        .iter()
+        .map(|s| (s.name.clone(), config.slot_uid(s)))
+        .collect();
+    if let Some(sb) = &config.sandbox {
+        let base = config.slots.len() as u32;
+        for offset in 0..sb.max_concurrent {
+            out.push((
+                format!("sandbox-{}", offset + 1),
+                config.uid_base + base + offset,
+            ));
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "macos")]
+fn check_macos_preflight(config: &Config) {
+    let exe = &config.crabapple.executable;
+    if !exe.is_file() {
+        warn!(
+            "Crabapple executable not found at {}; build and sign it with `sh crates/crabapple/package.sh`",
+            exe.display()
+        );
+    } else {
+        match Cmd::new("/usr/bin/codesign")
+            .args(["-d", "--entitlements", ":-", "--xml"])
+            .arg(exe)
+            .run()
+            .and_then(|o| verify_crabapple_entitlements(&o.stdout))
+        {
+            Ok(()) => info!("verified Crabapple entitlements at {}", exe.display()),
+            Err(e) => warn!(
+                "Crabapple at {} failed entitlement check: {e:#}",
+                exe.display()
+            ),
+        }
+    }
+    let missing: Vec<String> = configured_slot_uids(config)
+        .into_iter()
+        .filter(|(_, uid)| {
+            nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(*uid))
+                .ok()
+                .flatten()
+                .is_none()
+        })
+        .map(|(name, uid)| format!("{name} (uid {uid})"))
+        .collect();
+    if !missing.is_empty() {
+        warn!(
+            "missing macOS user accounts for slots: {}; create them before `arsonist install`",
+            missing.join(", ")
+        );
+    }
 }
 
 fn slot_state(config: &Config, slot: &str) -> String {
@@ -245,4 +326,53 @@ pub fn login(auth_file: &Path, registry: &str, username: &str) -> Result<()> {
         auth_file.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crabapple_entitlements_and_slot_uids_validate() {
+        let valid = r#"<plist><dict>
+            <key>com.apple.security.app-sandbox</key><true/>
+            <key>com.apple.security.virtualization</key><true/>
+        </dict></plist>"#;
+        verify_crabapple_entitlements(valid).unwrap();
+
+        let extra = r#"<plist><dict>
+            <key>com.apple.security.app-sandbox</key><true/>
+            <key>com.apple.security.virtualization</key><true/>
+            <key>com.apple.security.network.client</key><true/>
+        </dict></plist>"#;
+        assert!(verify_crabapple_entitlements(extra).is_err());
+        assert!(verify_crabapple_entitlements("<plist><dict/></plist>").is_err());
+
+        let config = Config::parse(
+            r#"
+backend = "crabapple"
+uid_base = 600
+[runner]
+command = ["/bin/true"]
+[sandbox]
+max_concurrent = 2
+memory = "4G"
+[pools.macos]
+image = "ghcr.io/example/macos:latest"
+count = 1
+memory = "8G"
+"#,
+            Path::new("config.toml"),
+            8,
+        )
+        .unwrap();
+        assert_eq!(
+            configured_slot_uids(&config),
+            vec![
+                ("macos-1".into(), 600),
+                ("sandbox-1".into(), 601),
+                ("sandbox-2".into(), 602),
+            ]
+        );
+    }
 }

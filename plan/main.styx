@@ -1559,6 +1559,22 @@ children (
                 id ops.macos-setup
                 title "Add macOS Crabapple entitlement and slot user checks to setup"
                 kind @feat
+                sealed true
+                log (
+                    {
+                        at 2026-12-05T15:03:17.966491Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-05T15:03:53.440646Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {
