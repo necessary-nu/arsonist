@@ -122,6 +122,27 @@ A guest image needs `arsonist` installed and run by a launch agent at login,
 with the user logging in automatically, as in the test fixture
 (`examples/macos_guest_fixture.rs`).
 
+## Warm snapshots
+
+Cold-booting a full macOS VM takes ~15–20 s. On Apple silicon macOS 15+,
+Crabapple supports `VZVirtualMachine` save/restore combined with hot-pluggable
+USB mass storage (`VZXHCIControllerConfiguration` + `VZUSBMassStorageDevice`):
+
+1. On the first boot for a given `(image_digest, cpus, memory_mib, mac_address,
+   arsonist_version, macos_build)`, Arsonist boots a jobless warming VM with an
+   empty XHCI USB controller and zero cache/volume disks attached.
+2. Once `arsonist macos-guest` acquires DHCP and listens on `CONTROL_PORT`, the
+   host sends `ToGuest::Snapshot`. The guest closes that probe connection
+   cleanly, calls `sync()`, and loops back to `accept()` for the real job.
+3. The host sends `SIGUSR1` to Crabapple, which pauses the VM, saves
+   `state.vzvmsave` and its `VZMacMachineIdentifier`, and stops.
+4. Every subsequent boot APFS-clones the snapshotted `disk.img` and `nvram.bin`,
+   restores `state.vzvmsave`, resumes, and hot-attaches any `cache` and
+   per-tenant `volumes` as USB mass storage devices so macOS auto-mounts them
+   fresh with no stale page cache. If restore ever fails (for example after a
+   host macOS update), Arsonist deletes the snapshot and falls back to a cold
+   boot.
+
 ## Tests
 
 `cargo test` runs everything that needs no VM. With `--features

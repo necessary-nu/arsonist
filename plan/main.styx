@@ -1324,4 +1324,49 @@ children (
             }
         )
     }
+
+    {
+        id snapshot
+        title "Warm macOS VM snapshots and USB volume hot-attach for fast boots"
+        kind @perf
+        children (
+            {
+                id snapshot.spec
+                title "Specify macOS warm VM snapshots and USB volume hot-attach"
+                kind @docs
+                sealed true
+                log (
+                    {
+                        at 2026-12-05T02:34:51.05697Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-05T02:35:14.738121Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id snapshot.executor
+                title "Add save, restore and USB disk hot-attach to Crabapple"
+            }
+
+            {
+                id snapshot.host
+                title "Warm, restore and invalidate snapshots for macOS slots and sandboxes"
+            }
+
+            {
+                id snapshot.bench
+                title "Verify and benchmark warm snapshot boots on real macOS VMs"
+                kind @test
+            }
+        )
+    }
 )

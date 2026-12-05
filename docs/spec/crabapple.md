@@ -44,6 +44,18 @@ Virtualization.framework. The [design](../design/crabapple.md) says how.
 > storage, writable only by the slot, with a new machine identifier. The
 > published image MUST NOT change.
 
+> [spec:ars:req:crabapple.snapshot]
+> To avoid paying a cold macOS boot on every job or sandbox run, Arsonist
+> MAY warm and restore a host-local `VZVirtualMachine` snapshot inside the
+> slot user's App Sandbox container, keyed by image digest, CPU count,
+> memory size, MAC address, Arsonist version and host macOS build. The
+> snapshot MUST be taken before any job runs and with zero attached cache
+> or tenant volumes; each restored boot MUST run on fresh APFS clones of
+> the snapshotted disk and auxiliary storage and hot-attach any cache or
+> tenant volumes over USB after resume. If save or restore is unsupported
+> or fails, Arsonist MUST discard the snapshot and fall back cleanly to a
+> cold boot.
+
 ## Executor
 
 > [spec:ars:req:crabapple.executor.process]
