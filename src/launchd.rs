@@ -11,6 +11,7 @@ use crate::{cmd::Cmd, config::Config, info};
 const DAEMON_DIR: &str = "/Library/LaunchDaemons";
 const PREFIX: &str = "nu.necessary.arsonist";
 const IMAGES: &str = "nu.necessary.arsonist.images";
+const SERVE: &str = "nu.necessary.arsonist.serve";
 
 pub fn slot_label(slot: &str) -> String {
     format!("{PREFIX}.slot.{slot}")
@@ -47,6 +48,12 @@ pub fn render(exe: &Path, config: &Config) -> Result<Vec<(String, Value)>> {
         plist["ExitTimeOut"] = 0.into();
         daemons.push((label, plist));
     }
+    if config.sandbox.is_some() {
+        let (label, mut plist) = daemon(SERVE.into(), &["serve"])?;
+        plist["KeepAlive"] = json!(true);
+        plist["ExitTimeOut"] = 0.into();
+        daemons.push((label, plist));
+    }
     Ok(daemons)
 }
 
@@ -80,7 +87,7 @@ pub fn install(config: &Config) -> Result<()> {
         let Some(label) = name
             .to_str()
             .and_then(|n| n.strip_suffix(".plist"))
-            .filter(|l| l.starts_with(&slot_label("")))
+            .filter(|l| l.starts_with(&slot_label("")) || *l == SERVE)
         else {
             continue;
         };
@@ -157,5 +164,32 @@ memory = "8G"
         );
         assert_eq!(slot["KeepAlive"], json!({ "SuccessfulExit": false }));
         assert_eq!(daemons[0].1["StartInterval"], 300);
+
+        let with_sandbox = Config::parse(
+            r#"
+backend = "crabapple"
+state_dir = "/var/arsonist"
+[runner]
+command = ["/bin/true"]
+[sandbox]
+max_concurrent = 1
+[pools.macos]
+image = "macos-image"
+count = 0
+memory = "8G"
+"#,
+            Path::new("/etc/arsonist/config.toml"),
+            4,
+        )
+        .unwrap();
+        let daemons = render(Path::new("/usr/local/bin/arsonist"), &with_sandbox).unwrap();
+        assert_eq!(
+            daemons.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(),
+            [
+                "nu.necessary.arsonist.images",
+                "nu.necessary.arsonist.serve"
+            ]
+        );
+        assert_eq!(daemons[1].1["KeepAlive"], json!(true));
     }
 }

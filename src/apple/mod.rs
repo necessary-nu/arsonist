@@ -211,8 +211,15 @@ fn job(
         stdio: true,
         bridges: vec![],
         volumes: vec![],
+        info: Some(crate::protocol::VmInfo {
+            slot: slot.name.clone(),
+            host: slot::host_name(),
+            image: image.meta.image.clone(),
+            kernel: "darwin".into(),
+            arsonist: env!("CARGO_PKG_VERSION").into(),
+        }),
     };
-    let mut bytes = serde_json::to_vec(&ToGuest::Job(job))?;
+    let mut bytes = serde_json::to_vec(&ToGuest::Job(Box::new(job)))?;
     bytes.push(b'\n');
     bytes.extend(files);
     Ok(bytes)

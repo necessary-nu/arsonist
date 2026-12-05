@@ -74,6 +74,13 @@ pub fn run(interface: &str) -> Result<()> {
     }
     let mut agent = Command::new(&job.agent[0]);
     agent.args(&job.agent[1..]).env("PATH", DEFAULT_PATH);
+    if let Some(info) = &job.info {
+        let dir = std::env::temp_dir().join("arsonist");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("vm.json");
+        fs::write(&path, serde_json::to_vec_pretty(info)?)?;
+        agent.env("ARSONIST_VM_INFO", &path);
+    }
     agent.envs(job.env.iter().map(|(k, v)| (k, v)));
     let to_host = Arc::new(Mutex::new(control));
     if job.ssh_agent {
@@ -142,6 +149,7 @@ pub(super) fn receive(from_host: &mut impl BufRead, root: &Path) -> Result<Job> 
     let ToGuest::Job(job) = serde_json::from_str(&line).context("reading the job")? else {
         bail!("the host sent something before the job");
     };
+    let job = *job;
     // The archive ends before its padding does; what follows is the host's.
     let mut files = from_host.take(job.files);
     if job.files > 0 {

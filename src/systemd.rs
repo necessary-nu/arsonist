@@ -14,6 +14,7 @@ const WANTS_DIR: &str = "/etc/systemd/system/multi-user.target.wants";
 const NETWORK_UNIT: &str = "arsonist-network.service";
 const IMAGES_UNIT: &str = "arsonist-images.service";
 const IMAGES_TIMER: &str = "arsonist-images.timer";
+const SERVE_UNIT: &str = "arsonist-serve.service";
 
 pub fn slot_unit(slot: &str) -> String {
     format!("arsonist@{slot}.service")
@@ -21,10 +22,10 @@ pub fn slot_unit(slot: &str) -> String {
 
 // [spec:ars:def:host.operations.slot-unit]
 // [spec:ars:sem:host.operations.image-timer]
-pub fn render_units(exe: &Path, config: &Path) -> Vec<(&'static str, String)> {
+pub fn render_units(exe: &Path, config: &Path, include_serve: bool) -> Vec<(&'static str, String)> {
     let run = |args: &str| format!("{} --config {} {args}", exe.display(), config.display());
     let header = "# Written by `arsonist install`; run it again after changing the config.\n";
-    vec![
+    let mut units = vec![
         (
             NETWORK_UNIT,
             format!(
@@ -103,7 +104,32 @@ WantedBy=timers.target
 "
             ),
         ),
-    ]
+    ];
+    if include_serve {
+        units.push((
+            SERVE_UNIT,
+            format!(
+                "{header}
+[Unit]
+Description=arsonist: local Unix-socket daemon for on-demand sandboxes
+Requires={NETWORK_UNIT}
+After={NETWORK_UNIT}
+
+[Service]
+ExecStart={}
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=infinity
+
+[Install]
+WantedBy=multi-user.target
+",
+                run("serve")
+            ),
+        ));
+    }
+    units
 }
 
 fn enabled_slots() -> Result<Vec<String>> {
@@ -132,7 +158,7 @@ fn enabled_slots() -> Result<Vec<String>> {
 pub fn install(config: &Config) -> Result<()> {
     let exe = std::env::current_exe()?;
     let config_path = fs::canonicalize(&config.path)?;
-    for (name, text) in render_units(&exe, &config_path) {
+    for (name, text) in render_units(&exe, &config_path, config.sandbox.is_some()) {
         let path = Path::new(UNIT_DIR).join(name);
         fs::write(&path, text)?;
         info!("wrote {}", path.display());
@@ -144,6 +170,17 @@ pub fn install(config: &Config) -> Result<()> {
     Cmd::new("systemctl")
         .args(["start", "--no-block", IMAGES_UNIT])
         .run()?;
+    if config.sandbox.is_some() {
+        Cmd::new("systemctl")
+            .args(["enable", "--now", "--no-block", SERVE_UNIT])
+            .run()?;
+    } else if Path::new(UNIT_DIR).join(SERVE_UNIT).exists() {
+        Cmd::new("systemctl")
+            .args(["disable", "--now", "--no-block", SERVE_UNIT])
+            .ok_codes(&[1])
+            .run()?;
+        let _ = fs::remove_file(Path::new(UNIT_DIR).join(SERVE_UNIT));
+    }
 
     for name in enabled_slots()? {
         if !config.slots.iter().any(|s| s.name == name) {
@@ -175,6 +212,7 @@ mod tests {
         let units = render_units(
             Path::new("/usr/local/bin/arsonist"),
             Path::new("/etc/arsonist/config.toml"),
+            false,
         );
         let names: Vec<_> = units.iter().map(|(n, _)| *n).collect();
         assert_eq!(
@@ -192,5 +230,13 @@ mod tests {
         ));
         assert!(slot.contains("TimeoutStopSec=infinity"));
         assert!(slot.contains("KillMode=mixed"));
+
+        let with_serve = render_units(
+            Path::new("/usr/local/bin/arsonist"),
+            Path::new("/etc/arsonist/config.toml"),
+            true,
+        );
+        assert_eq!(with_serve.last().unwrap().0, SERVE_UNIT);
+        assert!(with_serve.last().unwrap().1.contains(" serve\n"));
     }
 }

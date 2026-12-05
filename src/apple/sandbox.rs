@@ -222,6 +222,13 @@ pub(crate) fn run(
         validated.stdio,
         guest_bridges,
         staged.guest_volumes,
+        Some(crate::protocol::VmInfo {
+            slot: slot.name.clone(),
+            host: crate::slot::host_name(),
+            image: image.meta.image.clone(),
+            kernel: "darwin".into(),
+            arsonist: env!("CARGO_PKG_VERSION").into(),
+        }),
     )?;
 
     let mut cmd = user.command(&config.crabapple.executable);
@@ -459,6 +466,7 @@ fn spawn_stdio_relay(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn pack_job_payload(
     command: &[String],
     env: &[(String, String)],
@@ -467,6 +475,7 @@ pub(crate) fn pack_job_payload(
     stdio: bool,
     bridges: Vec<crate::sandbox::io::GuestEndpoint>,
     volumes: Vec<GuestVolume>,
+    info: Option<crate::protocol::VmInfo>,
 ) -> Result<Vec<u8>> {
     let files = if shared_files.is_empty() && inline_files.is_empty() {
         vec![]
@@ -512,8 +521,9 @@ pub(crate) fn pack_job_payload(
         stdio,
         bridges,
         volumes,
+        info,
     };
-    let mut bytes = serde_json::to_vec(&ToGuest::Job(job))?;
+    let mut bytes = serde_json::to_vec(&ToGuest::Job(Box::new(job)))?;
     bytes.push(b'\n');
     bytes.extend(files);
     Ok(bytes)
@@ -559,6 +569,13 @@ mod tests {
                 label: "av-0123456789abc".into(),
                 guest_path: "/Users/admin/profile".into(),
             }],
+            Some(crate::protocol::VmInfo {
+                slot: "sandbox-1".into(),
+                host: "mac01".into(),
+                image: "img@sha256:1".into(),
+                kernel: "darwin".into(),
+                arsonist: "0.1.0".into(),
+            }),
         )
         .unwrap();
 
@@ -569,6 +586,7 @@ mod tests {
         assert!(job.stdio);
         assert_eq!(job.bridges, [GuestEndpoint::Tcp { port: 4400 }]);
         assert_eq!(job.volumes.len(), 1);
+        assert_eq!(job.info.as_ref().unwrap().slot, "sandbox-1");
         assert_eq!(
             fs::read(dir.join("private/tmp/inline.txt")).unwrap(),
             b"hello"
@@ -615,6 +633,7 @@ mod tests {
             false,
             vec![],
             vec![],
+            None,
         )
         .unwrap();
 

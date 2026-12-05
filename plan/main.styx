@@ -1283,6 +1283,22 @@ children (
             {
                 id parity.services
                 title "Install sandbox serve service and write macOS guest vm.json"
+                sealed true
+                log (
+                    {
+                        at 2026-12-05T00:47:14.780798Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-05T00:48:21.774352Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

@@ -38,7 +38,8 @@ pub fn install(config: &Config, print: bool) -> Result<()> {
         #[cfg(target_os = "macos")]
         (Backend::Crabapple, false) => crate::launchd::install(config),
         (_, true) => {
-            for (name, text) in systemd::render_units(&exe, &config.path) {
+            for (name, text) in systemd::render_units(&exe, &config.path, config.sandbox.is_some())
+            {
                 println!("# {name}\n{text}");
             }
             Ok(())

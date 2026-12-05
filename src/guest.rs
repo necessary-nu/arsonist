@@ -504,6 +504,7 @@ fn environment(config: &GuestConfig, identity: Option<&GuestIdentity>) -> HashMa
         ("PATH", DEFAULT_PATH),
         ("HOME", home),
         ("HOSTNAME", &config.hostname),
+        ("ARSONIST_VM_INFO", VM_INFO_PATH),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
