@@ -758,26 +758,44 @@ impl Client {
         outcome.context("daemon closed NDJSON stream before exit event")
     }
 
-    pub fn run_framed(&self, request: &RunRequest, mut io: RunIo) -> Result<(String, i32)> {
+    pub fn run_framed(&self, request: &RunRequest, io: RunIo) -> Result<(String, i32)> {
+        self.run_framed_with_id(request, io, |_| {})
+    }
+
+    pub fn run_framed_with_id(
+        &self,
+        request: &RunRequest,
+        mut io: RunIo,
+        on_id: impl FnOnce(&str),
+    ) -> Result<(String, i32)> {
         let payload = serde_json::to_vec(request)?;
         let mut stream = self.connect()?;
-        write!(
-            stream,
-            "POST /v1/runs?stream=framed HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: Upgrade\r\nUpgrade: arsonist-stdio\r\n\r\n",
-            payload.len()
-        )?;
-        stream.write_all(&payload)?;
-        stream.flush()?;
+        let write_res = (|| -> io::Result<()> {
+            write!(
+                stream,
+                "POST /v1/runs?stream=framed HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: Upgrade\r\nUpgrade: arsonist-stdio\r\n\r\n",
+                payload.len()
+            )?;
+            stream.write_all(&payload)?;
+            stream.flush()
+        })();
 
         let mut writer = stream.try_clone()?;
         let mut reader = BufReader::new(stream);
-        let head = read_response_head(&mut reader)?;
+        let head = match read_response_head(&mut reader) {
+            Ok(head) => head,
+            Err(read_err) => match write_res {
+                Err(write_err) => return Err(write_err.into()),
+                Ok(()) => return Err(read_err),
+            },
+        };
         if head.status != 101 {
             let mut body = String::new();
             reader.read_to_string(&mut body)?;
             bail!("daemon returned HTTP {}: {}", head.status, body.trim());
         }
         let run_id = head.run_id.unwrap_or_default();
+        on_id(&run_id);
 
         let stdin_rx = io.stdin.take();
         let writer_thread = thread::spawn(move || {

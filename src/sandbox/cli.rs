@@ -6,11 +6,12 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -177,6 +178,28 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
     serve_until(&socket, manager, sandbox.allowed_uids, shutdown)
 }
 
+/// Coordinates `SIGINT`/`SIGTERM` cancellation with asynchronous run-ID
+/// discovery: first signal drains, second forces; a signal arriving before the
+/// run ID is known fires immediately once the ID arrives.
+#[derive(Default)]
+struct CancelState {
+    run_id: Option<String>,
+    signals: u8,
+}
+
+impl CancelState {
+    fn set_run_id(&mut self, id: String) -> Option<(String, bool)> {
+        self.run_id = Some(id.clone());
+        (self.signals > 0).then_some((id, self.signals >= 2))
+    }
+
+    fn on_signal(&mut self) -> Option<(String, bool)> {
+        self.signals = self.signals.saturating_add(1);
+        let id = self.run_id.clone()?;
+        Some((id, self.signals >= 2))
+    }
+}
+
 // [spec:ars:req:sandbox.daemon]
 pub fn run_command(
     config_path: &Path,
@@ -184,6 +207,10 @@ pub fn run_command(
     direct: bool,
     request: RunRequest,
 ) -> Result<i32> {
+    let signals = Signals::block(&[Signal::SIGINT, Signal::SIGTERM])?;
+    let cancel_state = Arc::new(Mutex::new(CancelState::default()));
+    let finished = Arc::new(AtomicBool::new(false));
+
     let (tx, rx) = mpsc::sync_channel::<StdinInput>(16);
     if request.stdio {
         thread::spawn(move || {
@@ -221,15 +248,71 @@ pub fn run_command(
         }),
     };
 
-    if let Some(sock) = resolve_daemon_socket(config_path, socket, direct) {
-        let (_id, code) = Client::new(sock).run_framed(&request, io)?;
-        Ok(code)
-    } else {
+    let daemon_sock = resolve_daemon_socket(config_path, socket, direct);
+    let direct_manager = if daemon_sock.is_none() {
         let config = Arc::new(Config::load(config_path)?);
-        let manager = SandboxManager::new(config)?;
-        let outcome = manager.run_ephemeral(&request, io, |_| {})?;
-        Ok(outcome.exit_code)
-    }
+        Some(Arc::new(SandboxManager::new(config)?))
+    } else {
+        None
+    };
+
+    type CancelFn = Arc<dyn Fn(&str, bool) + Send + Sync>;
+    let cancel_fn: CancelFn = match (&daemon_sock, &direct_manager) {
+        (Some(sock), _) => {
+            let client = Client::new(sock.clone());
+            Arc::new(move |id, force| {
+                let _ = client.cancel_run(id, force);
+            })
+        }
+        (None, Some(mgr)) => {
+            let mgr = mgr.clone();
+            Arc::new(move |id, force| {
+                let _ = mgr.cancel(id, force);
+            })
+        }
+        (None, None) => unreachable!(),
+    };
+
+    let sig_state = cancel_state.clone();
+    let sig_done = finished.clone();
+    let sig_cancel = cancel_fn.clone();
+    let sig_thread = thread::spawn(move || {
+        while !sig_done.load(Ordering::Acquire) {
+            if let Ok(Some(_)) = signals.wait(Some(Duration::from_millis(50))) {
+                let action = sig_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .on_signal();
+                if let Some((id, force)) = action {
+                    sig_cancel(&id, force);
+                }
+            }
+        }
+    });
+
+    let on_id = |id: &str| {
+        let action = cancel_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_run_id(id.to_owned());
+        if let Some((id, force)) = action {
+            cancel_fn(&id, force);
+        }
+    };
+
+    let result = match (daemon_sock, direct_manager) {
+        (Some(sock), _) => Client::new(sock)
+            .run_framed_with_id(&request, io, on_id)
+            .map(|(_id, code)| code),
+        (None, Some(manager)) => manager
+            .run_ephemeral(&request, io, on_id)
+            .map(|outcome| outcome.exit_code),
+        (None, None) => unreachable!(),
+    };
+
+    finished.store(true, Ordering::Release);
+    let _ = sig_thread.join();
+    result
 }
 
 // [spec:ars:req:sandbox.daemon]
@@ -329,5 +412,21 @@ mod tests {
         assert_eq!(inline.mode, 0o600);
         assert_eq!(inline.decode().unwrap().data, b"{}");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cancel_state_defers_early_signals_and_escalates() {
+        let mut s = CancelState::default();
+        assert_eq!(s.on_signal(), None);
+        assert_eq!(s.set_run_id("run-1".into()), Some(("run-1".into(), false)));
+        assert_eq!(s.on_signal(), Some(("run-1".into(), true)));
+
+        let mut early_force = CancelState::default();
+        assert_eq!(early_force.on_signal(), None);
+        assert_eq!(early_force.on_signal(), None);
+        assert_eq!(
+            early_force.set_run_id("run-2".into()),
+            Some(("run-2".into(), true))
+        );
     }
 }

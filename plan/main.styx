@@ -1515,6 +1515,22 @@ children (
                 id ops.run-signals
                 title "Forward SIGINT and SIGTERM in arsonist run to cancel VM"
                 kind @fix
+                sealed true
+                log (
+                    {
+                        at 2026-12-05T14:58:30.891858Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-05T14:59:12.221166Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

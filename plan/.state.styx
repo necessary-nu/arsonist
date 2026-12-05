@@ -182,6 +182,7 @@ assertions (
     {id sandbox.daemon-close, kind @complete, author "brendan@necessary.nu", at 2026-12-05T13:01:34.622005Z}
     {id ops.ci-macos, kind @complete, author "brendan@necessary.nu", at 2026-12-05T14:56:39.184258Z}
     {id ops.images-pull, kind @complete, author "brendan@necessary.nu", at 2026-12-05T14:58:20.05382Z}
+    {id ops.run-signals, kind @complete, author "brendan@necessary.nu", at 2026-12-05T14:59:12.221166Z}
 )
 
 impl_evidence (
