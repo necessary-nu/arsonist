@@ -506,6 +506,13 @@ impl_evidence (
         {id sandbox.bridges, version 0}
         {id sandbox.stdio, version 0}
     )}
+    {id sandbox.network, covered_rules (
+        sandbox.network
+    ), covered_claims (
+        {impl_name main, rule sandbox.network}
+    ), rule_versions_seen (
+        {id sandbox.network, version 0}
+    )}
     {id sandbox.volumes, covered_rules (
         sandbox.volumes
     ), covered_claims (

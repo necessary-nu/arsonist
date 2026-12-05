@@ -214,6 +214,8 @@ fn resolver_selection_uses_the_egress_policy() {
         index: 1,
         subnet: "172.30.0.0/16".parse().unwrap(),
         current: Addresses::default(),
+        allowlist: None,
+        allowed_dns: BTreeSet::new(),
     };
     uplink.current.host.insert("192.168.1.2".parse().unwrap());
     uplink
@@ -249,4 +251,28 @@ fn resolver_selection_uses_the_egress_policy() {
     assert!(uplink.select_resolvers(&[]).is_err());
     let too_many = ["1.1.1.1", "1.0.0.1", "9.9.9.9", "8.8.8.8"].map(|s| s.parse().unwrap());
     assert!(uplink.select_resolvers(&too_many).is_err());
+}
+
+// [spec:ars:req:sandbox.network/test]
+#[test]
+fn allowlist_restricts_uplink_egress_and_permits_dns() {
+    let mut uplink = Uplink {
+        name: "en0".into(),
+        index: 1,
+        subnet: "172.30.0.0/16".parse().unwrap(),
+        current: Addresses::default(),
+        allowlist: None,
+        allowed_dns: BTreeSet::new(),
+    };
+    uplink.current.host.insert("192.168.1.2".parse().unwrap());
+    uplink.set_allowlist(
+        vec!["203.0.113.0/24".parse().unwrap()],
+        &[Ipv4Addr::new(1, 1, 1, 1)],
+    );
+    assert!(uplink.allows("203.0.113.5:443".parse().unwrap()));
+    assert!(uplink.allows("1.1.1.1:53".parse().unwrap()));
+    assert!(!uplink.allows("1.1.1.1:443".parse().unwrap()));
+    assert!(!uplink.allows("8.8.8.8:443".parse().unwrap()));
+    assert!(!uplink.allows("192.168.1.2:443".parse().unwrap()));
+    assert!(!uplink.allows("172.30.0.2:443".parse().unwrap()));
 }

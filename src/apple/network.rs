@@ -7,7 +7,7 @@ use nix::{
     sys::socket::SockType,
 };
 
-use crate::{cmd::Cmd, config::Network, net::Subnet};
+use crate::{cmd::Cmd, config::Network, net::Subnet, sandbox::network::Ipv4Cidr};
 
 mod socket;
 
@@ -16,6 +16,8 @@ pub struct Uplink {
     index: u32,
     subnet: Subnet,
     current: Addresses,
+    allowlist: Option<Vec<Ipv4Cidr>>,
+    allowed_dns: BTreeSet<Ipv4Addr>,
 }
 
 #[derive(Default)]
@@ -46,6 +48,8 @@ impl Uplink {
             index,
             subnet: network.subnet,
             current: Addresses::default(),
+            allowlist: None,
+            allowed_dns: BTreeSet::new(),
         };
         uplink.refresh()?;
         Ok(uplink)
@@ -56,8 +60,26 @@ impl Uplink {
         Ok(())
     }
 
+    // [spec:ars:req:sandbox.network]
+    pub fn set_allowlist(&mut self, cidrs: Vec<Ipv4Cidr>, dns: &[Ipv4Addr]) {
+        self.allowlist = Some(cidrs);
+        self.allowed_dns = dns.iter().copied().collect();
+    }
+
+    fn allowlist_permits(&self, destination: SocketAddrV4) -> bool {
+        let Some(cidrs) = &self.allowlist else {
+            return true;
+        };
+        if destination.port() == 53 && self.allowed_dns.contains(destination.ip()) {
+            return true;
+        }
+        cidrs.iter().any(|c| c.contains(*destination.ip()))
+    }
+
     pub(crate) fn allows(&self, destination: SocketAddrV4) -> bool {
-        destination.port() != 0 && self.current.permits(self.subnet, *destination.ip())
+        destination.port() != 0
+            && self.current.permits(self.subnet, *destination.ip())
+            && self.allowlist_permits(destination)
     }
 
     pub fn resolvers(&self, configured: &[Ipv4Addr]) -> Result<Vec<Ipv4Addr>> {
@@ -110,7 +132,9 @@ impl Uplink {
     pub fn connect(&self, destination: SocketAddrV4, kind: SockType) -> Result<OwnedFd> {
         let addresses = self.addresses()?;
         ensure!(
-            destination.port() != 0 && addresses.permits(self.subnet, *destination.ip()),
+            destination.port() != 0
+                && addresses.permits(self.subnet, *destination.ip())
+                && self.allowlist_permits(destination),
             "guest destination {destination} is outside the egress policy"
         );
         socket::connect(self.index, destination, kind)

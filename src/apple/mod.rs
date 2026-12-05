@@ -34,7 +34,7 @@ use crate::{
 pub(crate) mod cache;
 pub mod guest;
 pub(crate) mod link;
-pub(crate) mod network;
+pub mod network;
 pub mod protocol;
 
 use protocol::{Job, ToGuest, ToHost};
