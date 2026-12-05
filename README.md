@@ -1,212 +1,193 @@
 # arsonist
 
-Buildkite agents in single-use Firecracker microVMs, booted straight from
-OCI images.
+Single-use microVMs from OCI images on **Linux** (Firecracker) and **Apple silicon macOS** (Crabapple).
 
-A host runs a fixed set of **slots**. A slot boots a microVM, the VM's agent
-takes one job (`--disconnect-after-job`), and when the job is done the VM is
-thrown away and the slot boots a new one. Every job starts from a clean root
-filesystem, gets its own kernel, and can run a real `dockerd`. No Docker,
-sysbox or privileged containers on the host.
+Every run boots a fresh VM with its own kernel, clean copy-on-write root filesystem, and hardware isolation — then throws the VM away on exit. No Docker daemon, sysbox, or privileged containers on the host. One binary acts as both the host controller and the guest bootstrap (`/init` on Linux, `arsonist macos-guest` on macOS).
 
-It is one static binary. On the host it converts images, sets up the
-network and runs the slots under systemd; inside each VM the same binary is
-init.
+## Two ways to use it
 
-## How it works
+| Mode | Driven by | Best for |
+| --- | --- | --- |
+| **CI pools (slots)** | `systemd` / `launchd` looping one job per boot | Buildkite, GitHub Actions ephemeral runners, GitLab, or custom CI workers |
+| **On-demand sandboxes** | `arsonist serve` (Unix-socket API) or `arsonist run` (CLI) | Multi-tenant workloads, hosted coding/ACP agents, untrusted code execution |
 
+Both modes share the same image pipeline, per-slot `/30` subnet & UID isolation, and Linux/macOS backends. Dynamic sandboxes lease non-overlapping slot indices above any configured static pools.
+
+## Architecture
+
+```text
+  CI pools (systemd / launchd)              On-demand callers (app server / CLI)
+              │                                       │  Unix socket (HTTP/NDJSON or framed stdio)
+              ▼                                       ▼
+      arsonist slot run                       arsonist serve
+              └───────────────────┬───────────────────┘
+                                  ▼
+         ┌────────────────────────┴────────────────────────┐
+         │ Linux: Firecracker                              │ macOS: Crabapple
+         ├─────────────────────────────────────────────────┼──────────────────────────────────────
+         │ OCI layers → flattened read-only EROFS          │ APFS clonefile of macOS guest bundle
+         │ Static arsonist as initramfs /init              │ LaunchAgent runs arsonist macos-guest
+         │ Jailer chroot + per-slot UID + cgroup v2        │ App Sandbox + Virtualization.framework
+         │ TAP + nftables (none / egress / allowlist)      │ Userspace smoltcp Link + DHCP/NAT/ACL
+         │ vsock: SSH agent, stdio, host-service bridges   │ Link TCP: control, SSH, stdio, bridges
+         │ ext4 scratch + cache + per-tenant volumes       │ APFS cache + per-tenant volumes
+         └─────────────────────────────────────────────────┴──────────────────────────────────────
 ```
-image (any OCI/Docker image with buildkite-agent on its PATH)
-  │  arsonist images update: resolve tag → linux/amd64 digest, download the
-  │  layers, flatten them, stream through mkfs.erofs
-  ▼
-/var/lib/arsonist/images/<ref>/<digest>/rootfs.erofs      ← current symlink
-/var/lib/arsonist/kernel/<digest>/vmlinux                 ← current symlink
 
-arsonist@<slot>.service ── per boot ─┬─ initrd.cpio: arsonist as /init, plus this
-                                     │  boot's config, token and shared files
-                                     ├─ rootfs.erofs (hard link, read-only)
-                                     ├─ scratch.ext4 (new, empty)
-                                     ├─ cache.ext4 (the slot's, kept)
-                                     └─ jailer ─▶ firecracker ─▶ guest
+### Generic CI runners (`[runner]`)
+
+Arsonist is runner-agnostic. Configure a workload once under `[runner]` and override per pool under `[pools.<name>]`:
+
+- `command` — guest argv for one job (optional on Linux, where the image's OCI `ENTRYPOINT`, `CMD`, `USER`, and `WORKDIR` are honoured automatically).
+- `env` & `env_files` — static environment and host files read fresh and trimmed on every boot (kept in guest memory, never written to guest disks).
+- `prepare` — optional host pre-boot hook receiving slot/image metadata as JSON on stdin and returning per-boot `command`/`env` JSON on stdout (for JIT registration tokens, dynamic labels, etc.).
+- `dockerd` — if the Linux image ships `dockerd`, guest init starts it automatically so jobs can build and run containers inside their own VM.
+
+### On-demand sandboxes (`[sandbox]`)
+
+Built for services that need one hardware-isolated VM per request without granting the caller root:
+
+- **Streaming stdio**: full-duplex stdin/stdout/stderr over vsock (Linux) or the guest Link (macOS) with bounded 64 KiB frames, backpressure, stdin EOF half-close, and exact guest exit-code propagation.
+- **Named per-tenant volumes**: isolated ext4 (Linux) or APFS (macOS) images under `<state_dir>/volumes/`, guarded by exclusive advisory `flock` locks so concurrent runs cannot corrupt a volume and active volumes cannot be deleted.
+- **Scoped host-service bridges**: expose allowlisted host Unix sockets or loopback TCP ports inside one guest (for example an MCP callback endpoint on `127.0.0.1:4400`) without exposing the host or LAN; revoked immediately when the run ends.
+- **Per-run network policies**:
+  - `none` — no NIC on Linux, no uplink on macOS; all egress dropped while stdio and bridges keep working.
+  - `egress` — internet uplink only; host, other slots, loopback, and broadcast denied.
+  - `allowlist` — default-deny egress except explicitly listed IPv4 CIDRs and host-resolved hostnames.
+- **Local Unix-socket daemon (`arsonist serve`)**: mode `0660` with `SO_PEERCRED` / `getpeereid` peer-UID access control so unprivileged apps can launch VMs safely.
+
+### OpenBao SSH signing (`[ssh_agent]`)
+
+With `[ssh_agent]` configured, guests get `SSH_AUTH_SOCK` backed by an Ed25519 key in OpenBao's transit engine via [bao-ssh-agent](crates/bao-ssh-agent). The private key and AppRole credentials never enter any VM, and every signature is logged under the requesting slot.
+
+## Quick start
+
+### On-demand sandboxes
+
+Configure `[sandbox]` in `/etc/arsonist/config.toml` (see [`config.example.toml`](config.example.toml) or [`config.macos.example.toml`](config.macos.example.toml)):
+
+```toml
+[sandbox]
+socket = "/run/arsonist/daemon.sock"
+max_concurrent = 4
+allowed_uids = [1000]
+memory = "2G"
+timeout_secs = 1800
+
+[sandbox.bridges.mcp]
+kind = "tcp"
+port = 4400
 ```
 
-**Images** are ordinary container images. The host checks each pool's tag
-every five minutes. A new digest is downloaded and its layers flattened the
-way overlayfs would stack them, whiteouts and opaque directories included,
-then streamed into `mkfs.erofs`. The image config's `Env` is kept, as Docker
-would have set it. An image with no `buildkite-agent` on its `PATH` is
-refused before it can reach a slot.
+Start the host daemon and run ephemeral VMs from the CLI or over the Unix socket:
 
-**Every boot** gets a fresh initramfs holding this binary as `/init` and a
-JSON config: the agent's token, name and tags, the image's environment, the
-cache paths, and copies of the host files listed under `[[files]]` (hooks,
-secrets). Secrets live in the guest's memory, nowhere on its disks. Nothing
-in the image has to know about arsonist.
+```sh
+# Host daemon (runs privileged; callers stay unprivileged)
+sudo arsonist serve
 
-**In the guest**, init finds the drives by superblock (the one erofs, and
-ext4 labels `arsonist-scratch` and `arsonist-cache`), puts the image under an
-overlay whose upper layer is the scratch disk, and switches into it. It
-mounts what a container runtime would, binds each `cache.paths` entry from
-the cache disk, binds the shared files, starts `dockerd` if the image has
-it, and runs `buildkite-agent start --disconnect-after-job`, by default with
-`--no-pty`: jobs get no terminal, so a tool that would prompt (ssh asking
-about a host key, git for a password) fails instead of waiting for an
-answer. When the agent
-exits, init stops everything, puts the cache disk away cleanly and resets
-the VM. Firecracker exits and the slot boots the next VM.
+# Ephemeral run with streaming stdio, per-tenant volume, scoped bridge, and no internet
+arsonist run \
+  --image ghcr.io/example/agent:latest \
+  --volume tenant_a:/home/agent/profile:512 \
+  --bridge mcp:tcp:4400 \
+  --network none \
+  -- /usr/local/bin/agent-acp
 
-**The kernel** is Amazon Linux's `microvm-kernel-*` tree built with
-Firecracker's own guest config for that series, which is the combination
-Firecracker validates, plus [`kernel/arsonist.config`](kernel/arsonist.config).
-CI publishes it as `ghcr.io/necessary-nu/arsonist-kernel:latest`, a public
-package, and hosts pull it like any image. Its source is the Amazon Linux
-tag `KERNEL_TAG` in [`kernel/Dockerfile`](kernel/Dockerfile) names, configured
-as that file says; the image carries the resulting `/config` beside
-`/vmlinux`.
+# Inspect or remove tenant volumes (refuses deletion while locked by an active run)
+arsonist volume list
+arsonist volume delete tenant_a
+```
 
-**Networking**: slot _n_ gets a tap `arsonist<n>` and the _n_th /30 of
-`network.subnet`. The kernel configures the guest from `ip=`, so the guest
-runs no DHCP. The host NATs the guests out; guests cannot reach each other
-or open connections to the host.
+#### Daemon HTTP API (`arsonist serve`)
 
-**Isolation**: Firecracker runs under its jailer, chrooted, as its own uid
-per slot (`uid_base + n`), inside the slot unit's cgroup. A VM's memory and
-CPUs are bounded by its size.
+| Endpoint | Behaviour |
+| --- | --- |
+| `POST /v1/runs` | Streams NDJSON events (`started`, `stdout`, `stderr`, `exited`, `error`) |
+| `POST /v1/runs?stream=framed` | Upgrades (`101`) with `X-Arsonist-Run-Id` to full-duplex framed stdio |
+| `POST /v1/runs/{id}/cancel` | Sends one graceful `SIGTERM` drain (`?force=1` powers off immediately) |
+| `GET /v1/volumes` | Lists named volumes, byte sizes, and lock state |
+| `DELETE /v1/volumes/{name}` | Removes an unlocked volume (`409 Conflict` if in use, `404` if absent) |
 
-**The ssh agent**: with `[ssh_agent]` configured, jobs find an agent at
-`SSH_AUTH_SOCK` whose one key is an Ed25519 key in OpenBao's transit
-engine. Guest init bridges that socket over vsock to the slot on the host,
-which answers as [bao-ssh-agent](crates/bao-ssh-agent) and has OpenBao sign.
-Jobs can use the key for as long as their VM lives, but cannot take it
-away: it is not in the VM, and nor is the AppRole the host logs in to
-OpenBao with. Every signature is logged under the slot that asked for it.
+### CI pools on Linux
 
-## Stopping and rolling out
-
-There is nothing to drain. Each slot boots its next VM from whatever
-`current` points at once its job ends, and a running VM keeps the image it
-booted from, since its jail holds hard links to it.
-
-`systemctl stop arsonist@linux-1` asks the guest to stop with Ctrl-Alt-Del.
-Init passes one SIGTERM to the agent, which finishes its job and exits; then
-the VM resets and the slot stops. A second stop signal kills the VM.
-
-Upgrading arsonist itself works the same way: replace the binary, and each
-slot restarts into the new one between jobs.
-
-By default a slot's cache disk starts over when its pool's image changes.
-It also starts over when it is more than `cache.reset_usage` full at boot,
-when its configured size changes, or when `e2fsck` cannot repair it.
-
-To hold a pool on a known-good image, pin its digest:
-`image = "ghcr.io/divvun/divvun-actions:ubuntu-latest@sha256:…"`.
-
-## Setting up a host
-
-Requirements: x86_64 with `/dev/kvm`, systemd with cgroup v2, and apt for
-the automatic package install (Ubuntu 24.04 is what this targets).
-
-Hosts need registry credentials only for private images their pools boot,
-saved with `arsonist auth login`; the kernel needs none.
+Requirements: `x86_64` Linux with `/dev/kvm`, systemd with cgroup v2, and Ubuntu/Debian `apt` for `arsonist setup`.
 
 ```sh
 gh release download --repo necessary-nu/arsonist --pattern arsonist-x86_64-linux
 sudo install -m 755 arsonist-x86_64-linux /usr/local/bin/arsonist
-sudo arsonist setup          # e2fsprogs, erofs-utils, iproute2, nftables; pinned Firecracker; example config
+sudo arsonist setup          # installs e2fsprogs, erofs-utils, iproute2, nftables, pinned Firecracker, example config
 sudoedit /etc/arsonist/config.toml
-echo -n "$BUILDKITE_AGENT_TOKEN" | sudo install -m 600 /dev/stdin /etc/arsonist/agent-token
-echo -n "$GHCR_TOKEN" | sudo arsonist auth login ghcr.io -u <github user>   # private images only
-sudo arsonist install        # systemd units, one arsonist@<slot> per slot
+echo -n "$RUNNER_TOKEN" | sudo install -m 600 /dev/stdin /etc/arsonist/agent-token
+echo -n "$GHCR_TOKEN"   | sudo arsonist auth login ghcr.io -u <user>   # private registries only
+sudo arsonist install        # writes & enables systemd units (arsonist@<slot>, network, image timer)
 sudo arsonist status
 ```
 
-For the ssh agent, make the transit key and an AppRole that may only use
-it, as [bao-ssh-agent's README](crates/bao-ssh-agent/README.md#setting-up-openbao)
-shows. Then give the host the AppRole, and register the key with the git
-host:
+The Firecracker guest kernel (`ghcr.io/necessary-nu/arsonist-kernel:latest`, built from Amazon Linux `microvm-kernel-*` with [`kernel/arsonist.config`](kernel/arsonist.config)) is pulled automatically alongside pool images.
+
+If Docker also runs on the host, Arsonist inserts allowances in `DOCKER-USER`; other default-drop firewalls (such as `ufw`) must permit forwarding on `arsonist+`.
+
+### CI pools and sandboxes on macOS
+
+On Apple silicon, set `backend = "crabapple"` and sign [Crabapple](crates/crabapple) with `crates/crabapple/package.sh`. Each slot runs as its own macOS user (`uid_base + index`) inside Crabapple's App Sandbox container, with slots managed as launchd daemons. See [`docs/design/crabapple.md`](docs/design/crabapple.md) and [`config.macos.example.toml`](config.macos.example.toml).
+
+### OpenBao SSH agent
+
+Create a transit key and scoped AppRole per [bao-ssh-agent's README](crates/bao-ssh-agent/README.md#setting-up-openbao), then:
 
 ```sh
-echo '{"role_id": "…", "secret_id": "…"}' | sudo install -m 600 /dev/stdin /etc/arsonist/openbao-approle.json
-sudo arsonist ssh-agent public-key   # add this to the git host, e.g. a bot account's SSH keys
-sudo arsonist ssh-agent serve /tmp/a.sock & SSH_AUTH_SOCK=/tmp/a.sock ssh -T git@github.com
+echo '{"role_id":"…","secret_id":"…"}' | sudo install -m 600 /dev/stdin /etc/arsonist/openbao-approle.json
+sudo arsonist ssh-agent public-key   # register on your git host
 ```
-
-Slots read the config again before every boot, so an edit applies from
-each slot's next job. Run `install` again when slots are added or removed:
-it enables new ones, and stops removed ones once their jobs finish.
-
-If Docker also runs on the host, its FORWARD policy is handled through the
-`DOCKER-USER` chain. Any other default-drop FORWARD policy (ufw) has to
-allow `arsonist+`.
 
 ## Operating
 
-|                                |                                                    |
-| ------------------------------ | -------------------------------------------------- |
-| Logs (agent and guest console) | `journalctl -u arsonist@linux-1 -f`                |
-| Image conversions              | `journalctl -u arsonist-images`                    |
-| Convert now                    | `sudo systemctl start arsonist-images`             |
-| Stop a slot after its job      | `sudo systemctl stop arsonist@linux-1`             |
-| Stop it now, killing the job   | `sudo systemctl kill -s SIGKILL arsonist@linux-1`  |
-| Empty a slot's cache           | `sudo arsonist slot reset-cache linux-1`           |
-| See what a guest would get     | `arsonist images export <image> -o rootfs.tar`     |
-| See the whole kernel boot      | `[kernel] args = ""`, then restart the slot        |
+Slots reload configuration between boots, and running VMs keep hard links to the image digest they booted from, so image updates and binary upgrades roll out with zero manual draining. Stopping a slot (`systemctl stop arsonist@<slot>`) sends Ctrl-Alt-Del / `Drain`, delivering one `SIGTERM` so the current job finishes cleanly before shutdown; a second stop forces power-off.
 
-A guest that cannot start (a broken image, `dockerd` not coming up, the
-agent failing to register) waits 60 seconds before it resets, so a bad
-release shows up as slots repeatedly logging the failure, not as a tight
-boot loop. The host backs off the same way when Firecracker itself fails.
+| Task | Command |
+| --- | --- |
+| Host & slot status | `sudo arsonist status` |
+| Slot logs (Linux) | `journalctl -u arsonist@linux-1 -f` |
+| Trigger image sync now | `sudo arsonist images update` |
+| Drain a slot after its job | `sudo systemctl stop arsonist@linux-1` |
+| Reset a slot's cache disk | `sudo arsonist slot reset-cache linux-1` |
+| Export flattened OCI rootfs | `arsonist images export <image> -o rootfs.tar` |
+| Show full Linux kernel boot | Set `[kernel] args = ""` and restart the slot |
 
-Jobs can read `/run/arsonist/vm.json` for the slot, host, image digest and
-kernel digest they run on.
+Inside Linux guests, `/run/arsonist/vm.json` records the slot name, host, image digest, kernel digest, and Arsonist version.
 
 ## Developing
 
-arsonist builds and runs on Linux only. On a Mac, test in a container and
-cross-build:
+Arsonist builds and tests natively on both Linux and Apple silicon macOS. On Linux, `arsonist slot run` requires a statically linked binary because it is copied directly into each VM's initramfs as `/init`.
 
 ```sh
-docker run --rm -v "$PWD:/src" -w /src rust:1 cargo test --workspace
-cargo zigbuild --release --target x86_64-unknown-linux-musl
+# Format, clippy (all targets + macos-vm-tests), bundle lint, and unit tests
+nplan check
+
+# Cross-compile static Linux binary from macOS
+cargo zigbuild --workspace --locked --target x86_64-unknown-linux-musl
+
+# Boot a Linux guest under QEMU (no KVM required)
 docker buildx build --platform linux/amd64 --output type=local,dest=out kernel/
-scripts/qemu-boot.sh out/vmlinux target/x86_64-unknown-linux-musl/release/arsonist
+scripts/qemu-boot.sh out/vmlinux target/x86_64-unknown-linux-musl/debug/arsonist
+
+# Boot real macOS guests end to end on Apple silicon (see src/apple/vm_tests.rs)
+cargo build --workspace --bins --examples
+sh crates/crabapple/package.sh target/debug/crabapple /private/tmp/Crabapple.app
+cargo run --example macos_guest_fixture -- ~/.tart/vms/<vm> /private/tmp/arsonist-fixture admin
+CRABAPPLE=/private/tmp/Crabapple.app/Contents/MacOS/crabapple \
+  ARSONIST_FIXTURE=/private/tmp/arsonist-fixture GUEST_HOME=/Users/admin \
+  cargo test --features macos-vm-tests apple::vm_tests -- --test-threads 1 --nocapture
+
+# OpenBao SSH agent e2e test
 crates/bao-ssh-agent/scripts/e2e.sh
 ```
 
-`scripts/qemu-boot.sh` boots a guest the way a slot does, but under QEMU
-with no KVM needed, against a stand-in image whose `buildkite-agent` reports
-what it finds. It boots twice on one cache disk. The first job runs to the
-end; the second is stopped with Ctrl-Alt-Del and must still finish. Its
-guest also reaches an ssh agent on the host over vsock, which needs
-`/dev/vhost-vsock` where Docker runs.
+## Specs & Design
 
-`crates/bao-ssh-agent/scripts/e2e.sh` runs the agent against OpenBao's dev
-server and logs in to sshd with it, before and after OpenBao revokes the
-agent's token.
-
-The binary must be static: the initramfs holds nothing else, so the guest
-has no libc to load. `arsonist slot run` refuses a dynamically linked build.
-
-## macOS guests
-
-On an Apple silicon Mac, with `backend = "crabapple"`, slots boot macOS
-guests instead: [Crabapple](crates/crabapple) is the Firecracker, a process
-that boots one VM with Virtualization.framework, run as the slot's user in
-the App Sandbox. Arsonist gives the guest its network in userspace, and the
-guest's `arsonist macos-guest` takes the job from the host over it. Slots
-run as launchd daemons. See [the design](docs/design/crabapple.md) and
-[`config.macos.example.toml`](config.macos.example.toml).
-
-`cargo test --features macos-vm-tests` adds tests that boot real macOS
-guests as the current user; [their docs](src/apple/vm_tests.rs) say how to
-make the signed Crabapple and the guest image they need.
-
-## Planning
-
-Contracts are in [`docs/spec`](docs/spec) and work in
-[`plan/main.styx`](plan/main.styx), tracked with nplan under the `ars` rule
-namespace. `nplan check` runs formatting, Clippy and the workspace's tests.
+- Specifications: [`docs/spec/`](docs/spec) (tracked with `nplan` under namespace `ars`)
+- Design docs: [`docs/design/sandbox.md`](docs/design/sandbox.md), [`docs/design/crabapple.md`](docs/design/crabapple.md)
+- Work breakdown: [`plan/main.styx`](plan/main.styx)
 
 ## Licence
 

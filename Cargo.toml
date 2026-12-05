@@ -2,7 +2,7 @@
 name = "arsonist"
 version = "0.1.0"
 edition = "2024"
-description = "Buildkite agents in single-use Firecracker microVMs, booted from OCI images"
+description = "Single-use microVMs from OCI images on Linux (Firecracker) and macOS (Crabapple)"
 repository = "https://github.com/necessary-nu/arsonist"
 license = "EUPL-1.2"
 publish = false
