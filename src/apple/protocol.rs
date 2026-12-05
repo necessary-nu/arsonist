@@ -32,6 +32,9 @@ pub const CACHE_DATA: &str = "data";
 pub enum ToGuest {
     Job(Box<Job>),
     Drain,
+    /// Host probe before saving a warm VM snapshot: close the control stream,
+    /// sync disk state, and loop back to accept the real job after restore.
+    Snapshot,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

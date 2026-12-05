@@ -18,12 +18,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 
 use super::{
     STARTUP, STOP, SlotUser, inheritable_fds_above, link, network,
     protocol::{Job, ToGuest, ToHost},
-    remove, terminate,
+    remove, snapshot, terminate,
 };
 use crate::{
     config::{Config, SharedFile},
@@ -83,6 +83,7 @@ struct StagedBoot {
     guest_volumes: Vec<GuestVolume>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stage_boot_dir(
     dir: &PathBuf,
     image: &images::Version,
@@ -91,15 +92,29 @@ fn stage_boot_dir(
     validated: &ValidatedRun,
     volumes: &[(VolumeLease, String)],
     mac_address: &str,
+    snap: Option<&snapshot::Snapshot>,
 ) -> Result<StagedBoot> {
     fs::DirBuilder::new().mode(0o700).create(dir)?;
     let disk = dir.join("disk.img");
     let nvram = dir.join("nvram.bin");
-    for (from, to) in [("disk.img", &disk), ("nvram.bin", &nvram)] {
-        fs::copy(image.dir.join(from), to)
-            .with_context(|| format!("cloning {}", image.dir.join(from).display()))?;
+    let (src_disk, src_nvram) = match snap {
+        Some(s) => (s.disk.clone(), s.nvram.clone()),
+        None => (image.dir.join("disk.img"), image.dir.join("nvram.bin")),
+    };
+    for (from, to) in [(&src_disk, &disk), (&src_nvram, &nvram)] {
+        fs::copy(from, to).with_context(|| format!("cloning {}", from.display()))?;
         fs::set_permissions(to, fs::Permissions::from_mode(0o600))?;
     }
+    let (machine_id, restore_state) = match snap {
+        Some(s) => {
+            let state_link = dir.join("state.vzvmsave");
+            fs::hard_link(&s.state, &state_link)
+                .with_context(|| format!("linking {}", s.state.display()))?;
+            user.own(&state_link)?;
+            (Some(s.machine_id.clone()), Some(state_link))
+        }
+        None => (None, None),
+    };
 
     let mut vm_volumes = Vec::with_capacity(volumes.len());
     let mut guest_volumes = Vec::with_capacity(volumes.len());
@@ -129,9 +144,9 @@ fn stage_boot_dir(
         nvram,
         cache: None,
         volumes: vm_volumes,
-        machine_id: None,
+        machine_id,
         save_state: None,
-        restore_state: None,
+        restore_state,
     };
     let config_path = dir.join(crabapple::CONFIG_FILE);
     fs::write(&config_path, serde_json::to_vec_pretty(&vm)?)?;
@@ -165,6 +180,7 @@ fn build_uplink(
 }
 
 // [spec:ars:req:sandbox.run]
+// [spec:ars:req:crabapple.snapshot]
 pub(crate) fn run(
     config: &Config,
     slot: &SlotLease,
@@ -188,53 +204,83 @@ pub(crate) fn run(
     let uid = config.uid_base + slot.index;
     let user = SlotUser::for_uid(uid, &slot.name)?;
     let data = user.container(&config.crabapple.executable)?;
-    let dir = data.join(format!("boot-{}", slot.name));
-    remove(&dir)?;
-
-    let mut cleanup = BootCleanup {
-        slot: slot.name.clone(),
-        dir: dir.clone(),
-        child: None,
-        control: None,
-        link: None,
-    };
-
     let address = config.network.subnet.slot(slot.index)?;
-    let staged = stage_boot_dir(
-        &dir,
+
+    // Always resolve host DNS for snapshot key alignment so one warm snapshot
+    // serves none, egress, and allowlist runs (Link drops egress for none).
+    let snap_dns = network::Uplink::new(&config.network)
+        .and_then(|u| u.resolvers(&config.network.dns))
+        .unwrap_or_default();
+    let snap = snapshot::ensure(&snapshot::SnapshotSpec {
+        config,
+        user: &user,
+        data: &data,
+        image: &image,
+        hardware_model: &macos.hardware_model,
+        address: &address,
+        dns: &snap_dns,
+        cpus: validated.vcpus,
+        memory_mib: validated.memory_mib,
+    });
+
+    if let Some(ref s) = snap {
+        match run_once(
+            config,
+            slot,
+            &user,
+            &data,
+            &image,
+            &macos.hardware_model,
+            command,
+            validated,
+            volumes,
+            &mut io,
+            cancel,
+            Some(s),
+        ) {
+            Ok(outcome) => return Ok(outcome),
+            Err(BootError::BeforeStart(err)) => {
+                warn!(
+                    "sandbox {}: warm snapshot restore failed ({err:#}); retrying cold boot",
+                    slot.name
+                );
+                snapshot::invalidate(&data, &s.key);
+            }
+            Err(BootError::AfterStart(err)) => return Err(err),
+        }
+    }
+
+    run_once(
+        config,
+        slot,
+        &user,
+        &data,
         &image,
         &macos.hardware_model,
-        &user,
+        command,
         validated,
         volumes,
-        &address.guest_mac,
-    )?;
-    let (uplink, dns) = build_uplink(config, &validated.network)?;
+        &mut io,
+        cancel,
+        None,
+    )
+    .map_err(|e| match e {
+        BootError::BeforeStart(err) | BootError::AfterStart(err) => err,
+    })
+}
 
-    let (link, worker) = link::Link::new(address, uplink, dns, None)?;
-    cleanup.link = Some(link);
+enum BootError {
+    BeforeStart(anyhow::Error),
+    AfterStart(anyhow::Error),
+}
 
-    let host_bridges: Vec<HostEndpoint> =
-        validated.bridges.iter().map(|b| b.host.clone()).collect();
-    let guest_bridges = validated.bridges.iter().map(|b| b.guest.clone()).collect();
-    let mut outgoing = pack_job_payload(
-        command,
-        &validated.env,
-        &config.files,
-        &validated.files,
-        validated.stdio,
-        guest_bridges,
-        staged.guest_volumes,
-        Some(crate::protocol::VmInfo {
-            slot: slot.name.clone(),
-            host: crate::slot::host_name(),
-            image: image.meta.image.clone(),
-            kernel: "darwin".into(),
-            arsonist: env!("CARGO_PKG_VERSION").into(),
-        }),
-    )?;
-
-    let mut cmd = user.command(&config.crabapple.executable);
+fn spawn_crabapple_child(
+    user: &SlotUser,
+    executable: &std::path::Path,
+    config_path: &std::path::Path,
+    worker: std::os::unix::net::UnixDatagram,
+) -> Result<Child> {
+    let mut cmd = user.command(executable);
     let fd = std::os::fd::AsRawFd::as_raw_fd(&worker);
     let extra = inheritable_fds_above(crabapple::NETWORK_FD);
     // SAFETY: dup2 and fcntl are async-signal-safe, and `extra` is allocated
@@ -255,13 +301,94 @@ pub(crate) fn run(
             Ok(())
         });
     }
-    cmd.arg(&staged.config_path);
+    cmd.arg(config_path);
+    cmd.spawn()
+        .with_context(|| format!("starting {}", executable.display()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_once(
+    config: &Config,
+    slot: &SlotLease,
+    user: &SlotUser,
+    data: &std::path::Path,
+    image: &images::Version,
+    hardware_model: &str,
+    command: &[String],
+    validated: &ValidatedRun,
+    volumes: &[(VolumeLease, String)],
+    io: &mut RunIo,
+    cancel: &CancelToken,
+    snap: Option<&snapshot::Snapshot>,
+) -> std::result::Result<RunOutcome, BootError> {
+    let dir = data.join(format!("boot-{}", slot.name));
+    remove(&dir).map_err(BootError::BeforeStart)?;
+
+    let mut cleanup = BootCleanup {
+        slot: slot.name.clone(),
+        dir: dir.clone(),
+        child: None,
+        control: None,
+        link: None,
+    };
+
+    let address = config
+        .network
+        .subnet
+        .slot(slot.index)
+        .map_err(BootError::BeforeStart)?;
+    let staged = stage_boot_dir(
+        &dir,
+        image,
+        hardware_model,
+        user,
+        validated,
+        volumes,
+        &address.guest_mac,
+        snap,
+    )
+    .map_err(BootError::BeforeStart)?;
+    let (uplink, dns) = build_uplink(config, &validated.network).map_err(BootError::BeforeStart)?;
+
+    let (link, worker) =
+        link::Link::new(address, uplink, dns, None).map_err(BootError::BeforeStart)?;
+    cleanup.link = Some(link);
+
+    let host_bridges: Vec<HostEndpoint> =
+        validated.bridges.iter().map(|b| b.host.clone()).collect();
+    let guest_bridges = validated.bridges.iter().map(|b| b.guest.clone()).collect();
+    let mut outgoing = pack_job_payload(
+        command,
+        &validated.env,
+        &config.files,
+        &validated.files,
+        validated.stdio,
+        guest_bridges,
+        staged.guest_volumes,
+        Some(crate::protocol::VmInfo {
+            slot: slot.name.clone(),
+            host: crate::slot::host_name(),
+            image: image.meta.image.clone(),
+            kernel: "darwin".into(),
+            arsonist: env!("CARGO_PKG_VERSION").into(),
+        }),
+    )
+    .map_err(BootError::BeforeStart)?;
+
     cleanup.child = Some(
-        cmd.spawn()
-            .with_context(|| format!("starting {}", config.crabapple.executable.display()))?,
+        spawn_crabapple_child(
+            user,
+            &config.crabapple.executable,
+            &staged.config_path,
+            worker,
+        )
+        .map_err(BootError::BeforeStart)?,
     );
-    drop(worker);
-    info!("sandbox {}: booted {}", slot.name, image.meta.image);
+    let mode = if snap.is_some() { "warm" } else { "cold" };
+    info!(
+        "sandbox {}: booted ({mode}) {}",
+        slot.name, image.meta.image
+    );
 
     let mut incoming = Vec::new();
     let mut started = false;
@@ -286,10 +413,23 @@ pub(crate) fn run(
         Ok(())
     };
 
+    let map_err = |started: bool, e: anyhow::Error| {
+        if started {
+            BootError::AfterStart(e)
+        } else {
+            BootError::BeforeStart(e)
+        }
+    };
+
     loop {
         if let Some(child) = cleanup.child.as_mut()
-            && child.try_wait()?.is_some()
+            && let Some(status) = child.try_wait().map_err(|e| map_err(started, e.into()))?
         {
+            if !started && !status.success() {
+                return Err(BootError::BeforeStart(anyhow::anyhow!(
+                    "Crabapple exited {status} before guest started"
+                )));
+            }
             break;
         }
         if stopped.is_some_and(|at| at.elapsed() >= STOP) {
@@ -301,14 +441,18 @@ pub(crate) fn run(
             StopAction::Drain => {
                 if cleanup.control.is_some() && !drained {
                     drained = true;
-                    outgoing.extend(serde_json::to_vec(&ToGuest::Drain)?);
+                    outgoing.extend(
+                        serde_json::to_vec(&ToGuest::Drain)
+                            .map_err(|e| map_err(started, e.into()))?,
+                    );
                     outgoing.push(b'\n');
                 } else {
-                    request_stop(&mut cleanup.child, &mut stopped)?;
+                    request_stop(&mut cleanup.child, &mut stopped)
+                        .map_err(|e| map_err(started, e))?;
                 }
             }
             StopAction::Force => {
-                request_stop(&mut cleanup.child, &mut stopped)?;
+                request_stop(&mut cleanup.child, &mut stopped).map_err(|e| map_err(started, e))?;
             }
             StopAction::None => {}
         }
@@ -316,20 +460,21 @@ pub(crate) fn run(
         if let Some(at) = exited_at
             && (stdio_done.load(Ordering::Acquire) || at.elapsed() >= STDIO_FLUSH_GRACE)
         {
-            request_stop(&mut cleanup.child, &mut stopped)?;
+            request_stop(&mut cleanup.child, &mut stopped).map_err(|e| map_err(started, e))?;
         }
 
         if stopped.is_none() {
-            ensure!(
-                started || Instant::now() < startup_deadline,
-                "sandbox {}: guest did not start within {}s",
-                slot.name,
-                STARTUP.as_secs()
-            );
+            if !started && Instant::now() >= startup_deadline {
+                return Err(BootError::BeforeStart(anyhow::anyhow!(
+                    "sandbox {}: guest did not start within {}s",
+                    slot.name,
+                    STARTUP.as_secs()
+                )));
+            }
             let link = cleanup.link.as_mut().expect("link alive while running");
             let mut moved = false;
             for _ in 0..16 {
-                if !link.poll()? {
+                if !link.poll().map_err(|e| map_err(started, e))? {
                     break;
                 }
                 moved = true;
@@ -342,7 +487,12 @@ pub(crate) fn run(
                     match control.write(&outgoing) {
                         Ok(n) => drop(outgoing.drain(..n)),
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                        Err(e) => return Err(e).context("writing to macOS guest"),
+                        Err(e) => {
+                            return Err(map_err(
+                                started,
+                                anyhow::Error::new(e).context("writing to macOS guest"),
+                            ));
+                        }
                     }
                 }
                 let mut buf = [0u8; 4096];
@@ -351,31 +501,41 @@ pub(crate) fn run(
                         Ok(0) => break true,
                         Ok(n) => incoming.extend_from_slice(&buf[..n]),
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => break false,
-                        Err(e) => return Err(e).context("reading from macOS guest"),
+                        Err(e) => {
+                            return Err(map_err(
+                                started,
+                                anyhow::Error::new(e).context("reading from macOS guest"),
+                            ));
+                        }
                     }
                 };
                 while let Some(end) = incoming.iter().position(|&b| b == b'\n') {
                     let line: Vec<u8> = incoming.drain(..=end).collect();
-                    match serde_json::from_slice(&line).context("message from macOS guest")? {
+                    let msg: ToHost = serde_json::from_slice(&line)
+                        .context("message from macOS guest")
+                        .map_err(|e| map_err(started, e))?;
+                    match msg {
                         ToHost::SshAgent => {}
                         ToHost::Bridge { index } => {
                             let target = host_bridges
                                 .get(index)
-                                .with_context(|| format!("unknown bridge index {index}"))?;
-                            link.dial_bridge(target)?;
+                                .with_context(|| format!("unknown bridge index {index}"))
+                                .map_err(|e| map_err(started, e))?;
+                            link.dial_bridge(target).map_err(|e| map_err(started, e))?;
                         }
                         ToHost::Started => {
                             started = true;
                             info!("sandbox {}: guest command started", slot.name);
                             if validated.stdio {
-                                let stream = link.dial_stdio()?;
+                                let stream = link.dial_stdio().map_err(BootError::AfterStart)?;
                                 spawn_stdio_relay(
                                     stream,
-                                    &mut io,
+                                    io,
                                     stdio_exit.clone(),
                                     stdio_done.clone(),
                                     &mut stdio_threads,
-                                )?;
+                                )
+                                .map_err(BootError::AfterStart)?;
                             }
                         }
                         ToHost::Exited { success, code } => {
@@ -386,16 +546,21 @@ pub(crate) fn run(
                                 slot.name, control_exit
                             );
                             if !validated.stdio {
-                                request_stop(&mut cleanup.child, &mut stopped)?;
+                                request_stop(&mut cleanup.child, &mut stopped)
+                                    .map_err(BootError::AfterStart)?;
                             }
                         }
                     }
                 }
-                ensure!(
-                    !hung_up || control_exit.is_some(),
-                    "sandbox {}: guest control connection closed unexpectedly",
-                    slot.name
-                );
+                if hung_up && control_exit.is_none() {
+                    return Err(map_err(
+                        started,
+                        anyhow::anyhow!(
+                            "sandbox {}: guest control connection closed unexpectedly",
+                            slot.name
+                        ),
+                    ));
+                }
             }
             if !moved {
                 thread::sleep(Duration::from_millis(5));
@@ -405,7 +570,7 @@ pub(crate) fn run(
         }
     }
 
-    cleanup.dispose()?;
+    cleanup.dispose().map_err(|e| map_err(started, e))?;
     for handle in stdio_threads {
         let _ = handle.join();
     }

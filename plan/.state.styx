@@ -168,6 +168,7 @@ assertions (
     {id parity.readme, kind @complete, author "brendan@necessary.nu", at 2026-12-05T00:49:46.128084Z}
     {id snapshot.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-05T02:35:14.738121Z}
     {id snapshot.executor, kind @complete, author "brendan@necessary.nu", at 2026-12-05T02:36:38.497774Z}
+    {id snapshot.host, kind @doing, author "brendan@necessary.nu", at 2026-12-05T02:37:58.598832Z}
 )
 
 impl_evidence (

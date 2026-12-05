@@ -1376,6 +1376,14 @@ children (
             {
                 id snapshot.host
                 title "Warm, restore and invalidate snapshots for macOS slots and sandboxes"
+                log (
+                    {
+                        at 2026-12-05T02:37:58.598832Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

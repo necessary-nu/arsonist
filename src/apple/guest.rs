@@ -62,10 +62,17 @@ pub fn run(interface: &str) -> Result<()> {
     })?;
     let listener = TcpListener::bind((address, CONTROL_PORT))
         .with_context(|| format!("listening on {address}:{CONTROL_PORT}"))?;
-    let control = accept(&listener, gateway)?;
+    let (control, from_host, job) = loop {
+        let control = accept(&listener, gateway)?;
+        let mut from_host = BufReader::new(control.try_clone()?);
+        if let Some(job) = receive_or_snapshot(&mut from_host, Path::new("/"))? {
+            break (control, from_host, job);
+        }
+        drop(from_host);
+        drop(control);
+        nix::unistd::sync();
+    };
     drop(listener);
-    let mut from_host = BufReader::new(control.try_clone()?);
-    let job = receive(&mut from_host, Path::new("/"))?;
     if let Some(cache) = &job.cache {
         mount_cache(cache)?;
     }
@@ -142,23 +149,37 @@ pub fn run(interface: &str) -> Result<()> {
     Ok(())
 }
 
-/// The job, with its files unpacked under `root`.
-pub(super) fn receive(from_host: &mut impl BufRead, root: &Path) -> Result<Job> {
+/// Read either a warm-snapshot probe (`Ok(None)`) or a real job with its files
+/// unpacked under `root` (`Ok(Some(job))`).
+// [spec:ars:req:crabapple.snapshot]
+pub(super) fn receive_or_snapshot(
+    from_host: &mut impl BufRead,
+    root: &Path,
+) -> Result<Option<Job>> {
     let mut line = String::new();
     from_host.read_line(&mut line)?;
-    let ToGuest::Job(job) = serde_json::from_str(&line).context("reading the job")? else {
-        bail!("the host sent something before the job");
-    };
-    let job = *job;
-    // The archive ends before its padding does; what follows is the host's.
-    let mut files = from_host.take(job.files);
-    if job.files > 0 {
-        tar::Archive::new(&mut files)
-            .unpack(root)
-            .context("unpacking the job's files")?;
+    match serde_json::from_str(&line).context("reading the job")? {
+        ToGuest::Snapshot => Ok(None),
+        ToGuest::Job(job) => {
+            let job = *job;
+            // The archive ends before its padding does; what follows is the host's.
+            let mut files = from_host.take(job.files);
+            if job.files > 0 {
+                tar::Archive::new(&mut files)
+                    .unpack(root)
+                    .context("unpacking the job's files")?;
+            }
+            io::copy(&mut files, &mut io::sink())?;
+            Ok(Some(job))
+        }
+        ToGuest::Drain => bail!("the host sent drain before the job"),
     }
-    io::copy(&mut files, &mut io::sink())?;
-    Ok(job)
+}
+
+/// The job, with its files unpacked under `root`.
+#[cfg(test)]
+pub(super) fn receive(from_host: &mut impl BufRead, root: &Path) -> Result<Job> {
+    receive_or_snapshot(from_host, root)?.context("expected job, received snapshot probe")
 }
 
 fn say(to_host: &Mutex<TcpStream>, message: ToHost) -> Result<()> {
@@ -188,7 +209,7 @@ fn within<T>(limit: Duration, what: &str, mut attempt: impl FnMut() -> Option<T>
         if Instant::now() >= deadline {
             bail!("no {what} after {}s", limit.as_secs());
         }
-        thread::sleep(Duration::from_millis(250));
+        thread::sleep(Duration::from_millis(50));
     }
 }
 

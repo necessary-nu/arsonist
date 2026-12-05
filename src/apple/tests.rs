@@ -166,6 +166,7 @@ fn guest_hangup_before_exit_fails_boot() {
         stdio_done: Arc::new(AtomicBool::new(false)),
         stdio_shutdown: None,
         stdio_thread: None,
+        snapshot_key: None,
     };
     let error = boot.talk().unwrap_err();
     assert!(error.to_string().contains("hung up"));
@@ -207,6 +208,7 @@ fn boot_dials_stdio_and_rejects_unknown_bridge() {
         stdio_done: Arc::new(AtomicBool::new(false)),
         stdio_shutdown: None,
         stdio_thread: None,
+        snapshot_key: None,
     };
 
     guest_control.write_all(b"\"started\"\n").unwrap();

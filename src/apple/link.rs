@@ -39,7 +39,7 @@ mod policy;
 
 const REFRESH: Duration = Duration::from_secs(1);
 /// How often to try the guest's control port until it listens.
-const REDIAL: Duration = Duration::from_secs(1);
+const REDIAL: Duration = Duration::from_millis(50);
 
 pub struct Link {
     endpoint: UnixDatagram,

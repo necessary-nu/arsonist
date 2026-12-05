@@ -42,6 +42,7 @@ pub(crate) mod link;
 pub mod network;
 pub mod protocol;
 pub(crate) mod sandbox;
+pub(crate) mod snapshot;
 
 use protocol::{Job, ToGuest, ToHost};
 
@@ -77,15 +78,44 @@ impl supervisor::Runtime for AppleRuntime {
         let dir = data.join("boot");
         remove(&dir)?;
         let result = (|| {
+            let pool = config.pool(slot);
+            let address = config.network.subnet.slot(slot.index)?;
+            let uplink = network::Uplink::new(&config.network)?;
+            let dns = uplink.resolvers(&config.network.dns)?;
+            let snap = snapshot::ensure(&snapshot::SnapshotSpec {
+                config,
+                user: &user,
+                data: &data,
+                image: &image,
+                hardware_model: &macos.hardware_model,
+                address: &address,
+                dns: &dns,
+                cpus: pool.vcpus(),
+                memory_mib: pool.memory_mib(),
+            });
+
             fs::DirBuilder::new().mode(0o700).create(&dir)?;
             let disk = dir.join("disk.img");
             let nvram = dir.join("nvram.bin");
+            let (src_disk, src_nvram) = match &snap {
+                Some(s) => (s.disk.clone(), s.nvram.clone()),
+                None => (image.dir.join("disk.img"), image.dir.join("nvram.bin")),
+            };
             // std's copy is a clonefile on APFS: instant, and shares the blocks.
-            for (from, to) in [("disk.img", &disk), ("nvram.bin", &nvram)] {
-                fs::copy(image.dir.join(from), to)
-                    .with_context(|| format!("cloning {}", image.dir.join(from).display()))?;
+            for (from, to) in [(&src_disk, &disk), (&src_nvram, &nvram)] {
+                fs::copy(from, to).with_context(|| format!("cloning {}", from.display()))?;
                 fs::set_permissions(to, fs::Permissions::from_mode(0o600))?;
             }
+            let (machine_id, restore_state) = match &snap {
+                Some(s) => {
+                    let state_link = dir.join("state.vzvmsave");
+                    fs::hard_link(&s.state, &state_link)
+                        .with_context(|| format!("linking {}", s.state.display()))?;
+                    user.own(&state_link)?;
+                    (Some(s.machine_id.clone()), Some(state_link))
+                }
+                None => (None, None),
+            };
             let cache = if config.cache.paths.is_empty() {
                 None
             } else {
@@ -95,8 +125,6 @@ impl supervisor::Runtime for AppleRuntime {
                 user.own(&disk)?;
                 Some(disk)
             };
-            let pool = config.pool(slot);
-            let address = config.network.subnet.slot(slot.index)?;
             let vm = crabapple::Config {
                 cpus: pool.vcpus().try_into()?,
                 memory_mib: pool.memory_mib(),
@@ -106,9 +134,9 @@ impl supervisor::Runtime for AppleRuntime {
                 nvram,
                 cache,
                 volumes: vec![],
-                machine_id: None,
+                machine_id,
                 save_state: None,
-                restore_state: None,
+                restore_state,
             };
             fs::write(
                 dir.join(crabapple::CONFIG_FILE),
@@ -118,8 +146,6 @@ impl supervisor::Runtime for AppleRuntime {
                 user.own(path)?;
             }
 
-            let uplink = network::Uplink::new(&config.network)?;
-            let dns = uplink.resolvers(&config.network.dns)?;
             let ssh_agent = match self.ssh_agents.agent(config, slot)? {
                 Some((background, agent)) => {
                     let run = config.state_dir.join("run");
@@ -142,7 +168,11 @@ impl supervisor::Runtime for AppleRuntime {
                 ssh_agent.as_ref().map(|(_, socket)| socket.clone()),
             )?;
             let hostname = vm::guest_hostname(&slot::host_name(), &slot.name);
-            info!("booting {} as {hostname}: {}", slot.name, image.meta.image);
+            let mode = if snap.is_some() { "warm" } else { "cold" };
+            info!(
+                "booting {} ({mode}) as {hostname}: {}",
+                slot.name, image.meta.image
+            );
             Ok(Boot {
                 slot: slot.name.clone(),
                 dir: dir.clone(),
@@ -166,6 +196,7 @@ impl supervisor::Runtime for AppleRuntime {
                 stdio_done: Arc::new(AtomicBool::new(false)),
                 stdio_shutdown: None,
                 stdio_thread: None,
+                snapshot_key: snap.map(|s| (data.clone(), s.key)),
             })
         })();
         if result.is_err() {
@@ -270,6 +301,7 @@ pub struct Boot {
     stdio_done: Arc<AtomicBool>,
     stdio_shutdown: Option<UnixStream>,
     stdio_thread: Option<JoinHandle<()>>,
+    snapshot_key: Option<(PathBuf, String)>,
 }
 
 impl Boot {
@@ -444,6 +476,11 @@ impl supervisor::Boot for Boot {
         if let Some(status) = child.try_wait()? {
             if !status.success() {
                 warn!("{}: Crabapple exited {status}", self.slot);
+                if !self.started
+                    && let Some((data, key)) = self.snapshot_key.take()
+                {
+                    snapshot::invalidate(&data, &key);
+                }
             }
             return Ok(Some(
                 !self.failed && self.exited.is_some() && status.success(),
