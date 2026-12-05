@@ -106,6 +106,9 @@ impl supervisor::Runtime for AppleRuntime {
                 nvram,
                 cache,
                 volumes: vec![],
+                machine_id: None,
+                save_state: None,
+                restore_state: None,
             };
             fs::write(
                 dir.join(crabapple::CONFIG_FILE),

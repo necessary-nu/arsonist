@@ -1355,6 +1355,22 @@ children (
             {
                 id snapshot.executor
                 title "Add save, restore and USB disk hot-attach to Crabapple"
+                sealed true
+                log (
+                    {
+                        at 2026-12-05T02:35:27.906504Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-05T02:36:38.497774Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

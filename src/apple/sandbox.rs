@@ -129,6 +129,9 @@ fn stage_boot_dir(
         nvram,
         cache: None,
         volumes: vm_volumes,
+        machine_id: None,
+        save_state: None,
+        restore_state: None,
     };
     let config_path = dir.join(crabapple::CONFIG_FILE);
     fs::write(&config_path, serde_json::to_vec_pretty(&vm)?)?;
