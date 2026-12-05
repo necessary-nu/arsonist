@@ -155,6 +155,7 @@ fn guest_hangup_before_exit_fails_boot() {
         incoming: vec![],
         started: true,
         exited: None,
+        exited_at: None,
         drained: false,
         stopped: None,
         failed: false,
@@ -162,7 +163,9 @@ fn guest_hangup_before_exit_fails_boot() {
         ssh_agent: None,
         bridges: vec![],
         want_stdio: false,
-        stdio: None,
+        stdio_done: Arc::new(AtomicBool::new(false)),
+        stdio_shutdown: None,
+        stdio_thread: None,
     };
     let error = boot.talk().unwrap_err();
     assert!(error.to_string().contains("hung up"));
@@ -193,6 +196,7 @@ fn boot_dials_stdio_and_rejects_unknown_bridge() {
         incoming: vec![],
         started: false,
         exited: None,
+        exited_at: None,
         drained: false,
         stopped: None,
         failed: false,
@@ -200,13 +204,15 @@ fn boot_dials_stdio_and_rejects_unknown_bridge() {
         ssh_agent: None,
         bridges: vec![],
         want_stdio: true,
-        stdio: None,
+        stdio_done: Arc::new(AtomicBool::new(false)),
+        stdio_shutdown: None,
+        stdio_thread: None,
     };
 
     guest_control.write_all(b"\"started\"\n").unwrap();
     boot.talk().unwrap();
     assert!(boot.started);
-    assert!(boot.stdio.is_some());
+    assert!(boot.stdio_thread.is_some());
 
     guest_control
         .write_all(b"{\"bridge\":{\"index\":0}}\n")

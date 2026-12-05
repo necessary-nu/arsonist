@@ -153,6 +153,54 @@ pub fn reset_cache(config: &Config, slot: &Slot) -> Result<()> {
     Ok(())
 }
 
+/// Command used by `arsonist slot logs`: `journalctl` on Linux, Apple's
+/// unified `log` tool (`os_log`) on macOS.
+pub fn logs_command(
+    backend: crate::backend::Backend,
+    slot_name: &str,
+    follow: bool,
+    last: &str,
+) -> (String, Vec<String>) {
+    match backend {
+        crate::backend::Backend::Firecracker => {
+            let mut args = vec!["-u".into(), crate::systemd::slot_unit(slot_name)];
+            if follow {
+                args.push("-f".into());
+            } else {
+                args.push("--since".into());
+                args.push(format!("-{last}"));
+            }
+            ("journalctl".into(), args)
+        }
+        crate::backend::Backend::Crabapple => {
+            let predicate = crate::log::macos_log_predicate(&crate::log::slot_category(slot_name));
+            let mut args = if follow {
+                vec!["stream".into()]
+            } else {
+                vec!["show".into(), "--last".into(), last.into()]
+            };
+            args.extend([
+                "--style".into(),
+                "compact".into(),
+                "--predicate".into(),
+                predicate,
+            ]);
+            ("/usr/bin/log".into(), args)
+        }
+    }
+}
+
+pub fn logs(config: &Config, slot: &Slot, follow: bool, last: &str) -> Result<()> {
+    config.backend.check_host()?;
+    let (program, args) = logs_command(config.backend, &slot.name, follow, last);
+    let status = Command::new(&program)
+        .args(&args)
+        .status()
+        .with_context(|| format!("running {program}"))?;
+    anyhow::ensure!(status.success(), "{program} exited {status}");
+    Ok(())
+}
+
 pub fn host_name() -> String {
     nix::unistd::gethostname()
         .map(|h| h.to_string_lossy().into_owned())
@@ -506,5 +554,29 @@ mod tests {
             },
         };
         assert!(prepare::resolve(&config, &config.slots[0], &empty, "h-a-1").is_err());
+    }
+
+    #[test]
+    fn slot_logs_command_uses_journalctl_or_macos_log() {
+        let (prog, args) =
+            logs_command(crate::backend::Backend::Firecracker, "linux-1", true, "1h");
+        assert_eq!(prog, "journalctl");
+        assert_eq!(args, ["-u", "arsonist@linux-1.service", "-f"]);
+
+        let (prog, args) =
+            logs_command(crate::backend::Backend::Crabapple, "macos-1", false, "30m");
+        assert_eq!(prog, "/usr/bin/log");
+        assert_eq!(
+            args,
+            [
+                "show",
+                "--last",
+                "30m",
+                "--style",
+                "compact",
+                "--predicate",
+                r#"subsystem == "nu.necessary.arsonist" && category == "slot.macos-1""#,
+            ]
+        );
     }
 }

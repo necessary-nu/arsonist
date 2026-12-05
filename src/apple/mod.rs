@@ -13,6 +13,11 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -26,7 +31,7 @@ use nix::{
 use crate::{
     config::{Config, Slot},
     error, images, info,
-    sandbox::io::HostEndpoint,
+    sandbox::io::{HostEndpoint, StdioFrame, read_frame, write_frame},
     slot::{self, SshAgents, supervisor},
     vm, warn,
 };
@@ -44,6 +49,7 @@ use protocol::{Job, ToGuest, ToHost};
 pub(super) const STARTUP: Duration = Duration::from_secs(300);
 /// How long Crabapple has to stop the VM once asked.
 pub(super) const STOP: Duration = Duration::from_secs(30);
+const STDIO_FLUSH_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct AppleRuntime {
@@ -146,14 +152,17 @@ impl supervisor::Runtime for AppleRuntime {
                 incoming: vec![],
                 started: false,
                 exited: None,
+                exited_at: None,
                 drained: false,
                 stopped: None,
                 failed: false,
                 deadline: Instant::now() + STARTUP,
                 ssh_agent,
                 bridges: vec![],
-                want_stdio: false,
-                stdio: None,
+                want_stdio: true,
+                stdio_done: Arc::new(AtomicBool::new(false)),
+                stdio_shutdown: None,
+                stdio_thread: None,
             })
         })();
         if result.is_err() {
@@ -199,7 +208,7 @@ fn job(
         }),
         files: files.len() as u64,
         ssh_agent,
-        stdio: false,
+        stdio: true,
         bridges: vec![],
         volumes: vec![],
     };
@@ -240,6 +249,7 @@ pub struct Boot {
     incoming: Vec<u8>,
     started: bool,
     exited: Option<bool>,
+    exited_at: Option<Instant>,
     drained: bool,
     stopped: Option<Instant>,
     failed: bool,
@@ -247,7 +257,9 @@ pub struct Boot {
     ssh_agent: Option<(Serving, PathBuf)>,
     bridges: Vec<HostEndpoint>,
     want_stdio: bool,
-    stdio: Option<UnixStream>,
+    stdio_done: Arc<AtomicBool>,
+    stdio_shutdown: Option<UnixStream>,
+    stdio_thread: Option<JoinHandle<()>>,
 }
 
 impl Boot {
@@ -309,24 +321,79 @@ impl Boot {
                 ToHost::Started => {
                     self.started = true;
                     if self.want_stdio {
-                        self.stdio = Some(self.link.dial_stdio()?);
+                        let stream = self.link.dial_stdio()?;
+                        self.stdio_shutdown = Some(stream.try_clone()?);
+                        let done = self.stdio_done.clone();
+                        self.stdio_thread = Some(spawn_slot_log_relay(stream, done)?);
                     }
                     info!("{}: the agent is running", self.slot);
                 }
                 ToHost::Exited { success, .. } => {
                     self.exited = Some(success);
+                    self.exited_at = Some(Instant::now());
                     info!(
                         "{}: the agent is done{}",
                         self.slot,
                         if success { "" } else { ", unsuccessfully" }
                     );
-                    self.stop()?;
+                    if !self.want_stdio || self.stdio_done.load(Ordering::Acquire) {
+                        self.stop()?;
+                    }
                 }
             }
+        }
+        if let Some(at) = self.exited_at
+            && (self.stdio_done.load(Ordering::Acquire) || at.elapsed() >= STDIO_FLUSH_GRACE)
+        {
+            self.stop()?;
         }
         ensure!(!hung_up || self.exited.is_some(), "the guest hung up");
         Ok(())
     }
+}
+
+fn flush_lines(pending: &mut Vec<u8>, is_stderr: bool, final_flush: bool) {
+    while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
+        let mut line: Vec<u8> = pending.drain(..=pos).collect();
+        if line.ends_with(b"\n") {
+            line.pop();
+        }
+        if line.ends_with(b"\r") {
+            line.pop();
+        }
+        crate::log::write_guest_line(is_stderr, &String::from_utf8_lossy(&line));
+    }
+    if final_flush && !pending.is_empty() {
+        let line = std::mem::take(pending);
+        crate::log::write_guest_line(is_stderr, &String::from_utf8_lossy(&line));
+    }
+}
+
+fn spawn_slot_log_relay(mut stream: UnixStream, done: Arc<AtomicBool>) -> Result<JoinHandle<()>> {
+    let mut writer = stream.try_clone()?;
+    Ok(thread::spawn(move || {
+        // CI jobs have no interactive stdin, matching Linux's Stdio::null().
+        let _ = write_frame(&mut writer, &StdioFrame::StdinEof);
+        let mut out_buf = Vec::new();
+        let mut err_buf = Vec::new();
+        while let Ok(Some(frame)) = read_frame(&mut stream) {
+            match frame {
+                StdioFrame::Stdout(bytes) => {
+                    out_buf.extend_from_slice(&bytes);
+                    flush_lines(&mut out_buf, false, false);
+                }
+                StdioFrame::Stderr(bytes) => {
+                    err_buf.extend_from_slice(&bytes);
+                    flush_lines(&mut err_buf, true, false);
+                }
+                StdioFrame::Exit(_) => break,
+                StdioFrame::Stdin(_) | StdioFrame::StdinEof => {}
+            }
+        }
+        flush_lines(&mut out_buf, false, true);
+        flush_lines(&mut err_buf, true, true);
+        done.store(true, Ordering::Release);
+    }))
 }
 
 impl supervisor::Boot for Boot {
@@ -422,6 +489,12 @@ impl supervisor::Boot for Boot {
             }
         }
         self.control = None;
+        if let Some(stream) = self.stdio_shutdown.take() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+        if let Some(handle) = self.stdio_thread.take() {
+            let _ = handle.join();
+        }
         if let Some((serving, socket)) = self.ssh_agent.take() {
             drop(serving);
             let _ = fs::remove_file(socket);

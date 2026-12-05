@@ -18,7 +18,6 @@ pub fn slot_label(slot: &str) -> String {
 
 // [spec:ars:req:crabapple.host.service]
 pub fn render(exe: &Path, config: &Config) -> Result<Vec<(String, Value)>> {
-    let logs = config.state_dir.join("logs");
     let daemon = |label: String, args: &[&str]| -> Result<(String, Value)> {
         let mut argv = vec![
             exe.to_str().context("the executable's path is not UTF-8")?,
@@ -29,13 +28,10 @@ pub fn render(exe: &Path, config: &Config) -> Result<Vec<(String, Value)>> {
                 .context("the config's path is not UTF-8")?,
         ];
         argv.extend(args);
-        let log = logs.join(format!("{label}.log"));
         let plist = json!({
             "Label": label,
             "ProgramArguments": argv,
             "RunAtLoad": true,
-            "StandardOutPath": log,
-            "StandardErrorPath": log,
         });
         Ok((label, plist))
     };
@@ -62,7 +58,6 @@ pub fn install(config: &Config) -> Result<()> {
         nix::unistd::geteuid().is_root(),
         "launchd daemons are root's to install; run `arsonist install --print` to see them"
     );
-    fs::create_dir_all(config.state_dir.join("logs"))?;
     let daemons = render(&std::env::current_exe()?, config)?;
     for (label, plist) in &daemons {
         let path = Path::new(DAEMON_DIR).join(format!("{label}.plist"));

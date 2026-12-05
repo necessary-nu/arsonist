@@ -121,6 +121,15 @@ enum SlotCommand {
     Run { slot: String },
     /// Empty the slot's cache disk from its next boot.
     ResetCache { slot: String },
+    /// Show or follow a slot's logs (journald on Linux, os_log on macOS).
+    Logs {
+        slot: String,
+        #[arg(short, long)]
+        follow: bool,
+        /// Time window for non-following output (e.g. "1h", "30m").
+        #[arg(long, default_value = "1h")]
+        last: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -195,7 +204,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             die_on_broken_pipe();
             host::status(&Config::load(&cli.config)?)
         }
-        Command::Images(ImagesCommand::Update) => images::update_all(&Config::load(&cli.config)?),
+        Command::Images(ImagesCommand::Update) => {
+            log::set_category("images");
+            images::update_all(&Config::load(&cli.config)?)
+        }
         Command::Images(ImagesCommand::Export {
             image,
             platform,
@@ -218,6 +230,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Network(NetworkCommand::Down) => net::network_down(),
         Command::Slot(SlotCommand::Run { slot }) => {
+            log::set_category(&log::slot_category(&slot));
             let outcome = slot::run(&cli.config, &slot)?;
             // launchd restarts failed exits; systemd already restarts a replaced Linux supervisor.
             return Ok(
@@ -231,6 +244,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Slot(SlotCommand::ResetCache { slot }) => {
             let config = Config::load(&cli.config)?;
             slot::reset_cache(&config, config.find_slot(&slot)?)
+        }
+        Command::Slot(SlotCommand::Logs { slot, follow, last }) => {
+            die_on_broken_pipe();
+            let config = Config::load(&cli.config)?;
+            slot::logs(&config, config.find_slot(&slot)?, follow, &last)
         }
         Command::Auth(AuthCommand::Login { registry, username }) => {
             host::login(&auth_file(&cli.config), &registry, &username)
@@ -254,7 +272,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 std::thread::park();
             }
         }
-        Command::Serve { socket } => sandbox_cli::serve(&cli.config, socket.as_deref()),
+        Command::Serve { socket } => {
+            log::set_category("serve");
+            sandbox_cli::serve(&cli.config, socket.as_deref())
+        }
         Command::Run {
             image,
             envs,

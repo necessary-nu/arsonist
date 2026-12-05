@@ -2,6 +2,7 @@
 name = "arsonist"
 version = "0.1.0"
 edition = "2024"
+build = "src/build.rs"
 description = "Single-use microVMs from OCI images on Linux (Firecracker) and macOS (Crabapple)"
 repository = "https://github.com/necessary-nu/arsonist"
 license = "EUPL-1.2"
