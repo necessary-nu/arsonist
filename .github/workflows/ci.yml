@@ -9,23 +9,36 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  test-linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - run: cargo test --workspace --locked
+
+  test-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --locked --all-targets --features macos-vm-tests -- -D warnings
+      - run: sh -n crates/crabapple/package.sh && plutil -lint crates/crabapple/bundle/Info.plist crates/crabapple/bundle/entitlements.plist
+      - run: cargo test --workspace --locked
+      - run: |
+          cargo build --locked -p crabapple --bin crabapple
+          sh crates/crabapple/package.sh target/debug/crabapple "$RUNNER_TEMP/Crabapple.app"
 
   static:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --target x86_64-unknown-linux-musl
-      - uses: actions/upload-artifact@v4
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      - uses: actions/upload-artifact@v7
         with:
           name: arsonist-x86_64-unknown-linux-musl
           path: target/x86_64-unknown-linux-musl/release/arsonist

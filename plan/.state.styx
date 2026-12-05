@@ -129,6 +129,12 @@ derived_priorities (
     {id images.layers, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
     {id images.registry, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
     {id images.versions, priority 2, derived_at 2026-12-01T16:51:00.867298Z}
+    {id ops.ci-macos, priority 0, derived_at 2026-12-05T14:56:54.8194Z}
+    {id ops.daemon-ops, priority 0, derived_at 2026-12-05T14:56:54.8194Z}
+    {id ops.docs, priority 0, derived_at 2026-12-05T14:56:54.8194Z}
+    {id ops.images-pull, priority 0, derived_at 2026-12-05T14:56:54.8194Z}
+    {id ops.macos-setup, priority 0, derived_at 2026-12-05T14:56:54.8194Z}
+    {id ops.run-signals, priority 0, derived_at 2026-12-05T14:56:54.8194Z}
     {id parity.logging, priority 0, derived_at 2026-12-05T00:47:01.294785Z}
     {id parity.readme, priority 0, derived_at 2026-12-05T00:47:01.294785Z}
     {id parity.services, priority 0, derived_at 2026-12-05T00:47:01.294785Z}
@@ -174,6 +180,7 @@ assertions (
     {id snapshot.bench, kind @complete, author "brendan@necessary.nu", at 2026-12-05T02:55:31.461153Z}
     {id snapshot.hardening, kind @complete, author "brendan@necessary.nu", at 2026-12-05T03:19:39.75314Z}
     {id sandbox.daemon-close, kind @complete, author "brendan@necessary.nu", at 2026-12-05T13:01:34.622005Z}
+    {id ops.ci-macos, kind @complete, author "brendan@necessary.nu", at 2026-12-05T14:56:39.184258Z}
 )
 
 impl_evidence (

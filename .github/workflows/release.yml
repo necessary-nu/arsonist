@@ -8,22 +8,55 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo test --workspace
-      - run: cargo build --workspace --release --target x86_64-unknown-linux-musl
+      - run: cargo test --workspace --locked
+      - run: cargo build --workspace --release --locked --target x86_64-unknown-linux-musl
+      - run: |
+          mkdir -p dist
+          for bin in arsonist bao-ssh-agent; do
+            cp "target/x86_64-unknown-linux-musl/release/$bin" "dist/$bin-x86_64-linux"
+            (cd dist && sha256sum "$bin-x86_64-linux" > "$bin-x86_64-linux.sha256")
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-linux
+          path: dist/*
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo test --workspace --locked
+      - run: cargo build --workspace --release --locked
+      - run: |
+          mkdir -p dist
+          for bin in arsonist bao-ssh-agent; do
+            cp "target/release/$bin" "dist/$bin-aarch64-darwin"
+            (cd dist && shasum -a 256 "$bin-aarch64-darwin" > "$bin-aarch64-darwin.sha256")
+          done
+          sh crates/crabapple/package.sh target/release/crabapple "$RUNNER_TEMP/Crabapple.app"
+          tar -C "$RUNNER_TEMP" -czf dist/Crabapple-aarch64-darwin.app.tar.gz Crabapple.app
+          (cd dist && shasum -a 256 Crabapple-aarch64-darwin.app.tar.gz > Crabapple-aarch64-darwin.app.tar.gz.sha256)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-macos
+          path: dist/*
+
+  publish:
+    needs: [linux, macos]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          for bin in arsonist bao-ssh-agent; do
-            cp "target/x86_64-unknown-linux-musl/release/$bin" "$bin-x86_64-linux"
-            sha256sum "$bin-x86_64-linux" > "$bin-x86_64-linux.sha256"
-          done
-          gh release create "$GITHUB_REF_NAME" --generate-notes \
-            arsonist-x86_64-linux arsonist-x86_64-linux.sha256 \
-            bao-ssh-agent-x86_64-linux bao-ssh-agent-x86_64-linux.sha256
+        run: gh release create "$GITHUB_REF_NAME" --generate-notes dist/*

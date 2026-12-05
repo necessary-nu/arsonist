@@ -1461,4 +1461,63 @@ children (
             }
         )
     }
+
+    {
+        id ops
+        title "Operational polish, macOS CI, and sandbox lifecycle UX"
+        kind @feat
+        children (
+            {
+                id ops.ci-macos
+                title "Add macOS Apple silicon CI and release builds"
+                kind @ci
+                sealed true
+                log (
+                    {
+                        at 2026-12-05T14:56:08.453148Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-05T14:56:39.184258Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id ops.images-pull
+                title "Add arsonist images pull for standalone sandbox images"
+                kind @feat
+            }
+
+            {
+                id ops.run-signals
+                title "Forward SIGINT and SIGTERM in arsonist run to cancel VM"
+                kind @fix
+            }
+
+            {
+                id ops.daemon-ops
+                title "Add daemon health/runs API, sandbox/snapshot CLI, and richer status"
+                kind @feat
+            }
+
+            {
+                id ops.macos-setup
+                title "Add macOS Crabapple entitlement and slot user checks to setup"
+                kind @feat
+            }
+
+            {
+                id ops.docs
+                title "Document new operational commands and macOS CI/releases in README"
+                kind @docs
+            }
+        )
+    }
 )
