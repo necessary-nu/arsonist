@@ -181,6 +181,7 @@ assertions (
     {id snapshot.hardening, kind @complete, author "brendan@necessary.nu", at 2026-12-05T03:19:39.75314Z}
     {id sandbox.daemon-close, kind @complete, author "brendan@necessary.nu", at 2026-12-05T13:01:34.622005Z}
     {id ops.ci-macos, kind @complete, author "brendan@necessary.nu", at 2026-12-05T14:56:39.184258Z}
+    {id ops.images-pull, kind @complete, author "brendan@necessary.nu", at 2026-12-05T14:58:20.05382Z}
 )
 
 impl_evidence (

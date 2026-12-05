@@ -98,6 +98,8 @@ enum Command {
 enum ImagesCommand {
     /// Convert new releases of the kernel and the pools' images.
     Update,
+    /// Pull and convert one OCI image (for on-demand sandboxes outside pools).
+    Pull { image: String },
     /// Write an image's flattened filesystem as a tar, as a guest would see it.
     Export {
         image: String,
@@ -207,6 +209,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Images(ImagesCommand::Update) => {
             log::set_category("images");
             images::update_all(&Config::load(&cli.config)?)
+        }
+        Command::Images(ImagesCommand::Pull { image }) => {
+            log::set_category("images");
+            images::pull_one(&Config::load(&cli.config)?, &image)?;
+            Ok(())
         }
         Command::Images(ImagesCommand::Export {
             image,

@@ -307,20 +307,80 @@ fn build_image(
     })
 }
 
-/// Bring the kernel and every pool's image up to date. A failure on one
-/// leaves the others to be tried, and the whole run fails at the end.
-// [spec:ars:req:images.versions.refresh]
-pub fn update_all(config: &Config) -> Result<()> {
+fn backend_platform(backend: crate::backend::Backend) -> Platform {
+    match backend {
+        crate::backend::Backend::Firecracker => Platform::LinuxAmd64,
+        crate::backend::Backend::Crabapple => Platform::MacosArm64,
+    }
+}
+
+fn acquire_images_lock(config: &Config) -> Result<File> {
     config.backend.check_host()?;
     fs::create_dir_all(&config.state_dir)?;
     fs::set_permissions(&config.state_dir, fs::Permissions::from_mode(0o711))?;
     let lock = File::create(config.state_dir.join("images.lock"))?;
     lock.lock()?;
+    Ok(lock)
+}
 
-    let platform = match config.backend {
-        crate::backend::Backend::Firecracker => Platform::LinuxAmd64,
-        crate::backend::Backend::Crabapple => Platform::MacosArm64,
+/// Pull and convert one image (plus the Firecracker kernel on Linux if not yet
+/// converted), for standalone on-demand sandboxes outside `[pools.*]`.
+// [spec:ars:req:images.versions]
+pub fn pull_one(config: &Config, image: &str) -> Result<bool> {
+    let _lock = acquire_images_lock(config)?;
+    let platform = backend_platform(config.backend);
+    let mut client = Client::new(Credentials::load(&config.images.auth_file)?, platform);
+    if platform == Platform::LinuxAmd64 && current_version(&kernel_dir(config))?.is_none() {
+        update(
+            &mut client,
+            &kernel_dir(config),
+            &config.kernel.image,
+            &mut build_kernel,
+        )?;
+    }
+    let compression = &config.images.compression;
+    let mut build = |c: &mut Client, r: &Reference, res: &Resolved, d: &Path| match platform {
+        Platform::LinuxAmd64 => build_image(c, r, res, d, compression),
+        Platform::MacosArm64 => macos::build(c, r, res, d),
     };
+    let moved = update(&mut client, &image_dir(config, image), image, &mut build)?;
+    if !moved {
+        info!("{image}: up to date");
+    }
+    Ok(moved)
+}
+
+/// All locally converted images under `<state_dir>/images/`.
+pub fn list_installed(config: &Config) -> Result<Vec<(String, Meta)>> {
+    let root = config.state_dir.join("images");
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e).with_context(|| format!("{}", root.display())),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        if let Some(version) = current_version(&entry.path())? {
+            out.push((
+                entry.file_name().to_string_lossy().into_owned(),
+                version.meta,
+            ));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// Bring the kernel and every pool's image up to date. A failure on one
+/// leaves the others to be tried, and the whole run fails at the end.
+// [spec:ars:req:images.versions.refresh]
+pub fn update_all(config: &Config) -> Result<()> {
+    let _lock = acquire_images_lock(config)?;
+    let platform = backend_platform(config.backend);
     let mut client = Client::new(Credentials::load(&config.images.auth_file)?, platform);
     let compression = &config.images.compression;
     let mut failures = vec![];
@@ -433,5 +493,41 @@ mod tests {
         assert_eq!(parsed.cmd, ["--once"]);
         assert_eq!(parsed.user.as_deref(), Some("node"));
         assert_eq!(parsed.working_dir.as_deref(), Some("/work"));
+    }
+
+    #[test]
+    fn backend_platform_and_list_installed_work() {
+        assert_eq!(
+            backend_platform(crate::backend::Backend::Firecracker),
+            Platform::LinuxAmd64
+        );
+        assert_eq!(
+            backend_platform(crate::backend::Backend::Crabapple),
+            Platform::MacosArm64
+        );
+        let dir = nix::unistd::mkdtemp("/tmp/arsonist-img-list-XXXXXX").unwrap();
+        let config = Config::parse(
+            &format!(
+                "state_dir = \"{}\"\n[pools.a]\nimage = \"x\"\ncount = 0\nmemory = \"1G\"\n",
+                dir.display()
+            ),
+            Path::new("config.toml"),
+            8,
+        )
+        .unwrap();
+        assert!(list_installed(&config).unwrap().is_empty());
+        let img = image_dir(&config, "ghcr.io/example/agent:latest");
+        let ver = img.join("abc123");
+        fs::create_dir_all(&ver).unwrap();
+        let meta = Meta {
+            image: "ghcr.io/example/agent@sha256:abc123".into(),
+            ..Default::default()
+        };
+        fs::write(ver.join(META), serde_json::to_vec(&meta).unwrap()).unwrap();
+        set_current(&img, "abc123").unwrap();
+        let found = list_installed(&config).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1.image, "ghcr.io/example/agent@sha256:abc123");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

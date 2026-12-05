@@ -1493,6 +1493,22 @@ children (
                 id ops.images-pull
                 title "Add arsonist images pull for standalone sandbox images"
                 kind @feat
+                sealed true
+                log (
+                    {
+                        at 2026-12-05T14:57:02.023799Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-05T14:58:20.05382Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {
