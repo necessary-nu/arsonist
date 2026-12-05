@@ -34,3 +34,13 @@ count = 1
 vcpus = 4
 memory = "8G"
 env = { BUILDKITE_AGENT_TAGS = "queue=macos" }
+
+# Optional on-demand ephemeral macOS sandboxes (`arsonist serve` / `arsonist run`).
+# [sandbox]
+# socket = "/var/run/arsonist/daemon.sock"
+# max_concurrent = 2
+# memory = "4G"
+# timeout_secs = 1800
+# [sandbox.bridges.mcp]
+# kind = "tcp"
+# port = 4400

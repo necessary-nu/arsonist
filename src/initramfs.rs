@@ -137,9 +137,19 @@ impl<W: Write> Cpio<W> {
     }
 }
 
+pub enum FileSource<'a> {
+    Host(&'a Path),
+    Inline { data: &'a [u8], mode: u32 },
+}
+
 /// The whole initramfs for one boot.
 // [spec:ars:req:runtime.boot]
-pub fn write(out: impl Write, init: &[u8], config: &GuestConfig, files: &[&Path]) -> Result<()> {
+pub fn write(
+    out: impl Write,
+    init: &[u8],
+    config: &GuestConfig,
+    files: &[FileSource<'_>],
+) -> Result<()> {
     let mut cpio = Cpio::new(out);
     cpio.dir("dev", 0o755)?;
     // The kernel opens it for init's stdin, stdout and stderr before devtmpfs
@@ -149,8 +159,12 @@ pub fn write(out: impl Write, init: &[u8], config: &GuestConfig, files: &[&Path]
     cpio.dir(INITRAMFS_DIR, 0o700)?;
     cpio.file(INITRAMFS_CONFIG, 0o600, &serde_json::to_vec(config)?)?;
     cpio.dir(&format!("{INITRAMFS_DIR}/files"), 0o700)?;
-    for (i, host) in files.iter().enumerate() {
-        cpio.copy_from_host(host, &format!("{INITRAMFS_DIR}/files/{i}"))?;
+    for (i, source) in files.iter().enumerate() {
+        let name = format!("{INITRAMFS_DIR}/files/{i}");
+        match source {
+            FileSource::Host(host) => cpio.copy_from_host(host, &name)?,
+            FileSource::Inline { data, mode } => cpio.file(&name, *mode & 0o7777, data)?,
+        }
     }
     cpio.finish()?;
     Ok(())

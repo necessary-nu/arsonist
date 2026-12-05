@@ -42,20 +42,20 @@ pub fn cache_paths(config: &Config, slot: &Slot) -> CachePaths {
 }
 
 /// `<chroot-base>/<exec-file-name>/<id>/root`, as the jailer lays it out.
-struct JailPaths {
-    base: PathBuf,
-    id_dir: PathBuf,
-    root: PathBuf,
+pub(crate) struct JailPaths {
+    pub(crate) base: PathBuf,
+    pub(crate) id_dir: PathBuf,
+    pub(crate) root: PathBuf,
 }
 
-fn jail_paths(config: &Config, slot: &Slot) -> JailPaths {
+pub(crate) fn jail_paths_for_name(config: &Config, name: &str) -> JailPaths {
     let base = config.state_dir.join("jail");
     let exec_name = config
         .firecracker
         .firecracker
         .file_name()
         .expect("the firecracker path names a file");
-    let id_dir = base.join(exec_name).join(&slot.name);
+    let id_dir = base.join(exec_name).join(name);
     JailPaths {
         root: id_dir.join("root"),
         id_dir,
@@ -63,7 +63,7 @@ fn jail_paths(config: &Config, slot: &Slot) -> JailPaths {
     }
 }
 
-fn make_ext4(file: &Path, bytes: u64, label: &str) -> Result<()> {
+pub(crate) fn make_ext4(file: &Path, bytes: u64, label: &str) -> Result<()> {
     let f = File::create(file).with_context(|| format!("{}", file.display()))?;
     f.set_len(bytes)?;
     drop(f);
@@ -227,6 +227,7 @@ fn guest_config(
         env: resolved.env,
         agent: resolved.command,
         cache_paths: config.cache.paths.clone(),
+        cache_drive: true,
         files: config.files.iter().map(|f| f.guest.clone()).collect(),
         discard: pool.io_engine == IoEngine::Sync,
         ssh_agent: config.ssh_agent.is_some(),
@@ -257,7 +258,7 @@ fn prepare_boot(
 ) -> Result<Boot> {
     let pool = config.pool(slot);
     let uid = config.slot_uid(slot);
-    let jail = jail_paths(config, slot);
+    let jail = jail_paths_for_name(config, &slot.name);
     let addr = config.network.subnet.slot(slot.index)?;
     let hostname = vm::guest_hostname(&host_name(), &slot.name);
     let guest = guest_config(config, slot, image, kernel, &hostname)?;
@@ -286,7 +287,11 @@ fn prepare_boot(
     chown(&cache.disk, Some(uid), Some(uid))?;
     link(cache.disk, in_jail(jail::CACHE))?;
 
-    let host_files: Vec<&Path> = config.files.iter().map(|f| f.host.as_path()).collect();
+    let host_files: Vec<initramfs::FileSource<'_>> = config
+        .files
+        .iter()
+        .map(|f| initramfs::FileSource::Host(f.host.as_path()))
+        .collect();
     let initrd = in_jail(jail::INITRD);
     {
         let out = BufWriter::new(File::create(&initrd)?);
@@ -295,8 +300,17 @@ fn prepare_boot(
     chown(&initrd, Some(uid), Some(uid))?;
     fs::set_permissions(&initrd, fs::Permissions::from_mode(0o400))?;
 
-    let boot_args = vm::boot_args(&addr, &hostname, &guest.dns, &config.kernel.args);
-    let vm_config = vm::firecracker_config(pool, &addr, &boot_args, ssh_agent.is_some());
+    let boot_args = vm::boot_args(Some(&addr), &hostname, &guest.dns, &config.kernel.args);
+    let vm_config = vm::firecracker_machine(&vm::MachineSpec {
+        vcpus: pool.vcpus(),
+        memory_mib: pool.memory_mib(),
+        io_engine: pool.io_engine,
+        addr: Some(&addr),
+        boot_args: &boot_args,
+        cache_drive: true,
+        volumes: &[],
+        vsock: ssh_agent.is_some(),
+    });
     fs::write(
         in_jail(jail::VM_CONFIG),
         serde_json::to_vec_pretty(&vm_config)?,
@@ -392,7 +406,7 @@ impl supervisor::Runtime for LinuxRuntime {
         match prepare_boot(config, slot, &kernel, &image, &self.init, ssh_agent) {
             Ok(boot) => Ok(Some(boot)),
             Err(error) => {
-                let _ = fs::remove_dir_all(&jail_paths(config, slot).id_dir);
+                let _ = fs::remove_dir_all(&jail_paths_for_name(config, &slot.name).id_dir);
                 net::tap_down(&config.network.subnet.slot(slot.index)?)?;
                 Err(error)
             }

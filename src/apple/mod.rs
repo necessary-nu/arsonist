@@ -36,13 +36,14 @@ pub mod guest;
 pub(crate) mod link;
 pub mod network;
 pub mod protocol;
+pub(crate) mod sandbox;
 
 use protocol::{Job, ToGuest, ToHost};
 
 /// How long a guest has from power on to running its agent.
-const STARTUP: Duration = Duration::from_secs(300);
+pub(super) const STARTUP: Duration = Duration::from_secs(300);
 /// How long Crabapple has to stop the VM once asked.
-const STOP: Duration = Duration::from_secs(30);
+pub(super) const STOP: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub struct AppleRuntime {
@@ -65,7 +66,7 @@ impl supervisor::Runtime for AppleRuntime {
             .macos
             .as_ref()
             .with_context(|| format!("{} is not a macOS image", image.meta.image))?;
-        let user = SlotUser::new(config, slot)?;
+        let user = SlotUser::for_uid(config.slot_uid(slot), &slot.name)?;
         let data = user.container(&config.crabapple.executable)?;
         let dir = data.join("boot");
         remove(&dir)?;
@@ -212,7 +213,7 @@ fn job(
 /// disk, as on Linux.
 // [spec:ars:sem:runtime.slots.cache]
 pub fn reset_cache(config: &Config, slot: &Slot) -> Result<()> {
-    let user = SlotUser::new(config, slot)?;
+    let user = SlotUser::for_uid(config.slot_uid(slot), &slot.name)?;
     let disk = user.data().join(cache::DISK);
     match fs::remove_file(&disk) {
         Ok(()) => info!(
@@ -437,24 +438,21 @@ impl supervisor::Boot for Boot {
 /// The slot's account: Crabapple runs as it, and macOS keeps its sandbox
 /// container in its home.
 // [spec:ars:req:crabapple.confinement.identity]
-struct SlotUser {
+pub(super) struct SlotUser {
     user: User,
     root: bool,
 }
 
 impl SlotUser {
-    fn new(config: &Config, slot: &Slot) -> Result<Self> {
-        let uid = config.slot_uid(slot);
+    pub(super) fn for_uid(uid: u32, slot_name: &str) -> Result<Self> {
         let root = nix::unistd::geteuid().is_root();
         ensure!(
             root || nix::unistd::geteuid().as_raw() == uid,
-            "{} runs as uid {uid}: run arsonist as root, or as uid {uid}",
-            slot.name
+            "{slot_name} runs as uid {uid}: run arsonist as root, or as uid {uid}",
         );
         let user = User::from_uid(Uid::from_raw(uid))?.with_context(|| {
             format!(
-                "{} runs as uid {uid}, which has no account; Crabapple's sandbox lives in its home",
-                slot.name
+                "{slot_name} runs as uid {uid}, which has no account; Crabapple's sandbox lives in its home",
             )
         })?;
         Ok(Self { user, root })
@@ -470,7 +468,7 @@ impl SlotUser {
 
     /// The sandbox container's data directory, made by running Crabapple
     /// once if this user never has.
-    fn container(&self, executable: &Path) -> Result<PathBuf> {
+    pub(super) fn container(&self, executable: &Path) -> Result<PathBuf> {
         let data = self.data();
         if !data.is_dir() {
             let status = self
@@ -489,7 +487,7 @@ impl SlotUser {
     }
 
     // [spec:ars:req:crabapple.confinement.resources]
-    fn command(&self, executable: &Path) -> Command {
+    pub(super) fn command(&self, executable: &Path) -> Command {
         let mut command = Command::new(executable);
         command
             .env_clear()
@@ -515,7 +513,7 @@ impl SlotUser {
         command
     }
 
-    fn own(&self, path: &Path) -> Result<()> {
+    pub(super) fn own(&self, path: &Path) -> Result<()> {
         if self.root {
             std::os::unix::fs::chown(
                 path,
@@ -530,7 +528,7 @@ impl SlotUser {
 
 /// Open descriptors above `min` lacking FD_CLOEXEC, so pre_exec can close them
 /// at exec without touching Rust's internal spawn pipe.
-fn inheritable_fds_above(min: i32) -> Vec<i32> {
+pub(super) fn inheritable_fds_above(min: i32) -> Vec<i32> {
     let Ok(entries) = fs::read_dir("/dev/fd") else {
         return vec![];
     };
@@ -547,14 +545,14 @@ fn inheritable_fds_above(min: i32) -> Vec<i32> {
 
 /// SIGTERM, which Crabapple takes as pulling the VM's plug. Only while the
 /// child is unreaped, so its pid cannot be anyone else's.
-fn terminate(child: &mut Child) -> Result<()> {
+pub(super) fn terminate(child: &mut Child) -> Result<()> {
     if child.try_wait()?.is_none() {
         kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).context("stopping Crabapple")?;
     }
     Ok(())
 }
 
-fn remove(dir: &Path) -> Result<()> {
+pub(super) fn remove(dir: &Path) -> Result<()> {
     match fs::remove_dir_all(dir) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             Err(e).with_context(|| format!("removing {}", dir.display()))

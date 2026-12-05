@@ -1,0 +1,1126 @@
+//! On-demand ephemeral sandbox execution across Firecracker (Linux) and
+//! Crabapple (macOS) with dynamic slot leasing, volume locking, scoped
+//! host-service bridges, per-run network policy, and graceful termination.
+
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    fs::{self, File},
+    io::{self, BufWriter},
+    os::unix::{
+        fs::{PermissionsExt, chown},
+        net::UnixListener,
+    },
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::Receiver,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    backend::Backend,
+    config::{Config, IoEngine, check_guest_path, validate_vm_memory_mib, validate_vm_vcpus},
+    elf, firecracker,
+    images::{self, KERNEL_FILE, ROOTFS_FILE},
+    info, initramfs,
+    net::{self, SlotAddress},
+    protocol::{GuestConfig, SCRATCH_LABEL, VmInfo},
+    sandbox::{
+        io::{
+            BRIDGE_VSOCK_BASE, BridgeSpec, HostBridgeSet, ResolvedBridge, STDIO_VSOCK_PORT,
+            StdioFrame, read_frame, resolve_bridges, write_frame,
+        },
+        network::{NetworkMode, ResolvedNetwork, apply_slot_allowlist, remove_slot_allowlist},
+        volumes::{GuestVolume, VolumeLease, VolumeMount, VolumeStore, validate_name},
+    },
+    signals, slot,
+    vm::{self, MachineSpec, jail},
+};
+
+const DRAIN_GRACE: Duration = Duration::from_secs(15);
+
+/// Allocates non-overlapping dynamic slot indices above configured static pools.
+// [spec:ars:req:sandbox.run]
+#[derive(Debug, Clone)]
+pub struct SlotAllocator {
+    base_index: u32,
+    max_concurrent: u32,
+    active: Arc<Mutex<BTreeSet<u32>>>,
+}
+
+impl SlotAllocator {
+    pub fn new(base_index: u32, max_concurrent: u32) -> Self {
+        Self {
+            base_index,
+            max_concurrent,
+            active: Arc::new(Mutex::new(BTreeSet::new())),
+        }
+    }
+
+    pub fn acquire(&self) -> Result<SlotLease> {
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        for offset in 0..self.max_concurrent {
+            if active.insert(offset) {
+                return Ok(SlotLease {
+                    index: self.base_index + offset,
+                    offset,
+                    name: format!("sandbox-{}", offset + 1),
+                    active: self.active.clone(),
+                });
+            }
+        }
+        bail!("all {} sandbox slots are busy", self.max_concurrent)
+    }
+}
+
+// [spec:ars:req:sandbox.run]
+#[derive(Debug)]
+pub struct SlotLease {
+    pub index: u32,
+    offset: u32,
+    pub name: String,
+    active: Arc<Mutex<BTreeSet<u32>>>,
+}
+
+impl Drop for SlotLease {
+    fn drop(&mut self) {
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.offset);
+    }
+}
+
+// [spec:ars:req:sandbox.run]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InlineFile {
+    pub guest_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_base64: Option<String>,
+    #[serde(default = "default_file_mode")]
+    pub mode: u32,
+}
+
+fn default_file_mode() -> u32 {
+    0o644
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedFile {
+    pub guest_path: String,
+    pub data: Vec<u8>,
+    pub mode: u32,
+}
+
+impl InlineFile {
+    pub fn decode(&self) -> Result<DecodedFile> {
+        check_guest_path(&self.guest_path, "files.guest_path")?;
+        let data = match (&self.content, &self.content_base64) {
+            (Some(text), None) => text.as_bytes().to_vec(),
+            (None, Some(b64)) => STANDARD
+                .decode(b64)
+                .with_context(|| format!("decoding base64 content for {}", self.guest_path))?,
+            (Some(_), Some(_)) => {
+                bail!(
+                    "file {:?}: set content or content_base64, not both",
+                    self.guest_path
+                )
+            }
+            (None, None) => {
+                bail!(
+                    "file {:?}: content or content_base64 is required",
+                    self.guest_path
+                )
+            }
+        };
+        Ok(DecodedFile {
+            guest_path: self.guest_path.clone(),
+            data,
+            mode: self.mode & 0o7777,
+        })
+    }
+}
+
+// [spec:ars:req:sandbox.run]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunRequest {
+    pub image: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
+    #[serde(default)]
+    pub env: IndexMap<String, String>,
+    #[serde(default)]
+    pub files: Vec<InlineFile>,
+    #[serde(default)]
+    pub volumes: Vec<VolumeMount>,
+    #[serde(default)]
+    pub bridges: Vec<BridgeSpec>,
+    #[serde(default)]
+    pub network: NetworkMode,
+    #[serde(default = "default_stdio")]
+    pub stdio: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcpus: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mib: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+}
+
+fn default_stdio() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StdinInput {
+    Data(Vec<u8>),
+    Eof,
+}
+
+pub type OutputSink = Box<dyn FnMut(&[u8]) + Send>;
+
+pub struct RunIo {
+    pub stdin: Option<Receiver<StdinInput>>,
+    pub on_stdout: OutputSink,
+    pub on_stderr: OutputSink,
+}
+
+impl RunIo {
+    pub fn discard() -> Self {
+        Self {
+            stdin: None,
+            on_stdout: Box::new(|_| {}),
+            on_stderr: Box::new(|_| {}),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken {
+    graceful: Arc<AtomicBool>,
+    force: Arc<AtomicBool>,
+}
+
+impl CancelToken {
+    pub fn cancel(&self, force: bool) {
+        self.graceful.store(true, Ordering::Release);
+        if force {
+            self.force.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.graceful.load(Ordering::Acquire)
+    }
+
+    pub fn is_forced(&self) -> bool {
+        self.force.load(Ordering::Acquire)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunOutcome {
+    pub exit_code: i32,
+    pub timed_out: bool,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopAction {
+    None,
+    Drain,
+    Force,
+}
+
+/// Ensures one graceful SIGTERM drain precedes forced power-off on cancel or
+/// timeout unless the caller explicitly requests immediate force.
+// [spec:ars:req:sandbox.run]
+#[derive(Debug)]
+pub struct StopController {
+    deadline: Instant,
+    grace: Duration,
+    drain_sent: Option<Instant>,
+    timed_out: bool,
+    cancelled: bool,
+    forced: bool,
+}
+
+impl StopController {
+    pub fn new(deadline: Instant, grace: Duration) -> Self {
+        Self {
+            deadline,
+            grace,
+            drain_sent: None,
+            timed_out: false,
+            cancelled: false,
+            forced: false,
+        }
+    }
+
+    pub fn step(&mut self, now: Instant, token: &CancelToken) -> StopAction {
+        if token.is_forced() {
+            self.cancelled = true;
+            if !self.forced {
+                self.forced = true;
+                return StopAction::Force;
+            }
+            return StopAction::None;
+        }
+        if self.drain_sent.is_none() {
+            if token.is_cancelled() {
+                self.cancelled = true;
+                self.drain_sent = Some(now);
+                return StopAction::Drain;
+            }
+            if now >= self.deadline {
+                self.timed_out = true;
+                self.drain_sent = Some(now);
+                return StopAction::Drain;
+            }
+        }
+        if let Some(since) = self.drain_sent
+            && !self.forced
+            && now.duration_since(since) >= self.grace
+        {
+            self.forced = true;
+            return StopAction::Force;
+        }
+        StopAction::None
+    }
+
+    pub fn timed_out(&self) -> bool {
+        self.timed_out
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+
+    pub fn forced(&self) -> bool {
+        self.forced
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ValidatedRun {
+    pub image: String,
+    pub command: Option<Vec<String>>,
+    pub env: Vec<(String, String)>,
+    pub files: Vec<DecodedFile>,
+    pub volumes: Vec<VolumeMount>,
+    pub bridges: Vec<ResolvedBridge>,
+    pub network: ResolvedNetwork,
+    pub stdio: bool,
+    pub vcpus: u32,
+    pub memory_mib: u64,
+    pub timeout: Duration,
+    pub scratch_bytes: u64,
+    pub io_engine: IoEngine,
+}
+
+// [spec:ars:req:sandbox.run]
+pub fn validate_request(config: &Config, request: &RunRequest) -> Result<ValidatedRun> {
+    let sandbox = config
+        .sandbox
+        .as_ref()
+        .context("no [sandbox] table in config")?;
+    ensure!(!request.image.trim().is_empty(), "image must be nonempty");
+    if let Some(command) = &request.command {
+        ensure!(
+            !command.is_empty() && !command[0].is_empty(),
+            "command must be nonempty when set"
+        );
+    } else if config.backend == Backend::Crabapple {
+        bail!("macOS sandbox runs require an explicit command");
+    }
+
+    let vcpus = match request.vcpus {
+        Some(v) => validate_vm_vcpus(config.backend, Some(v), v, "run")?,
+        None => sandbox.vcpus(),
+    };
+    let memory_mib = match request.memory_mib {
+        Some(m) => {
+            validate_vm_memory_mib(config.backend, m, "run")?;
+            m
+        }
+        None => sandbox.memory_mib(),
+    };
+    let timeout_secs = request.timeout_secs.unwrap_or(sandbox.timeout_secs);
+    ensure!(timeout_secs >= 1, "timeout_secs must be at least 1");
+
+    let mut seen_files = HashSet::new();
+    let mut files = Vec::with_capacity(request.files.len());
+    for f in &request.files {
+        let decoded = f.decode()?;
+        ensure!(
+            seen_files.insert(decoded.guest_path.clone()),
+            "duplicate inline file path {:?}",
+            decoded.guest_path
+        );
+        files.push(decoded);
+    }
+
+    let mut seen_vol_names = HashSet::new();
+    let mut seen_vol_paths = HashSet::new();
+    let mut volumes = request.volumes.clone();
+    for v in &volumes {
+        validate_name(&v.name)?;
+        check_guest_path(&v.guest_path, "volumes.guest_path")?;
+        ensure!(
+            v.size_mib >= 16,
+            "volume {:?}: size_mib must be at least 16",
+            v.name
+        );
+        ensure!(
+            seen_vol_names.insert(v.name.clone()),
+            "duplicate volume name {:?}",
+            v.name
+        );
+        ensure!(
+            seen_vol_paths.insert(v.guest_path.clone()),
+            "duplicate volume mount path {:?}",
+            v.guest_path
+        );
+    }
+    // Acquire locks in canonical order so concurrent multi-volume runs cannot deadlock.
+    volumes.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let bridges = resolve_bridges(&request.bridges, &sandbox.bridges)?;
+    let network = ResolvedNetwork::resolve(&request.network)?;
+
+    Ok(ValidatedRun {
+        image: request.image.clone(),
+        command: request.command.clone(),
+        env: request
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        files,
+        volumes,
+        bridges,
+        network,
+        stdio: request.stdio,
+        vcpus,
+        memory_mib,
+        timeout: Duration::from_secs(timeout_secs),
+        scratch_bytes: sandbox.scratch.0,
+        io_engine: sandbox.io_engine,
+    })
+}
+
+/// Manages concurrent on-demand sandboxes, dynamic slot leases, volume locks,
+/// and active run cancellation tokens.
+// [spec:ars:req:sandbox.run]
+pub struct SandboxManager {
+    config: Arc<Config>,
+    slots: SlotAllocator,
+    volumes: VolumeStore,
+    active: Mutex<HashMap<String, CancelToken>>,
+    linux_init: Mutex<Option<Arc<Vec<u8>>>>,
+    next_id: AtomicU64,
+}
+
+struct ActiveRunGuard<'a> {
+    active: &'a Mutex<HashMap<String, CancelToken>>,
+    id: String,
+}
+
+impl Drop for ActiveRunGuard<'_> {
+    fn drop(&mut self) {
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
+    }
+}
+
+impl SandboxManager {
+    pub fn new(config: Arc<Config>) -> Result<Self> {
+        let sandbox = config
+            .sandbox
+            .as_ref()
+            .context("no [sandbox] table in config")?;
+        let slots = SlotAllocator::new(config.slots.len() as u32, sandbox.max_concurrent);
+        let volumes = VolumeStore::new(&config.state_dir);
+        Ok(Self {
+            config,
+            slots,
+            volumes,
+            active: Mutex::new(HashMap::new()),
+            linux_init: Mutex::new(None),
+            next_id: AtomicU64::new(1),
+        })
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    pub fn volumes(&self) -> &VolumeStore {
+        &self.volumes
+    }
+
+    pub fn cancel(&self, id: &str, force: bool) -> bool {
+        let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(token) = guard.get(id) {
+            token.cancel(force);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn cancel_all(&self, force: bool) {
+        let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        for token in guard.values() {
+            token.cancel(force);
+        }
+    }
+
+    fn load_linux_init(&self) -> Result<Arc<Vec<u8>>> {
+        let mut guard = self.linux_init.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(init) = guard.as_ref() {
+            return Ok(init.clone());
+        }
+        let init = fs::read("/proc/self/exe").context("reading this binary to boot guests with")?;
+        elf::check_static(&init)?;
+        let init = Arc::new(init);
+        *guard = Some(init.clone());
+        Ok(init)
+    }
+
+    // [spec:ars:req:sandbox.run]
+    pub fn run_ephemeral(
+        &self,
+        request: &RunRequest,
+        io: RunIo,
+        on_started: impl FnOnce(&str),
+    ) -> Result<RunOutcome> {
+        let validated = validate_request(&self.config, request)?;
+        let slot_lease = self.slots.acquire()?;
+
+        let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let run_id = format!("run-{seq}-{}", slot_lease.name);
+        let cancel = CancelToken::default();
+        {
+            self.active
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(run_id.clone(), cancel.clone());
+        }
+        let _active_guard = ActiveRunGuard {
+            active: &self.active,
+            id: run_id.clone(),
+        };
+
+        let mut volume_leases = Vec::with_capacity(validated.volumes.len());
+        for mount in &validated.volumes {
+            let lease = self.volumes.acquire(&mount.name, mount.size_mib)?;
+            volume_leases.push((lease, mount.guest_path.clone()));
+        }
+
+        on_started(&run_id);
+
+        let result = match self.config.backend {
+            Backend::Crabapple => {
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                {
+                    crate::apple::sandbox::run(
+                        &self.config,
+                        &slot_lease,
+                        &validated,
+                        &volume_leases,
+                        io,
+                        &cancel,
+                    )
+                }
+                #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+                {
+                    let _ = (io, &cancel);
+                    bail!("crabapple backend is only supported on Apple silicon macOS")
+                }
+            }
+            Backend::Firecracker => {
+                Backend::Firecracker.check_host()?;
+                let init = self.load_linux_init()?;
+                run_firecracker(
+                    &self.config,
+                    &slot_lease,
+                    &validated,
+                    &volume_leases,
+                    &init,
+                    io,
+                    &cancel,
+                )
+            }
+        };
+
+        // Release volume locks before releasing the slot lease.
+        drop(volume_leases);
+        drop(_active_guard);
+        drop(slot_lease);
+        result
+    }
+}
+
+struct FirecrackerCleanup {
+    child: Option<Child>,
+    bridges: Option<HostBridgeSet>,
+    stdio_socket: Option<PathBuf>,
+    allowlist_tap: Option<String>,
+    tap_addr: Option<SlotAddress>,
+    jail_id_dir: PathBuf,
+}
+
+impl FirecrackerCleanup {
+    fn dispose(&mut self) -> Result<()> {
+        if let Some(mut child) = self.child.take() {
+            if child.try_wait()?.is_none() {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+        if let Some(bridges) = self.bridges.take() {
+            bridges.revoke();
+        }
+        if let Some(sock) = self.stdio_socket.take() {
+            let _ = fs::remove_file(sock);
+        }
+        if let Some(tap) = self.allowlist_tap.take() {
+            let _ = remove_slot_allowlist(&tap);
+        }
+        if let Some(addr) = self.tap_addr.take() {
+            net::tap_down(&addr)?;
+        }
+        match fs::remove_dir_all(&self.jail_id_dir) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+impl Drop for FirecrackerCleanup {
+    fn drop(&mut self) {
+        let _ = self.dispose();
+    }
+}
+
+// [spec:ars:req:sandbox.run]
+fn run_firecracker(
+    config: &Config,
+    slot: &SlotLease,
+    validated: &ValidatedRun,
+    volumes: &[(VolumeLease, String)],
+    init: &[u8],
+    mut io: RunIo,
+    cancel: &CancelToken,
+) -> Result<RunOutcome> {
+    let kernel = images::current_version(&images::kernel_dir(config))?
+        .context("kernel image is not installed")?;
+    let image = images::current_version(&images::image_dir(config, &validated.image))?
+        .with_context(|| format!("image {} is not installed", validated.image))?;
+
+    let command = match &validated.command {
+        Some(cmd) => cmd.clone(),
+        None => {
+            let mut oci = image.meta.entrypoint.clone();
+            oci.extend(image.meta.cmd.iter().cloned());
+            ensure!(
+                !oci.is_empty(),
+                "no command in run request and image {} defines neither ENTRYPOINT nor CMD",
+                image.meta.image
+            );
+            oci
+        }
+    };
+
+    let uid = config.uid_base + slot.index;
+    let addr = config.network.subnet.slot(slot.index)?;
+    let hostname = vm::guest_hostname(&slot::host_name(), &slot.name);
+    let jail = slot::jail_paths_for_name(config, &slot.name);
+
+    let mut cleanup = FirecrackerCleanup {
+        child: None,
+        bridges: None,
+        stdio_socket: None,
+        allowlist_tap: None,
+        tap_addr: None,
+        jail_id_dir: jail.id_dir.clone(),
+    };
+
+    let _ = fs::remove_dir_all(&jail.id_dir);
+    fs::create_dir_all(&jail.root)?;
+    let in_jail = |name: &str| jail.root.join(name);
+
+    let link = |from: PathBuf, to: PathBuf| {
+        fs::hard_link(&from, &to).with_context(|| {
+            format!(
+                "could not hard-link {} into the jail; {} must be one filesystem",
+                from.display(),
+                config.state_dir.display()
+            )
+        })
+    };
+    link(kernel.dir.join(KERNEL_FILE), in_jail(jail::KERNEL))?;
+    link(image.dir.join(ROOTFS_FILE), in_jail(jail::ROOTFS))?;
+
+    slot::make_ext4(
+        &in_jail(jail::SCRATCH),
+        validated.scratch_bytes,
+        SCRATCH_LABEL,
+    )?;
+    chown(in_jail(jail::SCRATCH), Some(uid), Some(uid))?;
+
+    let mut volume_jail_paths = Vec::with_capacity(volumes.len());
+    let mut guest_volumes = Vec::with_capacity(volumes.len());
+    for (i, (lease, guest_path)) in volumes.iter().enumerate() {
+        let name = format!("vol-{i:02}.img");
+        chown(&lease.path, Some(uid), Some(uid))?;
+        link(lease.path.clone(), in_jail(&name))?;
+        volume_jail_paths.push(name);
+        guest_volumes.push(GuestVolume {
+            label: lease.label.clone(),
+            guest_path: guest_path.clone(),
+        });
+    }
+
+    let dns = match &validated.network {
+        ResolvedNetwork::None => vec![],
+        ResolvedNetwork::Egress | ResolvedNetwork::Allowlist(_) => {
+            if config.network.dns.is_empty() {
+                net::host_resolvers()?
+            } else {
+                config.network.dns.clone()
+            }
+        }
+    };
+
+    let mut env = image.meta.env.clone();
+    env.extend(validated.env.iter().cloned());
+
+    let mut guest_file_paths: Vec<String> = config.files.iter().map(|f| f.guest.clone()).collect();
+    let mut file_sources: Vec<initramfs::FileSource<'_>> = config
+        .files
+        .iter()
+        .map(|f| initramfs::FileSource::Host(f.host.as_path()))
+        .collect();
+    for f in &validated.files {
+        guest_file_paths.push(f.guest_path.clone());
+        file_sources.push(initramfs::FileSource::Inline {
+            data: &f.data,
+            mode: f.mode,
+        });
+    }
+
+    let guest = GuestConfig {
+        hostname: hostname.clone(),
+        dns: dns.clone(),
+        env,
+        agent: command,
+        cache_paths: vec![],
+        cache_drive: false,
+        files: guest_file_paths,
+        discard: validated.io_engine == IoEngine::Sync,
+        ssh_agent: false,
+        user: image.meta.user.clone(),
+        working_dir: image.meta.working_dir.clone(),
+        // Always enable vsock stdio for ephemeral runs so the guest reports
+        // its exact exit code and resets immediately without FAIL_DELAY.
+        stdio: true,
+        bridges: validated.bridges.iter().map(|b| b.guest.clone()).collect(),
+        volumes: guest_volumes,
+        info: VmInfo {
+            slot: slot.name.clone(),
+            host: slot::host_name(),
+            image: image.meta.image.clone(),
+            kernel: kernel.meta.image.clone(),
+            arsonist: env!("CARGO_PKG_VERSION").into(),
+        },
+    };
+
+    let initrd = in_jail(jail::INITRD);
+    {
+        let out = BufWriter::new(File::create(&initrd)?);
+        initramfs::write(out, init, &guest, &file_sources)?;
+    }
+    chown(&initrd, Some(uid), Some(uid))?;
+    fs::set_permissions(&initrd, fs::Permissions::from_mode(0o400))?;
+
+    let nic_addr = match &validated.network {
+        ResolvedNetwork::None => None,
+        ResolvedNetwork::Egress | ResolvedNetwork::Allowlist(_) => Some(&addr),
+    };
+    let boot_args = vm::boot_args(nic_addr, &hostname, &dns, &config.kernel.args);
+    let vm_config = vm::firecracker_machine(&MachineSpec {
+        vcpus: validated.vcpus,
+        memory_mib: validated.memory_mib,
+        io_engine: validated.io_engine,
+        addr: nic_addr,
+        boot_args: &boot_args,
+        cache_drive: false,
+        volumes: &volume_jail_paths,
+        vsock: true,
+    });
+    fs::write(
+        in_jail(jail::VM_CONFIG),
+        serde_json::to_vec_pretty(&vm_config)?,
+    )?;
+
+    let stdio_path = in_jail(&jail::vsock_listener(STDIO_VSOCK_PORT));
+    let _ = fs::remove_file(&stdio_path);
+    let stdio_listener = UnixListener::bind(&stdio_path)
+        .with_context(|| format!("listening at {}", stdio_path.display()))?;
+    chown(&stdio_path, Some(uid), Some(uid))?;
+    fs::set_permissions(&stdio_path, fs::Permissions::from_mode(0o600))?;
+    stdio_listener.set_nonblocking(true)?;
+    cleanup.stdio_socket = Some(stdio_path);
+
+    let bridge_entries: Vec<(PathBuf, _)> = validated
+        .bridges
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            (
+                in_jail(&jail::vsock_listener(BRIDGE_VSOCK_BASE + i as u32)),
+                b.host.clone(),
+            )
+        })
+        .collect();
+    if !bridge_entries.is_empty() {
+        cleanup.bridges = Some(HostBridgeSet::bind_unix_relays(
+            &bridge_entries,
+            Some((uid, uid)),
+        )?);
+    }
+
+    if nic_addr.is_some() {
+        net::tap_up(&addr, uid)?;
+        cleanup.tap_addr = Some(addr.clone());
+        if let ResolvedNetwork::Allowlist(cidrs) = &validated.network {
+            apply_slot_allowlist(&addr.tap, cidrs, &dns)?;
+            cleanup.allowlist_tap = Some(addr.tap.clone());
+        }
+    }
+
+    let vm_done = Arc::new(AtomicBool::new(false));
+    let stdio_exit = Arc::new(Mutex::new(None::<i32>));
+    let stdin_rx = io.stdin.take();
+    let mut on_stdout = std::mem::replace(&mut io.on_stdout, Box::new(|_| {}));
+    let mut on_stderr = std::mem::replace(&mut io.on_stderr, Box::new(|_| {}));
+    let forward_stdio = validated.stdio;
+
+    let vm_done_bg = vm_done.clone();
+    let stdio_exit_bg = stdio_exit.clone();
+    let stdio_thread: JoinHandle<()> = thread::spawn(move || {
+        let stream = loop {
+            if vm_done_bg.load(Ordering::Acquire) {
+                return;
+            }
+            match stdio_listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => return,
+            }
+        };
+        let _ = stream.set_nonblocking(false);
+        let Ok(mut writer) = stream.try_clone() else {
+            return;
+        };
+        let mut reader = stream;
+        let stdin_handle = thread::spawn(move || {
+            if forward_stdio && let Some(rx) = stdin_rx {
+                while let Ok(input) = rx.recv() {
+                    let frame = match input {
+                        StdinInput::Data(bytes) => StdioFrame::Stdin(bytes),
+                        StdinInput::Eof => StdioFrame::StdinEof,
+                    };
+                    let is_eof = matches!(frame, StdioFrame::StdinEof);
+                    if write_frame(&mut writer, &frame).is_err() || is_eof {
+                        return;
+                    }
+                }
+            }
+            let _ = write_frame(&mut writer, &StdioFrame::StdinEof);
+        });
+        while let Ok(Some(frame)) = read_frame(&mut reader) {
+            match frame {
+                StdioFrame::Stdout(bytes) if forward_stdio => on_stdout(&bytes),
+                StdioFrame::Stderr(bytes) if forward_stdio => on_stderr(&bytes),
+                StdioFrame::Exit(code) => {
+                    *stdio_exit_bg.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        drop(stdin_handle);
+    });
+
+    let args = [
+        "--id",
+        &slot.name,
+        "--exec-file",
+        &config.firecracker.firecracker.to_string_lossy(),
+        "--uid",
+        &uid.to_string(),
+        "--gid",
+        &uid.to_string(),
+        "--chroot-base-dir",
+        &jail.base.to_string_lossy(),
+        "--cgroup-version",
+        "2",
+        "--",
+        "--level",
+        "Warning",
+        "--config-file",
+        &format!("/{}", jail::VM_CONFIG),
+        "--api-sock",
+        &format!("/{}", jail::API_SOCKET),
+    ];
+    cleanup.child = Some(
+        signals::unblocked(&mut Command::new(&config.firecracker.jailer))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| format!("starting {}", config.firecracker.jailer.display()))?,
+    );
+    info!("sandbox {}: booted {}", slot.name, image.meta.image);
+
+    let api_sock = in_jail(jail::API_SOCKET);
+    let mut stop_ctrl = StopController::new(Instant::now() + validated.timeout, DRAIN_GRACE);
+    let mut drain_pending = false;
+    let vm_success = loop {
+        if let Some(child) = cleanup.child.as_mut()
+            && let Some(status) = child.try_wait()?
+        {
+            break status.success();
+        }
+        match stop_ctrl.step(Instant::now(), cancel) {
+            StopAction::Drain => {
+                drain_pending = !firecracker::send_ctrl_alt_del(&api_sock);
+            }
+            StopAction::Force => {
+                if let Some(child) = cleanup.child.as_mut() {
+                    let _ = child.kill();
+                }
+            }
+            StopAction::None => {
+                if drain_pending && firecracker::send_ctrl_alt_del(&api_sock) {
+                    drain_pending = false;
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+
+    vm_done.store(true, Ordering::Release);
+    cleanup.dispose()?;
+    let _ = stdio_thread.join();
+
+    let exit_code =
+        (*stdio_exit.lock().unwrap_or_else(|e| e.into_inner())).unwrap_or(if stop_ctrl.forced() {
+            137
+        } else if stop_ctrl.cancelled() || stop_ctrl.timed_out() {
+            143
+        } else if vm_success {
+            0
+        } else {
+            1
+        });
+    Ok(RunOutcome {
+        exit_code,
+        timed_out: stop_ctrl.timed_out(),
+        cancelled: stop_ctrl.cancelled(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::sandbox::io::GuestEndpoint;
+
+    fn sample_config() -> Config {
+        Config::parse(
+            r#"
+[runner]
+command = ["/bin/true"]
+
+[sandbox]
+max_concurrent = 2
+timeout_secs = 60
+
+[sandbox.bridges.doop-mcp]
+kind = "tcp"
+port = 4400
+
+[pools.linux]
+image = "ghcr.io/example/worker:latest"
+count = 3
+memory = "2G"
+"#,
+            Path::new("c.toml"),
+            8,
+        )
+        .unwrap()
+    }
+
+    // [spec:ars:req:sandbox.run/test]
+    #[test]
+    fn slot_allocator_isolates_and_reuses_slots() {
+        let cfg = sample_config();
+        let alloc = SlotAllocator::new(cfg.slots.len() as u32, 2);
+
+        let a = alloc.acquire().unwrap();
+        let b = alloc.acquire().unwrap();
+        assert_eq!(a.index, 3);
+        assert_eq!(b.index, 4);
+        assert_eq!(a.name, "sandbox-1");
+        assert_eq!(b.name, "sandbox-2");
+        assert!(alloc.acquire().is_err());
+
+        drop(a);
+        let c = alloc.acquire().unwrap();
+        assert_eq!(c.index, 3);
+        assert_eq!(c.name, "sandbox-1");
+    }
+
+    // [spec:ars:req:sandbox.run/test]
+    #[test]
+    fn request_validation_checks_sandbox_limits() {
+        let cfg = sample_config();
+        let valid = RunRequest {
+            image: "ghcr.io/example/worker:latest".into(),
+            command: Some(vec!["/bin/sh".into(), "-c".into(), "echo hi".into()]),
+            env: IndexMap::from([("A".into(), "1".into())]),
+            files: vec![
+                InlineFile {
+                    guest_path: "/tmp/a.txt".into(),
+                    content: Some("hello".into()),
+                    content_base64: None,
+                    mode: 0o600,
+                },
+                InlineFile {
+                    guest_path: "/tmp/b.bin".into(),
+                    content: None,
+                    content_base64: Some(STANDARD.encode(b"\x00\xff")),
+                    mode: 0o644,
+                },
+            ],
+            volumes: vec![
+                VolumeMount {
+                    name: "tenant_z".into(),
+                    guest_path: "/home/z".into(),
+                    size_mib: 64,
+                },
+                VolumeMount {
+                    name: "tenant_a".into(),
+                    guest_path: "/home/a".into(),
+                    size_mib: 64,
+                },
+            ],
+            bridges: vec![BridgeSpec {
+                name: "doop-mcp".into(),
+                guest: GuestEndpoint::Tcp { port: 4400 },
+            }],
+            network: NetworkMode::None,
+            stdio: true,
+            vcpus: Some(2),
+            memory_mib: Some(512),
+            timeout_secs: Some(30),
+        };
+        let out = validate_request(&cfg, &valid).unwrap();
+        assert_eq!(out.files[0].data, b"hello");
+        assert_eq!(out.files[1].data, b"\x00\xff");
+        assert_eq!(out.volumes[0].name, "tenant_a");
+        assert_eq!(out.volumes[1].name, "tenant_z");
+        assert_eq!(out.network, ResolvedNetwork::None);
+
+        let mut bad_file = valid.clone();
+        bad_file.files[0].guest_path = "../escape".into();
+        assert!(validate_request(&cfg, &bad_file).is_err());
+
+        let mut bad_bridge = valid.clone();
+        bad_bridge.bridges[0].name = "disallowed".into();
+        assert!(validate_request(&cfg, &bad_bridge).is_err());
+
+        let mut bad_vcpus = valid.clone();
+        bad_vcpus.vcpus = Some(3);
+        assert!(validate_request(&cfg, &bad_vcpus).is_err());
+
+        let mut dup_vol = valid.clone();
+        dup_vol.volumes[1].name = "tenant_z".into();
+        assert!(validate_request(&cfg, &dup_vol).is_err());
+    }
+
+    // [spec:ars:req:sandbox.run/test]
+    #[test]
+    fn stop_controller_drains_once_before_forcing() {
+        let start = Instant::now();
+        let grace = Duration::from_secs(10);
+        let token = CancelToken::default();
+
+        let mut on_timeout = StopController::new(start + Duration::from_secs(5), grace);
+        assert_eq!(
+            on_timeout.step(start + Duration::from_secs(4), &token),
+            StopAction::None
+        );
+        assert_eq!(
+            on_timeout.step(start + Duration::from_secs(5), &token),
+            StopAction::Drain
+        );
+        assert!(on_timeout.timed_out());
+        assert!(!on_timeout.cancelled());
+        assert_eq!(
+            on_timeout.step(start + Duration::from_secs(14), &token),
+            StopAction::None
+        );
+        assert_eq!(
+            on_timeout.step(start + Duration::from_secs(15), &token),
+            StopAction::Force
+        );
+        assert!(on_timeout.forced());
+
+        let mut on_cancel = StopController::new(start + Duration::from_secs(60), grace);
+        token.cancel(false);
+        assert_eq!(
+            on_cancel.step(start + Duration::from_secs(1), &token),
+            StopAction::Drain
+        );
+        assert!(on_cancel.cancelled());
+        assert!(!on_cancel.timed_out());
+        assert_eq!(
+            on_cancel.step(start + Duration::from_secs(2), &token),
+            StopAction::None
+        );
+        token.cancel(true);
+        assert_eq!(
+            on_cancel.step(start + Duration::from_secs(3), &token),
+            StopAction::Force
+        );
+        assert_eq!(
+            on_cancel.step(start + Duration::from_secs(4), &token),
+            StopAction::None
+        );
+    }
+}

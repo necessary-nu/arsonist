@@ -282,7 +282,7 @@ fn a_failed_boot_recovers_cleanly() {
     reset_cache(&config, &config.slots[0]).unwrap();
     let mut runtime = AppleRuntime::default();
 
-    let user = SlotUser::new(&config, &config.slots[0]).unwrap();
+    let user = SlotUser::for_uid(config.slot_uid(&config.slots[0]), &config.slots[0].name).unwrap();
     let stale_dir = user
         .container(&config.crabapple.executable)
         .unwrap()

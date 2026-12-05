@@ -51,6 +51,8 @@ pub struct Config {
     /// Unset: guests get no ssh agent.
     #[serde(default)]
     pub ssh_agent: Option<SshAgent>,
+    #[serde(default)]
+    pub sandbox: Option<Sandbox>,
     pub pools: IndexMap<String, Pool>,
     #[serde(skip)]
     pub slots: Vec<Slot>,
@@ -248,6 +250,48 @@ pub enum IoEngine {
     Async,
 }
 
+/// On-demand ephemeral sandbox settings (`arsonist run` and `arsonist serve`).
+// [spec:ars:req:sandbox.run]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Sandbox {
+    pub socket: PathBuf,
+    pub max_concurrent: u32,
+    pub allowed_uids: Vec<u32>,
+    pub bridges: IndexMap<String, crate::sandbox::io::HostEndpoint>,
+    pub vcpus: Option<u32>,
+    pub memory: Option<Size>,
+    pub scratch: Size,
+    pub io_engine: IoEngine,
+    pub timeout_secs: u64,
+}
+
+impl Default for Sandbox {
+    fn default() -> Self {
+        Self {
+            socket: PathBuf::from("/run/arsonist/daemon.sock"),
+            max_concurrent: 4,
+            allowed_uids: Vec::new(),
+            bridges: IndexMap::new(),
+            vcpus: None,
+            memory: None,
+            scratch: Size(16 << 30),
+            io_engine: IoEngine::Sync,
+            timeout_secs: 1800,
+        }
+    }
+}
+
+impl Sandbox {
+    pub fn vcpus(&self) -> u32 {
+        self.vcpus.expect("filled in by Config::parse")
+    }
+
+    pub fn memory_mib(&self) -> u64 {
+        self.memory.expect("filled in by Config::parse").0 >> 20
+    }
+}
+
 // [spec:ars:syn:host.config.pool-table+1]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -379,9 +423,43 @@ fn valid_pool_name(name: &str) -> bool {
 }
 
 // [spec:ars:syn:host.config.guest-path]
-fn check_guest_path(path: &str, what: &str) -> Result<()> {
+pub(crate) fn check_guest_path(path: &str, what: &str) -> Result<()> {
     if !path.starts_with('/') || path == "/" || path.split('/').any(|c| c == ".." || c == ".") {
         bail!("{what}: {path:?} must be an absolute path below /, without . or ..");
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_vm_vcpus(
+    backend: Backend,
+    vcpus: Option<u32>,
+    host_cpus: u32,
+    field: &str,
+) -> Result<u32> {
+    match backend {
+        Backend::Firecracker => {
+            let vcpus = vcpus.unwrap_or_else(|| default_vcpus(host_cpus));
+            if vcpus == 0 || vcpus > MAX_VCPUS || (vcpus > 1 && !vcpus.is_multiple_of(2)) {
+                bail!("{field}.vcpus: Firecracker takes 1 or an even number up to {MAX_VCPUS}");
+            }
+            Ok(vcpus)
+        }
+        Backend::Crabapple => {
+            let vcpus = vcpus.unwrap_or(host_cpus.max(2));
+            if vcpus < 2 || vcpus > u16::MAX as u32 {
+                bail!("{field}.vcpus: macOS guests require at least 2 CPUs");
+            }
+            Ok(vcpus)
+        }
+    }
+}
+
+pub(crate) fn validate_vm_memory_mib(backend: Backend, memory_mib: u64, field: &str) -> Result<()> {
+    if memory_mib < 128 {
+        bail!("{field}.memory: at least 128M");
+    }
+    if backend == Backend::Crabapple && memory_mib < 4096 {
+        bail!("{field}.memory: macOS guests require at least 4G");
     }
     Ok(())
 }
@@ -454,31 +532,13 @@ impl Config {
                 );
             }
             pool.name = name.clone();
-            let vcpus = match self.backend {
-                Backend::Firecracker => {
-                    let vcpus = pool.vcpus.unwrap_or_else(|| default_vcpus(host_cpus));
-                    if vcpus == 0 || vcpus > MAX_VCPUS || (vcpus > 1 && vcpus % 2 != 0) {
-                        bail!(
-                            "{field}.vcpus: Firecracker takes 1 or an even number up to {MAX_VCPUS}"
-                        );
-                    }
-                    vcpus
-                }
-                Backend::Crabapple => {
-                    let vcpus = pool.vcpus.unwrap_or(host_cpus.max(2));
-                    if vcpus < 2 || vcpus > u16::MAX as u32 {
-                        bail!("{field}.vcpus: macOS guests require at least 2 CPUs");
-                    }
-                    vcpus
-                }
-            };
-            pool.vcpus = Some(vcpus);
-            if pool.memory_mib() < 128 {
-                bail!("{field}.memory: at least 128M");
-            }
-            if self.backend == Backend::Crabapple && pool.memory_mib() < 4096 {
-                bail!("{field}.memory: macOS guests require at least 4G");
-            }
+            pool.vcpus = Some(validate_vm_vcpus(
+                self.backend,
+                pool.vcpus,
+                host_cpus,
+                &field,
+            )?);
+            validate_vm_memory_mib(self.backend, pool.memory_mib(), &field)?;
             if let Some(command) = &pool.command
                 && (command.is_empty() || command[0].is_empty())
             {
@@ -510,13 +570,43 @@ impl Config {
                 });
             }
         }
-        if let Some(last) = self.slots.last() {
+        if let Some(sandbox) = self.sandbox.as_mut() {
+            if sandbox.max_concurrent == 0 {
+                bail!("sandbox.max_concurrent: must be at least 1");
+            }
+            if sandbox.timeout_secs == 0 {
+                bail!("sandbox.timeout_secs: must be at least 1");
+            }
+            sandbox.vcpus = Some(validate_vm_vcpus(
+                self.backend,
+                sandbox.vcpus,
+                host_cpus,
+                "sandbox",
+            )?);
+            let default_mem = match self.backend {
+                Backend::Firecracker => Size(2 << 30),
+                Backend::Crabapple => Size(4 << 30),
+            };
+            let memory = sandbox.memory.unwrap_or(default_mem);
+            validate_vm_memory_mib(self.backend, memory.0 >> 20, "sandbox")?;
+            sandbox.memory = Some(memory);
+            for (name, endpoint) in &sandbox.bridges {
+                crate::sandbox::io::validate_host_endpoint(name, endpoint)?;
+            }
+        }
+
+        let sandbox_slots = self.sandbox.as_ref().map_or(0, |s| s.max_concurrent);
+        let total_slots = (self.slots.len() as u32)
+            .checked_add(sandbox_slots)
+            .context("total slots overflow u32")?;
+        if total_slots > 0 {
+            let last_index = total_slots - 1;
             self.network
                 .subnet
-                .slot(last.index)
+                .slot(last_index)
                 .context("network.subnet")?;
             self.uid_base
-                .checked_add(last.index)
+                .checked_add(last_index)
                 .context("uid_base leaves no room for the slots")?;
         }
         Ok(())
@@ -717,5 +807,27 @@ cache = "500G"
             agent.approle_file,
             Path::new("/etc/arsonist/openbao-approle.json")
         );
+    }
+
+    // [spec:ars:req:sandbox.run/test]
+    #[test]
+    fn sandbox_config_reserves_non_overlapping_slot_capacity() {
+        let with_sandbox = format!(
+            "{MINIMAL}\n[sandbox]\nmax_concurrent = 3\n\n[sandbox.bridges.mcp]\nkind = \"tcp\"\nport = 4400\n"
+        );
+        let cfg = parse(&with_sandbox).unwrap();
+        let sb = cfg.sandbox.as_ref().unwrap();
+        assert_eq!(sb.max_concurrent, 3);
+        assert_eq!(sb.vcpus(), 16);
+        assert_eq!(sb.memory_mib(), 2048);
+        assert_eq!(sb.timeout_secs, 1800);
+        assert_eq!(cfg.slots.len(), 3);
+
+        let too_small = format!("[network]\nsubnet = \"10.0.0.0/28\"\n{with_sandbox}");
+        assert!(parse(&too_small).is_err());
+
+        let bad_bridge =
+            format!("{MINIMAL}\n[sandbox]\n[sandbox.bridges.bad]\nkind = \"tcp\"\nport = 0\n");
+        assert!(parse(&bad_bridge).is_err());
     }
 }

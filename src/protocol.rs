@@ -37,6 +37,9 @@ pub struct GuestConfig {
     pub agent: Vec<String>,
     /// Guest paths bound from the cache disk.
     pub cache_paths: Vec<String>,
+    /// Whether a cache block device is attached to this VM.
+    #[serde(default = "default_true")]
+    pub cache_drive: bool,
     /// File `i` is at `arsonist/files/<i>` in the initramfs.
     pub files: Vec<String>,
     /// Mount the scratch and cache disks with `discard`.
@@ -54,6 +57,10 @@ pub struct GuestConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<GuestVolume>,
     pub info: VmInfo,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

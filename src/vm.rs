@@ -4,7 +4,7 @@ use std::net::Ipv4Addr;
 
 use serde_json::{Value, json};
 
-use crate::config::{IoEngine, Pool};
+use crate::config::IoEngine;
 use crate::net::SlotAddress;
 
 /// Paths as the jailed Firecracker sees them, inside its chroot.
@@ -54,13 +54,20 @@ pub fn guest_hostname(host: &str, slot: &str) -> String {
 }
 
 // [spec:ars:syn:runtime.boot.kernel-command-line]
-pub fn boot_args(addr: &SlotAddress, hostname: &str, dns: &[Ipv4Addr], extra: &str) -> String {
-    let dns0 = dns.first().map(|d| d.to_string()).unwrap_or_default();
-    let dns1 = dns.get(1).map(|d| d.to_string()).unwrap_or_default();
-    let ip = format!(
-        "ip={}::{}:{}:{hostname}:eth0:off:{dns0}:{dns1}",
-        addr.guest_ip, addr.host_ip, addr.netmask
-    );
+pub fn boot_args(
+    addr: Option<&SlotAddress>,
+    hostname: &str,
+    dns: &[Ipv4Addr],
+    extra: &str,
+) -> String {
+    let ip = addr.map(|addr| {
+        let dns0 = dns.first().map(|d| d.to_string()).unwrap_or_default();
+        let dns1 = dns.get(1).map(|d| d.to_string()).unwrap_or_default();
+        format!(
+            "ip={}::{}:{}:{hostname}:eth0:off:{dns0}:{dns1}",
+            addr.guest_ip, addr.host_ip, addr.netmask
+        )
+    });
     [
         "console=ttyS0",
         "reboot=k",
@@ -73,7 +80,7 @@ pub fn boot_args(addr: &SlotAddress, hostname: &str, dns: &[Ipv4Addr], extra: &s
         "i8042.noaux",
         "i8042.nomux",
         "i8042.dumbkbd",
-        &ip,
+        ip.as_deref().unwrap_or(""),
         extra,
     ]
     .into_iter()
@@ -82,11 +89,22 @@ pub fn boot_args(addr: &SlotAddress, hostname: &str, dns: &[Ipv4Addr], extra: &s
     .join(" ")
 }
 
-/// `vsock`: give the guest a vsock device, for the host's ssh agent.
+pub struct MachineSpec<'a> {
+    pub vcpus: u32,
+    pub memory_mib: u64,
+    pub io_engine: IoEngine,
+    pub addr: Option<&'a SlotAddress>,
+    pub boot_args: &'a str,
+    pub cache_drive: bool,
+    pub volumes: &'a [String],
+    pub vsock: bool,
+}
+
 // [spec:ars:def:runtime.boot.machine]
 // [spec:ars:req:runtime.boot.discard]
 // [spec:ars:req:runtime.guest.ssh-agent]
-pub fn firecracker_config(pool: &Pool, addr: &SlotAddress, boot_args: &str, vsock: bool) -> Value {
+// [spec:ars:req:sandbox.run]
+pub fn firecracker_machine(spec: &MachineSpec<'_>) -> Value {
     let writable = |id: &str, path: &str, cache_type: &str| {
         let mut drive = json!({
             "drive_id": id,
@@ -94,44 +112,52 @@ pub fn firecracker_config(pool: &Pool, addr: &SlotAddress, boot_args: &str, vsoc
             "is_root_device": false,
             "is_read_only": false,
             "cache_type": cache_type,
-            "io_engine": match pool.io_engine { IoEngine::Sync => "Sync", IoEngine::Async => "Async" },
+            "io_engine": match spec.io_engine { IoEngine::Sync => "Sync", IoEngine::Async => "Async" },
         });
         // Firecracker passes discards through on the Sync engine only.
-        if pool.io_engine == IoEngine::Sync {
+        if spec.io_engine == IoEngine::Sync {
             drive["discard"] = json!(true);
         }
         drive
     };
+    let mut drives = vec![
+        json!({
+            "drive_id": "rootfs",
+            "path_on_host": format!("/{}", jail::ROOTFS),
+            "is_root_device": false,
+            "is_read_only": true,
+        }),
+        // Thrown away after the boot, so flushes can be skipped.
+        writable("scratch", jail::SCRATCH, "Unsafe"),
+    ];
+    if spec.cache_drive {
+        drives.push(writable("cache", jail::CACHE, "Writeback"));
+    }
+    for (i, path) in spec.volumes.iter().enumerate() {
+        drives.push(writable(&format!("vol-{i:02}"), path, "Writeback"));
+    }
     let mut config = json!({
         "boot-source": {
             "kernel_image_path": format!("/{}", jail::KERNEL),
             "initrd_path": format!("/{}", jail::INITRD),
-            "boot_args": boot_args,
+            "boot_args": spec.boot_args,
         },
-        "drives": [
-            {
-                "drive_id": "rootfs",
-                "path_on_host": format!("/{}", jail::ROOTFS),
-                "is_root_device": false,
-                "is_read_only": true,
-            },
-            // Thrown away after the boot, so flushes can be skipped.
-            writable("scratch", jail::SCRATCH, "Unsafe"),
-            writable("cache", jail::CACHE, "Writeback"),
-        ],
+        "drives": drives,
         "machine-config": {
-            "vcpu_count": pool.vcpus(),
-            "mem_size_mib": pool.memory_mib(),
+            "vcpu_count": spec.vcpus,
+            "mem_size_mib": spec.memory_mib,
             "smt": false,
         },
-        "network-interfaces": [{
+        "entropy": {},
+    });
+    if let Some(addr) = spec.addr {
+        config["network-interfaces"] = json!([{
             "iface_id": "eth0",
             "host_dev_name": addr.tap,
             "guest_mac": addr.guest_mac,
-        }],
-        "entropy": {},
-    });
-    if vsock {
+        }]);
+    }
+    if spec.vsock {
         config["vsock"] = json!({
             "guest_cid": GUEST_CID,
             "uds_path": format!("/{}", jail::VSOCK),
@@ -179,7 +205,7 @@ memory = "24G"
     fn the_kernel_configures_the_network_itself() {
         let addr = config().network.subnet.slot(1).unwrap();
         let args = boot_args(
-            &addr,
+            Some(&addr),
             "build01-linux-2",
             &["192.168.1.1".parse().unwrap(), "1.1.1.1".parse().unwrap()],
             "quiet",
@@ -194,6 +220,7 @@ memory = "24G"
         );
         assert!(args.ends_with(" quiet"));
         assert!(!args.contains("init="), "the initramfs's /init is the init");
+        assert!(!boot_args(None, "host-sandbox-1", &[], "quiet").contains("ip="));
     }
 
     // [spec:ars:def:runtime.boot.machine/test]
@@ -202,8 +229,18 @@ memory = "24G"
     #[test]
     fn the_vm_boots_the_initramfs_with_the_image_read_only() {
         let c = config();
+        let pool = &c.pools["linux"];
         let addr = c.network.subnet.slot(1).unwrap();
-        let vm = firecracker_config(&c.pools["linux"], &addr, "console=ttyS0", false);
+        let vm = firecracker_machine(&MachineSpec {
+            vcpus: pool.vcpus(),
+            memory_mib: pool.memory_mib(),
+            io_engine: pool.io_engine,
+            addr: Some(&addr),
+            boot_args: "console=ttyS0",
+            cache_drive: true,
+            volumes: &[],
+            vsock: false,
+        });
         assert_eq!(vm["boot-source"]["initrd_path"], "/initrd.cpio");
         let drives: Vec<_> = vm["drives"]
             .as_array()
@@ -241,8 +278,18 @@ memory = "24G"
     #[test]
     fn the_ssh_agent_is_reached_through_a_socket_in_the_jail() {
         let c = config();
+        let pool = &c.pools["linux"];
         let addr = c.network.subnet.slot(1).unwrap();
-        let vm = firecracker_config(&c.pools["linux"], &addr, "", true);
+        let vm = firecracker_machine(&MachineSpec {
+            vcpus: pool.vcpus(),
+            memory_mib: pool.memory_mib(),
+            io_engine: pool.io_engine,
+            addr: Some(&addr),
+            boot_args: "",
+            cache_drive: true,
+            volumes: &[],
+            vsock: true,
+        });
         assert_eq!(
             vm["vsock"],
             json!({ "guest_cid": 3, "uds_path": "/v.sock" })
@@ -255,9 +302,44 @@ memory = "24G"
     fn discard_is_only_asked_of_the_sync_engine() {
         let mut c = config();
         c.pools["linux"].io_engine = IoEngine::Async;
+        let pool = &c.pools["linux"];
         let addr = c.network.subnet.slot(0).unwrap();
-        let vm = firecracker_config(&c.pools["linux"], &addr, "", false);
+        let vm = firecracker_machine(&MachineSpec {
+            vcpus: pool.vcpus(),
+            memory_mib: pool.memory_mib(),
+            io_engine: pool.io_engine,
+            addr: Some(&addr),
+            boot_args: "",
+            cache_drive: true,
+            volumes: &[],
+            vsock: false,
+        });
         assert!(vm["drives"][1].get("discard").is_none());
         assert_eq!(vm["drives"][1]["io_engine"], "Async");
+    }
+
+    // [spec:ars:req:sandbox.run/test]
+    #[test]
+    fn sandbox_machine_attaches_volumes_without_nic() {
+        let vm = firecracker_machine(&MachineSpec {
+            vcpus: 2,
+            memory_mib: 1024,
+            io_engine: IoEngine::Sync,
+            addr: None,
+            boot_args: "console=ttyS0",
+            cache_drive: false,
+            volumes: &["vol-00.img".into()],
+            vsock: true,
+        });
+        assert!(vm.get("network-interfaces").is_none());
+        let ids: Vec<_> = vm["drives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["drive_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["rootfs", "scratch", "vol-00"]);
+        assert_eq!(vm["drives"][2]["cache_type"], "Writeback");
+        assert!(vm.get("vsock").is_some());
     }
 }

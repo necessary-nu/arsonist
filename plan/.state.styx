@@ -513,6 +513,13 @@ impl_evidence (
     ), rule_versions_seen (
         {id sandbox.network, version 0}
     )}
+    {id sandbox.runtime, covered_rules (
+        sandbox.run
+    ), covered_claims (
+        {impl_name main, rule sandbox.run}
+    ), rule_versions_seen (
+        {id sandbox.run, version 0}
+    )}
     {id sandbox.volumes, covered_rules (
         sandbox.volumes
     ), covered_claims (

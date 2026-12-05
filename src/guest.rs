@@ -704,8 +704,7 @@ fn run() -> Result<()> {
     let config_path = Path::new("/").join(INITRAMFS_CONFIG);
     let config: GuestConfig =
         serde_json::from_slice(&fs::read(&config_path)?).context("reading the boot's config")?;
-    let need_cache = !config.cache_paths.is_empty() || config.volumes.is_empty();
-    let drives = find_drives(need_cache, &config.volumes)?;
+    let drives = find_drives(config.cache_drive, &config.volumes)?;
     enter_root(&config, &drives)?;
     set_up_system(&config)?;
     mount_cache(&config, &drives)?;
@@ -836,6 +835,10 @@ fn run() -> Result<()> {
         drives.cache.is_some(),
     )?;
     if !status.success() {
+        if config.stdio {
+            info!("the agent exited with {status}");
+            return Ok(());
+        }
         bail!("the agent exited with {status}");
     }
     Ok(())

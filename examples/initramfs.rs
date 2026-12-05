@@ -18,6 +18,9 @@ fn main() -> Result<()> {
     let init = fs::read(init)?;
     arsonist::elf::check_static(&init)?;
     let config: GuestConfig = serde_json::from_slice(&fs::read(config)?)?;
-    let files: Vec<&Path> = files.iter().map(Path::new).collect();
+    let files: Vec<arsonist::initramfs::FileSource<'_>> = files
+        .iter()
+        .map(|p| arsonist::initramfs::FileSource::Host(Path::new(p)))
+        .collect();
     arsonist::initramfs::write(BufWriter::new(File::create(out)?), &init, &config, &files)
 }
