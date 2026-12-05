@@ -15,23 +15,29 @@ Both modes share the same image pipeline, per-slot `/30` subnet & UID isolation,
 
 ## Architecture
 
-```text
-  CI pools (systemd / launchd)              On-demand callers (app server / CLI)
-              │                                       │  Unix socket (HTTP/NDJSON or framed stdio)
-              ▼                                       ▼
-      arsonist slot run                       arsonist serve
-              └───────────────────┬───────────────────┘
-                                  ▼
-         ┌────────────────────────┴────────────────────────┐
-         │ Linux: Firecracker                              │ macOS: Crabapple
-         ├─────────────────────────────────────────────────┼──────────────────────────────────────
-         │ OCI layers → flattened read-only EROFS          │ APFS clonefile of macOS guest bundle
-         │ Static arsonist as initramfs /init              │ LaunchAgent runs arsonist macos-guest
-         │ Jailer chroot + per-slot UID + cgroup v2        │ App Sandbox + Virtualization.framework
-         │ TAP + nftables (none / egress / allowlist)      │ Userspace smoltcp Link + DHCP/NAT/ACL
-         │ vsock: SSH agent, stdio, host-service bridges   │ Link TCP: control, SSH, stdio, bridges
-         │ ext4 scratch + cache + per-tenant volumes       │ APFS cache + per-tenant volumes
-         └─────────────────────────────────────────────────┴──────────────────────────────────────
+```mermaid
+flowchart TB
+    subgraph Callers
+        ci["CI Pools<br/>systemd / launchd"]
+        api["On-Demand Callers<br/>CLI / Unix-socket API"]
+    end
+
+    ci --> slot["arsonist slot run"]
+    api --> serve["arsonist serve"]
+
+    slot --> core["Shared Slot Isolation<br/>/30 subnet · per-slot UID · volumes · bridges · OpenBao SSH"]
+    serve --> core
+
+    subgraph Linux["Linux (Firecracker)"]
+        fc["Jailer chroot + Firecracker<br/>EROFS rootfs · static /init<br/>TAP + nftables · vsock · ext4"]
+    end
+
+    subgraph macOS["macOS (Crabapple)"]
+        cb["App Sandbox + Virtualization.framework<br/>APFS clonefile · macos-guest<br/>smoltcp Link · APFS volumes"]
+    end
+
+    core --> fc
+    core --> cb
 ```
 
 ### Generic CI runners (`[runner]`)
