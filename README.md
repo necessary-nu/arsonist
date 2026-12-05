@@ -88,10 +88,14 @@ port = 4400
 Start the host daemon and run ephemeral VMs from the CLI or over the Unix socket:
 
 ```sh
+# Pull a standalone image for on-demand sandboxes (no pool required)
+sudo arsonist images pull ghcr.io/example/agent:latest
+
 # Host daemon (runs privileged; callers stay unprivileged)
 sudo arsonist serve
 
 # Ephemeral run with streaming stdio, per-tenant volume, scoped bridge, and no internet
+# (Ctrl-C drains the guest cleanly; a second Ctrl-C powers it off immediately)
 arsonist run \
   --image ghcr.io/example/agent:latest \
   --volume tenant_a:/home/agent/profile:512 \
@@ -99,7 +103,9 @@ arsonist run \
   --network none \
   -- /usr/local/bin/agent-acp
 
-# Inspect or remove tenant volumes (refuses deletion while locked by an active run)
+# Inspect or cancel active runs and manage tenant volumes
+arsonist sandbox list
+arsonist sandbox cancel <run-id>
 arsonist volume list
 arsonist volume delete tenant_a
 ```
@@ -108,6 +114,8 @@ arsonist volume delete tenant_a
 
 | Endpoint | Behaviour |
 | --- | --- |
+| `GET /v1/health` | Returns daemon readiness, Arsonist version, and active run count |
+| `GET /v1/runs` | Lists active sandbox runs (`id`, `image`, `slot`, `started_at_unix`) |
 | `POST /v1/runs` | Streams NDJSON events (`started`, `stdout`, `stderr`, `exited`, `error`) |
 | `POST /v1/runs?stream=framed` | Upgrades (`101`) with `X-Arsonist-Run-Id` to full-duplex framed stdio |
 | `POST /v1/runs/{id}/cancel` | Sends one graceful `SIGTERM` drain (`?force=1` powers off immediately) |
@@ -135,7 +143,7 @@ If Docker also runs on the host, Arsonist inserts allowances in `DOCKER-USER`; o
 
 ### CI pools and sandboxes on macOS
 
-On Apple silicon, set `backend = "crabapple"` and sign [Crabapple](crates/crabapple) with `crates/crabapple/package.sh`. Each slot runs as its own macOS user (`uid_base + index`) inside Crabapple's App Sandbox container, with slots, image updates, and `arsonist serve` managed as launchd daemons by `arsonist install`. On first boot of an image digest + VM shape, Crabapple warms a local `VZVirtualMachine` snapshot (post-boot, pre-workload) and clones it via APFS `clonefile` on every subsequent run, hot-attaching cache and tenant APFS volumes over XHCI USB after resume, cutting boot times roughly 3× (~5 s warm vs ~15 s cold). Logs go to Apple Unified Logging (`os_log`) under subsystem `nu.necessary.arsonist`. See [`docs/design/crabapple.md`](docs/design/crabapple.md) and [`config.macos.example.toml`](config.macos.example.toml).
+On Apple silicon, download `arsonist-aarch64-darwin` and `Crabapple-aarch64-darwin.app.tar.gz` (or build and sign [Crabapple](crates/crabapple) with `crates/crabapple/package.sh`), set `backend = "crabapple"`, and run `sudo arsonist setup` to write the example config and verify Crabapple's entitlements and slot user accounts. Each slot runs as its own macOS user (`uid_base + index`) inside Crabapple's App Sandbox container, with slots, image updates, and `arsonist serve` managed as launchd daemons by `arsonist install`. On first boot of an image digest + VM shape (or ahead of time via `arsonist snapshot warm`), Crabapple warms a local `VZVirtualMachine` snapshot (post-boot, pre-workload) and clones it via APFS `clonefile` on every subsequent run, hot-attaching cache and tenant APFS volumes over XHCI USB after resume, cutting boot times roughly 3× (~5 s warm vs ~15 s cold). Logs go to Apple Unified Logging (`os_log`) under subsystem `nu.necessary.arsonist`. See [`docs/design/crabapple.md`](docs/design/crabapple.md) and [`config.macos.example.toml`](config.macos.example.toml).
 
 ### OpenBao SSH agent
 
@@ -154,10 +162,13 @@ Host supervisor logs and guest stdout/stderr go to **journald** on Linux (`arson
 
 | Task | Command |
 | --- | --- |
-| Host & slot status | `sudo arsonist status` |
+| Host, slot, daemon & snapshot status | `sudo arsonist status` |
 | Follow slot logs (Linux & macOS) | `arsonist slot logs <slot> -f` |
 | Recent slot logs (Linux & macOS) | `arsonist slot logs <slot> --last 30m` |
-| Trigger image sync now | `sudo arsonist images update` |
+| Pull one standalone image | `sudo arsonist images pull <image>` |
+| Trigger pool image sync now | `sudo arsonist images update` |
+| List / cancel active sandbox runs | `arsonist sandbox list` / `arsonist sandbox cancel <id>` |
+| List / pre-warm / prune macOS snapshots | `arsonist snapshot list` / `warm [--image <ref>]` / `prune` |
 | Reset a slot's cache disk | `sudo arsonist slot reset-cache <slot>` |
 | Export flattened OCI rootfs | `arsonist images export <image> -o rootfs.tar` |
 | Show full Linux kernel boot | Set `[kernel] args = ""` and restart the slot |

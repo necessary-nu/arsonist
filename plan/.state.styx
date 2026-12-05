@@ -185,6 +185,7 @@ assertions (
     {id ops.run-signals, kind @complete, author "brendan@necessary.nu", at 2026-12-05T14:59:12.221166Z}
     {id ops.daemon-ops, kind @complete, author "brendan@necessary.nu", at 2026-12-05T15:02:48.171406Z}
     {id ops.macos-setup, kind @complete, author "brendan@necessary.nu", at 2026-12-05T15:03:53.440646Z}
+    {id ops.docs, kind @complete, author "brendan@necessary.nu", at 2026-12-05T15:04:35.474122Z}
 )
 
 impl_evidence (
