@@ -155,6 +155,7 @@ assertions (
     {id runner.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-04T23:35:03.260416Z}
     {id runner.config, kind @complete, author "brendan@necessary.nu", at 2026-12-04T23:38:24.351742Z}
     {id sandbox.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-04T23:46:01.529054Z}
+    {id sandbox.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-05T00:26:37.122413Z}
 )
 
 impl_evidence (

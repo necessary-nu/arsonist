@@ -10,11 +10,29 @@
 //!     cargo test --features macos-vm-tests apple::vm_tests -- --test-threads 1 --nocapture
 //! ```
 
-use std::{net::TcpListener, os::unix::fs::symlink};
+use std::{
+    net::TcpListener,
+    os::unix::fs::symlink,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
 
 use super::*;
 use crate::{
     images::{Meta, macos::Metadata},
+    sandbox::{
+        daemon::{Client, RunEvent, serve_until},
+        io::{BridgeSpec, GuestEndpoint},
+        network::NetworkMode,
+        runtime::{InlineFile, RunIo, RunRequest, SandboxManager, StdinInput},
+        volumes::VolumeMount,
+    },
     slot::supervisor::{Boot as _, Runtime as _},
 };
 
@@ -321,5 +339,284 @@ fn a_failed_boot_recovers_cleanly() {
     assert!(!crashed.dir.exists());
 
     assert_eq!(boot(&mut runtime, &config, false), (true, Some(true)));
+    fs::remove_dir_all(state).unwrap();
+}
+
+fn setup_sandbox(mcp_port: u16) -> (Arc<Config>, PathBuf, String) {
+    let state = nix::unistd::mkdtemp("/private/tmp/arsonist-sb-vm-XXXXXX").unwrap();
+    let (listener, denied_addr) = denied();
+    std::mem::forget(listener);
+    let config = Config::parse(
+        &format!(
+            r#"
+backend = "crabapple"
+state_dir = "{state}"
+uid_base = {uid}
+[crabapple]
+executable = "{crabapple}"
+[runner]
+command = ["/bin/true"]
+[sandbox]
+socket = "{state}/daemon.sock"
+max_concurrent = 1
+memory = "8G"
+timeout_secs = 240
+[sandbox.bridges.doop_mcp]
+kind = "tcp"
+port = {mcp_port}
+[pools.macos]
+image = "fixture"
+count = 0
+memory = "8G"
+"#,
+            state = state.display(),
+            uid = nix::unistd::getuid(),
+            crabapple = env("CRABAPPLE"),
+        ),
+        &state.join("config.toml"),
+        4,
+    )
+    .unwrap();
+    let fixture = PathBuf::from(env("ARSONIST_FIXTURE"));
+    let images = images::image_dir(&config, "fixture");
+    let version = images.join("0".repeat(64));
+    fs::create_dir_all(&version).unwrap();
+    for name in ["disk.img", "nvram.bin"] {
+        fs::copy(fixture.join(name), version.join(name)).unwrap();
+        fs::set_permissions(version.join(name), fs::Permissions::from_mode(0o444)).unwrap();
+    }
+    let macos: Metadata =
+        serde_json::from_slice(&fs::read(fixture.join("macos.json")).unwrap()).unwrap();
+    let meta = Meta {
+        image: "fixture@sha256:0".into(),
+        macos: Some(macos),
+        ..Default::default()
+    };
+    fs::write(
+        version.join("image.json"),
+        serde_json::to_vec(&meta).unwrap(),
+    )
+    .unwrap();
+    symlink(version.file_name().unwrap(), images.join("current")).unwrap();
+    (Arc::new(config), state, denied_addr)
+}
+
+// [spec:ars:req:sandbox.run/test/e2e]
+// [spec:ars:req:sandbox.stdio/test/e2e]
+// [spec:ars:req:sandbox.volumes/test/e2e]
+// [spec:ars:req:sandbox.bridges/test/e2e]
+// [spec:ars:req:sandbox.network/test/e2e]
+// [spec:ars:req:sandbox.daemon/test/e2e]
+#[test]
+fn sandbox_daemon_verifies_stdio_volumes_bridges_and_network() {
+    let mcp_listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mcp_port = mcp_listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for mut stream in mcp_listener.incoming().flatten() {
+            let mut req = [0u8; 512];
+            let _ = stream.read(&mut req);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nmcp-ready",
+            );
+            let _ = stream.flush();
+        }
+    });
+
+    let (config, state, denied_addr) = setup_sandbox(mcp_port);
+    let home = env("GUEST_HOME");
+    let sock = config.sandbox.as_ref().unwrap().socket.clone();
+    let manager = Arc::new(SandboxManager::new(config.clone()).unwrap());
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let sock_bg = sock.clone();
+    let shutdown_bg = shutdown.clone();
+    let server = thread::spawn(move || {
+        serve_until(&sock_bg, manager, vec![], shutdown_bg).unwrap();
+    });
+    for _ in 0..100 {
+        if sock.exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(sock.exists());
+
+    let client = Client::new(sock.clone());
+    let profile_path = format!("{home}/tenant-profile");
+    let (denied_ip, denied_port) = denied_addr.split_once(' ').unwrap();
+
+    let (tx, rx) = mpsc::channel();
+    tx.send(StdinInput::Data(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n".to_vec(),
+    ))
+    .unwrap();
+    tx.send(StdinInput::Eof).unwrap();
+
+    let stdout = Arc::new(Mutex::new(Vec::new()));
+    let stderr = Arc::new(Mutex::new(Vec::new()));
+    let out_c = stdout.clone();
+    let err_c = stderr.clone();
+
+    let script = format!(
+        r#"set -eu
+IFS= read -r line
+printf 'ACP:%s\n' "$line"
+printf 'INLINE:%s\n' "$(cat /tmp/acp-inline.json)"
+printf 'secret-from-tenant-a' > '{profile_path}/token.txt'
+bridge_out=$(/usr/bin/curl -sf --max-time 5 http://127.0.0.1:4400/acp/mcp/1)
+printf 'BRIDGE:%s\n' "$bridge_out"
+if /usr/bin/nc -z -G 2 1.1.1.1 80 2>/dev/null; then
+  echo 'UNEXPECTED_EGRESS' >&2
+  exit 91
+fi
+if /usr/bin/nc -z -G 2 {denied_ip} {denied_port} 2>/dev/null; then
+  echo 'UNEXPECTED_HOST_ACCESS' >&2
+  exit 92
+fi
+echo 'NET_NONE_OK'
+echo 'stderr-marker' >&2
+exit 7
+"#
+    );
+    let req1 = RunRequest {
+        image: "fixture".into(),
+        command: Some(vec!["/bin/sh".into(), "-c".into(), script]),
+        env: Default::default(),
+        files: vec![InlineFile {
+            guest_path: "/tmp/acp-inline.json".into(),
+            content: Some("{\"mcp\":\"ok\"}".into()),
+            content_base64: None,
+            mode: 0o644,
+        }],
+        volumes: vec![VolumeMount {
+            name: "tenant_a".into(),
+            guest_path: profile_path.clone(),
+            size_mib: 64,
+        }],
+        bridges: vec![BridgeSpec {
+            name: "doop_mcp".into(),
+            guest: GuestEndpoint::Tcp { port: 4400 },
+        }],
+        network: NetworkMode::None,
+        stdio: true,
+        vcpus: None,
+        memory_mib: None,
+        timeout_secs: Some(180),
+    };
+    let (run_id, code) = client
+        .run_framed(
+            &req1,
+            RunIo {
+                stdin: Some(rx),
+                on_stdout: Box::new(move |b| out_c.lock().unwrap().extend_from_slice(b)),
+                on_stderr: Box::new(move |b| err_c.lock().unwrap().extend_from_slice(b)),
+            },
+        )
+        .unwrap();
+    assert!(run_id.starts_with("run-"));
+    let out_text = String::from_utf8_lossy(&stdout.lock().unwrap()).into_owned();
+    let err_text = String::from_utf8_lossy(&stderr.lock().unwrap()).into_owned();
+    assert_eq!(code, 7, "stdout:\n{out_text}\nstderr:\n{err_text}");
+    assert!(out_text.contains("ACP:{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"));
+    assert!(out_text.contains("INLINE:{\"mcp\":\"ok\"}"));
+    assert!(out_text.contains("BRIDGE:mcp-ready"));
+    assert!(out_text.contains("NET_NONE_OK"));
+    assert!(err_text.contains("stderr-marker"));
+
+    let req2 = RunRequest {
+        image: "fixture".into(),
+        command: Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!("cat '{profile_path}/token.txt'"),
+        ]),
+        env: Default::default(),
+        files: vec![],
+        volumes: vec![VolumeMount {
+            name: "tenant_a".into(),
+            guest_path: profile_path.clone(),
+            size_mib: 64,
+        }],
+        bridges: vec![],
+        network: NetworkMode::None,
+        stdio: true,
+        vcpus: None,
+        memory_mib: None,
+        timeout_secs: Some(180),
+    };
+    let mut ndjson_out = Vec::new();
+    let mut saw_started = false;
+    let outcome2 = client
+        .run_ndjson(&req2, |ev| match ev {
+            RunEvent::Started { .. } => saw_started = true,
+            RunEvent::Stdout { data } => ndjson_out.extend(STANDARD.decode(data).unwrap()),
+            _ => {}
+        })
+        .unwrap();
+    assert!(saw_started);
+    assert_eq!(outcome2.exit_code, 0);
+    assert_eq!(String::from_utf8_lossy(&ndjson_out), "secret-from-tenant-a");
+
+    let req3 = RunRequest {
+        image: "fixture".into(),
+        command: Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!(
+                r#"set -eu
+if [ -e '{profile_path}/token.txt' ]; then
+  echo 'LEAKED_VOLUME' >&2
+  exit 93
+fi
+/usr/bin/nc -z -G 5 1.1.1.1 80
+if /usr/bin/nc -z -G 2 8.8.8.8 443 2>/dev/null; then
+  echo 'ALLOWLIST_BYPASSED' >&2
+  exit 94
+fi
+if /usr/bin/nc -z -G 2 {denied_ip} {denied_port} 2>/dev/null; then
+  echo 'HOST_BYPASSED' >&2
+  exit 95
+fi
+echo 'ISOLATED_AND_ALLOWLIST_OK'
+"#
+            ),
+        ]),
+        env: Default::default(),
+        files: vec![],
+        volumes: vec![VolumeMount {
+            name: "tenant_b".into(),
+            guest_path: profile_path,
+            size_mib: 64,
+        }],
+        bridges: vec![],
+        network: NetworkMode::Allowlist {
+            cidrs: vec!["1.1.1.1/32".into()],
+            hosts: vec![],
+        },
+        stdio: true,
+        vcpus: None,
+        memory_mib: None,
+        timeout_secs: Some(180),
+    };
+    let mut out3 = Vec::new();
+    let outcome3 = client
+        .run_ndjson(&req3, |ev| {
+            if let RunEvent::Stdout { data } = ev {
+                out3.extend(STANDARD.decode(data).unwrap());
+            }
+        })
+        .unwrap();
+    assert_eq!(outcome3.exit_code, 0);
+    assert!(String::from_utf8_lossy(&out3).contains("ISOLATED_AND_ALLOWLIST_OK"));
+
+    let vols = client.list_volumes().unwrap();
+    let names: Vec<_> = vols.iter().map(|v| (v.name.as_str(), v.locked)).collect();
+    assert_eq!(names, [("tenant_a", false), ("tenant_b", false)]);
+    assert!(client.delete_volume("tenant_a").unwrap());
+    assert!(client.delete_volume("tenant_b").unwrap());
+    assert!(client.list_volumes().unwrap().is_empty());
+
+    shutdown.store(true, Ordering::Release);
+    server.join().unwrap();
+    assert!(!sock.exists());
     fs::remove_dir_all(state).unwrap();
 }

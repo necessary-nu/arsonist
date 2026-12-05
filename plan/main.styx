@@ -1234,6 +1234,22 @@ children (
                 title "Verify on-demand sandboxes end to end on macOS and Linux"
                 kind @test
                 deps (sandbox.daemon)
+                sealed true
+                log (
+                    {
+                        at 2026-12-05T00:20:51.675871Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-05T00:26:37.122413Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

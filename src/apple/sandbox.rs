@@ -356,6 +356,7 @@ pub(crate) fn run(
                         }
                         ToHost::Started => {
                             started = true;
+                            info!("sandbox {}: guest command started", slot.name);
                             if validated.stdio {
                                 let stream = link.dial_stdio()?;
                                 spawn_stdio_relay(
@@ -370,6 +371,10 @@ pub(crate) fn run(
                         ToHost::Exited { success, code } => {
                             control_exit = Some(code.unwrap_or(if success { 0 } else { 1 }));
                             exited_at = Some(Instant::now());
+                            info!(
+                                "sandbox {}: guest command exited (code {:?})",
+                                slot.name, control_exit
+                            );
                             if !validated.stdio {
                                 request_stop(&mut cleanup.child, &mut stopped)?;
                             }
@@ -480,12 +485,20 @@ pub(crate) fn pack_job_payload(
             }
         }
         for file in inline_files {
-            let name = file.guest_path.trim_start_matches('/');
+            let trimmed = file.guest_path.trim_start_matches('/');
+            let name = if trimmed.starts_with("tmp/")
+                || trimmed.starts_with("var/")
+                || trimmed.starts_with("etc/")
+            {
+                format!("private/{trimmed}")
+            } else {
+                trimmed.to_owned()
+            };
             let mut header = tar::Header::new_gnu();
             header.set_size(file.data.len() as u64);
             header.set_mode(file.mode & 0o7777);
             header.set_cksum();
-            tar.append_data(&mut header, name, file.data.as_slice())?;
+            tar.append_data(&mut header, &name, file.data.as_slice())?;
         }
         tar.into_inner()?
     };
@@ -556,7 +569,10 @@ mod tests {
         assert!(job.stdio);
         assert_eq!(job.bridges, [GuestEndpoint::Tcp { port: 4400 }]);
         assert_eq!(job.volumes.len(), 1);
-        assert_eq!(fs::read(dir.join("tmp/inline.txt")).unwrap(), b"hello");
+        assert_eq!(
+            fs::read(dir.join("private/tmp/inline.txt")).unwrap(),
+            b"hello"
+        );
         fs::remove_dir_all(dir).unwrap();
 
         assert_eq!(resolve_exit_code(Some(7), Some(1), false, false), 7);
@@ -612,7 +628,7 @@ mod tests {
             b"from-host"
         );
         assert_eq!(fs::read(unpacked.join("etc/single.conf")).unwrap(), b"k=v");
-        let mode = fs::metadata(unpacked.join("tmp/script.sh"))
+        let mode = fs::metadata(unpacked.join("private/tmp/script.sh"))
             .unwrap()
             .permissions()
             .mode();
