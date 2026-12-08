@@ -1888,6 +1888,22 @@ children (
                 title "Wire live Windows warm snapshot save, restore and fallback"
                 kind @feat
                 deps (arrowslit.host-wiring)
+                sealed true
+                log (
+                    {
+                        at 2026-12-08T15:36:12.21059815Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-08T15:39:22.50921044Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

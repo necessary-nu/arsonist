@@ -37,6 +37,7 @@ use crate::{
             DISPOSE_GRACE, boot_dir_for, dispose_boot_dir, fresh_vm_uuid, pack_files_tar,
             reset_boot_dir,
         },
+        snapshot::{self, SnapshotKeyInput},
     },
 };
 
@@ -425,7 +426,7 @@ pub fn run(
                 (lease.path.clone(), lease.label.clone(), guest_path.clone())
             })
             .collect();
-        let (exec_cfg, job) = build_sandbox_plan(
+        let (cold_cfg, mut job) = build_sandbox_plan(
             config,
             slot,
             &image,
@@ -438,6 +439,33 @@ pub fn run(
                 files_tar_len: files_tar.len() as u64,
             },
         )?;
+        let addr = config.network.subnet.slot(slot.index)?;
+        let snap_key = snapshot::snapshot_key(&SnapshotKeyInput {
+            mode: cold_cfg.mode,
+            image_digest: &image.meta.image,
+            cpus: cold_cfg.cpus,
+            memory_mib: cold_cfg.memory_mib,
+            mac_address: &addr.guest_mac,
+            windows_build: snapshot::host_windows_build(),
+        });
+        let (mut exec_cfg, restored_dir) = if let Some(prepared) = snapshot::try_prepare_restore(
+            config,
+            &slot.name,
+            &snap_key,
+            &cold_cfg,
+            None,
+            &cold_cfg.volume_vhdxs,
+            &boot_dir,
+        ) {
+            job.entropy_seed = Some(prepared.plan.entropy_seed);
+            (prepared.plan.executor_config, Some(prepared.snapshot_dir))
+        } else {
+            (cold_cfg.clone(), None)
+        };
+        if exec_cfg.mode == Mode::WindowsContainer {
+            exec_cfg.container_process = Some(build_hcs_process_params(&job)?);
+            exec_cfg.validate()?;
+        }
         let config_path = boot_dir.join(arrowslit::CONFIG_FILE);
         fs::write(&config_path, serde_json::to_vec_pretty(&exec_cfg)?)?;
 
@@ -446,7 +474,11 @@ pub fn run(
         }
         run_hyperv_sandbox(
             config,
+            &boot_dir,
+            &image,
             &config_path,
+            &cold_cfg,
+            restored_dir,
             &vm_id,
             validated,
             &job,
@@ -515,7 +547,11 @@ fn run_container_sandbox(
 #[allow(clippy::too_many_arguments)]
 fn run_hyperv_sandbox(
     config: &Config,
+    boot_dir: &Path,
+    image: &Version,
     config_path: &Path,
+    cold_cfg: &ExecutorConfig,
+    restored_dir: Option<PathBuf>,
     vm_id: &str,
     validated: &ValidatedRun,
     job: &Job,
@@ -529,54 +565,91 @@ fn run_hyperv_sandbox(
     #[cfg(windows)]
     let bridge_threads = spawn_hv_bridges(vm_id, &bindings, done.clone())?;
     #[cfg(windows)]
-    let stdio_thread: Option<JoinHandle<Result<Option<i32>>>> = if validated.stdio {
+    let stdio_listener = if validated.stdio {
         let listener = crate::windows::hv_socket::HvListener::bind(
             &crate::windows::hv_socket::HvAddr::new(vm_id, crate::windows::protocol::STDIO_PORT)?,
         )?;
         listener.set_nonblocking(true)?;
-        let done_c = done.clone();
-        Some(thread::spawn(move || {
-            while !done_c.load(Ordering::Acquire) {
-                match listener.accept() {
-                    Ok(hv) => return relay_hv_stdio(hv.clone(), hv, io),
-                    Err(_) => thread::sleep(Duration::from_millis(50)),
-                }
-            }
-            Ok(None)
-        }))
+        Some(listener)
     } else {
-        drop(io);
         None
     };
 
     #[cfg(not(windows))]
-    let _ = (vm_id, &bindings, job, files_tar, io);
+    let _ = (
+        boot_dir,
+        image,
+        cold_cfg,
+        restored_dir,
+        vm_id,
+        &bindings,
+        job,
+        files_tar,
+        io,
+    );
 
-    let mut cmd = Command::new(&config.arrowslit.executable);
-    cmd.arg(config_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
-    }
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("starting {}", config.arrowslit.executable.display()))?;
+    let spawn_executor = |cfg_path: &Path| -> Result<Child> {
+        let mut cmd = Command::new(&config.arrowslit.executable);
+        cmd.arg(cfg_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        }
+        cmd.spawn()
+            .with_context(|| format!("starting {}", config.arrowslit.executable.display()))
+    };
 
+    let mut child = spawn_executor(config_path)?;
     let mut stop_ctrl = StopController::new(Instant::now() + validated.timeout, DISPOSE_GRACE);
 
     #[cfg(windows)]
-    let (control_handle, events_rx) = {
+    let (control_handle, events_rx, stdio_thread) = {
+        let connect_deadline =
+            Instant::now() + validated.timeout.min(crate::windows::runtime::BOOT_TIMEOUT);
+        let hv = match crate::windows::runtime::dial_hv_control(vm_id, connect_deadline, &done) {
+            Ok(hv) => hv,
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(dir) = restored_dir {
+                    // Snapshot restore failed before control connect; discard and cold-boot.
+                    let _ = snapshot::discard_snapshot(&dir);
+                    let win_meta = image.meta.windows.clone().unwrap_or_default();
+                    let _ = images::windows::prepare_boot_clone(
+                        config.backend,
+                        &image.dir,
+                        &win_meta,
+                        boot_dir,
+                    )?;
+                    fs::write(config_path, serde_json::to_vec_pretty(cold_cfg)?)?;
+                    child = spawn_executor(config_path)?;
+                    crate::windows::runtime::dial_hv_control(vm_id, connect_deadline, &done)?
+                } else {
+                    return Err(err);
+                }
+            }
+        };
+        let stdio_thread = if let Some(listener) = stdio_listener {
+            let done_c = done.clone();
+            Some(thread::spawn(move || {
+                while !done_c.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok(hv) => return relay_hv_stdio(hv.clone(), hv, io),
+                        Err(_) => thread::sleep(Duration::from_millis(50)),
+                    }
+                }
+                Ok(None)
+            }))
+        } else {
+            drop(io);
+            None
+        };
         let (tx, rx) = std::sync::mpsc::channel();
-        let hv = crate::windows::runtime::dial_hv_control(
-            vm_id,
-            Instant::now() + validated.timeout.min(crate::windows::runtime::BOOT_TIMEOUT),
-            &done,
-        )?;
         let (handle, _reader) = crate::windows::runtime::start_host_control_session(
             hv.clone(),
             hv,
@@ -584,7 +657,7 @@ fn run_hyperv_sandbox(
             files_tar,
             tx,
         )?;
-        (Some(handle), Some(rx))
+        (Some(handle), Some(rx), stdio_thread)
     };
     #[cfg(not(windows))]
     let (control_handle, events_rx): (

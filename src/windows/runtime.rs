@@ -34,6 +34,7 @@ use crate::{
     windows::{
         cache,
         protocol::{self, Cache, Job, ToGuest, ToHost},
+        snapshot::{self, SnapshotKeyInput},
     },
 };
 
@@ -327,6 +328,10 @@ impl BootLifecycle {
         self.job_started = true;
     }
 
+    pub fn job_started(&self) -> bool {
+        self.job_started
+    }
+
     pub fn on_job_exited(&mut self, success: bool) {
         self.finished = Some(success);
     }
@@ -507,6 +512,7 @@ pub struct WindowsBoot {
     done: Arc<AtomicBool>,
     control: Arc<Mutex<Option<ControlHandle>>>,
     events_rx: Option<Receiver<HostEvent>>,
+    restored_snapshot: Option<PathBuf>,
     #[cfg(windows)]
     ssh_pipe_name: Option<String>,
     #[cfg(windows)]
@@ -535,7 +541,7 @@ impl SupervisorRuntime for WindowsRuntime {
         let ssh = self.ssh_agents.agent(config, slot)?;
         let ssh_enabled = ssh.is_some();
 
-        let job = build_slot_job(
+        let mut job = build_slot_job(
             config,
             slot,
             &image,
@@ -597,9 +603,34 @@ impl SupervisorRuntime for WindowsRuntime {
             &image,
             clone,
             vm_id.clone(),
-            cache_vhdx,
+            cache_vhdx.clone(),
             hns_ids,
         )?;
+        let addr = config.network.subnet.slot(slot.index)?;
+        let snap_key = snapshot::snapshot_key(&SnapshotKeyInput {
+            mode: exec_cfg.mode,
+            image_digest: &image.meta.image,
+            cpus: exec_cfg.cpus,
+            memory_mib: exec_cfg.memory_mib,
+            mac_address: &addr.guest_mac,
+            windows_build: snapshot::host_windows_build(),
+        });
+        let restored_snapshot = if let Some(prepared) = snapshot::try_prepare_restore(
+            config,
+            &slot.name,
+            &snap_key,
+            &exec_cfg,
+            cache_vhdx,
+            &[],
+            &boot_dir,
+        ) {
+            info!("{}: restoring warm snapshot {snap_key}", slot.name);
+            exec_cfg = prepared.plan.executor_config;
+            job.entropy_seed = Some(prepared.plan.entropy_seed);
+            Some(prepared.snapshot_dir)
+        } else {
+            None
+        };
         if exec_cfg.mode == Mode::WindowsContainer {
             exec_cfg.container_process = Some(protocol::build_hcs_process_params(&job)?);
             exec_cfg.validate()?;
@@ -621,6 +652,7 @@ impl SupervisorRuntime for WindowsRuntime {
             done: Arc::new(AtomicBool::new(false)),
             control: Arc::new(Mutex::new(None)),
             events_rx: None,
+            restored_snapshot,
             #[cfg(windows)]
             ssh_pipe_name,
             #[cfg(windows)]
@@ -711,6 +743,15 @@ impl SupervisorBoot for WindowsBoot {
                     HostEvent::Exited { success, .. } => self.lifecycle.on_job_exited(success),
                     HostEvent::Disconnected(reason) => {
                         warn!("{}: guest control channel closed: {reason}", self.slot_name);
+                        if !self.lifecycle.job_started()
+                            && let Some(dir) = self.restored_snapshot.take()
+                        {
+                            warn!(
+                                "{}: discarding failed warm snapshot for cold-boot fallback",
+                                self.slot_name
+                            );
+                            let _ = snapshot::discard_snapshot(&dir);
+                        }
                         self.lifecycle.on_disconnect();
                     }
                 }
@@ -720,12 +761,23 @@ impl SupervisorBoot for WindowsBoot {
             && let Some(status) = child.try_wait()?
         {
             self.child = None;
+            if !status.success()
+                && !self.lifecycle.job_started()
+                && let Some(dir) = self.restored_snapshot.take()
+            {
+                let _ = snapshot::discard_snapshot(&dir);
+            }
             self.lifecycle.on_job_exited(status.success());
             return Ok(Some(status.success()));
         }
         match self.lifecycle.poll(Instant::now()) {
             LifecycleAction::Completed(ok) => Ok(Some(ok)),
             LifecycleAction::PowerOff => {
+                if !self.lifecycle.job_started()
+                    && let Some(dir) = self.restored_snapshot.take()
+                {
+                    let _ = snapshot::discard_snapshot(&dir);
+                }
                 warn!(
                     "{}: boot timed out after {}s; terminating",
                     self.slot_name,
