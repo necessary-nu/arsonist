@@ -99,4 +99,53 @@ elements (
         owns ([spec:ars:req:crabapple.guest.protocol] [spec:ars:req:crabapple.guest.job])
         decisions ([dec:ars:macos-backend] [dec:ars:macos-vm-verification])
     }
+    {
+        id [arch:ars:arrowslit]
+        name "Windows HCS container and VM executor"
+        kind @boundary
+        lifecycle @provisional
+        exposes (crates/arrowslit/src/)
+        owns (
+            [spec:ars:req:arrowslit.boundary]
+            [spec:ars:req:arrowslit.host.compatibility]
+            [spec:ars:req:arrowslit.executor.config]
+            [spec:ars:req:arrowslit.executor.process]
+            [spec:ars:req:arrowslit.confinement.identity]
+        )
+        decisions ([dec:ars:windows-backend])
+    }
+    {
+        id [arch:ars:windows-adapter]
+        name "Arsonist Windows platform adapters"
+        kind @subsystem
+        lifecycle @provisional
+        exposes (src/windows/ src/images/windows.rs src/images/windows/)
+        owns (
+            [spec:ars:req:arrowslit.host.platform]
+            [spec:ars:req:arrowslit.host.service]
+            [spec:ars:req:arrowslit.images.container]
+            [spec:ars:req:arrowslit.images.vm]
+            [spec:ars:req:arrowslit.images.clone]
+            [spec:ars:req:arrowslit.isolation.network]
+            [spec:ars:req:arrowslit.isolation.freshness]
+            [spec:ars:req:arrowslit.isolation.cache]
+            [spec:ars:req:arrowslit.lifecycle.drain]
+            [spec:ars:req:arrowslit.lifecycle.recovery]
+            [spec:ars:req:arrowslit.lifecycle.dispose]
+            [spec:ars:req:arrowslit.sandbox.daemon]
+            [spec:ars:req:arrowslit.sandbox.io]
+            [spec:ars:req:arrowslit.snapshot]
+        )
+        depends_on ([arch:ars:control] [arch:ars:configuration] [arch:ars:images] [arch:ars:signing] [arch:ars:arrowslit] [arch:ars:windows-guest])
+        decisions ([dec:ars:windows-backend])
+    }
+    {
+        id [arch:ars:windows-guest]
+        name "Windows guest bootstrap"
+        kind @service
+        lifecycle @provisional
+        exposes (src/windows/guest.rs src/windows/protocol.rs)
+        owns ([spec:ars:req:arrowslit.guest.protocol] [spec:ars:req:arrowslit.guest.job] [spec:ars:req:arrowslit.isolation.signing])
+        decisions ([dec:ars:windows-backend])
+    }
 )

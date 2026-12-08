@@ -3,6 +3,28 @@ schema_version 7
 last_sync_at 2026-12-04T23:45:00.573105Z
 
 rule_versions (
+    {id arrowslit.boundary, version 0}
+    {id arrowslit.confinement.identity, version 0}
+    {id arrowslit.executor.config, version 0}
+    {id arrowslit.executor.process, version 0}
+    {id arrowslit.guest.job, version 0}
+    {id arrowslit.guest.protocol, version 0}
+    {id arrowslit.host.compatibility, version 0}
+    {id arrowslit.host.platform, version 0}
+    {id arrowslit.host.service, version 0}
+    {id arrowslit.images.clone, version 0}
+    {id arrowslit.images.container, version 0}
+    {id arrowslit.images.vm, version 0}
+    {id arrowslit.isolation.cache, version 0}
+    {id arrowslit.isolation.freshness, version 0}
+    {id arrowslit.isolation.network, version 0}
+    {id arrowslit.isolation.signing, version 0}
+    {id arrowslit.lifecycle.dispose, version 0}
+    {id arrowslit.lifecycle.drain, version 0}
+    {id arrowslit.lifecycle.recovery, version 0}
+    {id arrowslit.sandbox.daemon, version 0}
+    {id arrowslit.sandbox.io, version 0}
+    {id arrowslit.snapshot, version 0}
     {id crabapple.boundary, version 0}
     {id crabapple.confinement.identity, version 0}
     {id crabapple.confinement.resources, version 0}
@@ -109,6 +131,17 @@ rule_versions (
 )
 
 derived_priorities (
+    {id arrowslit.acceptance, priority 7, derived_at 2026-12-08T13:59:30.744221206Z}
+    {id arrowslit.executor, priority 2, derived_at 2026-12-08T13:59:30.744221206Z}
+    {id arrowslit.guest, priority 2, derived_at 2026-12-08T13:59:30.744221206Z}
+    {id arrowslit.host-service, priority 5, derived_at 2026-12-08T13:59:30.744221206Z}
+    {id arrowslit.images, priority 2, derived_at 2026-12-08T13:59:30.744221206Z}
+    {id arrowslit.network, priority 3, derived_at 2026-12-08T13:59:30.744221206Z}
+    {id arrowslit.portability, priority 1, derived_at 2026-12-08T13:59:30.744221206Z}
+    {id arrowslit.runtime, priority 4, derived_at 2026-12-08T13:59:30.744221206Z}
+    {id arrowslit.sandbox, priority 5, derived_at 2026-12-08T13:59:30.744221206Z}
+    {id arrowslit.snapshots, priority 6, derived_at 2026-12-08T13:59:30.744221206Z}
+    {id arrowslit.spec, priority 0, derived_at 2026-12-08T13:59:30.744221206Z}
     {id crabapple.acceptance, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
     {id crabapple.confinement, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
     {id crabapple.confinement-design, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
@@ -186,6 +219,7 @@ assertions (
     {id ops.daemon-ops, kind @complete, author "brendan@necessary.nu", at 2026-12-05T15:02:48.171406Z}
     {id ops.macos-setup, kind @complete, author "brendan@necessary.nu", at 2026-12-05T15:03:53.440646Z}
     {id ops.docs, kind @complete, author "brendan@necessary.nu", at 2026-12-05T15:04:35.474122Z}
+    {id arrowslit.spec, kind @complete, author unknown, at 2026-12-08T13:59:13.503386944Z}
 )
 
 impl_evidence (

@@ -1600,4 +1600,147 @@ children (
             }
         )
     }
+
+    {
+        id arrowslit
+        title "Arrowslit: Windows Hyper-V containers and VMs on Windows x86_64"
+        kind @feat
+        children (
+            {
+                id arrowslit.spec
+                title "Record Arrowslit backend decisions and author spec rules"
+                kind @docs
+                sealed true
+                log (
+                    {
+                        at 2026-12-08T13:57:24.352587298Z
+                        author unknown
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-08T13:59:13.503386944Z
+                        author unknown
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id arrowslit.portability
+                title "Abstract Unix-only core primitives for Windows targets"
+                kind @refactor
+                implements {
+                    main ([spec:ars:req:arrowslit.host.platform])
+                }
+                deps (arrowslit.spec)
+            }
+
+            {
+                id arrowslit.executor
+                title "Implement HCS executor for Hyper-V containers and VMs"
+                kind @feat
+                implements {
+                    main (
+                        [spec:ars:req:arrowslit.boundary]
+                        [spec:ars:req:arrowslit.host.compatibility]
+                        [spec:ars:req:arrowslit.executor.config]
+                        [spec:ars:req:arrowslit.executor.process]
+                        [spec:ars:req:arrowslit.confinement.identity]
+                    )
+                }
+                deps (arrowslit.portability)
+            }
+
+            {
+                id arrowslit.images
+                title "Convert and clone windows/amd64 container and VHDX OCI images"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:arrowslit.images.container] [spec:ars:req:arrowslit.images.vm] [spec:ars:req:arrowslit.images.clone])
+                }
+                deps (arrowslit.portability)
+            }
+
+            {
+                id arrowslit.guest
+                title "Implement Windows guest bootstrap over AF_HYPERV and HCS"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:arrowslit.guest.protocol] [spec:ars:req:arrowslit.guest.job] [spec:ars:req:arrowslit.isolation.signing])
+                }
+                deps (arrowslit.portability)
+            }
+
+            {
+                id arrowslit.network
+                title "Enforce none, egress and allowlist policies via HNS ACLs"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:arrowslit.isolation.network])
+                }
+                deps (arrowslit.executor)
+            }
+
+            {
+                id arrowslit.runtime
+                title "Wire Windows CI slot supervisor, caches and lifecycle recovery"
+                kind @feat
+                implements {
+                    main (
+                        [spec:ars:req:arrowslit.isolation.freshness]
+                        [spec:ars:req:arrowslit.isolation.cache]
+                        [spec:ars:req:arrowslit.lifecycle.drain]
+                        [spec:ars:req:arrowslit.lifecycle.recovery]
+                        [spec:ars:req:arrowslit.lifecycle.dispose]
+                    )
+                }
+                deps (
+                    arrowslit.executor
+                    arrowslit.images
+                    arrowslit.guest
+                    arrowslit.network
+                )
+            }
+
+            {
+                id arrowslit.host-service
+                title "Install Windows Services, Event Log and host setup checks"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:arrowslit.host.service])
+                }
+                deps (arrowslit.runtime)
+            }
+
+            {
+                id arrowslit.sandbox
+                title "Support Windows sandboxes, named-pipe serve, volumes and bridges"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:arrowslit.sandbox.daemon] [spec:ars:req:arrowslit.sandbox.io])
+                }
+                deps (arrowslit.runtime)
+            }
+
+            {
+                id arrowslit.snapshots
+                title "Warm Windows VM snapshots and UVM clones with hot-attach"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:arrowslit.snapshot])
+                }
+                deps (arrowslit.sandbox)
+            }
+
+            {
+                id arrowslit.acceptance
+                title "Verify Windows containers and VMs end to end on Windows"
+                kind @test
+                deps (arrowslit.host-service arrowslit.snapshots)
+            }
+        )
+    }
 )
