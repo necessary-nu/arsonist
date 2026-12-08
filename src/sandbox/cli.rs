@@ -116,9 +116,30 @@ pub fn parse_network_arg(raw: &str) -> Result<NetworkMode> {
     }
 }
 
+fn split_colon_fields(raw: &str) -> Vec<&str> {
+    let bytes = raw.as_bytes();
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b':' {
+            let is_drive = i == start + 1
+                && bytes[start].is_ascii_alphabetic()
+                && matches!(bytes.get(i + 1), Some(b'\\' | b'/'));
+            if !is_drive {
+                parts.push(&raw[start..i]);
+                start = i + 1;
+            }
+        }
+        i += 1;
+    }
+    parts.push(&raw[start..]);
+    parts
+}
+
 // [spec:ars:req:sandbox.daemon]
 pub fn parse_file_arg(raw: &str) -> Result<InlineFile> {
-    let parts: Vec<&str> = raw.split(':').collect();
+    let parts = split_colon_fields(raw);
     let (host_path, guest_path, mode) = match parts.as_slice() {
         [host, guest] => (*host, *guest, 0o644u32),
         [host, guest, mode_str] => {

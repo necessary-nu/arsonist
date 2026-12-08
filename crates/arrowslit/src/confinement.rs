@@ -2,11 +2,15 @@
 //!
 //! Hyper-V isolates every compute system inside `vmwp.exe` under the virtual
 //! account `NT VIRTUAL MACHINE\<VM-GUID>` whose SID is deterministically
-//! derived from the VM GUID (`S-1-5-83-1-<d1>-<d2>-<d3>-<d4>`).
+//! derived from the four little-endian `u32` words of the binary Windows GUID
+//! (`S-1-5-83-1-<s1>-<s2>-<s3>-<s4>`).
 
 use anyhow::Result;
 
-use crate::validate_uuid;
+use crate::parse_guid_bytes;
+
+/// Well-known group SID for `NT VIRTUAL MACHINE\Virtual Machines`.
+pub const VIRTUAL_MACHINES_GROUP_SID: &str = "S-1-5-83-0";
 
 pub fn vm_account_name(vm_id: &str) -> String {
     format!(r"NT VIRTUAL MACHINE\{vm_id}")
@@ -15,13 +19,12 @@ pub fn vm_account_name(vm_id: &str) -> String {
 /// Derive the Windows virtual-machine SID (`S-1-5-83-1-…`) from a VM GUID.
 // [spec:ars:req:arrowslit.confinement.identity]
 pub fn vm_sid_string(vm_id: &str) -> Result<String> {
-    validate_uuid(vm_id)?;
-    let hex: String = vm_id.chars().filter(|c| *c != '-').collect();
-    let d1 = u32::from_str_radix(&hex[0..8], 16)?;
-    let d2 = u32::from_str_radix(&hex[8..16], 16)?;
-    let d3 = u32::from_str_radix(&hex[16..24], 16)?;
-    let d4 = u32::from_str_radix(&hex[24..32], 16)?;
-    Ok(format!("S-1-5-83-1-{d1}-{d2}-{d3}-{d4}"))
+    let g = parse_guid_bytes(vm_id)?;
+    let s1 = u32::from_le_bytes([g[0], g[1], g[2], g[3]]);
+    let s2 = u32::from_le_bytes([g[4], g[5], g[6], g[7]]);
+    let s3 = u32::from_le_bytes([g[8], g[9], g[10], g[11]]);
+    let s4 = u32::from_le_bytes([g[12], g[13], g[14], g[15]]);
+    Ok(format!("S-1-5-83-1-{s1}-{s2}-{s3}-{s4}"))
 }
 
 /// Protected NTFS DACL granting full control only to SYSTEM, Administrators,
@@ -34,10 +37,29 @@ pub fn boot_path_sddl(vm_id: &str) -> Result<String> {
     ))
 }
 
+/// Protected NTFS DACL for immutable base/snapshot VHDXs: full control for
+/// SYSTEM and Administrators, read-only for `NT VIRTUAL MACHINE\Virtual Machines`.
+pub fn readonly_base_sddl() -> &'static str {
+    "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;S-1-5-83-0)"
+}
+
 /// Apply the per-boot NTFS DACL to a file or directory on Windows.
 // [spec:ars:req:arrowslit.confinement.identity]
 #[cfg(windows)]
 pub fn apply_boot_dacl(path: &std::path::Path, vm_id: &str) -> Result<()> {
+    let sddl = boot_path_sddl(vm_id)?;
+    apply_sddl_dacl(path, &sddl)
+}
+
+/// Apply the read-only base-image NTFS DACL so Hyper-V differencing VHDXs can
+/// open their immutable parent without granting write access.
+#[cfg(windows)]
+pub fn apply_readonly_base_dacl(path: &std::path::Path) -> Result<()> {
+    apply_sddl_dacl(path, readonly_base_sddl())
+}
+
+#[cfg(windows)]
+fn apply_sddl_dacl(path: &std::path::Path, sddl: &str) -> Result<()> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
@@ -53,8 +75,7 @@ pub fn apply_boot_dacl(path: &std::path::Path, vm_id: &str) -> Result<()> {
         PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
     };
 
-    let sddl = boot_path_sddl(vm_id)?;
-    let sddl_w: Vec<u16> = OsStr::new(&sddl).encode_wide().chain(Some(0)).collect();
+    let sddl_w: Vec<u16> = OsStr::new(sddl).encode_wide().chain(Some(0)).collect();
     let path_w: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
 
     let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
@@ -119,6 +140,12 @@ mod tests {
     // [spec:ars:req:arrowslit.confinement.identity/test]
     #[test]
     fn per_vm_sid_scopes_protected_dacl() {
+        // Verified against Windows 11 Hyper-V `NT VIRTUAL MACHINE\<GUID>` translation.
+        assert_eq!(
+            vm_sid_string("c66f56d2-be43-4241-b03e-c07d82e453a0").unwrap(),
+            "S-1-5-83-1-3329185490-1111604803-2109750960-2689852546"
+        );
+
         let vm_a = "11111111-2222-4333-8444-555555555555";
         let vm_b = "99999999-2222-4333-8444-555555555555";
         let sid_a = vm_sid_string(vm_a).unwrap();
@@ -132,6 +159,7 @@ mod tests {
         assert!(dacl.contains(&format!("(A;OICI;FA;;;{sid_a})")));
         assert!(!dacl.contains("WD"));
         assert!(!dacl.contains(&sid_b));
+        assert!(readonly_base_sddl().contains(VIRTUAL_MACHINES_GROUP_SID));
         assert!(boot_path_sddl("invalid").is_err());
     }
 }

@@ -2,8 +2,6 @@
 //! by an explicit SDDL DACL restricting access to SYSTEM, Administrators, and
 //! configured client SIDs.
 
-#[cfg(not(unix))]
-use std::io;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     path::Path,
@@ -309,6 +307,7 @@ fn parse_http_response<R: Read>(reader: R) -> Result<(u16, Option<String>, Vec<u
         .parse()
         .context("invalid HTTP status code")?;
     let mut run_id = None;
+    let mut content_len: Option<usize> = None;
     loop {
         let mut hdr = String::new();
         ensure!(br.read_line(&mut hdr)? > 0, "unexpected EOF in headers");
@@ -316,14 +315,34 @@ fn parse_http_response<R: Read>(reader: R) -> Result<(u16, Option<String>, Vec<u
         if trimmed.is_empty() {
             break;
         }
-        if let Some((k, v)) = trimmed.split_once(':')
-            && k.trim().eq_ignore_ascii_case("x-arsonist-run-id")
-        {
-            run_id = Some(v.trim().to_owned());
+        if let Some((k, v)) = trimmed.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("x-arsonist-run-id") {
+                run_id = Some(v.trim().to_owned());
+            } else if k.trim().eq_ignore_ascii_case("content-length") {
+                let len: usize = v
+                    .trim()
+                    .parse()
+                    .context("invalid response Content-Length")?;
+                ensure!(len <= MAX_BODY_BYTES, "response body too large");
+                content_len = Some(len);
+            }
         }
     }
-    let mut body = Vec::new();
-    br.read_to_end(&mut body)?;
+    let body = if let Some(len) = content_len {
+        let mut buf = vec![0u8; len];
+        if len > 0 {
+            br.read_exact(&mut buf)?;
+        }
+        buf
+    } else {
+        let mut buf = Vec::new();
+        match br.read_to_end(&mut buf) {
+            Ok(_) => {}
+            Err(err) if matches!(err.raw_os_error(), Some(109 | 233)) => {}
+            Err(err) => return Err(err.into()),
+        }
+        buf
+    };
     Ok((status, run_id, body))
 }
 

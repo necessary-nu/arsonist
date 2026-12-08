@@ -834,8 +834,13 @@ mod tests {
             .spawn()
             .unwrap();
         #[cfg(windows)]
-        let mut child = Command::new("cmd.exe")
-            .args(["/C", "findstr", "^"])
+        let mut child = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::Out.Write([Console]::In.ReadToEnd())",
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

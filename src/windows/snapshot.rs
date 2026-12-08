@@ -299,6 +299,7 @@ fn try_prepare_restore_with(
     let record = load_ready(config, slot_name, key)?;
     let attempt = (|| -> Result<RestorePlan> {
         let mut base = cold_cfg.clone();
+        let mut boot_record = record.clone();
         if base.mode == Mode::WindowsHyperv {
             anyhow::ensure!(
                 record.disk_path.is_file(),
@@ -310,8 +311,17 @@ fn try_prepare_restore_with(
             if let Some(hv) = base.hyperv.as_mut() {
                 hv.boot_vhdx = boot_vhdx;
             }
+            let boot_state = boot_dir.join(STATE_FILE);
+            fs::copy(&record.state_path, &boot_state).with_context(|| {
+                format!(
+                    "copying snapshot state {} to {}",
+                    record.state_path.display(),
+                    boot_state.display()
+                )
+            })?;
+            boot_record.state_path = boot_state;
         }
-        build_restore_plan(&base, &record, cache_vhdx, volumes)
+        build_restore_plan(&base, &boot_record, cache_vhdx, volumes)
     })();
 
     match attempt {
@@ -450,6 +460,14 @@ fn warm_one(
             let cfg_path = dir.join(arrowslit::CONFIG_FILE);
             fs::write(&cfg_path, serde_json::to_vec_pretty(&warm_cfg)?)?;
             capture_hyperv_snapshot(&config.arrowslit.executable, &cfg_path, &vm_id, &state_path)?;
+            #[cfg(windows)]
+            {
+                arrowslit::confinement::apply_readonly_base_dacl(dir)?;
+                arrowslit::confinement::apply_readonly_base_dacl(&state_path)?;
+                arrowslit::confinement::apply_readonly_base_dacl(
+                    &dir.join(images::windows::DISK_FILE),
+                )?;
+            }
         }
         Mode::WindowsContainer => {
             #[cfg(windows)]

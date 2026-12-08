@@ -1812,6 +1812,22 @@ children (
                 title "Verify Windows containers and VMs end to end on Windows"
                 kind @test
                 deps (arrowslit.host-service arrowslit.snapshot-wiring)
+                sealed true
+                log (
+                    {
+                        at 2026-12-08T16:38:35.667183193Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-08T16:56:52.662602555Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

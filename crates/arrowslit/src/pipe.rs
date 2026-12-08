@@ -18,7 +18,7 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{FlushFileBuffers, PIPE_ACCESS_DUPLEX};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
+    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
     PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
 };
 
@@ -44,9 +44,10 @@ impl PipeServerConn {
 impl Drop for PipeServerConn {
     fn drop(&mut self) {
         let handle = self.file.as_raw_handle();
+        // Flush buffered response bytes before `self.file` closes the pipe handle
+        // (closing sends ERROR_BROKEN_PIPE so clients observe clean EOF).
         unsafe {
             FlushFileBuffers(handle);
-            DisconnectNamedPipe(handle);
         }
     }
 }

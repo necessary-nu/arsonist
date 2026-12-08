@@ -585,6 +585,7 @@ impl supervisor::Boot for Boot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::images;
 
     // [spec:ars:req:runtime.guest.oci-config/test]
     #[test]

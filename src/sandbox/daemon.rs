@@ -16,17 +16,18 @@ use std::os::{
     },
 };
 #[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::atomic::Ordering;
+#[cfg(unix)]
+use std::sync::{Arc, atomic::AtomicBool};
 #[cfg(unix)]
 use std::sync::{Mutex, mpsc};
 #[cfg(unix)]
 use std::thread;
 #[cfg(unix)]
 use std::time::Duration;
-use std::{
-    path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
-};
 
 use anyhow::Result;
 #[cfg(unix)]

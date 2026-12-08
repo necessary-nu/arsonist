@@ -185,11 +185,15 @@ fn run_hook(argv: &[String], input: &PrepareInput<'_>, timeout: Duration) -> Res
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::path::{Path, PathBuf};
 
+    #[cfg(unix)]
     use super::*;
+    #[cfg(unix)]
     use crate::images::Meta;
 
+    #[cfg(unix)]
     fn image() -> Version {
         Version {
             dir: PathBuf::from("/tmp"),

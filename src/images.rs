@@ -257,6 +257,7 @@ fn build_kernel(
     if magic != *b"\x7fELF" {
         bail!("{r}: /{KERNEL_FILE} is not an uncompressed ELF kernel");
     }
+    #[cfg(unix)]
     fs::set_permissions(&dest, fs::Permissions::from_mode(0o644))?;
     Ok(Meta {
         image: r.pinned(&resolved.digest),
@@ -562,7 +563,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let config = Config::parse(
             &format!(
-                "state_dir = \"{}\"\n[pools.a]\nimage = \"x\"\ncount = 0\nmemory = \"1G\"\n",
+                "state_dir = '{}'\n[pools.a]\nimage = \"x\"\ncount = 0\nmemory = \"1G\"\n",
                 dir.display()
             ),
             Path::new("config.toml"),

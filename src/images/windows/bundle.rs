@@ -107,6 +107,8 @@ fn extract_vm_bundle(blobs: &[PathBuf], directory: &Path) -> Result<Metadata> {
     let file = output.finish()?;
     ensure!(file.metadata()?.len() > 0, "Windows /{DISK_FILE} is empty");
     file.sync_all()?;
+    #[cfg(windows)]
+    arrowslit::confinement::apply_readonly_base_dacl(&directory.join(DISK_FILE))?;
     Ok(metadata)
 }
 

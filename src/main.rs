@@ -410,7 +410,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             #[cfg(windows)]
             let _serving = {
                 let pipe = socket.to_string_lossy().into_owned();
-                background.serve_pipe(&pipe, agent)?
+                background.serve_pipe(pipe, agent)?
             };
             info!("ssh agent at {}", socket.display());
             loop {

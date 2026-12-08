@@ -3,14 +3,15 @@
 //!
 //! cargo run --example initramfs -- <static arsonist> <guest-config.json> <out.cpio> [host files...]
 
-use std::fs::{self, File};
-use std::io::BufWriter;
-use std::path::Path;
+#[cfg(unix)]
+fn main() -> anyhow::Result<()> {
+    use std::fs::{self, File};
+    use std::io::BufWriter;
+    use std::path::Path;
 
-use anyhow::{Result, bail};
-use arsonist::protocol::GuestConfig;
+    use anyhow::bail;
+    use arsonist::protocol::GuestConfig;
 
-fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [init, config, out, files @ ..] = args.as_slice() else {
         bail!("usage: initramfs <static arsonist> <guest-config.json> <out.cpio> [host files...]");
@@ -23,4 +24,9 @@ fn main() -> Result<()> {
         .map(|p| arsonist::initramfs::FileSource::Host(Path::new(p)))
         .collect();
     arsonist::initramfs::write(BufWriter::new(File::create(out)?), &init, &config, &files)
+}
+
+#[cfg(not(unix))]
+fn main() -> anyhow::Result<()> {
+    anyhow::bail!("the initramfs example builds Linux initramfs images and requires Unix")
 }

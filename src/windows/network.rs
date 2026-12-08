@@ -245,6 +245,7 @@ pub use arrowslit::hcn::{HcnApi, HnsEndpointLease};
 /// Allocate an HNS endpoint on Windows when `policy` permits outbound traffic,
 /// returning `None` for `ResolvedNetwork::None`.
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 pub fn allocate_hns_endpoint(
     network_id: &str,
     network_name: &str,

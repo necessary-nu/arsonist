@@ -132,13 +132,9 @@ fn build_hyperv_document(cfg: &Config) -> Result<Value> {
             "DiskNumber": 0,
             "OptionalData": "",
         },
-        "ApplySecureBootTemplate": if hyperv.secure_boot_template.is_some() {
-            "Apply"
-        } else {
-            "None"
-        },
     });
     if let Some(template) = &hyperv.secure_boot_template {
+        uefi["ApplySecureBootTemplate"] = json!("Apply");
         uefi["SecureBootTemplateId"] = json!(template);
     }
 
@@ -153,9 +149,6 @@ fn build_hyperv_document(cfg: &Config) -> Result<Value> {
                 "DefaultBindSecurityDescriptor": format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{vm_sid})"),
                 "DefaultConnectSecurityDescriptor": format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{vm_sid})"),
             }
-        },
-        "VirtualSmb": {
-            "Shares": []
         },
     });
 

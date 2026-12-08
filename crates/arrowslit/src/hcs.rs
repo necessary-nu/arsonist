@@ -63,10 +63,11 @@ type FnCreateSystem = unsafe extern "system" fn(
     *mut HcsSystem,
 ) -> Hresult;
 type FnStartSystem = unsafe extern "system" fn(HcsSystem, HcsOperation, *const u16) -> Hresult;
+type FnPauseSystem = unsafe extern "system" fn(HcsSystem, HcsOperation, *const u16) -> Hresult;
 type FnShutDownSystem = unsafe extern "system" fn(HcsSystem, HcsOperation, *const u16) -> Hresult;
 type FnTerminateSystem = unsafe extern "system" fn(HcsSystem, HcsOperation, *const u16) -> Hresult;
 type FnModifySystem =
-    unsafe extern "system" fn(HcsSystem, *const u16, HcsOperation, *const c_void) -> Hresult;
+    unsafe extern "system" fn(HcsSystem, HcsOperation, *const u16, *const c_void) -> Hresult;
 type FnSaveSystem = unsafe extern "system" fn(HcsSystem, HcsOperation, *const u16) -> Hresult;
 type FnWaitSystem = unsafe extern "system" fn(HcsSystem, u32, *mut *mut u16) -> Hresult;
 type FnCloseSystem = unsafe extern "system" fn(HcsSystem);
@@ -119,6 +120,7 @@ pub struct HcsApi {
     wait_op_proc: FnWaitOpProcessInfo,
     create_system: FnCreateSystem,
     start_system: FnStartSystem,
+    pause_system: FnPauseSystem,
     shutdown_system: FnShutDownSystem,
     terminate_system: FnTerminateSystem,
     modify_system: FnModifySystem,
@@ -162,6 +164,7 @@ impl HcsApi {
                 wait_op_proc: sym(module, b"HcsWaitForOperationResultAndProcessInfo\0")?,
                 create_system: sym(module, b"HcsCreateComputeSystem\0")?,
                 start_system: sym(module, b"HcsStartComputeSystem\0")?,
+                pause_system: sym(module, b"HcsPauseComputeSystem\0")?,
                 shutdown_system: sym(module, b"HcsShutDownComputeSystem\0")?,
                 terminate_system: sym(module, b"HcsTerminateComputeSystem\0")?,
                 modify_system: sym(module, b"HcsModifyComputeSystem\0")?,
@@ -215,6 +218,9 @@ impl HcsApi {
         if let Some(cache) = &cfg.cache_vhdx {
             apply_boot_dacl(cache, &cfg.vm_id)?;
         }
+        if let Some(restore) = &cfg.restore_state {
+            apply_boot_dacl(restore, &cfg.vm_id)?;
+        }
         for vol in &cfg.volume_vhdxs {
             apply_boot_dacl(&vol.path, &cfg.vm_id)?;
         }
@@ -250,7 +256,15 @@ impl ComputeSystem<'_> {
         let payload_w = wide(&payload);
         self.api
             .run_op("HcsModifyComputeSystem", 30_000, |op| unsafe {
-                (self.api.modify_system)(self.handle, payload_w.as_ptr(), op, ptr::null())
+                (self.api.modify_system)(self.handle, op, payload_w.as_ptr(), ptr::null())
+            })?;
+        Ok(())
+    }
+
+    pub fn pause(&self) -> Result<()> {
+        self.api
+            .run_op("HcsPauseComputeSystem", 30_000, |op| unsafe {
+                (self.api.pause_system)(self.handle, op, ptr::null())
             })?;
         Ok(())
     }
@@ -286,8 +300,8 @@ impl ComputeSystem<'_> {
         // SAFETY: `self.handle` is a valid HCS compute system handle.
         let hr = unsafe { (self.api.wait_system)(self.handle, timeout_ms, &mut result_doc) };
         let detail = unsafe { take_hcs_string(result_doc) };
-        // HCS_E_OPERATION_TIMEOUT = 0x80370109
-        if hr as u32 == 0x8037_0109 {
+        // WAIT_TIMEOUT (0x80070102) or HCS_E_OPERATION_TIMEOUT (0x80370109)
+        if matches!(hr as u32, 0x8007_0102 | 0x8037_0109) {
             return Ok(false);
         }
         if hr < 0 {

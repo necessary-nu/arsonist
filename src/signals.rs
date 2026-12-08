@@ -8,10 +8,12 @@ use std::os::fd::AsFd;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::process::Command;
+#[cfg(unix)]
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use anyhow::Context;
+#[cfg(unix)]
 use anyhow::Result;
 #[cfg(target_os = "linux")]
 use nix::errno::Errno;

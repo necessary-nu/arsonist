@@ -73,6 +73,10 @@ fn run() -> anyhow::Result<i32> {
         }
         if STOP.load(Ordering::Acquire) {
             if let Some(save_path) = &cfg.save_state {
+                if let Some(parent) = save_path.parent() {
+                    apply_boot_dacl(parent, &cfg.vm_id)?;
+                }
+                system.pause()?;
                 system.save(save_path)?;
                 return Ok(0);
             }

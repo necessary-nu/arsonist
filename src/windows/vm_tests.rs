@@ -4,9 +4,28 @@
 //! Containers features enabled:
 //! `cargo test --features windows-vm-tests windows::vm_tests -- --test-threads 1 --nocapture`
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
 
-use crate::windows::{cache, runtime, snapshot};
+use crate::{
+    net::Subnet,
+    sandbox::{
+        daemon::{Client, SandboxBackend, serve_until},
+        network::{NetworkMode, ResolvedNetwork},
+        runtime::{ActiveRunInfo, RunIo, RunOutcome, RunRequest, StdinInput},
+        volumes::VolumeInfo,
+    },
+    windows::{cache, network, runtime, snapshot},
+};
 
 #[test]
 fn hcs_host_is_ready() {
@@ -27,6 +46,285 @@ fn differencing_vhdx_and_dacl_round_trip() {
 
     assert!(base.is_file());
     assert!(diff.is_file());
+    runtime::dispose_boot_dir(&dir).unwrap();
+}
+
+#[test]
+fn hns_nat_and_vfp_endpoint_round_trip() {
+    let subnet: Subnet = "172.30.0.0/16".parse().unwrap();
+    let addr = subnet.slot(0).unwrap();
+    let net_name = network::HNS_NETWORK_NAME;
+    let net_id = network::hns_network_id(net_name);
+    let ep_id = runtime::fresh_vm_uuid().unwrap();
+    let host_ips = network::host_ipv4_addresses();
+
+    let none_lease = network::allocate_hns_endpoint(
+        &net_id,
+        net_name,
+        &ep_id,
+        "arsonist-e2e-none",
+        &addr,
+        subnet,
+        &host_ips,
+        &[],
+        &ResolvedNetwork::None,
+    )
+    .unwrap();
+    assert!(none_lease.is_none());
+
+    let lease = network::allocate_hns_endpoint(
+        &net_id,
+        net_name,
+        &ep_id,
+        &format!("arsonist-e2e-ep-{}", std::process::id()),
+        &addr,
+        subnet,
+        &host_ips,
+        &[std::net::Ipv4Addr::new(1, 1, 1, 1)],
+        &ResolvedNetwork::Allowlist(vec!["203.0.113.0/24".parse().unwrap()]),
+    )
+    .expect("HNS endpoint creation with VFP ACLs must succeed")
+    .expect("Allowlist policy must allocate an endpoint lease");
+    assert_eq!(lease.endpoint_id, ep_id);
+    drop(lease);
+}
+
+#[test]
+fn sddl_named_pipe_daemon_round_trip() {
+    struct EchoBackend;
+    impl SandboxBackend for EchoBackend {
+        fn run(
+            &self,
+            _request: &RunRequest,
+            mut io: RunIo,
+            on_started: Box<dyn FnOnce(&str) + Send>,
+        ) -> anyhow::Result<RunOutcome> {
+            on_started("e2e-win-run");
+            if let Some(rx) = io.stdin.take()
+                && let Ok(StdinInput::Data(b)) = rx.recv()
+            {
+                (io.on_stdout)(&b);
+            }
+            Ok(RunOutcome {
+                exit_code: 0,
+                timed_out: false,
+                cancelled: false,
+            })
+        }
+        fn cancel(&self, _id: &str, _force: bool) -> bool {
+            false
+        }
+        fn cancel_all(&self, _force: bool) {}
+        fn list_runs(&self) -> Vec<ActiveRunInfo> {
+            vec![]
+        }
+        fn list_volumes(&self) -> anyhow::Result<Vec<VolumeInfo>> {
+            Ok(vec![])
+        }
+        fn delete_volume(&self, _name: &str) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+    }
+
+    let pipe = PathBuf::from(format!(r"\\.\pipe\arsonist-e2e-{}", std::process::id()));
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown_c = shutdown.clone();
+    let pipe_c = pipe.clone();
+    let server = thread::spawn(move || {
+        if let Err(err) = serve_until(&pipe_c, Arc::new(EchoBackend), vec![], shutdown_c) {
+            eprintln!("serve_until error: {err:#}");
+        }
+    });
+
+    let client = Client::new(pipe.clone());
+    let mut last_err = String::new();
+    let mut healthy = false;
+    for _ in 0..40 {
+        match client.health() {
+            Ok(h) if h.ok => {
+                healthy = true;
+                break;
+            }
+            Ok(h) => last_err = format!("unhealthy: {h:?}"),
+            Err(err) => last_err = format!("{err:#}"),
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        healthy,
+        "named pipe daemon did not become healthy: {last_err}"
+    );
+
+    let (tx, rx) = mpsc::channel();
+    tx.send(StdinInput::Data(b"win-pipe-ok".to_vec())).unwrap();
+    tx.send(StdinInput::Eof).unwrap();
+    let captured = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let cap_c = captured.clone();
+    let req = RunRequest {
+        image: "img".into(),
+        command: Some(vec!["cmd.exe".into()]),
+        env: Default::default(),
+        files: vec![],
+        volumes: vec![],
+        bridges: vec![],
+        network: NetworkMode::None,
+        stdio: true,
+        vcpus: None,
+        memory_mib: None,
+        timeout_secs: None,
+    };
+    let (run_id, exit_code) = client
+        .run_framed_with_id(
+            &req,
+            RunIo {
+                stdin: Some(rx),
+                on_stdout: Box::new(move |b| cap_c.lock().unwrap().extend_from_slice(b)),
+                on_stderr: Box::new(|_| {}),
+            },
+            |_| {},
+        )
+        .unwrap();
+    assert_eq!(run_id, "e2e-win-run");
+    assert_eq!(exit_code, 0);
+    assert_eq!(*captured.lock().unwrap(), b"win-pipe-ok");
+
+    shutdown.store(true, Ordering::Release);
+    let _ = client.health();
+    let _ = server.join();
+}
+
+#[test]
+fn job_object_terminates_child_process_tree() {
+    let job = arrowslit::job::JobObject::create_kill_on_close().unwrap();
+    let mut child = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep 60",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    job.assign(&child).unwrap();
+    job.terminate(137).unwrap();
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(137));
+}
+
+#[test]
+fn hyperv_vm_boot_save_restore_hot_attach() {
+    let dir = PathBuf::from(format!(
+        r"C:\ProgramData\arsonist-win-vm-e2e-{}",
+        std::process::id()
+    ));
+    runtime::reset_boot_dir(&dir).unwrap();
+    let base = dir.join("base.vhdx");
+    let boot = dir.join("disk.vhdx");
+    let extra = dir.join("cache.vhdx");
+    let save = dir.join("state.vmrs");
+    let vm_id = runtime::fresh_vm_uuid().unwrap();
+
+    arrowslit::hcs::create_dynamic_vhdx(&base, 64 << 20).unwrap();
+    arrowslit::confinement::apply_readonly_base_dacl(&base).unwrap();
+    arrowslit::hcs::create_differencing_vhdx(&boot, &base).unwrap();
+    arrowslit::hcs::create_dynamic_vhdx(&extra, 32 << 20).unwrap();
+
+    let cfg = arrowslit::Config {
+        mode: arrowslit::Mode::WindowsHyperv,
+        vm_id: vm_id.clone(),
+        cpus: 2,
+        memory_mib: 2048,
+        hns_endpoint_id: None,
+        hns_network_id: None,
+        container: None,
+        hyperv: Some(arrowslit::HypervStorage {
+            boot_vhdx: boot,
+            secure_boot_template: None,
+            enable_vtpm: false,
+            mac_address: "06:00:ac:1e:00:02".into(),
+            enable_ui: true,
+        }),
+        cache_vhdx: None,
+        volume_vhdxs: vec![],
+        save_state: Some(save.clone()),
+        restore_state: None,
+        hot_attach_vhdxs: vec![],
+        container_process: None,
+    };
+    cfg.validate().unwrap();
+
+    let api = arrowslit::hcs::HcsApi::load().unwrap();
+    let system = api.create(&cfg).expect("HcsCreateComputeSystem Gen2 VM");
+    system.start().expect("HcsStartComputeSystem Gen2 VM");
+    assert!(
+        !system.wait_exit(0).unwrap(),
+        "Gen 2 VM should still be running before pause/save"
+    );
+    arrowslit::confinement::apply_boot_dacl(&dir, &vm_id).unwrap();
+    system.pause().expect("HcsPauseComputeSystem");
+    system
+        .save(&save)
+        .expect("HcsSaveComputeSystem to state.vmrs");
+    assert!(
+        save.is_file(),
+        "saved state file must exist after HcsSaveComputeSystem"
+    );
+    let _ = system.terminate();
+    let _ = system.wait_exit(15_000);
+    drop(system);
+
+    // Copy state.vmrs into a per-boot path with per-VM read/write DACL, then restore.
+    let restored_id = runtime::fresh_vm_uuid().unwrap();
+    let restored_disk = dir.join("restored.vhdx");
+    let restored_save = dir.join("restored.vmrs");
+    std::fs::copy(&save, &restored_save).unwrap();
+    arrowslit::confinement::apply_readonly_base_dacl(&dir).unwrap();
+    arrowslit::confinement::apply_readonly_base_dacl(&dir.join("disk.vhdx")).unwrap();
+    arrowslit::hcs::create_differencing_vhdx(&restored_disk, &dir.join("disk.vhdx")).unwrap();
+    arrowslit::confinement::apply_boot_dacl(&restored_save, &restored_id).unwrap();
+    let restored_cfg = arrowslit::Config {
+        mode: arrowslit::Mode::WindowsHyperv,
+        vm_id: restored_id.clone(),
+        cpus: 2,
+        memory_mib: 2048,
+        hns_endpoint_id: None,
+        hns_network_id: None,
+        container: None,
+        hyperv: Some(arrowslit::HypervStorage {
+            boot_vhdx: restored_disk,
+            secure_boot_template: None,
+            enable_vtpm: false,
+            mac_address: "06:00:ac:1e:00:02".into(),
+            enable_ui: true,
+        }),
+        cache_vhdx: None,
+        volume_vhdxs: vec![],
+        save_state: None,
+        restore_state: Some(restored_save),
+        hot_attach_vhdxs: vec![arrowslit::VolumeDisk {
+            path: extra.clone(),
+            read_only: false,
+            lun: 1,
+        }],
+        container_process: None,
+    };
+    restored_cfg.validate().unwrap();
+    let restored = api
+        .create(&restored_cfg)
+        .expect("HcsCreateComputeSystem RestoreState VM");
+    restored
+        .start()
+        .expect("HcsStartComputeSystem RestoreState VM");
+    arrowslit::confinement::apply_boot_dacl(&extra, &restored_id).unwrap();
+    restored
+        .hot_attach_vhdx(1, &extra, false)
+        .expect("HcsModifyComputeSystem post-restore SCSI LUN 1 hot-attach");
+    let _ = restored.terminate();
+    let _ = restored.wait_exit(15_000);
+    drop(restored);
     runtime::dispose_boot_dir(&dir).unwrap();
 }
 

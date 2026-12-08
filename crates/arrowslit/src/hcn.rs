@@ -24,6 +24,7 @@ type FnCreateNetwork = unsafe extern "system" fn(
 type FnOpenNetwork =
     unsafe extern "system" fn(*const [u8; 16], *mut HcnNetwork, *mut *mut u16) -> Hresult;
 type FnCloseNetwork = unsafe extern "system" fn(HcnNetwork) -> Hresult;
+type FnDeleteNetwork = unsafe extern "system" fn(*const [u8; 16], *mut *mut u16) -> Hresult;
 type FnCreateEndpoint = unsafe extern "system" fn(
     HcnNetwork,
     *const [u8; 16],
@@ -58,6 +59,7 @@ pub struct HcnApi {
     create_network: FnCreateNetwork,
     open_network: FnOpenNetwork,
     close_network: FnCloseNetwork,
+    delete_network: FnDeleteNetwork,
     create_endpoint: FnCreateEndpoint,
     delete_endpoint: FnDeleteEndpoint,
     close_endpoint: FnCloseEndpoint,
@@ -89,6 +91,7 @@ impl HcnApi {
                 create_network: sym(module, b"HcnCreateNetwork\0")?,
                 open_network: sym(module, b"HcnOpenNetwork\0")?,
                 close_network: sym(module, b"HcnCloseNetwork\0")?,
+                delete_network: sym(module, b"HcnDeleteNetwork\0")?,
                 create_endpoint: sym(module, b"HcnCreateEndpoint\0")?,
                 delete_endpoint: sym(module, b"HcnDeleteEndpoint\0")?,
                 close_endpoint: sym(module, b"HcnCloseEndpoint\0")?,
@@ -158,6 +161,17 @@ impl HcnApi {
             network_id: network_id.to_owned(),
             endpoint_guid: ep_guid,
         })
+    }
+
+    pub fn delete_network(&self, network_id: &str) -> Result<()> {
+        let net_guid = parse_guid_bytes(network_id)?;
+        let mut err_doc: *mut u16 = ptr::null_mut();
+        let hr = unsafe { (self.delete_network)(&net_guid, &mut err_doc) };
+        let detail = unsafe { take_hcn_string(err_doc) };
+        if hr < 0 {
+            bail!("HcnDeleteNetwork failed (0x{:08x}): {detail}", hr as u32);
+        }
+        Ok(())
     }
 }
 

@@ -769,12 +769,27 @@ mod tests {
         let mut host_in = BufReader::new(host.try_clone().unwrap());
 
         #[cfg(unix)]
-        let command = vec!["/bin/sh".into(), "-c".into(), "cat; exec sleep 30".into()];
+        let (env, command) = (
+            vec![],
+            vec!["/bin/sh".into(), "-c".into(), "cat; exec sleep 30".into()],
+        );
         #[cfg(windows)]
-        let command = vec!["cmd.exe".into(), "/C".into(), "more".into()];
+        let (env, command) = (
+            vec![(
+                "SystemRoot".into(),
+                std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()),
+            )],
+            vec![
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into(),
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-Command".into(),
+                "$s=[Console]::In.ReadToEnd(); [Console]::Out.Write($s); [Console]::Out.Flush(); Start-Sleep 30".into(),
+            ],
+        );
 
         let job = Job {
-            env: vec![],
+            env,
             command,
             working_dir: None,
             cache: None,

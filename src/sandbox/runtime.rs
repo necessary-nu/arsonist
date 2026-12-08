@@ -40,13 +40,15 @@ use crate::sandbox::io::{
 use crate::sandbox::network::{apply_slot_allowlist, remove_slot_allowlist};
 #[cfg(unix)]
 use crate::sandbox::volumes::GuestVolume;
+#[cfg(unix)]
+use crate::sandbox::volumes::VolumeLease;
 use crate::{
     backend::Backend,
     config::{Config, IoEngine, check_guest_path, validate_vm_memory_mib, validate_vm_vcpus},
     sandbox::{
         io::{BridgeSpec, ResolvedBridge, resolve_bridges},
         network::{NetworkMode, ResolvedNetwork},
-        volumes::{VolumeLease, VolumeMount, VolumeStore, validate_name},
+        volumes::{VolumeMount, VolumeStore, validate_name},
     },
 };
 #[cfg(unix)]
@@ -692,6 +694,7 @@ impl FirecrackerCleanup {
     }
 }
 
+#[cfg(unix)]
 impl Drop for FirecrackerCleanup {
     fn drop(&mut self) {
         let _ = self.dispose();

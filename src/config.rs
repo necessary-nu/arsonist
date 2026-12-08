@@ -777,7 +777,7 @@ cache = "500G"
         assert_eq!(linux.memory_mib(), 24 * 1024);
         assert_eq!(linux.scratch, Size(64 << 30));
         assert_eq!(c.pools["linux-large"].cache, Size(500 << 30));
-        assert_eq!(c.state_dir, Path::new("/var/lib/arsonist"));
+        assert_eq!(c.state_dir, default_state_dir());
         assert_eq!(c.kernel.image, KERNEL_IMAGE);
         assert_eq!(
             c.pool_command(linux),
