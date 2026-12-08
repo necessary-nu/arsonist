@@ -11,14 +11,14 @@ Windows 11) using Hyper-V's Host Compute System (HCS).
 arsonist slot run win-1 / arsonist serve        (Windows Service / SYSTEM)
   ├─ prepare boot dir + NTFS DACL (SYSTEM + NT VIRTUAL MACHINE\<VM-GUID>)
   ├─ prepare storage:
-  │    • windows-container: HCS sandbox.vhdx + OCI layerchain.json
+  │    • windows-container: vmcompute.dll CreateSandboxLayer (sandbox.vhdx) over finalized OCI layers
   │    • windows-hyperv:    VirtDisk.dll differencing VHDX -> base disk.vhdx
   ├─ prepare network (skipped for --network none):
   │    • HNS NAT endpoint + VFP outbound ACLs (egress or allowlist)
   └─ crates/arrowslit (HCS computecore.dll)
        └─ vmwp.exe (NT VIRTUAL MACHINE\<VM-GUID>)
-            ├─ windows-container: Hyper-V UVM + HcsCreateProcess / AF_HYPERV
-            └─ windows-hyperv:    Gen 2 UEFI Windows VM
+            ├─ windows-container: HCS v1 Container (HvPartition + HvRuntime UVM) + HcsCreateProcess
+            └─ windows-hyperv:    HCS v2 VirtualMachine (Gen 2 UEFI Windows VM)
                                     └─ arsonist windows-guest (Windows Service)
                                          ◀── AF_HYPERV (vsock template GUIDs) ──▶ host
 ```
@@ -27,14 +27,18 @@ Both Windows backends share one host foundation:
 
 - **HCS (`computecore.dll`)**: JSON-configured compute system lifecycle
   (`HcsCreateComputeSystem`, `HcsStartComputeSystem`, `HcsModifyComputeSystem`,
-  `HcsSaveComputeSystem`, `HcsShutDownComputeSystem`,
-  `HcsTerminateComputeSystem`).
+  `HcsPauseComputeSystem`, `HcsSaveComputeSystem`, `HcsShutDownComputeSystem`,
+  `HcsTerminateComputeSystem`, plus `HcsCreateProcess` and `HcsModifyProcess`
+  for `windows-container` workloads).
+- **Container layers (`vmcompute.dll`)**: Windows OCI layer finalization and
+  per-boot sandbox disks (`ProcessBaseImage`, `ProcessUtilityImage`,
+  `ImportLayer`, `CreateSandboxLayer`, `DestroyLayer`).
 - **Storage (`VirtDisk.dll`)**: Differencing VHDX creation (O(1) CoW on both
   NTFS and ReFS) for VM boot disks, plus NTFS VHDX disks for slot caches and
   exclusively locked named per-tenant volumes.
 - **Networking (`computenetwork.dll` / HNS)**: One Arsonist-owned HNS NAT
-  network plus per-boot endpoints with VFP outbound ACLs. `--network none`
-  attaches no NIC at all.
+  network (`arsonist-nat`) plus per-boot endpoints with VFP outbound ACLs.
+  `--network none` attaches no NIC at all.
 - **Boot-private channel (`AF_HYPERV`)**: Native Hyper-V sockets using
   Microsoft's vsock GUID template (`{0000XXXX-facb-11e6-bd58-64006a7986d3}`),
   carrying control, framed stdio, OpenBao SSH agent forwarding, and scoped
@@ -44,13 +48,36 @@ Both Windows backends share one host foundation:
 
 | Aspect | `windows-container` | `windows-hyperv` |
 | --- | --- | --- |
-| **HCS Schema v2 type** | `Container` with `HvRuntime` (Hyper-V Utility VM) | `VirtualMachine` (Gen 2 UEFI) |
-| **OCI image payload** | Standard `windows/amd64` OCI container layers (`servercore`, `nanoserver`, `windows`) | `windows/amd64` OCI image containing `/disk.vhdx` and `/windows.json` |
-| **Per-boot CoW state** | Fresh HCS `sandbox.vhdx` layered over immutable OCI layers | Differencing VHDX (`VirtDisk.dll`) with immutable base `disk.vhdx` as parent |
+| **HCS schema & type** | HCS v1 `Container` (`HvPartition: true`, `HvRuntime.ImagePath: <base>\UtilityVM`) | HCS Schema v2 `VirtualMachine` (Gen 2 UEFI) |
+| **OCI image payload** | Standard `windows/amd64` OCI container layers (`nanoserver`, `servercore`, `windows`) | `windows/amd64` OCI image containing `/disk.vhdx` and `/windows.json` |
+| **Per-boot CoW state** | Fresh `vmcompute.dll` `CreateSandboxLayer` (`sandbox.vhdx`) over finalized immutable OCI layers | Differencing VHDX (`VirtDisk.dll`) with immutable base `disk.vhdx` as parent |
 | **Interactive GUI / Win 11** | No (headless container UVM) | Yes (full Windows OS, interactive desktop/UI session capable) |
-| **Command execution** | `HcsCreateProcess` (or `AF_HYPERV` helper for bridges/SSH) | `arsonist windows-guest` Windows Service over `AF_HYPERV` |
-| **Cache & volumes** | HCS SCSI VHDX / mapped mounts | Virtual SCSI VHDX hot-attached via `HcsModifyComputeSystem` |
-| **Warm fast start** | HCS UVM template cloning | `HcsSaveComputeSystem` + `RestoreState` + differencing VHDX + SCSI hot-attach |
+| **Command execution** | `HcsCreateProcess` + `HcsModifyProcess` (`CloseHandle` `StdIn` on EOF) | `arsonist windows-guest` Windows Service over `AF_HYPERV` |
+| **Cache & volumes** | Mapped directories / HCS SCSI VHDX | Virtual SCSI VHDX hot-attached via `HcsModifyComputeSystem` |
+| **Warm fast start** | HCS automatic UVM template caching | `HcsPauseComputeSystem` + `HcsSaveComputeSystem` + `RestoreState` + differencing VHDX + SCSI hot-attach |
+
+## Windows OCI layer preparation
+
+Windows OCI container layers carry NTFS-specific PAX metadata that plain tar
+extraction discards. `crates/arrowslit/src/layer.rs` and
+`src/images/windows/bundle.rs` extract layers using `\\?\` extended-length
+paths (avoiding `MAX_PATH` failures on WinSxS paths), enable
+`SeBackupPrivilege`, `SeRestorePrivilege`, and `SeSecurityPrivilege`, and apply
+`BackupWrite` streams for:
+
+- Raw security descriptors (`MSWINDOWS.rawsd` / `MSWINDOWS.sd`) and Win32 file
+  attributes (`MSWINDOWS.fileattr`).
+- Extended Attributes (`MSWINDOWS.xattr.*`), including `$CI.CATALOGHINT`
+  required by Windows Code Integrity inside the container.
+- Symlinks, directory symlinks, hardlinks, and reparse points.
+
+After `images.rs` atomically renames a downloaded image from `.partial` into
+its permanent `version_dir`, Arsonist finalizes the base layer with
+`ProcessBaseImage` + `ProcessUtilityImage` (producing `<base>\UtilityVM`) and
+each child layer with `ImportLayer` at its permanent path so the layer chain
+stays intact. Each boot creates an isolated `sandbox.vhdx` via
+`CreateSandboxLayer`, and both per-boot sandboxes and pruned images are cleaned
+up with `DestroyLayer`.
 
 ## Crate and module layout
 
@@ -58,25 +85,52 @@ Both Windows backends share one host foundation:
   that validates one JSON boot config, runs one compute system (`container` or
   `hyperv`), handles drain/save/terminate signals, and exits with the compute
   system's status. Pure config/schema/policy types compile on all targets so
-  `cargo test` runs on Linux and macOS; `computecore.dll` / `VirtDisk.dll` /
-  `computenetwork.dll` calls compile under `#[cfg(windows)]`.
+  `cargo test` runs on Linux and macOS; Win32 FFI calls compile under
+  `#[cfg(windows)]`:
+  - `hcs.rs`: `computecore.dll` compute system lifecycle, `HcsCreateProcess`
+    stdio relay, `HcsModifyProcess` stdin EOF half-close, pause/save, and SCSI
+    hot-attach.
+  - `hcs_schema.rs`: HCS v1 `Container` (`HvPartition` / `HvRuntime` +
+    deterministic RFC 4122 layer GUIDs) and HCS Schema v2 `VirtualMachine` JSON
+    builders.
+  - `layer.rs`: Windows OCI PAX tar extraction (`BackupWrite` SDs, EAs,
+    symlinks/hardlinks, `\\?\` paths) and `vmcompute.dll` layer/sandbox FFI.
+  - `confinement.rs`: `NT VIRTUAL MACHINE\<VM-GUID>` SID resolution and
+    protected NTFS DACLs, plus `VirtDisk.dll` differencing and NTFS VHDX
+    creation.
+  - `hcn.rs`: `computenetwork.dll` (HNS) NAT network and VFP endpoint lifecycle.
+  - `hv_socket.rs`: `AF_HYPERV` socket primitives (`HV_GUID_VSOCK_TEMPLATE`).
+  - `pipe.rs`: SDDL-protected `FILE_FLAG_OVERLAPPED` full-duplex named pipe
+    server/client (`OverlappedPipe`) for `arsonist serve`.
+  - `job.rs`: Windows Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) for
+    guest process-tree teardown.
+  - `event_log.rs`: Windows Application Event Log reporting.
 - `src/windows/`: Arsonist's Windows platform adapter:
-  - `mod.rs`: `Runtime` and `Boot` implementations for `WindowsContainer` and
-    `WindowsHyperv`, driven by `src/slot/supervisor.rs`.
-  - `storage.rs`: `VirtDisk.dll` differencing VHDX, NTFS VHDX volume/cache
-    formatting, NTFS DACLs (`NT VIRTUAL MACHINE\<VM-GUID>`), and exclusive
-    `CreateFileW(share_mode = 0)` volume locks.
-  - `network.rs`: HNS NAT network lifecycle and VFP outbound ACL synthesis for
-    `none`, `egress`, and `allowlist`.
-  - `hv_socket.rs`: `AF_HYPERV` socket wrapper (`HV_GUID_VSOCK_TEMPLATE` ports:
-    `1021` control, `1022` SSH agent, `1023` framed stdio, `1024 + i` bridges).
+  - `runtime.rs`: `Runtime` and `Boot` implementations for `WindowsContainer`
+    and `WindowsHyperv`, driven by `src/slot/supervisor.rs`.
+  - `sandbox.rs`: On-demand sandbox execution, per-boot container sandboxes,
+    HNS networking, volumes, and stdio streaming.
+  - `cache.rs`: Per-slot NTFS VHDX cache disks and exclusive
+    `CreateFileW(dwShareMode = 0)` volume locks.
+  - `network.rs`: HNS NAT network lifecycle (`arsonist-nat`) and VFP outbound
+    ACL synthesis for `none`, `egress`, and `allowlist`.
+  - `hv_socket.rs`: Host/guest `AF_HYPERV` channel bindings (ports `1021`
+    control, `1022` SSH agent, `1023` framed stdio, `1024 + i` bridges).
+  - `protocol.rs`: Host/guest JSON control framing (`ToGuest` / `ToHost`).
   - `guest.rs`: `arsonist windows-guest` service for `windows-hyperv` guests
     (mount cache/volumes, write `vm.json`, expose `\\.\pipe\openssh-ssh-agent`
     and scoped bridges, spawn workload in a Windows Job Object, handle drain).
   - `service.rs`: Windows Service Control Manager (SCM) installation,
-    reconciliation, and Windows Event Log reporting (`arsonist install`,
+    reconciliation, and Event Log queries (`arsonist install`,
     `arsonist setup`, `arsonist status`, `arsonist slot logs`).
-  - `snapshot.rs`: Host-local warm saved states and UVM templates.
+  - `snapshot.rs`: Host-local warm saved states and per-boot writable
+    `state.vmrs` copies.
+  - `vm_tests.rs`: Live Hyper-V and container integration tests gated behind
+    `--features windows-vm-tests`.
+- `src/images/windows/bundle.rs`: Windows OCI image pulling, PAX layer
+  extraction, permanent-path finalization, and `disk.vhdx` extraction.
+- `src/sandbox/daemon/windows.rs`: Overlapped named-pipe HTTP/NDJSON and
+  upgraded full-duplex framed-stdio daemon loop.
 
 ## Confinement
 
@@ -108,11 +162,20 @@ whose device emulation runs in a dedicated `vmwp.exe` process authenticated as
 
 ## On-demand sandboxes (`arsonist serve` / `arsonist run`)
 
-On Windows, `arsonist serve` listens on a named pipe (default
-`\\.\pipe\arsonist`) created with an explicit SDDL security descriptor that
-grants access only to `SYSTEM`, `Administrators`, and the configured
-`allowed_sids` (replacing POSIX `0660` + `SO_PEERCRED`). The HTTP/NDJSON and
-upgraded framed-stdio protocol is identical to Linux and macOS.
+On Windows, `arsonist serve` listens on an SDDL-protected named pipe (default
+`\\.\pipe\arsonist`) opened with `FILE_FLAG_OVERLAPPED` (`OverlappedPipe`) so
+concurrent reads and writes never block each other during bidirectional framed
+stdio streaming. The explicit SDDL security descriptor grants access only to
+`SYSTEM`, `Administrators`, and the configured `allowed_sids` (replacing POSIX
+`0660` + `SO_PEERCRED`). The HTTP/NDJSON and upgraded `101` framed-stdio
+protocol is identical to Linux and macOS.
+
+For `windows-container` runs, `arrowslit` launches the workload via
+`HcsCreateProcess`, streams stdout/stderr/stdin concurrently, and closes the
+guest's stdin handle on host EOF using `HcsModifyProcess`
+(`{"Operation":"CloseHandle","CloseHandle":{"Handle":"StdIn"}}`) so interactive
+and piped commands observe clean EOF and exit cleanly with their exact process
+exit code.
 
 Named volumes live under `<state_dir>\volumes\<name>.vhdx` with sibling
 `<name>.lock` files opened with Windows exclusive share mode (`dwShareMode = 0`)
@@ -124,13 +187,34 @@ for the duration of a run.
   controller and zero cache/volume disks attached. Once `arsonist windows-guest`
   connects over `AF_HYPERV`, the host sends `ToGuest::Snapshot`, the guest
   flushes disks and closes the probe stream, and the host invokes
-  `HcsSaveComputeSystem`. Subsequent boots create a fresh differencing VHDX
-  from the snapshotted disk, start with `RestoreState`, hot-attach cache and
-  per-tenant VHDX disks over SCSI (`HcsModifyComputeSystem`), inject 64 bytes of
-  fresh host entropy, and deliver the job over a fresh `AF_HYPERV` connection.
-- **`windows-container`**: Pre-warms a cloneable Hyper-V Utility VM template
-  per `(image_digest, cpus, memory, arsonist_version, host_windows_build)` and
-  clones fresh sandboxes off it, attaching cache and volumes via SCSI.
+  `HcsPauseComputeSystem` followed by `HcsSaveComputeSystem`. Subsequent boots
+  create a fresh differencing VHDX from the snapshotted disk and a per-boot
+  writable copy of `state.vmrs`, start with `RestoreState`, hot-attach cache
+  and per-tenant VHDX disks over SCSI (`HcsModifyComputeSystem`), inject 64
+  bytes of fresh host entropy, and deliver the job over a fresh `AF_HYPERV`
+  connection.
+- **`windows-container`**: Relies on HCS's built-in Utility VM template caching
+  per finalized `<base>\UtilityVM` image, creating only a lightweight per-boot
+  `sandbox.vhdx` layer via `CreateSandboxLayer`.
 - Any snapshot incompatibility (for example after a host Windows cumulative
   update or vTPM key mismatch) deletes the stale snapshot and falls back
   cleanly to a cold boot.
+
+## Live host verification
+
+End-to-end validation on Windows 11 Pro (x86_64, Build 26200) with Hyper-V and
+Containers enabled covers:
+
+- `windows-container` pulling and finalizing
+  `mcr.microsoft.com/windows/nanoserver:ltsc2025` through `ProcessBaseImage`,
+  `ProcessUtilityImage`, `ImportLayer`, `CreateSandboxLayer`, and
+  `DestroyLayer`.
+- Live Hyper-V container runs exercising stdout/stderr/env, exact non-zero exit
+  code propagation, piped stdin + EOF half-close (`HcsModifyProcess`), and
+  `--network none`, `egress`, and `allowlist` via HNS NAT + VFP ACLs.
+- SDDL-protected overlapped named-pipe `arsonist serve` + `arsonist run`
+  (interactive console and piped stdin).
+- `windows-hyperv` HCS Schema v2 VM boot, `HcsPauseComputeSystem` +
+  `HcsSaveComputeSystem` + `RestoreState` warm restore, virtual SCSI VHDX
+  hot-attach, per-VM NTFS DACLs, and Job Object teardown (`--features
+  windows-vm-tests`).

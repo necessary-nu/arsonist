@@ -133,6 +133,7 @@ rule_versions (
 derived_priorities (
     {id arrowslit.acceptance, priority 7, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.container-live, priority 12, derived_at 2026-12-08T18:15:46.804096833Z}
+    {id arrowslit.docs, priority 13, derived_at 2026-12-08T18:24:10.06104016Z}
     {id arrowslit.executor, priority 2, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.guest, priority 2, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.guest-wiring, priority 8, derived_at 2026-12-08T15:28:10.815436289Z}
@@ -233,6 +234,7 @@ assertions (
     {id arrowslit.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-08T16:56:52.662602555Z}
     {id arrowslit.container-live, kind @complete, author "brendan@necessary.nu", at 2026-12-08T17:48:23.841856004Z}
     {id security.rustls-provider, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:15:45.792885694Z}
+    {id arrowslit.docs, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:24:00.170214373Z}
 )
 
 impl_evidence (

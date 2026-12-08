@@ -30,7 +30,7 @@ consequences {
         "Each compute system runs in a Hyper-V partition under `NT VIRTUAL MACHINE\\<VM-GUID>` with explicit per-boot NTFS DACLs."
     )
     deferred (
-        "End-to-end validation of HCS VirtualMachine save/restore with Windows 11 vTPM and VFP ACL behavior on Windows Server 2022/2025 and Windows 11 requires a live Windows host."
+        "Live Windows 11 Pro (Build 26200) validation confirmed HCS v1 Container (`HvPartition` + `HvRuntime` + `vmcompute.dll` layers/sandboxes), HCS v2 VirtualMachine boot/pause/save/restore/SCSI hot-attach, HNS NAT + VFP `none`/`egress`/`allowlist` ACLs, overlapped SDDL named pipes, and Job Objects; Windows 11 vTPM guest image validation and Windows Server 2022/2025 host validation remain to be exercised on target hosts."
     )
 }
 ---

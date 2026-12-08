@@ -1953,6 +1953,22 @@ children (
                     }
                 )
             }
+
+            {
+                id arrowslit.docs
+                title "Update Arrowslit and Windows documentation"
+                kind @docs
+                deps (arrowslit.container-live)
+                sealed true
+                log (
+                    {
+                        at 2026-12-08T18:24:00.170214373Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 )

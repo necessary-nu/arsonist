@@ -49,7 +49,7 @@ flowchart TB
 
 Arsonist is runner-agnostic. Configure a workload once under `[runner]` and override per pool under `[pools.<name>]`:
 
-- `command` — guest argv for one job (optional on Linux, where the image's OCI `ENTRYPOINT`, `CMD`, `USER`, and `WORKDIR` are honoured automatically).
+- `command` — guest argv for one job (optional on Linux and `windows-container`, where the image's OCI `ENTRYPOINT`, `CMD`, `USER`, and `WORKDIR` are honoured automatically).
 - `env` & `env_files` — static environment and host files read fresh and trimmed on every boot (kept in guest memory, never written to guest disks).
 - `prepare` — optional host pre-boot hook receiving slot/image metadata as JSON on stdin and returning per-boot `command`/`env` JSON on stdout (for JIT registration tokens, dynamic labels, etc.).
 - `dockerd` — if the Linux image ships `dockerd`, guest init starts it automatically so jobs can build and run containers inside their own VM.
@@ -58,24 +58,24 @@ Arsonist is runner-agnostic. Configure a workload once under `[runner]` and over
 
 Built for services that need one hardware-isolated VM per request without granting the caller root:
 
-- **Streaming stdio**: full-duplex stdin/stdout/stderr over vsock (Linux) or the guest Link (macOS) with bounded 64 KiB frames, backpressure, stdin EOF half-close, and exact guest exit-code propagation.
-- **Named per-tenant volumes**: isolated ext4 (Linux) or APFS (macOS) images under `<state_dir>/volumes/`, guarded by exclusive advisory `flock` locks so concurrent runs cannot corrupt a volume and active volumes cannot be deleted.
+- **Streaming stdio**: full-duplex stdin/stdout/stderr over vsock (Linux), the guest Link (macOS), or HCS `HcsCreateProcess` pipes / `AF_HYPERV` (Windows) with bounded 64 KiB frames, backpressure, stdin EOF half-close, and exact guest exit-code propagation.
+- **Named per-tenant volumes**: isolated ext4 (Linux), APFS (macOS), or NTFS VHDX (Windows) images under `<state_dir>/volumes/`, guarded by exclusive advisory `flock` (Unix) or exclusive `CreateFileW` share-mode (Windows) locks so concurrent runs cannot corrupt a volume and active volumes cannot be deleted.
 - **Scoped host-service bridges**: expose allowlisted host Unix sockets or loopback TCP ports inside one guest (for example an MCP callback endpoint on `127.0.0.1:4400`) without exposing the host or LAN; revoked immediately when the run ends.
 - **Per-run network policies**:
-  - `none` — no NIC on Linux, no uplink on macOS; all egress dropped while stdio and bridges keep working.
-  - `egress` — internet uplink only; host, other slots, loopback, and broadcast denied.
+  - `none` — no NIC on Linux or Windows, no uplink on macOS; all egress dropped while stdio and bridges keep working.
+  - `egress` — internet uplink only; host, other slots, loopback, and broadcast denied (nftables on Linux, `smoltcp` uplink on macOS, HNS NAT + VFP ACLs on Windows).
   - `allowlist` — default-deny egress except explicitly listed IPv4 CIDRs and host-resolved hostnames.
-- **Local Unix-socket daemon (`arsonist serve`)**: mode `0660` with `SO_PEERCRED` / `getpeereid` peer-UID access control so unprivileged apps can launch VMs safely.
+- **Local daemon (`arsonist serve`)**: mode `0660` Unix socket with `SO_PEERCRED` / `getpeereid` peer-UID access control on Linux/macOS, or an SDDL-protected overlapped full-duplex named pipe (`\\.\pipe\arsonist`) with `allowed_sids` on Windows, so unprivileged apps can launch VMs safely.
 
 ### OpenBao SSH signing (`[ssh_agent]`)
 
-With `[ssh_agent]` configured, guests get `SSH_AUTH_SOCK` backed by an Ed25519 key in OpenBao's transit engine via [bao-ssh-agent](crates/bao-ssh-agent). The private key and AppRole credentials never enter any VM, and every signature is logged under the requesting slot.
+With `[ssh_agent]` configured, guests get `SSH_AUTH_SOCK` (or `\\.\pipe\openssh-ssh-agent` on Windows) backed by an Ed25519 key in OpenBao's transit engine via [bao-ssh-agent](crates/bao-ssh-agent). The private key and AppRole credentials never enter any VM, and every signature is logged under the requesting slot.
 
 ## Quick start
 
 ### On-demand sandboxes
 
-Configure `[sandbox]` in `/etc/arsonist/config.toml` (see [`config.example.toml`](config.example.toml) or [`config.macos.example.toml`](config.macos.example.toml)):
+Configure `[sandbox]` in `/etc/arsonist/config.toml` (see [`config.example.toml`](config.example.toml), [`config.macos.example.toml`](config.macos.example.toml), or [`config.windows.example.toml`](config.windows.example.toml)):
 
 ```toml
 [sandbox]
@@ -152,7 +152,7 @@ On Apple silicon, download `arsonist-aarch64-darwin` and `Crabapple-aarch64-darw
 
 ### CI pools and sandboxes on Windows
 
-On `x86_64` Windows Server 2022/2025 or Windows 11 with the Hyper-V and Containers features enabled, install `arsonist-x86_64-windows.exe` and `arrowslit-x86_64-windows.exe` (built from [Arrowslit](crates/arrowslit)), pick either `backend = "windows-container"` (Hyper-V-isolated Windows OCI containers via HCS `Container` + `HvRuntime`) or `backend = "windows-hyperv"` (UI-capable Generation 2 UEFI Windows VMs via HCS `VirtualMachine` + differencing VHDX), and run `arsonist setup` followed by `arsonist install`. Each compute system runs in a Hyper-V partition under its own `NT VIRTUAL MACHINE\<VM-GUID>` virtual account with protected NTFS DACLs, HNS NAT + VFP outbound ACLs (`none`, `egress`, `allowlist`), `AF_HYPERV` boot-private channels (control, framed stdio, OpenBao SSH agent on `\\.\pipe\openssh-ssh-agent`, and scoped bridges), SDDL-protected named-pipe `arsonist serve` (`\\.\pipe\arsonist`), exclusively locked VHDX volumes, warm snapshots (`HcsSaveComputeSystem` / UVM templates) with virtual SCSI hot-attach, Windows Services (SCM), and Windows Application Event Log reporting. See [`docs/design/arrowslit.md`](docs/design/arrowslit.md) and [`config.windows.example.toml`](config.windows.example.toml).
+On `x86_64` Windows Server 2022/2025 or Windows 11 with the Hyper-V and Containers features enabled, install `arsonist-x86_64-windows.exe` and `arrowslit-x86_64-windows.exe` (built from [Arrowslit](crates/arrowslit)), pick either `backend = "windows-container"` (Hyper-V-isolated Windows OCI containers via HCS v1 `Container` + `HvRuntime` and `vmcompute.dll` layer/sandbox management) or `backend = "windows-hyperv"` (UI-capable Generation 2 UEFI Windows VMs via HCS Schema v2 `VirtualMachine` + `VirtDisk.dll` differencing VHDX), and run `arsonist setup` followed by `arsonist install`. Each compute system runs in a Hyper-V partition under its own `NT VIRTUAL MACHINE\<VM-GUID>` virtual account with protected NTFS DACLs, HNS NAT + VFP outbound ACLs (`none`, `egress`, `allowlist`), `AF_HYPERV` / HCS process stdio channels (control, framed stdio with stdin EOF half-close, OpenBao SSH agent on `\\.\pipe\openssh-ssh-agent`, and scoped bridges), SDDL-protected overlapped full-duplex named-pipe `arsonist serve` (`\\.\pipe\arsonist`), exclusively locked NTFS VHDX volumes, warm snapshots (`HcsPauseComputeSystem` + `HcsSaveComputeSystem` / HCS UVM templates) with virtual SCSI hot-attach, Windows Services (SCM), and Windows Application Event Log reporting. See [`docs/design/arrowslit.md`](docs/design/arrowslit.md) and [`config.windows.example.toml`](config.windows.example.toml).
 
 ### OpenBao SSH agent
 
@@ -165,32 +165,35 @@ sudo arsonist ssh-agent public-key   # register on your git host
 
 ## Operating
 
-Slots reload configuration between boots, and running VMs keep hard links to the image digest they booted from, so image updates and binary upgrades roll out with zero manual draining. Stopping a slot (`systemctl stop arsonist@<slot>` on Linux, `launchctl bootout system/nu.necessary.arsonist.slot.<slot>` on macOS) sends Ctrl-Alt-Del / `Drain`, delivering one `SIGTERM` so the current job finishes cleanly before shutdown; a second stop forces power-off.
+Slots reload configuration between boots, and running VMs keep hard links (or differencing VHDX / finalized OCI layer references on Windows) to the image digest they booted from, so image updates and binary upgrades roll out with zero manual draining. Stopping a slot (`systemctl stop arsonist@<slot>` on Linux, `launchctl bootout system/nu.necessary.arsonist.slot.<slot>` on macOS, `sc stop ArsonistSlot-<slot>` on Windows) sends Ctrl-Alt-Del / `Drain`, delivering one graceful stop signal so the current job finishes cleanly before shutdown; a second stop forces power-off.
 
-Host supervisor logs and guest stdout/stderr go to **journald** on Linux (`arsonist@<slot>.service`) and **Apple Unified Logging (`os_log`)** on macOS (subsystem `nu.necessary.arsonist`, category `slot.<slot>` / `images` / `serve`).
+Host supervisor logs and guest stdout/stderr go to **journald** on Linux (`arsonist@<slot>.service`), **Apple Unified Logging (`os_log`)** on macOS (subsystem `nu.necessary.arsonist`, category `slot.<slot>` / `images` / `serve`), and the **Windows Application Event Log** on Windows (provider `Arsonist`).
 
 | Task | Command |
 | --- | --- |
 | Host, slot, daemon & snapshot status | `sudo arsonist status` |
-| Follow slot logs (Linux & macOS) | `arsonist slot logs <slot> -f` |
-| Recent slot logs (Linux & macOS) | `arsonist slot logs <slot> --last 30m` |
+| Follow slot logs (Linux, macOS & Windows) | `arsonist slot logs <slot> -f` |
+| Recent slot logs (Linux, macOS & Windows) | `arsonist slot logs <slot> --last 30m` |
 | Pull one standalone image | `sudo arsonist images pull <image>` |
 | Trigger pool image sync now | `sudo arsonist images update` |
 | List / cancel active sandbox runs | `arsonist sandbox list` / `arsonist sandbox cancel <id>` |
-| List / pre-warm / prune macOS snapshots | `arsonist snapshot list` / `warm [--image <ref>]` / `prune` |
+| List / pre-warm / prune snapshots (macOS & Windows) | `arsonist snapshot list` / `warm [--image <ref>]` / `prune` |
 | Reset a slot's cache disk | `sudo arsonist slot reset-cache <slot>` |
 | Export flattened OCI rootfs | `arsonist images export <image> -o rootfs.tar` |
 | Show full Linux kernel boot | Set `[kernel] args = ""` and restart the slot |
 
-Inside both Linux and macOS guests, `$ARSONIST_VM_INFO` points to a `vm.json` file (`/run/arsonist/vm.json` on Linux) recording the slot name, host, image digest, kernel, and Arsonist version.
+Inside Linux, macOS, and Windows guests, `$ARSONIST_VM_INFO` / `%ARSONIST_VM_INFO%` points to a `vm.json` file (`/run/arsonist/vm.json` on Linux, `C:\ProgramData\arsonist\vm.json` on Windows) recording the slot name, host, image digest, kernel, and Arsonist version.
 
 ## Developing
 
-Arsonist builds and tests natively on both Linux and Apple silicon macOS. On Linux, `arsonist slot run` requires a statically linked binary because it is copied directly into each VM's initramfs as `/init`.
+Arsonist builds and tests natively on Linux, Apple silicon macOS, and Windows x86_64. On Linux, `arsonist slot run` requires a statically linked binary because it is copied directly into each VM's initramfs as `/init`.
 
 ```sh
 # Format, clippy (all targets + macos-vm-tests), bundle lint, and unit tests
 nplan check
+
+# Cross-check the Windows target from Linux/macOS (requires x86_64-pc-windows-msvc rustup target)
+cargo clippy --workspace --target x86_64-pc-windows-msvc --all-targets -- -D warnings
 
 # Cross-compile static Linux binary from macOS
 cargo zigbuild --workspace --locked --target x86_64-unknown-linux-musl
@@ -206,6 +209,10 @@ cargo run --example macos_guest_fixture -- ~/.tart/vms/<vm> /private/tmp/arsonis
 CRABAPPLE=/private/tmp/Crabapple.app/Contents/MacOS/crabapple \
   ARSONIST_FIXTURE=/private/tmp/arsonist-fixture GUEST_HOME=/Users/admin \
   cargo test --features macos-vm-tests apple::vm_tests -- --test-threads 1 --nocapture
+
+# Run live Windows Hyper-V & container tests on a Windows x86_64 host (Administrator)
+cargo build --workspace --bins
+cargo test --features windows-vm-tests windows::vm_tests -- --test-threads 1 --nocapture
 
 # OpenBao SSH agent e2e test
 crates/bao-ssh-agent/scripts/e2e.sh

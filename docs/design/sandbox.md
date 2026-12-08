@@ -1,22 +1,22 @@
 # On-demand sandboxes: design
 
 The [spec](../spec/sandbox.md) defines the contract. This describes how
-Firecracker (Linux) and Crabapple (macOS) implement it while sharing the
-same slot isolation model as CI pools.
+Firecracker (Linux), Crabapple (macOS), and Arrowslit (Windows) implement it
+while sharing the same slot isolation model as CI pools.
 
 ## Architecture
 
 ```text
 caller (Doop server / CLI `arsonist run`)
-  │  Unix socket (HTTP + NDJSON / stdio frames)
+  │  Unix socket / Windows overlapped named pipe (HTTP + NDJSON / stdio frames)
   ▼
-arsonist serve                                  (root / host service)
+arsonist serve                                  (root / host service / SYSTEM)
   ├─ leases ephemeral slot index (above static pools)
-  ├─ acquires exclusive flock on requested tenant volume(s)
+  ├─ acquires exclusive lock on requested tenant volume(s)
   ├─ enforces network mode (none / egress / allowlist)
   ├─ opens scoped host-service bridges (e.g. Doop /acp/mcp/:id)
-  └─ boots Firecracker (Linux) or Crabapple (macOS)
-       ├─ vsock (Linux) / Link TCP (macOS):
+  └─ boots Firecracker (Linux), Crabapple (macOS), or Arrowslit (Windows)
+       ├─ vsock (Linux) / Link TCP (macOS) / HCS pipes or AF_HYPERV (Windows):
        │    • stdio stream (stdin/stdout/stderr + exit code)
        │    • scoped host-service bridge connections
        └─ guest runs OCI USER/WORKDIR command, then VM is destroyed
@@ -64,20 +64,34 @@ index and releases it only after disposal completes.
     over control, host dials `27225` and carries the connection to host
     bridge `i`, matching the existing local-network-privacy direction).
 
-Both backends share the framing codec in a single portable module.
+- **Windows (Arrowslit)**:
+  - `windows-container`: `arrowslit` executes the workload via HCS
+    `HcsCreateProcess`, streams stdout/stderr/stdin concurrently over the HCS
+    process pipes, sends `HcsModifyProcess` `CloseHandle` `StdIn` on host stdin
+    EOF, and returns the exact guest process exit code.
+  - `windows-hyperv` (`AF_HYPERV`, `HV_GUID_VSOCK_TEMPLATE`):
+    - Port `1021`: Control connection (`ToGuest` / `ToHost`).
+    - Port `1022`: OpenBao SSH agent bridge (`\\.\pipe\openssh-ssh-agent`).
+    - Port `1023`: Stdio stream (same length-prefixed frames as Linux/macOS).
+    - Port `1024 + i`: Scoped host-service bridge `i`.
+
+All backends share the framing codec in a single portable module.
 
 ## Named per-tenant volumes
 
 Volumes live under `<state_dir>/volumes/`:
 
-- `<name>.img` (ext4 on Linux, raw APFS on macOS)
-- `<name>.lock` (advisory `flock(LOCK_EX | LOCK_NB)` held for the run)
+- `<name>.img` (ext4 on Linux, raw APFS on macOS) or `<name>.vhdx` (NTFS VHDX on Windows)
+- `<name>.lock` (advisory `flock(LOCK_EX | LOCK_NB)` on Unix, or `CreateFileW` with `dwShareMode = 0` on Windows, held for the run)
 
 On Linux, each requested volume is hard-linked into the Firecracker jail
 with label `arsonist-vol-<i:02>` and bind-mounted at the requested guest
 path. On macOS, Crabapple's `Config` accepts additional disk paths attached
 as virtio block devices, and `arsonist macos-guest` links each mounted
-volume's writable `data` directory to the requested guest path.
+volume's writable `data` directory to the requested guest path. On Windows,
+per-tenant NTFS VHDX volumes are ACL-scoped to `NT VIRTUAL MACHINE\<VM-GUID>`
+and hot-attached over virtual SCSI (`windows-hyperv`) or mapped into the
+container (`windows-container`).
 
 ## Network modes
 
@@ -85,7 +99,9 @@ volume's writable `data` directory to the requested guest path.
   - Linux: omit the Firecracker NIC / TAP entirely.
   - macOS: keep the Link for control/stdio/bridges only, with `uplink = None`
     so every non-gateway frame is dropped.
-- **`egress`** (default): identical to today's slot isolation.
+  - Windows: omit the HNS endpoint and synthetic NIC entirely.
+- **`egress`** (default): identical to each platform's slot isolation
+  (nftables on Linux, `smoltcp` uplink on macOS, HNS NAT + VFP ACLs on Windows).
 - **`allowlist`**:
   - Allowed destinations are IPv4 CIDRs and/or hostnames resolved on the
     host at boot (or refreshed through the Link's DNS responder on macOS).
@@ -94,12 +110,18 @@ volume's writable `data` directory to the requested guest path.
     host, subnet, loopback, broadcast).
   - macOS: `Uplink` checks `allows()` AND membership in the run's allowed
     CIDR/IP set before opening any host TCP/UDP socket.
+  - Windows: per-endpoint HNS VFP ACLs with a low-priority outbound deny-all
+    (`0.0.0.0/0`) and higher-priority outbound allow rules only for the
+    resolved IPv4 CIDRs/IPs (still denying host, sibling slots, loopback,
+    link-local, and broadcast).
 
 ## Local daemon API (`arsonist serve`)
 
-Listens on a configured Unix domain socket (default
-`/run/arsonist/daemon.sock`, mode `0660`, optional allowed peer UIDs
-checked via `SO_PEERCRED` / `LOCAL_PEERCRED`):
+Listens on a configured Unix domain socket on Linux/macOS (default
+`/run/arsonist/daemon.sock`, mode `0660`, optional allowed peer UIDs checked
+via `SO_PEERCRED` / `LOCAL_PEERCRED`) or an SDDL-protected `FILE_FLAG_OVERLAPPED`
+full-duplex named pipe on Windows (default `\\.\pipe\arsonist`, allowing
+`SYSTEM`, `Administrators`, and configured `allowed_sids`):
 
 - `POST /v1/runs` — request JSON (`image`, `command`, `env`, `files`,
   `volumes`, `bridges`, `network`, `timeout_secs`, `vcpus`, `memory`);

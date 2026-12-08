@@ -60,7 +60,9 @@ bao write -f auth/approle/role/bao-ssh-agent/secret-id
 `Transit` is the real one. A program without an async runtime of its own
 can serve agents from a `Background`, one `Serving` per listener, which
 stops listening when dropped. Established connections keep working until
-their clients disconnect. Arsonist's Linux backend uses this listener API.
+their clients disconnect. Arsonist's Linux backend uses the Unix socket
+listener API (`Background::serve`), and its Windows backend uses the named
+pipe API (`Background::serve_pipe`).
 
 For a connection whose owner is already authenticated, `Background::serve_channel`
 returns a `Grant`. Revoking or dropping it shuts down the connection, including

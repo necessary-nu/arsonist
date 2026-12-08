@@ -7,7 +7,7 @@ state_dir = 'C:\ProgramData\arsonist\state'
 
 [arrowslit]
 executable = 'C:\Program Files\Arsonist\arrowslit.exe'
-network_name = "arsonist"
+network_name = "arsonist-nat"
 
 [runner]
 # Optional for windows-container (OCI ENTRYPOINT/CMD are used when omitted).
@@ -31,6 +31,7 @@ memory = "2G"
 timeout_secs = 1800
 
 [pools.win]
+# Any windows/amd64 OCI container image (e.g. nanoserver:ltsc2025 or servercore:ltsc2025).
 image = "mcr.microsoft.com/windows/servercore:ltsc2025"
 count = 2
 vcpus = 4
