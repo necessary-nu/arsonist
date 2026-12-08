@@ -284,7 +284,12 @@ fn try_warm_launch(
         Ok(qmp) => Ok((inst, qmp)),
         Err(err) => {
             inst.kill();
-            Err(err)
+            let stderr = inst.take_stderr();
+            if stderr.trim().is_empty() {
+                Err(err)
+            } else {
+                Err(err.context(format!("QEMU stderr: {}", stderr.trim())))
+            }
         }
     }
 }
@@ -409,10 +414,28 @@ pub fn warm_snapshot(
         ready: true,
     };
     fs::write(staging.join(META_FILE), serde_json::to_vec_pretty(&meta)?)?;
+    #[cfg(unix)]
+    make_snapshot_world_readable(&staging)?;
     let _ = fs::remove_dir_all(&final_dir);
     fs::rename(&staging, &final_dir)?;
     info!("{slot_name}: warmed windows-kvm snapshot {key}");
     Ok(final_dir)
+}
+
+#[cfg(unix)]
+pub(crate) fn make_snapshot_world_readable(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o755))?;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let p = entry.path();
+        if entry.file_type()?.is_dir() {
+            make_snapshot_world_readable(&p)?;
+        } else {
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o644))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

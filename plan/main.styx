@@ -2141,6 +2141,15 @@ children (
                 title "Verify windows-kvm live on /dev/kvm"
                 kind @test
                 deps (windows-kvm.uvm-containers)
+                sealed true
+                log (
+                    {
+                        at 2026-12-08T19:10:01.703228254Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

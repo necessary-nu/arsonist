@@ -75,7 +75,7 @@ With `[ssh_agent]` configured, guests get `SSH_AUTH_SOCK` (or `\\.\pipe\openssh-
 
 ### On-demand sandboxes
 
-Configure `[sandbox]` in `/etc/arsonist/config.toml` (see [`config.example.toml`](config.example.toml), [`config.macos.example.toml`](config.macos.example.toml), or [`config.windows.example.toml`](config.windows.example.toml)):
+Configure `[sandbox]` in `/etc/arsonist/config.toml` (see [`config.example.toml`](config.example.toml), [`config.macos.example.toml`](config.macos.example.toml), [`config.windows.example.toml`](config.windows.example.toml), or [`config.windows-kvm.example.toml`](config.windows-kvm.example.toml)):
 
 ```toml
 [sandbox]
@@ -154,6 +154,10 @@ On Apple silicon, download `arsonist-aarch64-darwin` and `Crabapple-aarch64-darw
 
 On `x86_64` Windows Server 2022/2025 or Windows 11 with the Hyper-V and Containers features enabled, install `arsonist-x86_64-windows.exe` and `arrowslit-x86_64-windows.exe` (built from [Arrowslit](crates/arrowslit)), pick either `backend = "windows-container"` (Hyper-V-isolated Windows OCI containers via HCS v1 `Container` + `HvRuntime` and `vmcompute.dll` layer/sandbox management) or `backend = "windows-hyperv"` (UI-capable Generation 2 UEFI Windows VMs via HCS Schema v2 `VirtualMachine` + `VirtDisk.dll` differencing VHDX), and run `arsonist setup` followed by `arsonist install`. Each compute system runs in a Hyper-V partition under its own `NT VIRTUAL MACHINE\<VM-GUID>` virtual account with protected NTFS DACLs, HNS NAT + VFP outbound ACLs (`none`, `egress`, `allowlist`), `AF_HYPERV` / HCS process stdio channels (control, framed stdio with stdin EOF half-close, OpenBao SSH agent on `\\.\pipe\openssh-ssh-agent`, and scoped bridges), SDDL-protected overlapped full-duplex named-pipe `arsonist serve` (`\\.\pipe\arsonist`), exclusively locked NTFS VHDX volumes, warm snapshots (`HcsPauseComputeSystem` + `HcsSaveComputeSystem` / HCS UVM templates) with virtual SCSI hot-attach, Windows Services (SCM), and Windows Application Event Log reporting. See [`docs/design/arrowslit.md`](docs/design/arrowslit.md) and [`config.windows.example.toml`](config.windows.example.toml).
 
+### Windows guests on Linux KVM (`backend = "windows-kvm"`)
+
+On `x86_64` Linux hosts with `/dev/kvm`, `qemu-system-x86_64`, `ovmf`, `swtpm`, `ntfs-3g`, and `/dev/vhost-vsock`, set `backend = "windows-kvm"` to run Windows guests directly on Linux while reusing Linux systemd, `journald`, per-slot `/30` TAP + `nftables` (`none`, `egress`, `allowlist`), `flock`-locked NTFS volumes, `bao-ssh-agent`, and `SO_PEERCRED` `arsonist serve`. Each boot runs an unprivileged QEMU/KVM process under the slot UID with `-sandbox on`, OVMF Secure Boot, optional per-boot `swtpm` vTPM 2.0, `qcow2` backing-file overlays, `AF_VSOCK` (`viosock`) channels, and `MAP_PRIVATE` shared-memory warm snapshots (`memory-backend-file,share=off,readonly=on` + QMP `x-ignore-shared` + `virtio-scsi` hot-attach). Point `windows_kvm.uvm_image` at a stripped Windows Server 2025 LTSC Server Core UVM (built headlessly with [`scripts/build-windows-kvm-uvm.sh`](scripts/build-windows-kvm-uvm.sh)) to also run stock `windows/amd64` OCI container images (`nanoserver:ltsc2025`, `servercore:ltsc2025`) with process-isolated HCS (`HvPartition: false`) inside KVM. See [`docs/design/windows-kvm.md`](docs/design/windows-kvm.md) and [`config.windows-kvm.example.toml`](config.windows-kvm.example.toml).
+
 ### OpenBao SSH agent
 
 Create a transit key and scoped AppRole per [bao-ssh-agent's README](crates/bao-ssh-agent/README.md#setting-up-openbao), then:
@@ -214,6 +218,10 @@ CRABAPPLE=/private/tmp/Crabapple.app/Contents/MacOS/crabapple \
 cargo build --workspace --bins
 cargo test --features windows-vm-tests windows::vm_tests -- --test-threads 1 --nocapture
 
+# Run live Windows KVM tests on a Linux x86_64 host with /dev/kvm
+BIN=$(cargo test --lib --features windows-kvm-tests --no-run --message-format=json | python3 -c 'import sys,json; [print(m["executable"]) for l in sys.stdin if (m:=json.loads(l)).get("executable") and m.get("target",{}).get("name")=="arsonist"]')
+sudo "$BIN" windows_kvm::vm_tests --test-threads=1 --nocapture
+
 # OpenBao SSH agent e2e test
 crates/bao-ssh-agent/scripts/e2e.sh
 ```
@@ -221,7 +229,7 @@ crates/bao-ssh-agent/scripts/e2e.sh
 ## Specs & Design
 
 - Specifications: [`docs/spec/`](docs/spec) (tracked with `nplan` under namespace `ars`)
-- Design docs: [`docs/design/sandbox.md`](docs/design/sandbox.md), [`docs/design/crabapple.md`](docs/design/crabapple.md), [`docs/design/arrowslit.md`](docs/design/arrowslit.md)
+- Design docs: [`docs/design/sandbox.md`](docs/design/sandbox.md), [`docs/design/crabapple.md`](docs/design/crabapple.md), [`docs/design/arrowslit.md`](docs/design/arrowslit.md), [`docs/design/windows-kvm.md`](docs/design/windows-kvm.md)
 - Work breakdown: [`plan/main.styx`](plan/main.styx)
 
 ## Licence

@@ -11,6 +11,7 @@ publish = false
 [features]
 macos-vm-tests = []
 windows-vm-tests = []
+windows-kvm-tests = []
 
 [dependencies]
 anyhow = "1.0.104"

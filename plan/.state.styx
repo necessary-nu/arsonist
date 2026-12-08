@@ -255,6 +255,7 @@ assertions (
     {id security.rustls-provider, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:15:45.792885694Z}
     {id arrowslit.docs, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:24:00.170214373Z}
     {id windows-kvm.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:43:51.825776495Z}
+    {id windows-kvm.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-08T19:10:01.703228254Z}
 )
 
 impl_evidence (

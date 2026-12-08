@@ -123,11 +123,15 @@ pub fn build_qemu_args(cfg: &QemuConfig) -> Result<Vec<String>> {
             .memory_mib
             .checked_mul(1024 * 1024)
             .context("RAM size overflow")?;
-        let share = if mem.share { "on" } else { "off" };
+        let share_opts = if mem.share {
+            "share=on"
+        } else {
+            "share=off,readonly=on"
+        };
         args.extend([
             "-object".into(),
             format!(
-                "memory-backend-file,id=ram0,mem-path={},size={size_bytes},share={share}",
+                "memory-backend-file,id=ram0,mem-path={},size={size_bytes},{share_opts}",
                 mem.path.display()
             ),
         ]);
@@ -293,6 +297,11 @@ impl QemuInstance {
         #[cfg(not(unix))]
         let drop_privs = false;
 
+        #[cfg(unix)]
+        if drop_privs {
+            chown_tree(&cfg.boot_dir, cfg.uid, cfg.gid)?;
+        }
+
         let swtpm = if cfg.enable_vtpm {
             let state_dir = cfg
                 .swtpm_state_dir
@@ -323,7 +332,12 @@ impl QemuInstance {
             let deadline = Instant::now() + Duration::from_secs(5);
             while !sock.exists() {
                 if let Some(status) = child.try_wait()? {
-                    bail!("swtpm exited early ({status})");
+                    let mut err = String::new();
+                    if let Some(mut s) = child.stderr.take() {
+                        use std::io::Read;
+                        let _ = s.read_to_string(&mut err);
+                    }
+                    bail!("swtpm exited early ({status}): {}", err.trim());
                 }
                 if Instant::now() >= deadline {
                     let _ = child.kill();
@@ -336,11 +350,6 @@ impl QemuInstance {
         } else {
             None
         };
-
-        #[cfg(unix)]
-        if drop_privs {
-            chown_tree(&cfg.boot_dir, cfg.uid, cfg.gid)?;
-        }
 
         let mut cmd = Command::new(&cfg.qemu_bin);
         cmd.args(&args)
@@ -407,6 +416,15 @@ impl QemuInstance {
             let _ = swtpm.kill();
             let _ = swtpm.wait();
         }
+    }
+
+    pub fn take_stderr(&mut self) -> String {
+        let mut out = String::new();
+        if let Some(mut s) = self.qemu.stderr.take() {
+            use std::io::Read;
+            let _ = s.read_to_string(&mut out);
+        }
+        out
     }
 }
 
@@ -487,7 +505,7 @@ mod tests {
         assert!(joined.contains("q35,accel=kvm,smm=on,memory-backend=ram0"));
         assert!(joined.contains("hv_relaxed,hv_vapic"));
         assert!(joined.contains(
-            "memory-backend-file,id=ram0,mem-path=/tmp/snap/snapshot.mem,size=4294967296,share=off"
+            "memory-backend-file,id=ram0,mem-path=/tmp/snap/snapshot.mem,size=4294967296,share=off,readonly=on"
         ));
         assert!(joined.contains("vhost-vsock-pci,id=vsock0,guest-cid=10"));
         assert!(joined.contains("tpm-tis,tpmdev=tpm0"));
