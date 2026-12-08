@@ -454,18 +454,33 @@ write_autounattend_xml() {
   local os_dirs=()
   mapfile -t os_dirs < <(virtio_os_order)
 
+  # Pick a single matching OS directory from virtio-win.iso for WinPE.
+  # Windows Server 2025 (26100) Setup aborts with 0x80070103 - 0x40031 if
+  # PnpCustomizationsWinPE lists multiple versions of vioscsi.inf (e.g. both
+  # 2k25 and 2k22) for the same VirtIO SCSI controller. Only vioscsi is needed
+  # in WinPE; provision.ps1 stages NetKVM, viosock, and viorng on first boot.
+  local winpe_os_dir="${os_dirs[0]}"
+  if [[ -f "${VIRTIO_ISO}" ]] && command -v xorriso >/dev/null 2>&1; then
+    local iso_vioscsi_dirs=""
+    iso_vioscsi_dirs=$(xorriso -indev "${VIRTIO_ISO}" -ls /vioscsi 2>/dev/null || true)
+    local cand
+    for cand in "${os_dirs[@]}"; do
+      if grep -Fq "'${cand}'" <<<"${iso_vioscsi_dirs}"; then
+        winpe_os_dir="${cand}"
+        break
+      fi
+    done
+  fi
+  log "Selected WinPE VirtIO SCSI driver dir: vioscsi\\${winpe_os_dir}\\amd64"
+
   local driver_paths_xml=""
   local idx=1
-  local drive drv os_dir
+  local drive
   for drive in D E F; do
-    for drv in vioscsi NetKVM viosock viorng; do
-      for os_dir in "${os_dirs[@]}"; do
-        driver_paths_xml+="          <PathAndCredentials wcm:action=\"add\" wcm:keyValue=\"${idx}\">"$'\n'
-        driver_paths_xml+="            <Path>${drive}:\\${drv}\\${os_dir}\\amd64</Path>"$'\n'
-        driver_paths_xml+="          </PathAndCredentials>"$'\n'
-        idx=$((idx + 1))
-      done
-    done
+    driver_paths_xml+="          <PathAndCredentials wcm:action=\"add\" wcm:keyValue=\"${idx}\">"$'\n'
+    driver_paths_xml+="            <Path>${drive}:\\vioscsi\\${winpe_os_dir}\\amd64</Path>"$'\n'
+    driver_paths_xml+="          </PathAndCredentials>"$'\n'
+    idx=$((idx + 1))
   done
 
   cat >"${dest}" <<EOF
@@ -636,6 +651,14 @@ function Write-Log {
   \$line = "[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-ddTHH:mm:ssZ'), \$Message
   Write-Host \$line
   try { Add-Content -Path \$LogFile -Value \$line -ErrorAction SilentlyContinue } catch {}
+  try {
+    if (-not \$script:Com1) {
+      \$p = New-Object System.IO.Ports.SerialPort 'COM1', 115200, 'None', 8, 'One'
+      \$p.Open()
+      \$script:Com1 = \$p
+    }
+    \$script:Com1.WriteLine(\$line)
+  } catch {}
 }
 
 function Find-DriveWithFile {
@@ -825,7 +848,40 @@ function Remove-UnneededFeatures {
 }
 
 function Clear-FreeSpaceZeros {
-  # Prefer sdelete if bundled; otherwise run a single-pass zero writer + ReTrim
+  # With QEMU discard=unmap,detect-zeroes=unmap and scsi-hd rotation_rate=1,
+  # NTFS ReTrim issues SCSI UNMAP directly to the host qcow2 so free clusters
+  # become sparse holes immediately without ballooning disk-raw.qcow2 with a
+  # multi-gigabyte zero-fill file.
+  \$trimmed = \$false
+  try {
+    Write-Log 'Issuing SCSI UNMAP / ReTrim on C: (Optimize-Volume -ReTrim)'
+    Optimize-Volume -DriveLetter C -ReTrim -Verbose -ErrorAction Stop
+    \$trimmed = \$true
+  } catch {
+    Write-Log "Optimize-Volume -ReTrim unavailable or failed: \$_"
+  }
+
+  if (-not \$trimmed) {
+    try {
+      Write-Log 'Trying defrag.exe C: /L (SCSI UNMAP / Retrim)'
+      \$p = Start-Process -FilePath 'defrag.exe' -ArgumentList 'C: /L' -Wait -PassThru -NoNewWindow
+      if (\$p.ExitCode -eq 0) {
+        \$trimmed = \$true
+      } else {
+        Write-Log "defrag.exe C: /L exited with code \$(\$p.ExitCode)"
+      }
+    } catch {
+      Write-Log "defrag.exe C: /L failed: \$_"
+    }
+  }
+
+  if (\$trimmed) {
+    Write-Log 'SCSI UNMAP / ReTrim succeeded; skipping zero-fill file'
+    return
+  }
+
+  # Fallback if ReTrim is unavailable: prefer sdelete, else single-pass zero writer.
+  # QEMU detect-zeroes=unmap still punches holes rather than ballooning host disk.
   \$sdelete = Get-Command 'sdelete64.exe', 'sdelete.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
   if (\$sdelete) {
     Write-Log "Running \$(\$sdelete.Source) -accepteula -z C:"
@@ -833,7 +889,7 @@ function Clear-FreeSpaceZeros {
     return
   }
 
-  Write-Log 'Running single-pass zero-free-space cleanup on C:\'
+  Write-Log 'Running single-pass zero-free-space fallback on C:\'
   \$zeroFile = 'C:\arsonist-zero-free.tmp'
   try {
     \$drive = [System.IO.DriveInfo]::new('C')
@@ -860,11 +916,6 @@ function Clear-FreeSpaceZeros {
   } finally {
     Remove-Item -Path \$zeroFile -Force -ErrorAction SilentlyContinue
   }
-
-  try {
-    Write-Log 'Issuing SCSI UNMAP / ReTrim on C:'
-    Optimize-Volume -DriveLetter C -ReTrim -ErrorAction SilentlyContinue
-  } catch {}
 }
 
 # Determine current phase
@@ -903,10 +954,20 @@ if (\$phase -eq '1') {
     Write-Log "WARNING: Failed to enable Containers feature: \$_"
   }
 
-  # 5. Tier 1 + safe Tier 2 feature/service/task stripping
+  # 5. Tier 1 + safe Tier 2 feature/service/task stripping + disable pagefile/hibernation before reboot
   Remove-UnneededFeatures
   Disable-UnneededServices
   Disable-UnneededScheduledTasks
+  Write-Log 'Disabling hibernation and pagefile before reboot'
+  Start-Process -FilePath 'powercfg.exe' -ArgumentList '/h off' -Wait -NoNewWindow | Out-Null
+  try {
+    \$cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue
+    if (\$cs -and \$cs.AutomaticManagedPagefile) {
+      Set-CimInstance -InputObject \$cs -Property @{ AutomaticManagedPagefile = \$false } -ErrorAction SilentlyContinue
+    }
+  } catch {}
+  \$mmKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management'
+  Set-ItemProperty -Path \$mmKey -Name 'PagingFiles' -Value ([string[]]@()) -ErrorAction SilentlyContinue
 
   # 6. Persist script & register Phase 2 RunOnce, then reboot to finalize Containers
   Copy-Item -Path (Join-Path \$unattendDrive 'provision.ps1') -Destination \$LocalScript -Force
@@ -947,17 +1008,14 @@ foreach (\$p in \$winrePaths) {
   }
 }
 
-# Disable hibernation and pagefile
-Write-Log 'Disabling hibernation and pagefile'
-Start-Process -FilePath 'powercfg.exe' -ArgumentList '/h off' -Wait -NoNewWindow | Out-Null
-try {
-  \$cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue
-  if (\$cs -and \$cs.AutomaticManagedPagefile) {
-    Set-CimInstance -InputObject \$cs -Property @{ AutomaticManagedPagefile = \$false } -ErrorAction SilentlyContinue
+# Remove leftover pagefile/hiberfil now that they are disabled across reboot
+foreach (\$pf in @('C:\pagefile.sys', 'C:\hiberfil.sys', 'C:\swapfile.sys')) {
+  if (Test-Path \$pf) {
+    attrib.exe -s -h -r \$pf 2>\$null
+    Remove-Item -Path \$pf -Force -ErrorAction SilentlyContinue
+    Write-Log "Removed \$pf"
   }
-} catch {}
-\$mmKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management'
-Set-ItemProperty -Path \$mmKey -Name 'PagingFiles' -Value ([string[]]@()) -ErrorAction SilentlyContinue
+}
 
 # Clear SoftwareDistribution & temp caches
 Write-Log 'Clearing SoftwareDistribution and temp caches'
@@ -982,6 +1040,19 @@ Write-Log "DISM ResetBase exited with \$(\$pDism.ExitCode)"
 Write-Log 'Enabling CompactOS (compact /compactos:always)'
 \$pCompact = Start-Process -FilePath 'compact.exe' -ArgumentList '/compactos:always' -Wait -NoNewWindow -PassThru
 Write-Log "compact /compactos:always exited with \$(\$pCompact.ExitCode)"
+
+try {
+  \$vol = Get-Volume -DriveLetter C -ErrorAction SilentlyContinue
+  if (\$vol) {
+    \$usedMiB = [math]::Round((\$vol.Size - \$vol.SizeRemaining) / 1MB, 1)
+    Write-Log "METRIC: C: NTFS used after CompactOS = \${usedMiB} MiB"
+  }
+  \$os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+  if (\$os) {
+    \$ramUsedMiB = [math]::Round((\$os.TotalVisibleMemorySize - \$os.FreePhysicalMemory) / 1KB, 1)
+    Write-Log "METRIC: Guest OS physical RAM used = \${ramUsedMiB} MiB"
+  }
+} catch {}
 
 # Remove AutoLogon and RunOnce keys
 Write-Log 'Removing AutoLogon and RunOnce registry entries'
@@ -1121,14 +1192,14 @@ build_qemu_cmd() {
     -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE_PATH}"
     -drive "if=pflash,format=raw,file=${work_ovmf_vars}"
     -device virtio-scsi-pci,id=scsi0
-    -drive "file=${work_disk},if=none,id=hd0,format=qcow2,cache=writeback,discard=unmap"
-    -device "scsi-hd,bus=scsi0.0,drive=hd0,bootindex=1"
+    -drive "file=${work_disk},if=none,id=hd0,format=qcow2,cache=writeback,discard=unmap,detect-zeroes=unmap"
+    -device "scsi-hd,bus=scsi0.0,drive=hd0,bootindex=1,rotation_rate=1"
     -drive "file=${WINDOWS_ISO},if=none,id=cd_win,media=cdrom,readonly=on"
-    -device "scsi-cd,bus=scsi0.0,drive=cd_win,bootindex=2"
+    -device "ide-cd,bus=ide.0,drive=cd_win,bootindex=2"
     -drive "file=${VIRTIO_ISO},if=none,id=cd_virtio,media=cdrom,readonly=on"
-    -device "scsi-cd,bus=scsi0.0,drive=cd_virtio"
+    -device "ide-cd,bus=ide.1,drive=cd_virtio"
     -drive "file=${autounattend_iso},if=none,id=cd_unattend,media=cdrom,readonly=on"
-    -device "scsi-cd,bus=scsi0.0,drive=cd_unattend"
+    -device "ide-cd,bus=ide.2,drive=cd_unattend"
     -device virtio-rng-pci
   )
 
@@ -1329,7 +1400,16 @@ main() {
 
   mkdir -p "${OUTPUT_DIR}"
   OUTPUT_DIR=$(realpath "${OUTPUT_DIR}")
-  WORK_DIR=$(mktemp -d -t arsonist-win-uvm.XXXXXX)
+  local tmp_root="${TMPDIR:-}"
+  if [[ -z "${tmp_root}" ]]; then
+    if [[ -d /data && -w /data ]]; then
+      tmp_root="/data/tmp"
+    else
+      tmp_root="/tmp"
+    fi
+  fi
+  mkdir -p "${tmp_root}"
+  WORK_DIR=$(mktemp -d "${tmp_root}/arsonist-win-uvm.XXXXXX")
   log "Working directory: ${WORK_DIR}"
 
   if [[ "${DOWNLOAD_VIRTIO}" -eq 1 ]]; then

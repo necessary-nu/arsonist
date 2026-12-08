@@ -218,6 +218,7 @@ derived_priorities (
     {id windows-kvm.sandbox, priority 4, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.snapshots, priority 5, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.spec, priority 0, derived_at 2026-12-08T18:44:00.203267636Z}
+    {id windows-kvm.uvm-builder-fixes, priority 8, derived_at 2026-12-08T21:46:49.296918085Z}
     {id windows-kvm.uvm-containers, priority 6, derived_at 2026-12-08T18:44:00.203267636Z}
 )
 
@@ -256,6 +257,7 @@ assertions (
     {id arrowslit.docs, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:24:00.170214373Z}
     {id windows-kvm.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:43:51.825776495Z}
     {id windows-kvm.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-08T19:10:01.703228254Z}
+    {id windows-kvm.uvm-builder-fixes, kind @doing, author "brendan@necessary.nu", at 2026-12-08T21:45:46.026353005Z}
 )
 
 impl_evidence (

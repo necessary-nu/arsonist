@@ -126,7 +126,7 @@ pub fn build_qemu_args(cfg: &QemuConfig) -> Result<Vec<String>> {
         let share_opts = if mem.share {
             "share=on"
         } else {
-            "share=off,readonly=on"
+            "share=off,readonly=on,rom=off"
         };
         args.extend([
             "-object".into(),
@@ -505,7 +505,7 @@ mod tests {
         assert!(joined.contains("q35,accel=kvm,smm=on,memory-backend=ram0"));
         assert!(joined.contains("hv_relaxed,hv_vapic"));
         assert!(joined.contains(
-            "memory-backend-file,id=ram0,mem-path=/tmp/snap/snapshot.mem,size=4294967296,share=off,readonly=on"
+            "memory-backend-file,id=ram0,mem-path=/tmp/snap/snapshot.mem,size=4294967296,share=off,readonly=on,rom=off"
         ));
         assert!(joined.contains("vhost-vsock-pci,id=vsock0,guest-cid=10"));
         assert!(joined.contains("tpm-tis,tpmdev=tpm0"));

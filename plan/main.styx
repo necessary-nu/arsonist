@@ -2151,6 +2151,21 @@ children (
                     }
                 )
             }
+
+            {
+                id windows-kvm.uvm-builder-fixes
+                title "Fix Server 2025 UVM builder thin-provisioning and MAP_PRIVATE rom=off"
+                kind @fix
+                deps (windows-kvm.acceptance)
+                log (
+                    {
+                        at 2026-12-08T21:45:46.026353005Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
+            }
         )
     }
 )
