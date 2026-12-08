@@ -28,3 +28,4 @@ pub mod systemd;
 pub mod tarball;
 pub mod vm;
 pub mod windows;
+pub mod windows_kvm;

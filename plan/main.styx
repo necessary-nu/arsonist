@@ -2054,6 +2054,14 @@ children (
                     main ([spec:ars:req:windows-kvm.executor.qmp])
                 }
                 deps (windows-kvm.config)
+                log (
+                    {
+                        at 2026-12-08T18:51:38.443279892Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {
