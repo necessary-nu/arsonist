@@ -64,13 +64,81 @@ With `[ssh_agent]` configured, guests get `SSH_AUTH_SOCK` (or `\\.\pipe\openssh-
 
 ## Quick start
 
-### On-demand sandboxes
+Pick the backend for your host and guest OS:
 
-Configure `[sandbox]` in `/etc/arsonist/config.toml` (see [`config.example.toml`](config.example.toml), [`config.macos.example.toml`](config.macos.example.toml), [`config.windows.example.toml`](config.windows.example.toml), or [`config.windows-kvm.example.toml`](config.windows-kvm.example.toml)):
+| Host | Guest | `backend` | Example config | Design doc |
+| --- | --- | --- | --- | --- |
+| Linux `x86_64` (`/dev/kvm`) | Linux OCI images | `firecracker` | [`config.example.toml`](config.example.toml) | [`docs/design/sandbox.md`](docs/design/sandbox.md) |
+| Linux `x86_64` (`/dev/kvm`) | Windows VMs & OCI containers | `windows-kvm` | [`config.windows-kvm.example.toml`](config.windows-kvm.example.toml) | [`docs/design/windows-kvm.md`](docs/design/windows-kvm.md) |
+| Apple silicon macOS | macOS VM images | `crabapple` | [`config.macos.example.toml`](config.macos.example.toml) | [`docs/design/crabapple.md`](docs/design/crabapple.md) |
+| Windows `x86_64` (Hyper-V) | Windows OCI containers / VMs | `windows-container` / `windows-hyperv` | [`config.windows.example.toml`](config.windows.example.toml) | [`docs/design/arrowslit.md`](docs/design/arrowslit.md) |
+
+### 1. Set up the host
+
+#### Linux (`firecracker`)
+
+Requires `x86_64` Linux with `/dev/kvm`, systemd (cgroup v2), and `apt` (Debian/Ubuntu) for `arsonist setup`.
+
+```sh
+gh release download --repo necessary-nu/arsonist --pattern arsonist-x86_64-linux
+sudo install -m 755 arsonist-x86_64-linux /usr/local/bin/arsonist
+sudo arsonist setup          # installs dependencies, pinned Firecracker, and example config
+sudoedit /etc/arsonist/config.toml
+echo -n "$RUNNER_TOKEN" | sudo install -m 600 /dev/stdin /etc/arsonist/agent-token
+echo -n "$GHCR_TOKEN"   | sudo arsonist auth login ghcr.io -u <user>   # private registries only
+sudo arsonist install        # enables systemd units for slots, networking, image sync, and serve
+sudo arsonist status
+```
+
+The Firecracker guest kernel (`ghcr.io/necessary-nu/arsonist-kernel:latest`) is pulled automatically. If `ufw` or another default-drop firewall runs alongside Arsonist, permit forwarding on `arsonist+` (Docker's `DOCKER-USER` chain is handled automatically).
+
+#### Linux running Windows (`windows-kvm`)
+
+Runs direct Windows VMs (Server or Windows 11) and stock `windows/amd64` OCI containers (via a warm-snapshotted Server 2025 LTSC UVM) on Linux `/dev/kvm`.
+
+```sh
+sudo apt install -y qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools ntfs-3g xorriso
+sudo modprobe vhost_vsock
+# Copy config.windows-kvm.example.toml -> /etc/arsonist/config.toml, then:
+sudo arsonist setup
+sudo arsonist install
+```
+
+To run standard `windows/amd64` OCI containers (`nanoserver:ltsc2025`, `servercore:ltsc2025`), build the stripped Server 2025 LTSC UVM image once (**2.95 GiB** compressed `qcow2`, **~150–235 ms** warm restore, **~43 MiB** marginal RAM per idle VM) and point `windows_kvm.uvm_image` at it:
+
+```sh
+./scripts/build-win2025-uvm.sh --oci-tar --benchmark
+```
+
+#### Apple silicon macOS (`crabapple`)
+
+```sh
+gh release download --repo necessary-nu/arsonist --pattern arsonist-aarch64-darwin --pattern Crabapple-aarch64-darwin.app.tar.gz
+sudo install -m 755 arsonist-aarch64-darwin /usr/local/bin/arsonist
+sudo tar -xzf Crabapple-aarch64-darwin.app.tar.gz -C /Applications
+# Copy config.macos.example.toml -> /etc/arsonist/config.toml, then:
+sudo arsonist setup          # verifies Crabapple entitlements and slot user accounts
+sudo arsonist install        # registers launchd daemons
+sudo arsonist snapshot warm  # optional: pre-warm APFS-cloned VM snapshots (~5 s warm vs ~15 s cold)
+```
+
+#### Windows `x86_64` (`windows-container` / `windows-hyperv`)
+
+Enable the Hyper-V and Containers Windows features, install `arsonist-x86_64-windows.exe` and `arrowslit-x86_64-windows.exe`, copy [`config.windows.example.toml`](config.windows.example.toml) to `C:\ProgramData\arsonist\config.toml`, then run from an elevated prompt:
+
+```powershell
+arsonist setup
+arsonist install
+arsonist status
+```
+
+### 2. Run on-demand sandboxes (optional)
+
+Add a `[sandbox]` block to your config:
 
 ```toml
 [sandbox]
-socket = "/run/arsonist/daemon.sock"
+socket = "/run/arsonist/daemon.sock"   # or \\.\pipe\arsonist with allowed_sids on Windows
 max_concurrent = 4
 allowed_uids = [1000]
 memory = "2G"
@@ -81,17 +149,14 @@ kind = "tcp"
 port = 4400
 ```
 
-Start the host daemon and run ephemeral VMs from the CLI or over the Unix socket:
+Pull an image, start the daemon (or let `arsonist install` manage it), and launch ephemeral runs as an unprivileged user:
 
 ```sh
-# Pull a standalone image for on-demand sandboxes (no pool required)
 sudo arsonist images pull ghcr.io/example/agent:latest
-
-# Host daemon (runs privileged; callers stay unprivileged)
 sudo arsonist serve
 
-# Ephemeral run with streaming stdio, per-tenant volume, scoped bridge, and no internet
-# (Ctrl-C drains the guest cleanly; a second Ctrl-C powers it off immediately)
+# Streaming stdio, locked per-tenant volume, scoped bridge, no internet
+# (first Ctrl-C drains cleanly; second Ctrl-C forces power-off)
 arsonist run \
   --image ghcr.io/example/agent:latest \
   --volume tenant_a:/home/agent/profile:512 \
@@ -99,7 +164,6 @@ arsonist run \
   --network none \
   -- /usr/local/bin/agent-acp
 
-# Inspect or cancel active runs and manage tenant volumes
 arsonist sandbox list
 arsonist sandbox cancel <run-id>
 arsonist volume list
@@ -110,46 +174,15 @@ arsonist volume delete tenant_a
 
 | Endpoint | Behaviour |
 | --- | --- |
-| `GET /v1/health` | Returns daemon readiness, Arsonist version, and active run count |
-| `GET /v1/runs` | Lists active sandbox runs (`id`, `image`, `slot`, `started_at_unix`) |
+| `GET /v1/health` | Daemon readiness, Arsonist version, and active run count |
+| `GET /v1/runs` | Active sandbox runs (`id`, `image`, `slot`, `started_at_unix`) |
 | `POST /v1/runs` | Streams NDJSON events (`started`, `stdout`, `stderr`, `exited`, `error`) |
 | `POST /v1/runs?stream=framed` | Upgrades (`101`) with `X-Arsonist-Run-Id` to full-duplex framed stdio |
-| `POST /v1/runs/{id}/cancel` | Sends one graceful `SIGTERM` drain (`?force=1` powers off immediately) |
-| `GET /v1/volumes` | Lists named volumes, byte sizes, and lock state |
-| `DELETE /v1/volumes/{name}` | Removes an unlocked volume (`409 Conflict` if in use, `404` if absent) |
+| `POST /v1/runs/{id}/cancel` | Graceful `SIGTERM` drain (`?force=1` powers off immediately) |
+| `GET /v1/volumes` | Named volumes, byte sizes, and lock state |
+| `DELETE /v1/volumes/{name}` | Removes an unlocked volume (`409` if in use, `404` if absent) |
 
-### CI pools on Linux
-
-Requirements: `x86_64` Linux with `/dev/kvm`, systemd with cgroup v2, and Ubuntu/Debian `apt` for `arsonist setup`.
-
-```sh
-gh release download --repo necessary-nu/arsonist --pattern arsonist-x86_64-linux
-sudo install -m 755 arsonist-x86_64-linux /usr/local/bin/arsonist
-sudo arsonist setup          # installs e2fsprogs, erofs-utils, iproute2, nftables, pinned Firecracker, example config
-sudoedit /etc/arsonist/config.toml
-echo -n "$RUNNER_TOKEN" | sudo install -m 600 /dev/stdin /etc/arsonist/agent-token
-echo -n "$GHCR_TOKEN"   | sudo arsonist auth login ghcr.io -u <user>   # private registries only
-sudo arsonist install        # writes & enables systemd units (slots, network, image timer, and serve if [sandbox] is set)
-sudo arsonist status
-```
-
-The Firecracker guest kernel (`ghcr.io/necessary-nu/arsonist-kernel:latest`, built from Amazon Linux `microvm-kernel-*` with [`kernel/arsonist.config`](kernel/arsonist.config)) is pulled automatically alongside pool images.
-
-If Docker also runs on the host, Arsonist inserts allowances in `DOCKER-USER`; other default-drop firewalls (such as `ufw`) must permit forwarding on `arsonist+`.
-
-### CI pools and sandboxes on macOS
-
-On Apple silicon, download `arsonist-aarch64-darwin` and `Crabapple-aarch64-darwin.app.tar.gz` (or build and sign [Crabapple](crates/crabapple) with `crates/crabapple/package.sh`), set `backend = "crabapple"`, and run `sudo arsonist setup` to write the example config and verify Crabapple's entitlements and slot user accounts. Each slot runs as its own macOS user (`uid_base + index`) inside Crabapple's App Sandbox container, with slots, image updates, and `arsonist serve` managed as launchd daemons by `arsonist install`. On first boot of an image digest + VM shape (or ahead of time via `arsonist snapshot warm`), Crabapple warms a local `VZVirtualMachine` snapshot (post-boot, pre-workload) and clones it via APFS `clonefile` on every subsequent run, hot-attaching cache and tenant APFS volumes over XHCI USB after resume, cutting boot times roughly 3× (~5 s warm vs ~15 s cold). Logs go to Apple Unified Logging (`os_log`) under subsystem `nu.necessary.arsonist`. See [`docs/design/crabapple.md`](docs/design/crabapple.md) and [`config.macos.example.toml`](config.macos.example.toml).
-
-### CI pools and sandboxes on Windows
-
-On `x86_64` Windows Server 2022/2025 or Windows 11 with the Hyper-V and Containers features enabled, install `arsonist-x86_64-windows.exe` and `arrowslit-x86_64-windows.exe` (built from [Arrowslit](crates/arrowslit)), pick either `backend = "windows-container"` (Hyper-V-isolated Windows OCI containers via HCS v1 `Container` + `HvRuntime` and `vmcompute.dll` layer/sandbox management) or `backend = "windows-hyperv"` (UI-capable Generation 2 UEFI Windows VMs via HCS Schema v2 `VirtualMachine` + `VirtDisk.dll` differencing VHDX), and run `arsonist setup` followed by `arsonist install`. Each compute system runs in a Hyper-V partition under its own `NT VIRTUAL MACHINE\<VM-GUID>` virtual account with protected NTFS DACLs, HNS NAT + VFP outbound ACLs (`none`, `egress`, `allowlist`), `AF_HYPERV` / HCS process stdio channels (control, framed stdio with stdin EOF half-close, OpenBao SSH agent on `\\.\pipe\openssh-ssh-agent`, and scoped bridges), SDDL-protected overlapped full-duplex named-pipe `arsonist serve` (`\\.\pipe\arsonist`), exclusively locked NTFS VHDX volumes, warm snapshots (`HcsPauseComputeSystem` + `HcsSaveComputeSystem` / HCS UVM templates) with virtual SCSI hot-attach, Windows Services (SCM), and Windows Application Event Log reporting. See [`docs/design/arrowslit.md`](docs/design/arrowslit.md) and [`config.windows.example.toml`](config.windows.example.toml).
-
-### Windows guests on Linux KVM (`backend = "windows-kvm"`)
-
-On `x86_64` Linux hosts with `/dev/kvm`, `qemu-system-x86_64`, `ovmf`, `swtpm`, `ntfs-3g`, and `/dev/vhost-vsock`, set `backend = "windows-kvm"` to run Windows guests directly on Linux while reusing Linux systemd, `journald`, per-slot `/30` TAP + `nftables` (`none`, `egress`, `allowlist`), `flock`-locked NTFS volumes, `bao-ssh-agent`, and `SO_PEERCRED` `arsonist serve`. Each boot runs an unprivileged QEMU/KVM process under the slot UID with `-sandbox on`, a trimmed headless `q35` machine (`sata=off,smbus=off,hpet=off,vmport=off,usb=off,i8042=off,graphics=off`), OVMF Secure Boot, optional per-boot `swtpm` vTPM 2.0, thin-provisioned `qcow2` backing-file overlays (`discard=unmap,detect-zeroes=unmap`, `rotation_rate=1`), `AF_VSOCK` (`viosock`) channels, and `MAP_PRIVATE` shared-memory warm snapshots (`memory-backend-file,share=off,readonly=on,rom=off` + QMP `x-ignore-shared` + `virtio-scsi` hot-attach + configurable `snapshot_settle_secs = 90` and guest modified/standby memory flush). Point `windows_kvm.uvm_image` at a stripped Windows Server 2025 LTSC Server Core UVM (built headlessly with [`scripts/build-win2025-uvm.sh`](scripts/build-win2025-uvm.sh) / [`scripts/build-windows-kvm-uvm.sh`](scripts/build-windows-kvm-uvm.sh) — **2.95 GiB** compressed `disk.qcow2`, **~150–235 ms** warm restore, **~43 MiB** marginal `Private_Dirty` RAM per concurrent idle VM) to also run stock `windows/amd64` OCI container images (`nanoserver:ltsc2025`, `servercore:ltsc2025`) with process-isolated HCS (`HvPartition: false`) inside KVM. See [`docs/design/windows-kvm.md`](docs/design/windows-kvm.md) and [`config.windows-kvm.example.toml`](config.windows-kvm.example.toml).
-
-### OpenBao SSH agent
+### 3. Add OpenBao SSH signing (optional)
 
 Create a transit key and scoped AppRole per [bao-ssh-agent's README](crates/bao-ssh-agent/README.md#setting-up-openbao), then:
 

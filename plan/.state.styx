@@ -216,6 +216,7 @@ derived_priorities (
     {id windows-kvm.images, priority 2, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.qmp, priority 2, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.readme-diagram, priority 13, derived_at 2026-12-08T23:19:01.130086744Z}
+    {id windows-kvm.readme-quickstart, priority 14, derived_at 2026-12-08T23:41:09.182255163Z}
     {id windows-kvm.runtime, priority 3, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.sandbox, priority 4, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.snapshot-settle-and-flush, priority 11, derived_at 2026-12-08T22:35:30.658989814Z}
@@ -267,7 +268,8 @@ assertions (
     {id windows-kvm.strip-extra-services, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:33:02.279023616Z}
     {id windows-kvm.snapshot-settle-and-flush, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:54:32.193667588Z}
     {id windows-kvm.docs-update, kind @complete, author "brendan@necessary.nu", at 2026-12-08T23:18:36.871937121Z}
-    {id windows-kvm.readme-diagram, kind @doing, author "brendan@necessary.nu", at 2026-12-08T23:18:47.430248698Z}
+    {id windows-kvm.readme-diagram, kind @complete, author "brendan@necessary.nu", at 2026-12-08T23:40:30.150297352Z}
+    {id windows-kvm.readme-quickstart, kind @doing, author "brendan@necessary.nu", at 2026-12-08T23:41:00.126909294Z}
 )
 
 impl_evidence (

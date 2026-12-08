@@ -2272,9 +2272,32 @@ children (
                 title "Clean up README architecture Mermaid diagram and include windows-kvm"
                 kind @docs
                 deps (windows-kvm.docs-update)
+                sealed true
                 log (
                     {
                         at 2026-12-08T23:18:47.430248698Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-08T23:40:30.150297352Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id windows-kvm.readme-quickstart
+                title "Reorganize README Quick Start into concise per-backend setup steps"
+                kind @docs
+                deps (windows-kvm.readme-diagram)
+                log (
+                    {
+                        at 2026-12-08T23:41:00.126909294Z
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan start)"
