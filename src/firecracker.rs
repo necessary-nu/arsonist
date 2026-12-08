@@ -66,6 +66,7 @@ pub fn install(bin_dir: &Path) -> Result<()> {
         "https://github.com/firecracker-microvm/firecracker/releases/download/{VERSION}/firecracker-{VERSION}-{ARCH}.tgz"
     );
     info!("downloading {url}");
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let mut resp = ureq::get(&url)
         .call()
         .with_context(|| format!("GET {url}"))?;

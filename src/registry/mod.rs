@@ -119,6 +119,7 @@ pub struct Client {
 
 impl Client {
     pub fn new(creds: Credentials, platform: Platform) -> Client {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .user_agent(concat!("arsonist/", env!("CARGO_PKG_VERSION")))

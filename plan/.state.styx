@@ -132,6 +132,7 @@ rule_versions (
 
 derived_priorities (
     {id arrowslit.acceptance, priority 7, derived_at 2026-12-08T13:59:30.744221206Z}
+    {id arrowslit.container-live, priority 12, derived_at 2026-12-08T18:15:46.804096833Z}
     {id arrowslit.executor, priority 2, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.guest, priority 2, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.guest-wiring, priority 8, derived_at 2026-12-08T15:28:10.815436289Z}
@@ -191,6 +192,7 @@ derived_priorities (
     {id sandbox.spec, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.volumes, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id security.agent, priority 1, derived_at 2026-12-01T16:51:00.867298Z}
+    {id security.rustls-provider, priority 1, derived_at 2026-12-08T18:15:46.804096833Z}
     {id security.transit, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
     {id snapshot.bench, priority 0, derived_at 2026-12-05T02:35:20.943309Z}
     {id snapshot.executor, priority 0, derived_at 2026-12-05T02:35:20.943309Z}
@@ -229,6 +231,8 @@ assertions (
     {id arrowslit.host-wiring, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:34:43.993994417Z}
     {id arrowslit.snapshot-wiring, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:39:22.50921044Z}
     {id arrowslit.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-08T16:56:52.662602555Z}
+    {id arrowslit.container-live, kind @complete, author "brendan@necessary.nu", at 2026-12-08T17:48:23.841856004Z}
+    {id security.rustls-provider, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:15:45.792885694Z}
 )
 
 impl_evidence (

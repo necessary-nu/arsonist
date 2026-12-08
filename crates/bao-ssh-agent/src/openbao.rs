@@ -92,6 +92,7 @@ fn json_of(response: &mut Response<Body>, what: &str) -> Result<Value> {
 impl OpenBao {
     pub fn new(address: &str, login: Login) -> Result<OpenBao> {
         check_address(address)?;
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let config = ureq::Agent::config_builder()
             // The system's trust store, so an OpenBao behind a private CA
             // installed on the machine is trusted without further options.

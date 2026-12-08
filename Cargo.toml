@@ -24,12 +24,13 @@ log = "0.4"
 ruzstd = "0.9.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 sha2 = "0.11.1"
 tar = "0.4.46"
 toml = "1.2.1"
 # No gzip: a Content-Encoding header must never get a layer decompressed
 # behind the digest check's back.
-ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"

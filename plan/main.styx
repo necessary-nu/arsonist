@@ -157,6 +157,22 @@ children (
                 }
                 deps (security.transit)
             }
+
+            {
+                id security.rustls-provider
+                title "Use rustls aws-lc-rs crypto provider with post-quantum preference"
+                kind @build
+                deps (security.transit)
+                sealed true
+                log (
+                    {
+                        at 2026-12-08T18:15:45.792885694Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 
@@ -1918,6 +1934,22 @@ children (
                         author "brendan@necessary.nu"
                         kind @status
                         text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id arrowslit.container-live
+                title "Verify live Hyper-V containers and overlapped named-pipe daemon"
+                kind @fix
+                deps (arrowslit.acceptance)
+                sealed true
+                log (
+                    {
+                        at 2026-12-08T17:48:23.841856004Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Done (nplan complete)"
                     }
                 )
             }
