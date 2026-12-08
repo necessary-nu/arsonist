@@ -4,6 +4,7 @@
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -73,11 +74,32 @@ pub fn image_dir(config: &Config, image: &str) -> PathBuf {
     config.state_dir.join("images").join(name)
 }
 
+fn read_current(dir: &Path) -> Result<Option<PathBuf>> {
+    #[cfg(unix)]
+    {
+        match fs::read_link(dir.join("current")) {
+            Ok(t) => Ok(Some(t)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("{}/current", dir.display())),
+        }
+    }
+    #[cfg(windows)]
+    {
+        let pointer = dir.join("current");
+        match fs::read_to_string(&pointer) {
+            Ok(name) => {
+                let name = name.trim();
+                Ok((!name.is_empty()).then(|| PathBuf::from(name)))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("{}", pointer.display())),
+        }
+    }
+}
+
 pub fn current_version(dir: &Path) -> Result<Option<Version>> {
-    let target = match fs::read_link(dir.join("current")) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("{}/current", dir.display())),
+    let Some(target) = read_current(dir)? else {
+        return Ok(None);
     };
     let version_dir = dir.join(target);
     let meta_path = version_dir.join(META);
@@ -94,17 +116,21 @@ pub fn current_version(dir: &Path) -> Result<Option<Version>> {
 fn set_current(dir: &Path, name: &str) -> Result<()> {
     let next = dir.join("current.next");
     let _ = fs::remove_file(&next);
+    #[cfg(unix)]
     std::os::unix::fs::symlink(name, &next)?;
+    #[cfg(windows)]
+    fs::write(&next, name)?;
     fs::rename(&next, dir.join("current"))?;
     Ok(())
 }
 
-/// A running VM boots from hard links (Linux) or clones (macOS) of its
-/// version's files, so removing that version does not pull the disk out
+/// A running VM boots from hard links (Linux) or clones (macOS/Windows) of
+/// its version's files, so removing that version does not pull the disk out
 /// from under it.
 // [spec:ars:req:images.versions.retention]
 fn prune(dir: &Path) -> Result<()> {
-    let current = fs::read_link(dir.join("current"))?;
+    let current =
+        read_current(dir)?.with_context(|| format!("{}/current missing", dir.display()))?;
     let mut versions: Vec<(SystemTime, String)> = vec![];
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -289,6 +315,7 @@ fn build_image(
         .arg(&rootfs)
         .run()
         .context("checking the new root filesystem")?;
+    #[cfg(unix)]
     fs::set_permissions(&rootfs, fs::Permissions::from_mode(0o644))?;
     info!(
         "{}: {} paths, {} MiB",
@@ -311,12 +338,16 @@ fn backend_platform(backend: crate::backend::Backend) -> Platform {
     match backend {
         crate::backend::Backend::Firecracker => Platform::LinuxAmd64,
         crate::backend::Backend::Crabapple => Platform::MacosArm64,
+        crate::backend::Backend::WindowsContainer | crate::backend::Backend::WindowsHyperv => {
+            Platform::WindowsAmd64
+        }
     }
 }
 
 fn acquire_images_lock(config: &Config) -> Result<File> {
     config.backend.check_host()?;
     fs::create_dir_all(&config.state_dir)?;
+    #[cfg(unix)]
     fs::set_permissions(&config.state_dir, fs::Permissions::from_mode(0o711))?;
     let lock = File::create(config.state_dir.join("images.lock"))?;
     lock.lock()?;
@@ -342,6 +373,7 @@ pub fn pull_one(config: &Config, image: &str) -> Result<bool> {
     let mut build = |c: &mut Client, r: &Reference, res: &Resolved, d: &Path| match platform {
         Platform::LinuxAmd64 => build_image(c, r, res, d, compression),
         Platform::MacosArm64 => macos::build(c, r, res, d),
+        Platform::WindowsAmd64 => bail!("Windows image conversion is not implemented yet"),
     };
     let moved = update(&mut client, &image_dir(config, image), image, &mut build)?;
     if !moved {
@@ -404,6 +436,7 @@ pub fn update_all(config: &Config) -> Result<()> {
         let mut build = |c: &mut Client, r: &Reference, res: &Resolved, d: &Path| match platform {
             Platform::LinuxAmd64 => build_image(c, r, res, d, compression),
             Platform::MacosArm64 => macos::build(c, r, res, d),
+            Platform::WindowsAmd64 => bail!("Windows image conversion is not implemented yet"),
         };
         match update(&mut client, &image_dir(config, image), image, &mut build) {
             Ok(false) => info!("{image}: up to date"),
@@ -479,7 +512,10 @@ mod tests {
                 &config,
                 "ghcr.io/divvun/divvun-actions:ubuntu-latest@sha256:00"
             ),
-            Path::new("/var/lib/arsonist/images/ghcr.io_divvun_divvun-actions_ubuntu-latest")
+            config
+                .state_dir
+                .join("images")
+                .join("ghcr.io_divvun_divvun-actions_ubuntu-latest")
         );
         assert_ne!(
             image_dir(&config, "ghcr.io/divvun/divvun-actions:alpine-latest"),
@@ -505,7 +541,17 @@ mod tests {
             backend_platform(crate::backend::Backend::Crabapple),
             Platform::MacosArm64
         );
-        let dir = nix::unistd::mkdtemp("/tmp/arsonist-img-list-XXXXXX").unwrap();
+        assert_eq!(
+            backend_platform(crate::backend::Backend::WindowsContainer),
+            Platform::WindowsAmd64
+        );
+        assert_eq!(
+            backend_platform(crate::backend::Backend::WindowsHyperv),
+            Platform::WindowsAmd64
+        );
+        let dir = std::env::temp_dir().join(format!("arsonist-img-list-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
         let config = Config::parse(
             &format!(
                 "state_dir = \"{}\"\n[pools.a]\nimage = \"x\"\ncount = 0\nmemory = \"1G\"\n",

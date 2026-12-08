@@ -12,6 +12,7 @@ pub mod firecracker;
 pub mod guest;
 pub mod host;
 pub mod images;
+#[cfg(unix)]
 pub mod initramfs;
 #[cfg(target_os = "macos")]
 pub mod launchd;

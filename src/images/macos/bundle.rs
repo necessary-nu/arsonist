@@ -1,7 +1,8 @@
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -53,12 +54,11 @@ fn extract(blobs: &[PathBuf], directory: &Path) -> Result<Metadata> {
         "/macos.json has no hardware_model"
     );
     for name in ["disk.img", "nvram.bin"] {
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(directory.join(name))?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        let file = options.open(directory.join(name))?;
         let mut output = sparse::Sparse::new(file);
         ensure!(
             layers::extract(blobs, &plan, name, &mut output)?,
@@ -66,6 +66,7 @@ fn extract(blobs: &[PathBuf], directory: &Path) -> Result<Metadata> {
         );
         let file = output.finish()?;
         ensure!(file.metadata()?.len() > 0, "macOS /{name} is empty");
+        #[cfg(unix)]
         file.set_permissions(fs::Permissions::from_mode(0o444))?;
         file.sync_all()?;
     }

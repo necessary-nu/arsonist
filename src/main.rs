@@ -1,6 +1,10 @@
-use std::fs::{self, File};
+#[cfg(unix)]
+use std::fs;
+use std::fs::File;
 use std::io::{self, BufWriter};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -275,6 +279,7 @@ fn auth_file(config_path: &Path) -> PathBuf {
 /// For commands whose output is piped into `head` and the like: end quietly
 /// when the reader goes away, as Unix tools do, instead of panicking.
 fn die_on_broken_pipe() {
+    #[cfg(unix)]
     // SAFETY: setting a signal disposition before any threads exist.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
@@ -353,12 +358,20 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::SshAgent(SshAgentCommand::Serve { socket }) => {
             let transit = Arc::new(ssh_agent_config(&cli.config)?.transit()?);
             let background = bao_ssh_agent::Background::new()?;
-            let _ = fs::remove_file(&socket);
-            let listener = UnixListener::bind(&socket)
-                .with_context(|| format!("listening at {}", socket.display()))?;
-            fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
             let agent = bao_ssh_agent::Agent::new(transit, "ssh-agent");
-            let _serving = background.serve(listener, agent)?;
+            #[cfg(unix)]
+            let _serving = {
+                let _ = fs::remove_file(&socket);
+                let listener = UnixListener::bind(&socket)
+                    .with_context(|| format!("listening at {}", socket.display()))?;
+                fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+                background.serve(listener, agent)?
+            };
+            #[cfg(windows)]
+            let _serving = {
+                let pipe = socket.to_string_lossy().into_owned();
+                background.serve_pipe(&pipe, agent)?
+            };
             info!("ssh agent at {}", socket.display());
             loop {
                 std::thread::park();

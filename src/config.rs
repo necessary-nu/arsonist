@@ -8,10 +8,13 @@ use anyhow::{Context, Result, bail};
 use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, de};
 
-use crate::backend::Backend;
+use crate::backend::{Arrowslit, Backend};
 use crate::net::Subnet;
 
+#[cfg(unix)]
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/arsonist/config.toml";
+#[cfg(windows)]
+pub const DEFAULT_CONFIG_PATH: &str = r"C:\ProgramData\arsonist\config.toml";
 pub const KERNEL_IMAGE: &str = "ghcr.io/necessary-nu/arsonist-kernel:latest";
 
 const MAX_POOL_NAME: usize = 32;
@@ -25,6 +28,8 @@ pub struct Config {
     pub backend: Backend,
     #[serde(default)]
     pub crabapple: Crabapple,
+    #[serde(default)]
+    pub arrowslit: Arrowslit,
     #[serde(skip)]
     pub path: PathBuf,
     /// Images, kernels, cache disks and jails. One filesystem, because VMs
@@ -59,7 +64,14 @@ pub struct Config {
 }
 
 fn default_state_dir() -> PathBuf {
-    PathBuf::from("/var/lib/arsonist")
+    #[cfg(unix)]
+    {
+        PathBuf::from("/var/lib/arsonist")
+    }
+    #[cfg(windows)]
+    {
+        PathBuf::from(r"C:\ProgramData\arsonist\state")
+    }
 }
 
 fn default_uid_base() -> u32 {
@@ -160,9 +172,13 @@ pub struct Images {
 
 impl Default for Images {
     fn default() -> Self {
+        #[cfg(unix)]
+        let auth_file = PathBuf::from("/etc/arsonist/auth.json");
+        #[cfg(windows)]
+        let auth_file = PathBuf::from(r"C:\ProgramData\arsonist\auth.json");
         Images {
             compression: "lz4".into(),
-            auth_file: PathBuf::from("/etc/arsonist/auth.json"),
+            auth_file,
         }
     }
 }
@@ -232,7 +248,14 @@ fn default_approle_mount() -> String {
 }
 
 fn default_approle_file() -> PathBuf {
-    PathBuf::from("/etc/arsonist/openbao-approle.json")
+    #[cfg(unix)]
+    {
+        PathBuf::from("/etc/arsonist/openbao-approle.json")
+    }
+    #[cfg(windows)]
+    {
+        PathBuf::from(r"C:\ProgramData\arsonist\openbao-approle.json")
+    }
 }
 
 /// A host file or directory copied into every guest's memory and bound at
@@ -258,6 +281,9 @@ pub struct Sandbox {
     pub socket: PathBuf,
     pub max_concurrent: u32,
     pub allowed_uids: Vec<u32>,
+    /// Allowed client Windows SIDs (for example `S-1-5-21-...` or `BA`) on the
+    /// named-pipe listener.
+    pub allowed_sids: Vec<String>,
     pub bridges: IndexMap<String, crate::sandbox::io::HostEndpoint>,
     pub vcpus: Option<u32>,
     pub memory: Option<Size>,
@@ -268,10 +294,15 @@ pub struct Sandbox {
 
 impl Default for Sandbox {
     fn default() -> Self {
+        #[cfg(unix)]
+        let socket = PathBuf::from("/run/arsonist/daemon.sock");
+        #[cfg(windows)]
+        let socket = PathBuf::from(r"\\.\pipe\arsonist");
         Self {
-            socket: PathBuf::from("/run/arsonist/daemon.sock"),
+            socket,
             max_concurrent: 4,
             allowed_uids: Vec::new(),
+            allowed_sids: Vec::new(),
             bridges: IndexMap::new(),
             vcpus: None,
             memory: None,
@@ -423,9 +454,25 @@ fn valid_pool_name(name: &str) -> bool {
 }
 
 // [spec:ars:syn:host.config.guest-path]
-pub(crate) fn check_guest_path(path: &str, what: &str) -> Result<()> {
-    if !path.starts_with('/') || path == "/" || path.split('/').any(|c| c == ".." || c == ".") {
-        bail!("{what}: {path:?} must be an absolute path below /, without . or ..");
+pub(crate) fn check_guest_path(backend: Backend, path: &str, what: &str) -> Result<()> {
+    if !backend.is_windows() {
+        if !path.starts_with('/') || path == "/" || path.split('/').any(|c| c == ".." || c == ".") {
+            bail!("{what}: {path:?} must be an absolute path below /, without . or ..");
+        }
+        return Ok(());
+    }
+    let bytes = path.as_bytes();
+    let valid_prefix = bytes.len() > 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    if !valid_prefix
+        || path[3..].trim_matches(['\\', '/']).is_empty()
+        || path[3..].split(['\\', '/']).any(|c| c == ".." || c == ".")
+    {
+        bail!(
+            "{what}: {path:?} must be an absolute Windows drive path below root, without . or .."
+        );
     }
     Ok(())
 }
@@ -451,6 +498,20 @@ pub(crate) fn validate_vm_vcpus(
             }
             Ok(vcpus)
         }
+        Backend::WindowsContainer => {
+            let vcpus = vcpus.unwrap_or(host_cpus.clamp(1, MAX_VCPUS));
+            if vcpus == 0 || vcpus > 64 {
+                bail!("{field}.vcpus: Windows containers take 1..=64 CPUs");
+            }
+            Ok(vcpus)
+        }
+        Backend::WindowsHyperv => {
+            let vcpus = vcpus.unwrap_or(host_cpus.clamp(2, MAX_VCPUS));
+            if !(2..=64).contains(&vcpus) {
+                bail!("{field}.vcpus: Windows Hyper-V VMs require 2..=64 CPUs");
+            }
+            Ok(vcpus)
+        }
     }
 }
 
@@ -458,8 +519,17 @@ pub(crate) fn validate_vm_memory_mib(backend: Backend, memory_mib: u64, field: &
     if memory_mib < 128 {
         bail!("{field}.memory: at least 128M");
     }
-    if backend == Backend::Crabapple && memory_mib < 4096 {
-        bail!("{field}.memory: macOS guests require at least 4G");
+    match backend {
+        Backend::Crabapple if memory_mib < 4096 => {
+            bail!("{field}.memory: macOS guests require at least 4G");
+        }
+        Backend::WindowsContainer if memory_mib < 512 => {
+            bail!("{field}.memory: Windows containers require at least 512M");
+        }
+        Backend::WindowsHyperv if memory_mib < 2048 => {
+            bail!("{field}.memory: Windows Hyper-V VMs require at least 2G");
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -512,10 +582,10 @@ impl Config {
             bail!("images.compression: a mkfs.erofs -z algorithm, or \"none\"");
         }
         for p in &self.cache.paths {
-            check_guest_path(p, "cache.paths")?;
+            check_guest_path(self.backend, p, "cache.paths")?;
         }
         for f in &self.files {
-            check_guest_path(&f.guest, "files.guest")?;
+            check_guest_path(self.backend, &f.guest, "files.guest")?;
         }
         if let Some(agent) = &self.ssh_agent {
             bao_ssh_agent::openbao::check_address(&agent.openbao).context("ssh_agent.openbao")?;
@@ -551,11 +621,14 @@ impl Config {
             }
             let effective_command = pool.command.as_deref().unwrap_or(&self.runner.command);
             let effective_prepare = pool.prepare.as_deref().unwrap_or(&self.runner.prepare);
-            if self.backend == Backend::Crabapple
+            if matches!(self.backend, Backend::Crabapple | Backend::WindowsHyperv)
                 && effective_command.is_empty()
                 && effective_prepare.is_empty()
             {
-                bail!("{field}: set command or prepare (here or under [runner]) for macOS pools");
+                bail!(
+                    "{field}: set command or prepare (here or under [runner]) for {:?} pools",
+                    self.backend
+                );
             }
         }
 
@@ -584,8 +657,8 @@ impl Config {
                 "sandbox",
             )?);
             let default_mem = match self.backend {
-                Backend::Firecracker => Size(2 << 30),
-                Backend::Crabapple => Size(4 << 30),
+                Backend::Firecracker | Backend::WindowsContainer => Size(2 << 30),
+                Backend::Crabapple | Backend::WindowsHyperv => Size(4 << 30),
             };
             let memory = sandbox.memory.unwrap_or(default_mem);
             validate_vm_memory_mib(self.backend, memory.0 >> 20, "sandbox")?;
@@ -803,10 +876,47 @@ cache = "500G"
         let agent = parse(&on).unwrap().ssh_agent.unwrap();
         assert_eq!(agent.transit_mount, "transit");
         assert_eq!(agent.approle_mount, "approle");
-        assert_eq!(
-            agent.approle_file,
-            Path::new("/etc/arsonist/openbao-approle.json")
-        );
+        assert_eq!(agent.approle_file, default_approle_file());
+    }
+
+    // [spec:ars:req:arrowslit.host.platform/test]
+    #[test]
+    fn windows_backends_parse_and_validate_windows_guest_paths() {
+        let container_cfg = r#"
+backend = "windows-container"
+
+[cache]
+paths = ['C:\cache\cargo']
+
+[pools.win]
+image = "mcr.microsoft.com/windows/servercore:ltsc2025"
+count = 1
+memory = "2G"
+"#;
+        let parsed = parse(container_cfg).unwrap();
+        assert_eq!(parsed.backend, Backend::WindowsContainer);
+        assert_eq!(parsed.pools["win"].vcpus(), 16);
+
+        let hyperv_cfg = r#"
+backend = "windows-hyperv"
+
+[runner]
+command = ['C:\runner\run.exe']
+
+[pools.winvm]
+image = "ghcr.io/example/win11-vm:latest"
+count = 1
+memory = "4G"
+"#;
+        let parsed = parse(hyperv_cfg).unwrap();
+        assert_eq!(parsed.backend, Backend::WindowsHyperv);
+        assert_eq!(parsed.pools["winvm"].vcpus(), 16);
+
+        let bad_path = container_cfg.replace(r"C:\cache\cargo", r"C:\");
+        assert!(parse(&bad_path).is_err());
+
+        let missing_cmd = hyperv_cfg.replace("command = ['C:\\runner\\run.exe']", "");
+        assert!(parse(&missing_cmd).is_err());
     }
 
     // [spec:ars:req:sandbox.run/test]

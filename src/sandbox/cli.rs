@@ -16,7 +16,6 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use nix::sys::signal::Signal;
 
 use crate::{
     config::Config,
@@ -167,11 +166,11 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
         .unwrap_or(sandbox.socket);
     let manager = Arc::new(SandboxManager::new(config)?);
 
-    let signals = Signals::block(&[Signal::SIGINT, Signal::SIGTERM])?;
+    let signals = Signals::listen(false)?;
     let shutdown = Arc::new(AtomicBool::new(false));
     let shutdown_sig = shutdown.clone();
     thread::spawn(move || {
-        let _ = signals.wait(None);
+        let _ = signals.wait_control(None);
         shutdown_sig.store(true, Ordering::Release);
     });
 
@@ -207,7 +206,7 @@ pub fn run_command(
     direct: bool,
     request: RunRequest,
 ) -> Result<i32> {
-    let signals = Signals::block(&[Signal::SIGINT, Signal::SIGTERM])?;
+    let signals = Signals::listen(false)?;
     let cancel_state = Arc::new(Mutex::new(CancelState::default()));
     let finished = Arc::new(AtomicBool::new(false));
 
@@ -278,7 +277,7 @@ pub fn run_command(
     let sig_cancel = cancel_fn.clone();
     let sig_thread = thread::spawn(move || {
         while !sig_done.load(Ordering::Acquire) {
-            if let Ok(Some(_)) = signals.wait(Some(Duration::from_millis(50))) {
+            if let Ok(Some(_)) = signals.wait_control(Some(Duration::from_millis(50))) {
                 let action = sig_state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -439,7 +438,9 @@ mod tests {
         );
         assert!(parse_network_arg("allowlist:").is_err());
 
-        let dir = nix::unistd::mkdtemp("/tmp/arsonist-cli-XXXXXX").unwrap();
+        let dir = std::env::temp_dir().join(format!("arsonist-cli-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
         let file = dir.join("cfg.json");
         fs::write(&file, b"{}").unwrap();
         let inline = parse_file_arg(&format!("{}:/etc/cfg.json:0600", file.display())).unwrap();

@@ -1,42 +1,56 @@
 //! Local Unix-socket HTTP/NDJSON and framed-stdio daemon (`arsonist serve`)
 //! plus client helpers used by `arsonist run` and `arsonist volume`.
 
+#[cfg(unix)]
+use std::fs;
+#[cfg(unix)]
+use std::io::{self, BufRead, BufReader, Read, Write};
+#[cfg(unix)]
+use std::net::Shutdown;
+#[cfg(unix)]
+use std::os::{
+    fd::AsRawFd,
+    unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
+};
+#[cfg(unix)]
+use std::sync::atomic::Ordering;
+#[cfg(unix)]
+use std::sync::{Mutex, mpsc};
+#[cfg(unix)]
+use std::thread;
+#[cfg(unix)]
+use std::time::Duration;
 use std::{
-    fs,
-    io::{self, BufRead, BufReader, Read, Write},
-    net::Shutdown,
-    os::{
-        fd::AsRawFd,
-        unix::{
-            fs::PermissionsExt,
-            net::{UnixListener, UnixStream},
-        },
-    },
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-    thread,
-    time::Duration,
+    sync::{Arc, atomic::AtomicBool},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::Result;
+#[cfg(unix)]
+use anyhow::{Context, bail, ensure};
+#[cfg(unix)]
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    info,
-    sandbox::{
-        io::{StdioFrame, read_frame, write_frame},
-        runtime::{ActiveRunInfo, RunIo, RunOutcome, RunRequest, SandboxManager, StdinInput},
-        volumes::{VolumeInfo, validate_name},
-    },
-    warn,
+#[cfg(unix)]
+use crate::sandbox::io::{StdioFrame, read_frame, write_frame};
+#[cfg(unix)]
+use crate::sandbox::runtime::StdinInput;
+#[cfg(unix)]
+use crate::sandbox::volumes::validate_name;
+use crate::sandbox::{
+    runtime::{ActiveRunInfo, RunIo, RunOutcome, RunRequest, SandboxManager},
+    volumes::VolumeInfo,
 };
+#[cfg(unix)]
+use crate::{info, warn};
 
+#[cfg(unix)]
 const MAX_HEADER_BYTES: usize = 64 * 1024;
+#[cfg(unix)]
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 // [spec:ars:req:sandbox.daemon]
@@ -115,6 +129,7 @@ impl SandboxBackend for SandboxManager {
 }
 
 // [spec:ars:req:sandbox.daemon]
+#[cfg(unix)]
 pub fn peer_uid(stream: &UnixStream) -> Result<u32> {
     #[cfg(target_os = "linux")]
     {
@@ -165,6 +180,7 @@ pub fn uid_permitted(peer: u32, allowed: &[u32], server_uid: u32) -> bool {
 }
 
 // [spec:ars:req:sandbox.daemon]
+#[cfg(unix)]
 pub fn bind_socket(path: &Path) -> Result<UnixListener> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -180,6 +196,7 @@ pub fn bind_socket(path: &Path) -> Result<UnixListener> {
 }
 
 // [spec:ars:req:sandbox.daemon]
+#[cfg(unix)]
 pub fn serve_until<B: SandboxBackend>(
     socket_path: &Path,
     backend: Arc<B>,
@@ -222,6 +239,11 @@ pub fn serve_until<B: SandboxBackend>(
     Ok(())
 }
 
+pub mod windows;
+#[cfg(not(unix))]
+pub use windows::serve_until;
+
+#[cfg(unix)]
 struct HttpRequest {
     method: String,
     path: String,
@@ -229,6 +251,7 @@ struct HttpRequest {
     body: Vec<u8>,
 }
 
+#[cfg(unix)]
 fn read_http_request(reader: &mut BufReader<UnixStream>) -> Result<Option<HttpRequest>> {
     let mut request_line = String::new();
     let n = reader.read_line(&mut request_line)?;
@@ -282,6 +305,7 @@ fn read_http_request(reader: &mut BufReader<UnixStream>) -> Result<Option<HttpRe
     }))
 }
 
+#[cfg(unix)]
 fn write_json_response(
     stream: &mut UnixStream,
     status: u16,
@@ -300,6 +324,7 @@ fn write_json_response(
     Ok(())
 }
 
+#[cfg(unix)]
 fn write_error(stream: &mut UnixStream, status: u16, reason: &str, message: &str) -> Result<()> {
     write_json_response(
         stream,
@@ -311,6 +336,7 @@ fn write_error(stream: &mut UnixStream, status: u16, reason: &str, message: &str
 
 /// Half-close writes and briefly drain unread request bytes so Linux Unix
 /// sockets do not turn an early HTTP 403 into EPIPE/ECONNRESET on the client.
+#[cfg(unix)]
 fn linger_close(stream: &mut UnixStream) {
     let _ = stream.shutdown(Shutdown::Write);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
@@ -324,6 +350,7 @@ fn linger_close(stream: &mut UnixStream) {
     }
 }
 
+#[cfg(unix)]
 fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     query.split('&').find_map(|pair| {
         let (k, v) = pair.split_once('=')?;
@@ -331,6 +358,7 @@ fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     })
 }
 
+#[cfg(unix)]
 fn handle_connection<B: SandboxBackend>(
     mut stream: UnixStream,
     backend: &B,
@@ -423,6 +451,7 @@ fn handle_connection<B: SandboxBackend>(
     }
 }
 
+#[cfg(unix)]
 fn write_ndjson_event(writer: &Mutex<UnixStream>, event: &RunEvent) {
     if let Ok(mut line) = serde_json::to_vec(event) {
         line.push(b'\n');
@@ -432,6 +461,7 @@ fn write_ndjson_event(writer: &Mutex<UnixStream>, event: &RunEvent) {
     }
 }
 
+#[cfg(unix)]
 fn handle_ndjson_run<B: SandboxBackend>(
     mut stream: UnixStream,
     backend: &B,
@@ -495,6 +525,7 @@ fn handle_ndjson_run<B: SandboxBackend>(
     Ok(())
 }
 
+#[cfg(unix)]
 fn handle_framed_run<B: SandboxBackend>(
     mut reader: BufReader<UnixStream>,
     stream: UnixStream,
@@ -616,11 +647,13 @@ pub struct Client {
     socket: PathBuf,
 }
 
+#[cfg(unix)]
 struct HttpResponseHead {
     status: u16,
     run_id: Option<String>,
 }
 
+#[cfg(unix)]
 fn read_response_head(reader: &mut BufReader<UnixStream>) -> Result<HttpResponseHead> {
     let mut line = String::new();
     let n = reader.read_line(&mut line)?;
@@ -649,6 +682,7 @@ fn read_response_head(reader: &mut BufReader<UnixStream>) -> Result<HttpResponse
     Ok(HttpResponseHead { status, run_id })
 }
 
+#[cfg(unix)]
 impl Client {
     pub fn new(socket: PathBuf) -> Self {
         Self { socket }
@@ -878,14 +912,17 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::sandbox::{network::NetworkMode, volumes::VolumeStore};
 
+    #[cfg(unix)]
     struct MockBackend {
         volumes: VolumeStore,
         cancelled: Mutex<Vec<(String, bool)>>,
         fail_before_start: AtomicBool,
     }
 
+    #[cfg(unix)]
     impl MockBackend {
         fn new(dir: &Path) -> Self {
             Self {
@@ -896,6 +933,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl SandboxBackend for MockBackend {
         fn run(
             &self,
@@ -958,6 +996,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn wait_for_socket(path: &Path) {
         for _ in 0..100 {
             if path.exists() {
@@ -968,6 +1007,7 @@ mod tests {
         panic!("daemon socket did not appear at {}", path.display());
     }
 
+    #[cfg(unix)]
     fn sample_request() -> RunRequest {
         RunRequest {
             image: "ghcr.io/example/acp:latest".into(),
@@ -996,6 +1036,7 @@ mod tests {
     }
 
     // [spec:ars:req:sandbox.daemon/test]
+    #[cfg(unix)]
     #[test]
     fn daemon_streams_runs_cancels_and_manages_volumes() {
         let dir = nix::unistd::mkdtemp("/tmp/arsonist-daemon-XXXXXX").unwrap();
@@ -1086,6 +1127,7 @@ mod tests {
     }
 
     // [spec:ars:req:sandbox.daemon/test]
+    #[cfg(unix)]
     #[test]
     fn daemon_rejects_unauthorized_peer_uid() {
         let dir = nix::unistd::mkdtemp("/tmp/arsonist-daemon-acl-XXXXXX").unwrap();

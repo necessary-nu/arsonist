@@ -20,7 +20,7 @@ platforms (
                 cmd "cargo test --workspace --locked"
             }
             package {
-                cmd "sh -n crates/crabapple/package.sh && plutil -lint crates/crabapple/bundle/Info.plist crates/crabapple/bundle/entitlements.plist"
+                cmd "sh -n crates/crabapple/package.sh && (! command -v plutil >/dev/null 2>&1 || plutil -lint crates/crabapple/bundle/Info.plist crates/crabapple/bundle/entitlements.plist)"
             }
         }
     }

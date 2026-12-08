@@ -223,6 +223,13 @@ assertions (
 )
 
 impl_evidence (
+    {id arrowslit.portability, covered_rules (
+        arrowslit.host.platform
+    ), covered_claims (
+        {impl_name main, rule arrowslit.host.platform}
+    ), rule_versions_seen (
+        {id arrowslit.host.platform, version 0}
+    )}
     {id crabapple.confinement, covered_rules (
         crabapple.confinement.identity
         crabapple.confinement.resources

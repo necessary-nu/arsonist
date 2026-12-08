@@ -1,24 +1,29 @@
 //! Streaming stdio framing and scoped host-service bridges shared by the
 //! Linux (Firecracker vsock) and macOS (Crabapple Link) backends.
 
+#[cfg(unix)]
+use std::os::unix::{
+    fs::PermissionsExt,
+    net::{UnixListener, UnixStream},
+    process::ExitStatusExt,
+};
+#[cfg(unix)]
+use std::time::Duration;
 use std::{
     collections::HashSet,
-    fs,
     io::{self, Read, Write},
-    net::{Ipv4Addr, Shutdown, SocketAddrV4, TcpListener, TcpStream},
-    os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-        process::ExitStatusExt,
-    },
-    path::{Path, PathBuf},
+    net::{Shutdown, TcpStream},
+    path::PathBuf,
     process::{Child, ExitStatus},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     thread,
-    time::Duration,
+};
+#[cfg(unix)]
+use std::{
+    fs,
+    net::{Ipv4Addr, SocketAddrV4, TcpListener},
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -128,12 +133,13 @@ pub fn read_frame(reader: &mut impl Read) -> Result<Option<StdioFrame>> {
 
 pub fn status_code(status: ExitStatus) -> i32 {
     if let Some(code) = status.code() {
-        code
-    } else if let Some(signal) = status.signal() {
-        128 + signal
-    } else {
-        1
+        return code;
     }
+    #[cfg(unix)]
+    if let Some(signal) = status.signal() {
+        return 128 + signal;
+    }
+    1
 }
 
 /// Relay a guest child's stdin/stdout/stderr over framed stdio streams,
@@ -321,6 +327,7 @@ pub fn resolve_bridges(
 /// Firecracker vsock listeners `v.sock_<port>`). Dropping revokes all bridges
 /// and shuts down active streams.
 // [spec:ars:req:sandbox.bridges]
+#[cfg(unix)]
 pub struct HostBridgeSet {
     revoked: Arc<AtomicBool>,
     sockets: Vec<PathBuf>,
@@ -328,6 +335,7 @@ pub struct HostBridgeSet {
     active_tcp: Arc<Mutex<Vec<TcpStream>>>,
 }
 
+#[cfg(unix)]
 impl HostBridgeSet {
     pub fn bind_unix_relays(
         entries: &[(PathBuf, HostEndpoint)],
@@ -409,12 +417,14 @@ impl HostBridgeSet {
     }
 }
 
+#[cfg(unix)]
 impl Drop for HostBridgeSet {
     fn drop(&mut self) {
         self.revoke();
     }
 }
 
+#[cfg(unix)]
 fn relay_unix_to_host(
     client: UnixStream,
     target: &HostEndpoint,
@@ -459,6 +469,7 @@ fn relay_unix_to_host(
 /// Bind one guest-side bridge listener (Unix socket mode 0666 or `127.0.0.1:port`)
 /// and invoke `on_client` for each accepted client in a background thread.
 // [spec:ars:req:sandbox.bridges]
+#[cfg(unix)]
 pub fn serve_guest_endpoint(
     endpoint: &GuestEndpoint,
     on_unix: impl Fn(UnixStream) + Send + Sync + 'static,
@@ -498,6 +509,7 @@ pub fn serve_guest_endpoint(
     Ok(())
 }
 
+#[cfg(unix)]
 pub fn copy_duplex_unix(a: UnixStream, b: UnixStream) {
     let (Ok(mut a_r), Ok(mut b_r)) = (a.try_clone(), b.try_clone()) else {
         return;
@@ -526,6 +538,7 @@ pub fn copy_duplex_tcp(a: TcpStream, b: TcpStream) {
     let _ = t.join();
 }
 
+#[cfg(unix)]
 pub fn copy_duplex_unix_tcp(u: UnixStream, t_stream: TcpStream) {
     let (Ok(mut u_r), Ok(mut t_r)) = (u.try_clone(), t_stream.try_clone()) else {
         return;
@@ -542,6 +555,7 @@ pub fn copy_duplex_unix_tcp(u: UnixStream, t_stream: TcpStream) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::process::{Command, Stdio};
 
     use super::*;
@@ -589,6 +603,7 @@ mod tests {
     }
 
     // [spec:ars:req:sandbox.stdio/test]
+    #[cfg(unix)]
     #[test]
     fn relay_child_stdio_streams_eof_output_and_exit() {
         let (mut host_side, guest_side) = UnixStream::pair().unwrap();
@@ -632,9 +647,12 @@ mod tests {
     }
 
     // [spec:ars:req:sandbox.bridges/test]
+    #[cfg(unix)]
     #[test]
     fn bridges_enforce_allowlist_and_revoke_on_drop() {
-        let dir = nix::unistd::mkdtemp("/tmp/arsonist-bridge-XXXXXX").unwrap();
+        let dir = std::env::temp_dir().join(format!("arsonist-bridge-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
         let mcp_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let mcp_port = mcp_listener.local_addr().unwrap().port();
         thread::spawn(move || {

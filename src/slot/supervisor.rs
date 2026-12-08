@@ -4,12 +4,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use nix::sys::signal::Signal;
 
 use crate::{
     config::{Config, Slot},
     error, info,
-    signals::Signals,
+    signals::{ControlEvent, Signals},
     warn,
 };
 
@@ -49,7 +48,7 @@ pub enum Exit {
 trait Control {
     fn load(&mut self) -> Result<Config>;
     fn replaced(&self) -> bool;
-    fn wait(&mut self, timeout: Option<Duration>) -> Result<Option<Signal>>;
+    fn wait(&mut self, timeout: Option<Duration>) -> Result<Option<ControlEvent>>;
     fn now(&self) -> Instant;
 }
 
@@ -66,8 +65,8 @@ impl Control for Host<'_> {
     fn replaced(&self) -> bool {
         self.executable.replaced()
     }
-    fn wait(&mut self, timeout: Option<Duration>) -> Result<Option<Signal>> {
-        self.signals.wait(timeout)
+    fn wait(&mut self, timeout: Option<Duration>) -> Result<Option<ControlEvent>> {
+        self.signals.wait_control(timeout)
     }
     fn now(&self) -> Instant {
         Instant::now()
@@ -75,7 +74,7 @@ impl Control for Host<'_> {
 }
 
 pub fn run(config_path: &Path, slot: &str, runtime: &mut impl Runtime) -> Result<Exit> {
-    let signals = Signals::block(&[Signal::SIGTERM, Signal::SIGINT, Signal::SIGCHLD])?;
+    let signals = Signals::listen(true)?;
     let executable = Executable::current()?;
     run_with(
         &mut Host {
@@ -187,11 +186,11 @@ fn supervise(
             (poll, retry) => poll.or(retry),
         };
         match control.wait(timeout)? {
-            Some(Signal::SIGTERM | Signal::SIGINT) if !*stopping => {
+            Some(ControlEvent::Stop) if !*stopping => {
                 info!("{name}: stopping once the running job finishes");
                 *stopping = true;
             }
-            Some(Signal::SIGTERM | Signal::SIGINT) => {
+            Some(ControlEvent::Stop) => {
                 warn!("{name}: second stop signal, terminating the VM");
                 boot.force()?;
                 forced = true;
@@ -203,8 +202,8 @@ fn supervise(
 }
 
 fn take_stop(control: &mut impl Control, stopping: &mut bool) -> Result<()> {
-    while let Some(signal) = control.wait(Some(Duration::ZERO))? {
-        if matches!(signal, Signal::SIGTERM | Signal::SIGINT) {
+    while let Some(event) = control.wait(Some(Duration::ZERO))? {
+        if event == ControlEvent::Stop {
             *stopping = true;
         }
     }
@@ -232,7 +231,7 @@ fn sleep(control: &mut impl Control, duration: Duration, stopping: &mut bool) ->
         if left.is_zero() {
             break;
         }
-        if let Some(Signal::SIGTERM | Signal::SIGINT) = control.wait(Some(left))? {
+        if let Some(ControlEvent::Stop) = control.wait(Some(left))? {
             *stopping = true;
         }
     }

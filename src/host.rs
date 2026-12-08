@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
@@ -9,12 +10,16 @@ use anyhow::{Context, Result, bail};
 
 use crate::backend::Backend;
 use crate::cmd::Cmd;
-use crate::config::{Config, DEFAULT_CONFIG_PATH};
+use crate::config::Config;
+#[cfg(unix)]
+use crate::config::DEFAULT_CONFIG_PATH;
 #[cfg(target_os = "linux")]
 use crate::firecracker;
 use crate::registry::{Credential, Credentials};
 use crate::slot::{cache_paths, ext4_usage};
-use crate::{images, info, systemd, warn};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::warn;
+use crate::{images, info, systemd};
 
 #[cfg(target_os = "linux")]
 const BIN_DIR: &str = "/usr/local/bin";
@@ -24,6 +29,8 @@ const APT_PACKAGES: &[&str] = &["e2fsprogs", "erofs-utils", "iproute2", "nftable
 const EXAMPLE_CONFIG: &str = include_str!("../config.example.toml");
 #[cfg(target_os = "macos")]
 const EXAMPLE_CONFIG: &str = include_str!("../config.macos.example.toml");
+#[cfg(target_os = "windows")]
+const EXAMPLE_CONFIG: &str = include_str!("../config.example.toml");
 
 pub fn install(config: &Config, print: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
@@ -76,9 +83,12 @@ pub fn setup(config_path: &Path) -> Result<()> {
     }
     #[cfg(target_os = "macos")]
     crate::backend::Backend::Crabapple.check_host()?;
+    #[cfg(target_os = "windows")]
+    crate::backend::Backend::WindowsContainer.check_host()?;
 
-    let dir = config_path.parent().unwrap_or(Path::new("/"));
+    let dir = config_path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
+    #[cfg(unix)]
     if config_path == Path::new(DEFAULT_CONFIG_PATH) {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
@@ -311,11 +321,11 @@ pub fn login(auth_file: &Path, registry: &str, username: &str) -> Result<()> {
         fs::create_dir_all(dir)?;
     }
     let tmp = auth_file.with_extension("json.new");
-    let mut out = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
+    let mut open = fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    open.mode(0o600);
+    let mut out = open
         .open(&tmp)
         .with_context(|| format!("{}", tmp.display()))?;
     std::io::Write::write_all(&mut out, creds.to_docker_config().as_bytes())?;

@@ -4,13 +4,16 @@
 //! by an exclusive `flock(2)` lock file so concurrent runs cannot corrupt the
 //! same block device and active volumes cannot be deleted.
 
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
+#[cfg(unix)]
+use std::os::{
+    fd::AsRawFd,
+    unix::fs::{DirBuilderExt, PermissionsExt},
+};
 use std::{
     fs::{self, File, OpenOptions},
     io,
-    os::{
-        fd::AsRawFd,
-        unix::fs::{DirBuilderExt, PermissionsExt},
-    },
     path::{Path, PathBuf},
 };
 
@@ -84,6 +87,7 @@ pub struct VolumeLease {
 
 impl Drop for VolumeLease {
     fn drop(&mut self) {
+        #[cfg(unix)]
         // SAFETY: `self._lock` is a valid open file descriptor owned by this lease.
         unsafe {
             libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN);
@@ -148,9 +152,11 @@ impl VolumeStore {
         create: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<VolumeLease> {
         validate_name(name)?;
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder
             .create(&self.root)
             .with_context(|| format!("creating {}", self.root.display()))?;
         let lock = open_lock(&self.lock_path(name), name)?;
@@ -160,6 +166,7 @@ impl VolumeStore {
                 let _ = fs::remove_file(&path);
                 return Err(err);
             }
+            #[cfg(unix)]
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         }
         Ok(VolumeLease {
@@ -211,12 +218,13 @@ impl VolumeStore {
             Err(e) if e.kind() == io::ErrorKind::NotFound => false,
             Err(e) => return Err(e).with_context(|| format!("removing {}", image.display())),
         };
-        let _ = fs::remove_file(&lock_path);
         drop(lock);
+        let _ = fs::remove_file(&lock_path);
         Ok(existed)
     }
 }
 
+#[cfg(unix)]
 fn open_lock(lock_path: &Path, name: &str) -> Result<File> {
     let file = OpenOptions::new()
         .create(true)
@@ -237,6 +245,25 @@ fn open_lock(lock_path: &Path, name: &str) -> Result<File> {
     Ok(file)
 }
 
+#[cfg(windows)]
+fn open_lock(lock_path: &Path, name: &str) -> Result<File> {
+    match OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(lock_path)
+    {
+        Ok(file) => Ok(file),
+        Err(err) if err.raw_os_error() == Some(32) || err.raw_os_error() == Some(33) => {
+            bail!("volume {name:?} is currently in use by an active run")
+        }
+        Err(err) => Err(err).with_context(|| format!("locking volume {name:?}")),
+    }
+}
+
+#[cfg(unix)]
 fn is_locked(lock_path: &Path) -> bool {
     let Ok(file) = OpenOptions::new().read(true).write(true).open(lock_path) else {
         return false;
@@ -250,6 +277,22 @@ fn is_locked(lock_path: &Path) -> bool {
         false
     } else {
         io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock
+    }
+}
+
+#[cfg(windows)]
+fn is_locked(lock_path: &Path) -> bool {
+    if !lock_path.exists() {
+        return false;
+    }
+    match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(lock_path)
+    {
+        Ok(_) => false,
+        Err(err) => err.raw_os_error() == Some(32) || err.raw_os_error() == Some(33),
     }
 }
 
@@ -268,7 +311,9 @@ mod tests {
         assert_eq!(volume_label("instance").len(), 16);
         assert_ne!(volume_label("user_1"), volume_label("user_2"));
 
-        let dir = nix::unistd::mkdtemp("/tmp/arsonist-vol-XXXXXX").unwrap();
+        let dir = std::env::temp_dir().join(format!("arsonist-vol-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
         let store = VolumeStore::new(&dir);
         assert!(store.list().unwrap().is_empty());
 

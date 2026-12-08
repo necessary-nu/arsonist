@@ -208,9 +208,12 @@ mod tests {
 
     // [spec:ars:req:runtime.slots+1/test]
     // [spec:ars:req:runtime.slots.prepare/test]
+    #[cfg(unix)]
     #[test]
     fn resolve_orders_env_files_and_hook_overrides() {
-        let dir = nix::unistd::mkdtemp("/tmp/arsonist-prepare-XXXXXX").unwrap();
+        let dir = std::env::temp_dir().join(format!("arsonist-prepare-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
         let token = dir.join("token");
         fs::write(&token, "  secret-from-file \n").unwrap();
         let hook = dir.join("hook.sh");
@@ -300,6 +303,7 @@ prepare = []
     }
 
     // [spec:ars:req:runtime.slots.prepare/test]
+    #[cfg(unix)]
     #[test]
     fn prepare_hook_rejects_errors_bad_json_and_timeouts() {
         let input = PrepareInput {

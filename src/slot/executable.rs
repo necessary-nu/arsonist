@@ -1,10 +1,30 @@
-use std::{fs, os::unix::fs::MetadataExt, path::PathBuf};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+#[cfg(windows)]
+use std::time::SystemTime;
+use std::{fs, path::PathBuf};
 
 use anyhow::Result;
 
+#[cfg(unix)]
+type Fingerprint = (u64, u64);
+#[cfg(windows)]
+type Fingerprint = (u64, Option<SystemTime>);
+
+fn fingerprint(metadata: &fs::Metadata) -> Fingerprint {
+    #[cfg(unix)]
+    {
+        (metadata.dev(), metadata.ino())
+    }
+    #[cfg(windows)]
+    {
+        (metadata.len(), metadata.modified().ok())
+    }
+}
+
 pub(super) struct Executable {
     path: PathBuf,
-    running: (u64, u64),
+    running: Fingerprint,
 }
 
 impl Executable {
@@ -15,23 +35,22 @@ impl Executable {
             let path = fs::read_link("/proc/self/exe")?;
             Ok(Self {
                 path: PathBuf::from(path.to_string_lossy().trim_end_matches(" (deleted)")),
-                running: (running.dev(), running.ino()),
+                running: fingerprint(&running),
             })
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "linux"))]
         {
             let path = std::env::current_exe()?;
             let running = fs::metadata(&path)?;
             Ok(Self {
                 path,
-                running: (running.dev(), running.ino()),
+                running: fingerprint(&running),
             })
         }
     }
 
     pub fn replaced(&self) -> bool {
-        fs::metadata(&self.path)
-            .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) != self.running)
+        fs::metadata(&self.path).is_ok_and(|metadata| fingerprint(&metadata) != self.running)
     }
 }
 
@@ -49,17 +68,18 @@ mod tests {
     fn replacement_is_detected_after_atomic_install() {
         let directory =
             std::env::temp_dir().join(format!("arsonist-exe-watch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
         fs::create_dir(&directory).unwrap();
         let path = directory.join("arsonist");
         fs::write(&path, "old executable").unwrap();
         let metadata = fs::metadata(&path).unwrap();
         let executable = Executable {
             path: path.clone(),
-            running: (metadata.dev(), metadata.ino()),
+            running: fingerprint(&metadata),
         };
         assert!(!executable.replaced());
         let next = directory.join("replacement");
-        fs::write(&next, "new executable").unwrap();
+        fs::write(&next, "new executable with updated bytes").unwrap();
         fs::rename(&next, &path).unwrap();
         assert!(executable.replaced());
         fs::remove_dir_all(directory).unwrap();

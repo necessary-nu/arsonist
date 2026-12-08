@@ -1,7 +1,8 @@
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     fs::File,
     io::Read,
-    os::unix::fs::MetadataExt,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -69,6 +70,7 @@ fn bundles_follow_layer_precedence_and_publish_private_files() {
     assert_eq!(meta.hardware_model, "AQ==");
     assert_eq!(fs::read(output.join("disk.img")).unwrap(), b"updated");
     assert_eq!(fs::read(output.join("nvram.bin")).unwrap(), b"nvram");
+    #[cfg(unix)]
     for name in ["disk.img", "nvram.bin"] {
         let metadata = fs::metadata(output.join(name)).unwrap();
         assert_eq!(metadata.mode() & 0o777, 0o444);

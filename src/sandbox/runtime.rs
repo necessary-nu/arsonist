@@ -2,22 +2,28 @@
 //! Crabapple (macOS) with dynamic slot leasing, volume locking, scoped
 //! host-service bridges, per-run network policy, and graceful termination.
 
+#[cfg(unix)]
+use std::fs::{self, File};
+#[cfg(unix)]
+use std::io::{self, BufWriter};
+#[cfg(unix)]
+use std::os::unix::{
+    fs::{PermissionsExt, chown},
+    net::UnixListener,
+};
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
+use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
+use std::thread::{self, JoinHandle};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    fs::{self, File},
-    io::{self, BufWriter},
-    os::unix::{
-        fs::{PermissionsExt, chown},
-        net::UnixListener,
-    },
-    path::PathBuf,
-    process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::Receiver,
     },
-    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -26,26 +32,35 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+#[cfg(unix)]
+use crate::sandbox::io::{
+    BRIDGE_VSOCK_BASE, HostBridgeSet, STDIO_VSOCK_PORT, StdioFrame, read_frame, write_frame,
+};
+#[cfg(unix)]
+use crate::sandbox::network::{apply_slot_allowlist, remove_slot_allowlist};
+#[cfg(unix)]
+use crate::sandbox::volumes::GuestVolume;
 use crate::{
     backend::Backend,
     config::{Config, IoEngine, check_guest_path, validate_vm_memory_mib, validate_vm_vcpus},
+    sandbox::{
+        io::{BridgeSpec, ResolvedBridge, resolve_bridges},
+        network::{NetworkMode, ResolvedNetwork},
+        volumes::{VolumeLease, VolumeMount, VolumeStore, validate_name},
+    },
+};
+#[cfg(unix)]
+use crate::{
     elf, firecracker,
     images::{self, KERNEL_FILE, ROOTFS_FILE},
     info, initramfs,
     net::{self, SlotAddress},
     protocol::{GuestConfig, SCRATCH_LABEL, VmInfo},
-    sandbox::{
-        io::{
-            BRIDGE_VSOCK_BASE, BridgeSpec, HostBridgeSet, ResolvedBridge, STDIO_VSOCK_PORT,
-            StdioFrame, read_frame, resolve_bridges, write_frame,
-        },
-        network::{NetworkMode, ResolvedNetwork, apply_slot_allowlist, remove_slot_allowlist},
-        volumes::{GuestVolume, VolumeLease, VolumeMount, VolumeStore, validate_name},
-    },
     signals, slot,
     vm::{self, MachineSpec, jail},
 };
 
+#[cfg(unix)]
 const DRAIN_GRACE: Duration = Duration::from_secs(15);
 
 /// Allocates non-overlapping dynamic slot indices above configured static pools.
@@ -126,7 +141,11 @@ pub struct DecodedFile {
 
 impl InlineFile {
     pub fn decode(&self) -> Result<DecodedFile> {
-        check_guest_path(&self.guest_path, "files.guest_path")?;
+        self.decode_for(Backend::Firecracker)
+    }
+
+    pub fn decode_for(&self, backend: Backend) -> Result<DecodedFile> {
+        check_guest_path(backend, &self.guest_path, "files.guest_path")?;
         let data = match (&self.content, &self.content_base64) {
             (Some(text), None) => text.as_bytes().to_vec(),
             (None, Some(b64)) => STANDARD
@@ -351,8 +370,11 @@ pub fn validate_request(config: &Config, request: &RunRequest) -> Result<Validat
             !command.is_empty() && !command[0].is_empty(),
             "command must be nonempty when set"
         );
-    } else if config.backend == Backend::Crabapple {
-        bail!("macOS sandbox runs require an explicit command");
+    } else if matches!(config.backend, Backend::Crabapple | Backend::WindowsHyperv) {
+        bail!(
+            "{:?} sandbox runs require an explicit command",
+            config.backend
+        );
     }
 
     let vcpus = match request.vcpus {
@@ -372,7 +394,7 @@ pub fn validate_request(config: &Config, request: &RunRequest) -> Result<Validat
     let mut seen_files = HashSet::new();
     let mut files = Vec::with_capacity(request.files.len());
     for f in &request.files {
-        let decoded = f.decode()?;
+        let decoded = f.decode_for(config.backend)?;
         ensure!(
             seen_files.insert(decoded.guest_path.clone()),
             "duplicate inline file path {:?}",
@@ -386,7 +408,7 @@ pub fn validate_request(config: &Config, request: &RunRequest) -> Result<Validat
     let mut volumes = request.volumes.clone();
     for v in &volumes {
         validate_name(&v.name)?;
-        check_guest_path(&v.guest_path, "volumes.guest_path")?;
+        check_guest_path(config.backend, &v.guest_path, "volumes.guest_path")?;
         ensure!(
             v.size_mib >= 16,
             "volume {:?}: size_mib must be at least 16",
@@ -443,6 +465,7 @@ pub struct SandboxManager {
     slots: SlotAllocator,
     volumes: VolumeStore,
     active: Mutex<HashMap<String, ActiveRun>>,
+    #[cfg(unix)]
     linux_init: Mutex<Option<Arc<Vec<u8>>>>,
     next_id: AtomicU64,
 }
@@ -474,6 +497,7 @@ impl SandboxManager {
             slots,
             volumes,
             active: Mutex::new(HashMap::new()),
+            #[cfg(unix)]
             linux_init: Mutex::new(None),
             next_id: AtomicU64::new(1),
         })
@@ -511,6 +535,7 @@ impl SandboxManager {
         runs
     }
 
+    #[cfg(unix)]
     fn load_linux_init(&self) -> Result<Arc<Vec<u8>>> {
         let mut guard = self.linux_init.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(init) = guard.as_ref() {
@@ -590,16 +615,31 @@ impl SandboxManager {
                 }
             }
             Backend::Firecracker => {
-                Backend::Firecracker.check_host()?;
-                let init = self.load_linux_init()?;
-                run_firecracker(
-                    &self.config,
-                    &slot_lease,
-                    &validated,
-                    &volume_leases,
-                    &init,
-                    io,
-                    &cancel,
+                #[cfg(unix)]
+                {
+                    Backend::Firecracker.check_host()?;
+                    let init = self.load_linux_init()?;
+                    run_firecracker(
+                        &self.config,
+                        &slot_lease,
+                        &validated,
+                        &volume_leases,
+                        &init,
+                        io,
+                        &cancel,
+                    )
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = (io, &cancel);
+                    bail!("firecracker backend is only supported on x86_64 Linux")
+                }
+            }
+            Backend::WindowsContainer | Backend::WindowsHyperv => {
+                let _ = (io, &cancel);
+                bail!(
+                    "Windows sandbox execution for {:?} is not implemented yet",
+                    self.config.backend
                 )
             }
         };
@@ -612,6 +652,7 @@ impl SandboxManager {
     }
 }
 
+#[cfg(unix)]
 struct FirecrackerCleanup {
     child: Option<Child>,
     bridges: Option<HostBridgeSet>,
@@ -621,6 +662,7 @@ struct FirecrackerCleanup {
     jail_id_dir: PathBuf,
 }
 
+#[cfg(unix)]
 impl FirecrackerCleanup {
     fn dispose(&mut self) -> Result<()> {
         if let Some(mut child) = self.child.take() {
@@ -656,6 +698,7 @@ impl Drop for FirecrackerCleanup {
 }
 
 // [spec:ars:req:sandbox.run]
+#[cfg(unix)]
 fn run_firecracker(
     config: &Config,
     slot: &SlotLease,

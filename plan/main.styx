@@ -1636,6 +1636,14 @@ children (
                     main ([spec:ars:req:arrowslit.host.platform])
                 }
                 deps (arrowslit.spec)
+                log (
+                    {
+                        at 2026-12-08T13:59:48.19768614Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

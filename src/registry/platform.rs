@@ -9,6 +9,8 @@ pub enum Platform {
     LinuxAmd64,
     #[value(name = "darwin/arm64")]
     MacosArm64,
+    #[value(name = "windows/amd64")]
+    WindowsAmd64,
 }
 
 impl Platform {
@@ -16,6 +18,7 @@ impl Platform {
         match self {
             Self::LinuxAmd64 => ("linux", "amd64"),
             Self::MacosArm64 => ("darwin", "arm64"),
+            Self::WindowsAmd64 => ("windows", "amd64"),
         }
     }
 

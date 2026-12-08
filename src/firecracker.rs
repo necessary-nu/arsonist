@@ -1,10 +1,14 @@
 //! Firecracker itself: installing the pinned release, and its API.
 
 use std::fs;
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+#[cfg(unix)]
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -19,6 +23,7 @@ const ARCH: &str = "x86_64";
 /// Ask the guest to finish up, as Ctrl-Alt-Del on its keyboard. True if
 /// Firecracker took the request.
 // [spec:ars:req:runtime.slots.stop]
+#[cfg(unix)]
 pub fn send_ctrl_alt_del(api_socket: &Path) -> bool {
     let attempt = || -> std::io::Result<bool> {
         let mut s = UnixStream::connect(api_socket)?;
@@ -36,6 +41,11 @@ pub fn send_ctrl_alt_del(api_socket: &Path) -> bool {
         Ok(status.starts_with(b"HTTP/1.1 2"))
     };
     attempt().unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+pub fn send_ctrl_alt_del(_api_socket: &Path) -> bool {
+    false
 }
 
 fn installed_version(bin: &Path) -> Option<String> {
@@ -86,6 +96,7 @@ pub fn install(bin_dir: &Path) -> Result<()> {
         let mut out = fs::File::create(&tmp)?;
         std::io::copy(&mut entry, &mut out)?;
         drop(out);
+        #[cfg(unix)]
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
         fs::rename(&tmp, &dest)?;
         info!("installed {}", dest.display());

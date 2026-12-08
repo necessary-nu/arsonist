@@ -1,26 +1,46 @@
 //! A slot: boot a VM, let it run one job, throw it away, boot the next.
 
-use std::fs::{self, File};
+use std::fs;
+#[cfg(unix)]
+use std::fs::File;
+#[cfg(unix)]
 use std::io::BufWriter;
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, chown};
+#[cfg(unix)]
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
+#[cfg(unix)]
+use std::process::{Child, Stdio};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use bao_ssh_agent::{Agent, Background, KeyStore, Serving, Transit};
+#[cfg(unix)]
+use bao_ssh_agent::Serving;
+use bao_ssh_agent::{Agent, Background, KeyStore, Transit};
 
 use crate::cmd::Cmd;
-use crate::config::{Config, IoEngine, Slot, SshAgent};
-use crate::images::{self, KERNEL_FILE, ROOTFS_FILE, Version};
+#[cfg(unix)]
+use crate::config::IoEngine;
+use crate::config::{Config, Slot, SshAgent};
+#[cfg(any(unix, test))]
+use crate::images::Version;
+#[cfg(unix)]
+use crate::images::{self, KERNEL_FILE, ROOTFS_FILE};
+use crate::info;
+#[cfg(unix)]
 use crate::net::{self, SlotAddress};
+#[cfg(unix)]
 use crate::protocol::{
     CACHE_LABEL, GuestConfig, SCRATCH_LABEL, SSH_AGENT_PORT, SSH_AUTH_SOCK, VmInfo,
 };
+#[cfg(unix)]
 use crate::signals;
+#[cfg(unix)]
 use crate::vm::{self, jail};
-use crate::{elf, firecracker, info, initramfs};
+#[cfg(unix)]
+use crate::{elf, firecracker, initramfs};
 
 pub mod cache;
 mod executable;
@@ -42,12 +62,14 @@ pub fn cache_paths(config: &Config, slot: &Slot) -> CachePaths {
 }
 
 /// `<chroot-base>/<exec-file-name>/<id>/root`, as the jailer lays it out.
+#[cfg(unix)]
 pub(crate) struct JailPaths {
     pub(crate) base: PathBuf,
     pub(crate) id_dir: PathBuf,
     pub(crate) root: PathBuf,
 }
 
+#[cfg(unix)]
 pub(crate) fn jail_paths_for_name(config: &Config, name: &str) -> JailPaths {
     let base = config.state_dir.join("jail");
     let exec_name = config
@@ -63,6 +85,7 @@ pub(crate) fn jail_paths_for_name(config: &Config, name: &str) -> JailPaths {
     }
 }
 
+#[cfg(unix)]
 pub(crate) fn make_ext4(file: &Path, bytes: u64, label: &str) -> Result<()> {
     let f = File::create(file).with_context(|| format!("{}", file.display()))?;
     f.set_len(bytes)?;
@@ -92,6 +115,7 @@ pub fn ext4_usage(file: &Path) -> Result<(u64, u64)> {
 
 /// Why the slot's cache disk has to be made afresh, or None to keep it.
 // [spec:ars:sem:runtime.slots.cache]
+#[cfg(unix)]
 fn cache_reset_reason(config: &Config, slot: &Slot, image: &Version) -> Result<Option<String>> {
     let paths = cache_paths(config, slot);
     let policy = cache::Policy::new(config, slot, &image.meta.image);
@@ -120,6 +144,7 @@ fn cache_reset_reason(config: &Config, slot: &Slot, image: &Version) -> Result<O
     Ok(policy.usage(used, total))
 }
 
+#[cfg(unix)]
 fn prepare_cache(config: &Config, slot: &Slot, image: &Version) -> Result<()> {
     let paths = cache_paths(config, slot);
     fs::create_dir_all(paths.disk.parent().expect("in the cache dir"))?;
@@ -187,6 +212,15 @@ pub fn logs_command(
             ]);
             ("/usr/bin/log".into(), args)
         }
+        crate::backend::Backend::WindowsContainer | crate::backend::Backend::WindowsHyperv => {
+            let query = format!(
+                "Get-WinEvent -FilterHashtable @{{LogName='Application'; ProviderName='Arsonist'}} | Where-Object {{ $_.Message -like '*{slot_name}*' }}"
+            );
+            (
+                "powershell.exe".into(),
+                vec!["-NoProfile".into(), "-Command".into(), query],
+            )
+        }
     }
 }
 
@@ -202,11 +236,22 @@ pub fn logs(config: &Config, slot: &Slot, follow: bool, last: &str) -> Result<()
 }
 
 pub fn host_name() -> String {
-    nix::unistd::gethostname()
-        .map(|h| h.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "localhost".into())
+    #[cfg(unix)]
+    {
+        nix::unistd::gethostname()
+            .map(|h| h.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| "localhost".into())
+    }
+    #[cfg(windows)]
+    {
+        std::env::var("COMPUTERNAME")
+            .ok()
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "localhost".into())
+    }
 }
 
+#[cfg(unix)]
 struct Boot {
     addr: SlotAddress,
     jail: JailPaths,
@@ -249,6 +294,7 @@ impl SshAgents {
 
 // [spec:ars:req:runtime.slots+1]
 // [spec:ars:req:runtime.boot.discard]
+#[cfg(unix)]
 fn guest_config(
     config: &Config,
     slot: &Slot,
@@ -296,6 +342,7 @@ fn guest_config(
 
 // [spec:ars:req:runtime.slots.jail]
 // [spec:ars:req:runtime.guest.ssh-agent]
+#[cfg(unix)]
 fn prepare_boot(
     config: &Config,
     slot: &Slot,
@@ -419,6 +466,7 @@ fn prepare_boot(
 
 /// First stop drains the current job; a second stop terminates its VM.
 // [spec:ars:req:crabapple.host.platform]
+#[cfg(unix)]
 pub fn run(config_path: &Path, slot_name: &str) -> Result<supervisor::Exit> {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if Config::load(config_path)?.backend == crate::backend::Backend::Crabapple {
@@ -435,11 +483,22 @@ pub fn run(config_path: &Path, slot_name: &str) -> Result<supervisor::Exit> {
     supervisor::run(config_path, slot_name, &mut runtime)
 }
 
+#[cfg(windows)]
+pub fn run(config_path: &Path, _slot_name: &str) -> Result<supervisor::Exit> {
+    let config = Config::load(config_path)?;
+    anyhow::bail!(
+        "Windows slot runtime for {:?} is not implemented yet",
+        config.backend
+    )
+}
+
+#[cfg(unix)]
 struct LinuxRuntime {
     init: Vec<u8>,
     ssh_agents: SshAgents,
 }
 
+#[cfg(unix)]
 impl supervisor::Runtime for LinuxRuntime {
     type Boot = Boot;
 
@@ -462,6 +521,7 @@ impl supervisor::Runtime for LinuxRuntime {
     }
 }
 
+#[cfg(unix)]
 impl supervisor::Boot for Boot {
     fn start(&mut self) -> Result<()> {
         anyhow::ensure!(self.child.is_none(), "boot already has a child");

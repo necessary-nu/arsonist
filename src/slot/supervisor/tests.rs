@@ -5,7 +5,7 @@ const CONFIG: &str = "[runner]\ncommand = ['echo', 'ok']\n[pools.test]\nimage = 
 
 struct World {
     now: Instant,
-    signals: VecDeque<(Instant, Signal)>,
+    signals: VecDeque<(Instant, ControlEvent)>,
     events: Vec<String>,
     disposed: usize,
     replace_after: usize,
@@ -32,7 +32,7 @@ impl Control for TestControl {
     fn now(&self) -> Instant {
         self.world.borrow().now
     }
-    fn wait(&mut self, timeout: Option<Duration>) -> Result<Option<Signal>> {
+    fn wait(&mut self, timeout: Option<Duration>) -> Result<Option<ControlEvent>> {
         let mut world = self.world.borrow_mut();
         let deadline = timeout.map(|duration| world.now + duration);
         if let Some(&(at, signal)) = world.signals.front()
@@ -78,7 +78,7 @@ impl Runtime for TestRuntime {
             Prepare::Missing => return Ok(None),
             Prepare::Stop => {
                 let now = world.now;
-                world.signals.push_back((now, Signal::SIGTERM));
+                world.signals.push_back((now, ControlEvent::Stop));
             }
             Prepare::Ready => {}
         }
@@ -161,16 +161,16 @@ fn fixture(preparations: impl IntoIterator<Item = Prepare>) -> (TestControl, Tes
     )
 }
 
-fn signal(control: &TestControl, after: u64, signal: Signal) {
+fn signal(control: &TestControl, after: u64, event: ControlEvent) {
     let mut world = control.world.borrow_mut();
     let at = world.now + Duration::from_secs(after);
-    world.signals.push_back((at, signal));
+    world.signals.push_back((at, event));
 }
 
 #[test]
 fn stop_before_preparation_never_creates_a_boot() {
     let (mut control, mut runtime) = fixture([]);
-    signal(&control, 0, Signal::SIGTERM);
+    signal(&control, 0, ControlEvent::Stop);
     assert_eq!(
         run_with(&mut control, "test-1", &mut runtime).unwrap(),
         Exit::Stopped
@@ -192,8 +192,8 @@ fn stop_during_preparation_disposes_without_launch() {
 fn second_stop_forces_without_another_drain() {
     let (mut control, mut runtime) = fixture([Prepare::Ready]);
     runtime.job_duration = Duration::from_secs(100);
-    signal(&control, 1, Signal::SIGTERM);
-    signal(&control, 2, Signal::SIGINT);
+    signal(&control, 1, ControlEvent::Stop);
+    signal(&control, 2, ControlEvent::Stop);
     assert_eq!(
         run_with(&mut control, "test-1", &mut runtime).unwrap(),
         Exit::Stopped
@@ -219,7 +219,7 @@ fn observed_stop_drains_before_polling_more_guest_input() {
 fn graceful_stop_retries_until_the_job_finishes() {
     let (mut control, mut runtime) = fixture([Prepare::Ready]);
     runtime.job_duration = Duration::from_secs(25);
-    signal(&control, 1, Signal::SIGTERM);
+    signal(&control, 1, ControlEvent::Stop);
     assert_eq!(
         run_with(&mut control, "test-1", &mut runtime).unwrap(),
         Exit::Stopped
@@ -264,7 +264,7 @@ fn preparation_failure_uses_interruptible_backoff() {
     );
 
     let (mut control, mut runtime) = fixture([Prepare::Fail]);
-    signal(&control, 2, Signal::SIGTERM);
+    signal(&control, 2, ControlEvent::Stop);
     assert_eq!(
         run_with(&mut control, "test-1", &mut runtime).unwrap(),
         Exit::Stopped
@@ -350,7 +350,7 @@ fn removed_slot_waits_without_starting_again() {
         CONFIG.replace("count = 1", "count = 0"),
     ]
     .into();
-    signal(&control, 3, Signal::SIGTERM);
+    signal(&control, 3, ControlEvent::Stop);
     assert_eq!(
         run_with(&mut control, "test-1", &mut runtime).unwrap(),
         Exit::Stopped

@@ -1,23 +1,24 @@
-//! Signals as events to wait for, with a timeout. Used by
-//! the slot loop on the host and by init in the guest, both single-threaded.
+//! Signals and host control events to wait for, with a timeout. Used by the
+//! slot loop on the host and by init in the Linux guest, both single-threaded.
 
+#[cfg(unix)]
 use std::io;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsFd;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::process::Command;
-#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
-use anyhow::{Context, Result};
+use anyhow::Context;
+use anyhow::Result;
 #[cfg(target_os = "linux")]
 use nix::errno::Errno;
 #[cfg(target_os = "linux")]
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use nix::sys::signal::SigSet;
-#[cfg(target_os = "linux")]
-use nix::sys::signal::Signal;
+#[cfg(unix)]
+use nix::sys::signal::{SigSet, Signal};
 #[cfg(target_os = "linux")]
 use nix::sys::signalfd::{SfdFlags, SignalFd};
 
@@ -25,6 +26,24 @@ use nix::sys::signalfd::{SfdFlags, SignalFd};
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::Signals;
+
+/// Platform-neutral host supervision event delivered to the slot loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlEvent {
+    Stop,
+    ChildExit,
+}
+
+#[cfg(unix)]
+impl ControlEvent {
+    pub fn from_signal(signal: Signal) -> Option<Self> {
+        match signal {
+            Signal::SIGTERM | Signal::SIGINT => Some(Self::Stop),
+            Signal::SIGCHLD => Some(Self::ChildExit),
+            _ => None,
+        }
+    }
+}
 
 #[cfg(target_os = "linux")]
 pub struct Signals {
@@ -74,13 +93,124 @@ impl Signals {
     }
 }
 
-/// A child inherits its parent's signal mask, and std's `Command` leaves it
-/// as it is, so a child started after [`Signals::block`] would never see
-/// those signals: an agent would ignore the SIGTERM that lets it finish.
+#[cfg(unix)]
+impl Signals {
+    pub fn listen(watch_children: bool) -> Result<Self> {
+        if watch_children {
+            Self::block(&[Signal::SIGTERM, Signal::SIGINT, Signal::SIGCHLD])
+        } else {
+            Self::block(&[Signal::SIGTERM, Signal::SIGINT])
+        }
+    }
+
+    pub fn wait_control(&self, timeout: Option<Duration>) -> Result<Option<ControlEvent>> {
+        Ok(self.wait(timeout)?.and_then(ControlEvent::from_signal))
+    }
+}
+
+#[cfg(windows)]
+mod windows_impl {
+    use std::sync::{
+        Mutex, OnceLock,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
+    };
+    use std::time::Duration;
+
+    use anyhow::{Result, bail};
+    use windows_sys::Win32::System::Console::{
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_SHUTDOWN_EVENT,
+        SetConsoleCtrlHandler,
+    };
+
+    use super::ControlEvent;
+
+    static STOP_LISTENERS: OnceLock<Mutex<Vec<Sender<ControlEvent>>>> = OnceLock::new();
+    static HANDLER_REGISTERED: OnceLock<()> = OnceLock::new();
+
+    fn listeners() -> &'static Mutex<Vec<Sender<ControlEvent>>> {
+        STOP_LISTENERS.get_or_init(|| Mutex::new(Vec::new()))
+    }
+
+    /// Broadcast a host stop event (from Console Ctrl handler or SCM stop).
+    pub fn notify_stop() {
+        let mut guard = listeners().lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|tx| tx.send(ControlEvent::Stop).is_ok());
+    }
+
+    unsafe extern "system" fn console_ctrl_handler(ctrl_type: u32) -> i32 {
+        match ctrl_type {
+            CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT | CTRL_SHUTDOWN_EVENT => {
+                notify_stop();
+                1
+            }
+            _ => 0,
+        }
+    }
+
+    fn ensure_handler() -> Result<()> {
+        if HANDLER_REGISTERED.get().is_some() {
+            return Ok(());
+        }
+        // SAFETY: `console_ctrl_handler` matches the Win32 `PHANDLER_ROUTINE`
+        // ABI and only accesses synchronized global state.
+        let ok = unsafe { SetConsoleCtrlHandler(Some(console_ctrl_handler), 1) };
+        if ok == 0 {
+            bail!(
+                "SetConsoleCtrlHandler failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        let _ = HANDLER_REGISTERED.set(());
+        Ok(())
+    }
+
+    pub struct Signals {
+        rx: Receiver<ControlEvent>,
+    }
+
+    impl Signals {
+        pub fn listen(_watch_children: bool) -> Result<Self> {
+            ensure_handler()?;
+            let (tx, rx) = mpsc::channel();
+            listeners()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(tx);
+            Ok(Self { rx })
+        }
+
+        pub fn wait_control(&self, timeout: Option<Duration>) -> Result<Option<ControlEvent>> {
+            match timeout {
+                None => Ok(self.rx.recv().ok()),
+                Some(d) if d.is_zero() => match self.rx.try_recv() {
+                    Ok(ev) => Ok(Some(ev)),
+                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => Ok(None),
+                },
+                Some(d) => match self.rx.recv_timeout(d) {
+                    Ok(ev) => Ok(Some(ev)),
+                    Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => Ok(None),
+                },
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use windows_impl::{Signals, notify_stop};
+
+/// A child inherits its parent's signal mask on Unix, and std's `Command`
+/// leaves it as it is, so a child started after [`Signals::block`] would never
+/// see those signals: an agent would ignore the SIGTERM that lets it finish.
 // [spec:ars:req:runtime.guest.drain]
+#[cfg(unix)]
 pub fn unblocked(cmd: &mut Command) -> &mut Command {
     // SAFETY: sigprocmask is async-signal-safe, so fine between fork and exec.
     unsafe { cmd.pre_exec(|| SigSet::empty().thread_set_mask().map_err(io::Error::from)) }
+}
+
+#[cfg(windows)]
+pub fn unblocked(cmd: &mut Command) -> &mut Command {
+    cmd
 }
 
 #[cfg(all(test, target_os = "linux"))]
