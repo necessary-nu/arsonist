@@ -2072,6 +2072,14 @@ children (
                     main ([spec:ars:req:windows-kvm.isolation.network] [spec:ars:req:windows-kvm.lifecycle])
                 }
                 deps (windows-kvm.images windows-kvm.qmp windows-kvm.guest-viosock)
+                log (
+                    {
+                        at 2026-12-08T18:53:50.165165996Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

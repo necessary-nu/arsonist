@@ -166,6 +166,9 @@ pub fn reset_cache(config: &Config, slot: &Slot) -> Result<()> {
     if config.backend.is_windows() {
         return crate::windows::cache::reset_cache(config, slot);
     }
+    if config.backend == crate::backend::Backend::WindowsKvm {
+        return crate::windows_kvm::cache::reset_cache(config, slot);
+    }
     let paths = cache_paths(config, slot);
     match fs::remove_file(&paths.disk) {
         Ok(()) => info!(
@@ -474,6 +477,11 @@ pub fn run(config_path: &Path, slot_name: &str) -> Result<supervisor::Exit> {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if Config::load(config_path)?.backend == crate::backend::Backend::Crabapple {
         let mut runtime = crate::apple::AppleRuntime::default();
+        return supervisor::run(config_path, slot_name, &mut runtime);
+    }
+    if Config::load(config_path)?.backend == crate::backend::Backend::WindowsKvm {
+        crate::backend::Backend::WindowsKvm.check_host()?;
+        let mut runtime = crate::windows_kvm::runtime::WindowsKvmRuntime::default();
         return supervisor::run(config_path, slot_name, &mut runtime);
     }
     crate::backend::Backend::Firecracker.check_host()?;

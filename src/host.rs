@@ -412,6 +412,11 @@ pub fn status(config: &Config) -> Result<()> {
                 Some(bytes) => format!("{} GiB VHDX", bytes >> 30),
                 None => "none yet".into(),
             }
+        } else if config.backend == Backend::WindowsKvm {
+            match crate::windows_kvm::cache::cache_disk_bytes(config, slot) {
+                Some(bytes) => format!("{} GiB NTFS", bytes >> 30),
+                None => "none yet".into(),
+            }
         } else if disk.exists() {
             match ext4_usage(&disk) {
                 Ok((used, total)) => format!("{}/{} GiB used", used >> 30, total >> 30),

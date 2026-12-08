@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-08T18:53:20.322572951Z
+last_sync_at 2026-12-08T18:57:01.041060627Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -804,6 +804,16 @@ impl_evidence (
         {impl_name main, rule windows-kvm.executor.qmp}
     ), rule_versions_seen (
         {id windows-kvm.executor.qmp, version 0}
+    )}
+    {id windows-kvm.runtime, covered_rules (
+        windows-kvm.isolation.network
+        windows-kvm.lifecycle
+    ), covered_claims (
+        {impl_name main, rule windows-kvm.isolation.network}
+        {impl_name main, rule windows-kvm.lifecycle}
+    ), rule_versions_seen (
+        {id windows-kvm.isolation.network, version 0}
+        {id windows-kvm.lifecycle, version 0}
     )}
 )
 
