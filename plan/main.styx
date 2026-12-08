@@ -2157,9 +2157,32 @@ children (
                 title "Fix Server 2025 UVM builder thin-provisioning and MAP_PRIVATE rom=off"
                 kind @fix
                 deps (windows-kvm.acceptance)
+                sealed true
                 log (
                     {
                         at 2026-12-08T21:45:46.026353005Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-08T22:21:36.13452374Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id windows-kvm.trim-q35-devices
+                title "Strip unused q35 legacy devices from headless KVM VMs"
+                kind @perf
+                deps (windows-kvm.uvm-builder-fixes)
+                log (
+                    {
+                        at 2026-12-08T22:21:41.585383501Z
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan start)"

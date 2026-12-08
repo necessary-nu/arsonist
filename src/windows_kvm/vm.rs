@@ -99,7 +99,10 @@ pub fn build_qemu_args(cfg: &QemuConfig) -> Result<Vec<String>> {
         "-enable-kvm".into(),
     ];
 
-    let mut machine = String::from("q35,accel=kvm");
+    let mut machine = String::from("q35,accel=kvm,sata=off,smbus=off,hpet=off,vmport=off,usb=off");
+    if !cfg.enable_ui {
+        machine.push_str(",i8042=off,graphics=off");
+    }
     if cfg.secure_boot {
         machine.push_str(",smm=on");
     }
@@ -502,7 +505,9 @@ mod tests {
         let joined = args.join(" ");
 
         assert!(joined.contains("-enable-kvm"));
-        assert!(joined.contains("q35,accel=kvm,smm=on,memory-backend=ram0"));
+        assert!(joined.contains(
+            "q35,accel=kvm,sata=off,smbus=off,hpet=off,vmport=off,usb=off,i8042=off,graphics=off,smm=on,memory-backend=ram0"
+        ));
         assert!(joined.contains("hv_relaxed,hv_vapic"));
         assert!(joined.contains(
             "memory-backend-file,id=ram0,mem-path=/tmp/snap/snapshot.mem,size=4294967296,share=off,readonly=on,rom=off"
@@ -515,15 +520,17 @@ mod tests {
         ));
         assert!(joined.contains("-incoming defer"));
 
-        // `--network none` omits virtio-net-pci and tap completely.
         let mut no_net = cfg.clone();
         no_net.tap = None;
         no_net.enable_vtpm = false;
         no_net.incoming_defer = false;
+        no_net.enable_ui = true;
         let no_net_joined = build_qemu_args(&no_net).unwrap().join(" ");
         assert!(!no_net_joined.contains("virtio-net-pci"));
         assert!(!no_net_joined.contains("tpm-tis"));
         assert!(!no_net_joined.contains("-incoming"));
+        assert!(!no_net_joined.contains("i8042=off"));
+        assert!(!no_net_joined.contains("graphics=off"));
 
         // Reserved CIDs (0, 1, 2) are rejected.
         let mut bad_cid = cfg;

@@ -245,7 +245,7 @@ try:
     t0 = time.time()
     p1 = subprocess.Popen([
         "qemu-system-x86_64", "-nodefaults", "-display", "none", "-enable-kvm",
-        "-machine", "q35,accel=kvm,smm=on,memory-backend=ram0",
+        "-machine", "q35,accel=kvm,sata=off,smbus=off,hpet=off,vmport=off,usb=off,i8042=off,graphics=off,smm=on,memory-backend=ram0",
         "-cpu", "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_vpindex,hv_synic,hv_stimer,hv_tlbflush,hv_ipi,hv_time",
         "-smp", "2", "-m", f"{mem_mib}M",
         "-object", f"memory-backend-file,id=ram0,mem-path={snap_mem},size={mem_bytes},share=on",
@@ -288,7 +288,7 @@ try:
         tr = time.time()
         pr = subprocess.Popen([
             "qemu-system-x86_64", "-nodefaults", "-display", "none", "-enable-kvm",
-            "-machine", "q35,accel=kvm,smm=on,memory-backend=ram0",
+            "-machine", "q35,accel=kvm,sata=off,smbus=off,hpet=off,vmport=off,usb=off,i8042=off,graphics=off,smm=on,memory-backend=ram0",
             "-cpu", "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_vpindex,hv_synic,hv_stimer,hv_tlbflush,hv_ipi,hv_time",
             "-smp", "2", "-m", f"{mem_mib}M",
             "-object", f"memory-backend-file,id=ram0,mem-path={snap_mem},size={mem_bytes},share=off,readonly=on,rom=off",
