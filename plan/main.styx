@@ -1842,6 +1842,22 @@ children (
                 title "Wire Windows guest drain, stdio, SSH, bridges and mounts"
                 kind @feat
                 deps (arrowslit.win32-ffi)
+                sealed true
+                log (
+                    {
+                        at 2026-12-08T15:28:24.038806751Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-08T15:30:19.249582612Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

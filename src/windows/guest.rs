@@ -1,12 +1,20 @@
 //! Windows guest bootstrap (`arsonist windows-guest`) for `windows-hyperv`
-//! VMs, plus SSH agent named-pipe relay and Job-Object workload lifecycle.
+//! VMs: `AF_HYPERV` control protocol, async drain, framed stdio, OpenSSH
+//! named-pipe signing relay, scoped TCP bridges, and cache/volume mounting.
 
 use std::{
     collections::BTreeMap,
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
+    net::{Shutdown, TcpListener},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -15,9 +23,38 @@ use anyhow::{Context, Result, bail, ensure};
 use crate::windows::protocol::VM_INFO_PATH;
 use crate::{
     protocol::VmInfo,
-    sandbox::io::status_code,
-    windows::protocol::{Job, SSH_AGENT_PIPE, ToGuest, ToHost},
+    sandbox::{
+        io::{GuestEndpoint, relay_child_stdio, status_code},
+        volumes::GuestVolume,
+    },
+    windows::protocol::{CACHE_LABEL, Cache, Job, SSH_AGENT_PIPE, ToGuest, ToHost},
 };
+
+type DuplexStream = (Box<dyn Read + Send>, Box<dyn Write + Send>);
+
+/// Transport and storage hooks for a guest control session. Windows production
+/// boots plug in `AF_HYPERV` sockets and VHDX mounting; unit tests plug in
+/// loopback streams and temporary directories.
+pub trait GuestHooks: Send + Sync + 'static {
+    fn prepare_storage(&self, _job: &Job) -> Result<()> {
+        Ok(())
+    }
+
+    fn connect_stdio(&self) -> Result<DuplexStream> {
+        bail!("stdio stream requested without a configured transport")
+    }
+
+    fn connect_ssh_agent(&self) -> Result<DuplexStream> {
+        bail!("ssh-agent stream requested without a configured transport")
+    }
+
+    fn connect_bridge(&self, _index: usize) -> Result<DuplexStream> {
+        bail!("bridge stream requested without a configured transport")
+    }
+}
+
+struct NoopHooks;
+impl GuestHooks for NoopHooks {}
 
 /// Resolve the final environment map for a guest workload: ordered entries
 /// with later entries overriding earlier ones, plus `ARSONIST_VM_INFO` and
@@ -68,7 +105,7 @@ pub fn unpack_job_files<R: Read>(reader: R, tar_bytes: u64, root: &Path) -> Resu
                 fs::create_dir_all(parent)?;
             }
             let mut out = fs::File::create(&target)?;
-            std::io::copy(&mut entry, &mut out)?;
+            io::copy(&mut entry, &mut out)?;
         }
     }
     Ok(())
@@ -89,6 +126,107 @@ fn map_guest_target(root: &Path, entry_path: &Path) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// Clear all entries under `cache_root` when its occupancy meets or exceeds
+/// `reset_usage`.
+pub fn prune_cache_if_over_usage(
+    cache_root: &Path,
+    used_fraction: f64,
+    reset_usage: f64,
+) -> Result<bool> {
+    if used_fraction < reset_usage || !cache_root.exists() {
+        return Ok(false);
+    }
+    for entry in fs::read_dir(cache_root)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(&path)?;
+        } else {
+            fs::remove_file(&path)?;
+        }
+    }
+    Ok(true)
+}
+
+/// Build a PowerShell script that onlines attached virtual SCSI disks,
+/// initializes/formats unformatted disks with NTFS and their expected labels,
+/// clears the cache volume if it exceeds `reset_usage`, and binds NTFS
+/// directory junctions for `cache.paths` and `volumes`.
+pub fn build_volume_mount_script(cache: Option<&Cache>, volumes: &[GuestVolume]) -> String {
+    let mut lines = vec![
+        "$ErrorActionPreference = 'Stop'".to_string(),
+        "Get-Disk | Where-Object { $_.IsOffline } | Set-Disk -IsOffline $false".to_string(),
+        "Get-Disk | Where-Object { $_.IsReadOnly } | Set-Disk -IsReadOnly $false".to_string(),
+    ];
+
+    let mut label_targets: Vec<(String, u8)> = Vec::new();
+    if cache.is_some() {
+        label_targets.push((CACHE_LABEL.to_string(), 1));
+    }
+    for (idx, vol) in volumes.iter().enumerate() {
+        label_targets.push((vol.label.clone(), 2 + idx as u8));
+    }
+
+    for (label, disk_num) in &label_targets {
+        let q_label = ps_quote(label);
+        lines.push(format!(
+            "$d = Get-Disk -Number {disk_num} -ErrorAction SilentlyContinue; \
+             if ($d -and $d.PartitionStyle -eq 'RAW') {{ \
+               Initialize-Disk -Number {disk_num} -PartitionStyle GPT; \
+               New-Partition -DiskNumber {disk_num} -UseMaximumSize -AssignDriveLetter | \
+                 Format-Volume -FileSystem NTFS -NewFileSystemLabel {q_label} -Confirm:$false | Out-Null \
+             }}"
+        ));
+    }
+
+    if let Some(cache) = cache {
+        let q_cache = ps_quote(CACHE_LABEL);
+        lines.push(format!(
+            "$cv = Get-Volume | Where-Object {{ $_.FileSystemLabel -eq {q_cache} }} | Select-Object -First 1; \
+             if ($cv -and $cv.DriveLetter) {{ \
+               $root = \"$($cv.DriveLetter):\\\"; \
+               if ($cv.Size -gt 0 -and ((($cv.Size - $cv.SizeRemaining) / $cv.Size) -ge {reset})) {{ \
+                 Get-ChildItem -LiteralPath $root -Force | Remove-Item -Recurse -Force \
+               }} \
+             }}",
+            reset = cache.reset_usage,
+        ));
+        for (idx, target) in cache.paths.iter().enumerate() {
+            let q_target = ps_quote(target);
+            lines.push(format!(
+                "if ($cv -and $cv.DriveLetter) {{ \
+                   $sub = Join-Path \"$($cv.DriveLetter):\\\" 'p{idx}'; \
+                   New-Item -ItemType Directory -Force -Path $sub | Out-Null; \
+                   $parent = Split-Path -Parent {q_target}; \
+                   if ($parent) {{ New-Item -ItemType Directory -Force -Path $parent | Out-Null }}; \
+                   if (Test-Path -LiteralPath {q_target}) {{ Remove-Item -LiteralPath {q_target} -Recurse -Force }}; \
+                   New-Item -ItemType Junction -Path {q_target} -Target $sub | Out-Null \
+                 }}"
+            ));
+        }
+    }
+
+    for vol in volumes {
+        let q_label = ps_quote(&vol.label);
+        let q_target = ps_quote(&vol.guest_path);
+        lines.push(format!(
+            "$vv = Get-Volume | Where-Object {{ $_.FileSystemLabel -eq {q_label} }} | Select-Object -First 1; \
+             if (-not $vv -or -not $vv.DriveLetter) {{ throw ('missing volume ' + {q_label}) }}; \
+             $vroot = \"$($vv.DriveLetter):\\\"; \
+             $vparent = Split-Path -Parent {q_target}; \
+             if ($vparent) {{ New-Item -ItemType Directory -Force -Path $vparent | Out-Null }}; \
+             if (Test-Path -LiteralPath {q_target}) {{ Remove-Item -LiteralPath {q_target} -Recurse -Force }}; \
+             New-Item -ItemType Junction -Path {q_target} -Target $vroot | Out-Null"
+        ));
+    }
+
+    lines.join("\n")
+}
+
+fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
 /// Read one JSON control message (`ToGuest`) line from `reader`.
 pub fn read_control_message<R: BufRead>(reader: &mut R) -> Result<Option<ToGuest>> {
     let mut line = String::new();
@@ -106,54 +244,9 @@ pub fn write_control_message<W: Write>(writer: &mut W, msg: &ToHost) -> Result<(
     writer.flush().context("flushing ToHost message")
 }
 
-/// Spawn the workload configured by `job`, write `ToHost::Started`, wait for
-/// exit (draining if `ToGuest::Drain` arrives), and write `ToHost::Exited`.
-// [spec:ars:req:arrowslit.guest.job]
-// [spec:ars:req:arrowslit.guest.protocol]
-pub fn run_control_session<R: Read, W: Write>(
-    reader: R,
-    mut writer: W,
-    file_root: &Path,
-    vm_info_path: &Path,
-) -> Result<SessionOutcome> {
-    let mut buf = BufReader::new(reader);
-    let Some(msg) = read_control_message(&mut buf)? else {
-        return Ok(SessionOutcome::Disconnected);
-    };
-    match msg {
-        ToGuest::Snapshot => Ok(SessionOutcome::Snapshot),
-        ToGuest::Drain => Ok(SessionOutcome::DrainedBeforeJob),
-        ToGuest::Job(job) => {
-            ensure!(!job.command.is_empty(), "job command must be nonempty");
-            unpack_job_files(&mut buf, job.files, file_root)?;
-            if let Some(info) = &job.info {
-                write_vm_info(info, vm_info_path)?;
-            }
-            let env = resolve_guest_env(&job, vm_info_path);
-            let mut cmd = Command::new(&job.command[0]);
-            cmd.args(&job.command[1..])
-                .env_clear()
-                .envs(&env)
-                .stdin(Stdio::null())
-                .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit());
-            if let Some(wd) = &job.working_dir {
-                cmd.current_dir(wd);
-            }
-            let mut child = spawn_confined(cmd)?;
-            write_control_message(&mut writer, &ToHost::Started)?;
-            let status = child.wait().context("waiting for guest workload")?;
-            let code = status_code(status);
-            write_control_message(
-                &mut writer,
-                &ToHost::Exited {
-                    success: status.success(),
-                    code: Some(code),
-                },
-            )?;
-            Ok(SessionOutcome::Completed { exit_code: code })
-        }
-    }
+fn write_shared_control<W: Write>(writer: &Arc<Mutex<W>>, msg: &ToHost) -> Result<()> {
+    let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
+    write_control_message(&mut *guard, msg)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,17 +257,320 @@ pub enum SessionOutcome {
     Completed { exit_code: i32 },
 }
 
-fn spawn_confined(mut cmd: Command) -> Result<Child> {
-    let child = cmd.spawn().context("spawning guest workload")?;
+/// Run a guest control session with default no-op transport hooks (suitable for
+/// non-stdio/non-bridge unit tests).
+pub fn run_control_session<R: Read + Send + 'static, W: Write + Send + 'static>(
+    reader: R,
+    writer: W,
+    file_root: &Path,
+    vm_info_path: &Path,
+) -> Result<SessionOutcome> {
+    run_control_session_with_hooks(reader, writer, file_root, vm_info_path, Arc::new(NoopHooks))
+}
+
+/// Spawn the workload configured by `job`, wire framed stdio, SSH agent pipe,
+/// scoped TCP bridges, and concurrent `ToGuest::Drain` handling, and emit
+/// `ToHost::Started` / `ToHost::Exited`.
+// [spec:ars:req:arrowslit.guest.job]
+// [spec:ars:req:arrowslit.guest.protocol]
+// [spec:ars:req:arrowslit.isolation.signing]
+pub fn run_control_session_with_hooks<R: Read + Send + 'static, W: Write + Send + 'static>(
+    reader: R,
+    writer: W,
+    file_root: &Path,
+    vm_info_path: &Path,
+    hooks: Arc<dyn GuestHooks>,
+) -> Result<SessionOutcome> {
+    let mut buf = BufReader::new(reader);
+    let Some(msg) = read_control_message(&mut buf)? else {
+        return Ok(SessionOutcome::Disconnected);
+    };
+    match msg {
+        ToGuest::Snapshot => Ok(SessionOutcome::Snapshot),
+        ToGuest::Drain => Ok(SessionOutcome::DrainedBeforeJob),
+        ToGuest::Job(job) => {
+            ensure!(!job.command.is_empty(), "job command must be nonempty");
+            hooks.prepare_storage(&job)?;
+            unpack_job_files(&mut buf, job.files, file_root)?;
+            if let Some(info) = &job.info {
+                write_vm_info(info, vm_info_path)?;
+            }
+
+            let writer = Arc::new(Mutex::new(writer));
+            let done = Arc::new(AtomicBool::new(false));
+            let mut helpers: Vec<thread::JoinHandle<()>> = Vec::new();
+
+            for (index, endpoint) in job.bridges.iter().enumerate() {
+                helpers.push(spawn_bridge_listener(
+                    index,
+                    endpoint,
+                    writer.clone(),
+                    hooks.clone(),
+                    done.clone(),
+                )?);
+            }
+
+            #[cfg(windows)]
+            if job.ssh_agent {
+                helpers.push(spawn_ssh_agent_pipe(
+                    writer.clone(),
+                    hooks.clone(),
+                    done.clone(),
+                ));
+            }
+
+            let env = resolve_guest_env(&job, vm_info_path);
+            let mut cmd = Command::new(&job.command[0]);
+            cmd.args(&job.command[1..]).env_clear().envs(&env);
+            if job.stdio {
+                cmd.stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+            } else {
+                cmd.stdin(Stdio::null())
+                    .stdout(Stdio::inherit())
+                    .stderr(Stdio::inherit());
+            }
+            if let Some(wd) = &job.working_dir {
+                cmd.current_dir(wd);
+            }
+            let (mut child, handle) = spawn_confined(cmd)?;
+            let child_pid = child.id();
+
+            write_shared_control(&writer, &ToHost::Started)?;
+
+            let drain_done = done.clone();
+            let drain_handle = handle.clone();
+            let drain_thread = thread::spawn(move || {
+                let mut drain_count = 0u8;
+                while !drain_done.load(Ordering::Acquire) {
+                    match read_control_message(&mut buf) {
+                        Ok(Some(ToGuest::Drain)) => {
+                            drain_count = drain_count.saturating_add(1);
+                            signal_child_drain(child_pid, &drain_handle, drain_count > 1);
+                        }
+                        Ok(Some(_)) => {}
+                        Ok(None) | Err(_) => break,
+                    }
+                }
+            });
+
+            let status: ExitStatus = if job.stdio {
+                let (from_host, to_host) = hooks.connect_stdio()?;
+                relay_child_stdio(&mut child, from_host, to_host)?
+            } else {
+                child.wait().context("waiting for guest workload")?
+            };
+
+            done.store(true, Ordering::Release);
+            drop(handle);
+            let code = status_code(status);
+            write_shared_control(
+                &writer,
+                &ToHost::Exited {
+                    success: status.success(),
+                    code: Some(code),
+                },
+            )?;
+            for h in helpers {
+                let _ = h.join();
+            }
+            drop(drain_thread);
+            Ok(SessionOutcome::Completed { exit_code: code })
+        }
+    }
+}
+
+fn spawn_bridge_listener<W: Write + Send + 'static>(
+    index: usize,
+    endpoint: &GuestEndpoint,
+    writer: Arc<Mutex<W>>,
+    hooks: Arc<dyn GuestHooks>,
+    done: Arc<AtomicBool>,
+) -> Result<thread::JoinHandle<()>> {
+    let port = match endpoint {
+        GuestEndpoint::Tcp { port } => *port,
+        GuestEndpoint::Unix { path } => {
+            bail!("Windows guest bridge {path:?} requires TCP endpoint")
+        }
+    };
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .with_context(|| format!("binding guest bridge TCP port {port}"))?;
+    listener.set_nonblocking(true)?;
+    Ok(thread::spawn(move || {
+        while !done.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((client, _)) => {
+                    let _ = client.set_nonblocking(false);
+                    if write_shared_control(&writer, &ToHost::Bridge { index }).is_err() {
+                        break;
+                    }
+                    let Ok((mut host_r, mut host_w)) = hooks.connect_bridge(index) else {
+                        continue;
+                    };
+                    let Ok(mut client_r) = client.try_clone() else {
+                        continue;
+                    };
+                    let mut client_w = client;
+                    thread::spawn(move || {
+                        let up = thread::spawn(move || {
+                            let _ = io::copy(&mut client_r, &mut host_w);
+                        });
+                        let _ = io::copy(&mut host_r, &mut client_w);
+                        let _ = client_w.shutdown(Shutdown::Both);
+                        let _ = up.join();
+                    });
+                }
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                Err(_) => break,
+            }
+        }
+    }))
+}
+
+#[cfg(windows)]
+fn spawn_ssh_agent_pipe<W: Write + Send + 'static>(
+    writer: Arc<Mutex<W>>,
+    hooks: Arc<dyn GuestHooks>,
+    done: Arc<AtomicBool>,
+) -> thread::JoinHandle<()> {
+    // Authenticated Users inside this single-use VM may use the signing pipe.
+    const GUEST_AGENT_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
+    thread::spawn(move || {
+        while !done.load(Ordering::Acquire) {
+            let Ok(mut conn) =
+                arrowslit::pipe::accept_secure_pipe(Path::new(SSH_AGENT_PIPE), GUEST_AGENT_SDDL)
+            else {
+                thread::sleep(Duration::from_millis(100));
+                continue;
+            };
+            if done.load(Ordering::Acquire) {
+                break;
+            }
+            if write_shared_control(&writer, &ToHost::SshAgent).is_err() {
+                break;
+            }
+            let Ok((mut host_r, mut host_w)) = hooks.connect_ssh_agent() else {
+                continue;
+            };
+            let Ok(mut pipe_w) = conn.try_clone() else {
+                continue;
+            };
+            thread::spawn(move || {
+                let down = thread::spawn(move || {
+                    let _ = io::copy(&mut host_r, &mut pipe_w);
+                });
+                let _ = io::copy(conn.file_mut(), &mut host_w);
+                let _ = down.join();
+            });
+        }
+    })
+}
+
+#[cfg(windows)]
+type ConfinedHandle = Arc<Mutex<Option<arrowslit::job::JobObject>>>;
+#[cfg(not(windows))]
+type ConfinedHandle = Arc<()>;
+
+fn spawn_confined(mut cmd: Command) -> Result<(Child, ConfinedHandle)> {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NEW_PROCESS_GROUP lets CTRL_BREAK_EVENT target the workload cleanly.
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        let child = cmd.spawn().context("spawning guest workload")?;
         let job = arrowslit::job::JobObject::create_kill_on_close()?;
         job.assign(&child)?;
-        // Keep the Job Object handle alive until the guest agent exits so the
-        // entire workload tree is terminated if the agent shuts down.
-        std::mem::forget(job);
+        Ok((child, Arc::new(Mutex::new(Some(job)))))
     }
-    Ok(child)
+    #[cfg(not(windows))]
+    {
+        let child = cmd.spawn().context("spawning guest workload")?;
+        Ok((child, Arc::new(())))
+    }
+}
+
+fn signal_child_drain(pid: u32, handle: &ConfinedHandle, force: bool) {
+    #[cfg(windows)]
+    {
+        if !force && arrowslit::job::send_ctrl_break(pid) {
+            return;
+        }
+        if let Ok(guard) = handle.lock()
+            && let Some(job) = guard.as_ref()
+        {
+            let _ = job.terminate(137);
+        }
+    }
+    #[cfg(unix)]
+    {
+        let _ = handle;
+        let sig = if force {
+            nix::sys::signal::Signal::SIGKILL
+        } else {
+            nix::sys::signal::Signal::SIGTERM
+        };
+        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), sig);
+    }
+}
+
+#[cfg(windows)]
+struct HvGuestHooks;
+
+#[cfg(windows)]
+impl GuestHooks for HvGuestHooks {
+    fn prepare_storage(&self, job: &Job) -> Result<()> {
+        if job.cache.is_none() && job.volumes.is_empty() {
+            return Ok(());
+        }
+        let script = build_volume_mount_script(job.cache.as_ref(), &job.volumes);
+        let status = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &script,
+            ])
+            .status()
+            .context("running Windows guest volume mount script")?;
+        ensure!(status.success(), "volume mount script failed ({status})");
+        Ok(())
+    }
+
+    fn connect_stdio(&self) -> Result<DuplexStream> {
+        let s =
+            crate::windows::hv_socket::HvStream::connect(&crate::windows::hv_socket::HvAddr::new(
+                crate::windows::hv_socket::HV_GUID_PARENT,
+                crate::windows::protocol::STDIO_PORT,
+            )?)?;
+        Ok((Box::new(s.clone()), Box::new(s)))
+    }
+
+    fn connect_ssh_agent(&self) -> Result<DuplexStream> {
+        let s =
+            crate::windows::hv_socket::HvStream::connect(&crate::windows::hv_socket::HvAddr::new(
+                crate::windows::hv_socket::HV_GUID_PARENT,
+                crate::windows::protocol::SSH_AGENT_PORT,
+            )?)?;
+        Ok((Box::new(s.clone()), Box::new(s)))
+    }
+
+    fn connect_bridge(&self, index: usize) -> Result<DuplexStream> {
+        let port = crate::windows::protocol::BRIDGE_PORT_BASE
+            .checked_add(index as u32)
+            .context("bridge port overflow")?;
+        let s =
+            crate::windows::hv_socket::HvStream::connect(&crate::windows::hv_socket::HvAddr::new(
+                crate::windows::hv_socket::HV_GUID_PARENT,
+                port,
+            )?)?;
+        Ok((Box::new(s.clone()), Box::new(s)))
+    }
 }
 
 /// Guest entrypoint for `arsonist windows-guest` inside `windows-hyperv` VMs.
@@ -186,41 +582,29 @@ pub fn run() -> Result<()> {
     use crate::windows::protocol::CONTROL_PORT;
 
     let listener = HvListener::bind(&HvAddr::new(HV_GUID_WILDCARD, CONTROL_PORT)?)?;
+    let hooks: Arc<dyn GuestHooks> = Arc::new(HvGuestHooks);
     loop {
-        let mut stream = listener.accept()?;
-        let mut read_half = HvStreamBorrow(&mut stream);
-        let mut out_buf = Vec::new();
-        let outcome = run_control_session(
-            &mut read_half,
-            &mut out_buf,
+        let stream = listener.accept()?;
+        let outcome = run_control_session_with_hooks(
+            stream.clone(),
+            stream,
             Path::new(r"C:\"),
             Path::new(VM_INFO_PATH),
+            hooks.clone(),
         )?;
-        if !out_buf.is_empty() {
-            let _ = stream.write_all(&out_buf);
-            let _ = stream.flush();
-        }
         if outcome != SessionOutcome::Snapshot {
             return Ok(());
         }
     }
 }
 
-#[cfg(windows)]
-struct HvStreamBorrow<'a>(&'a mut crate::windows::hv_socket::HvStream);
-
-#[cfg(windows)]
-impl Read for HvStreamBorrow<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.0.read(buf)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
+    use std::net::TcpStream;
 
     use super::*;
+    use crate::sandbox::io::{StdioFrame, read_frame, write_frame};
 
     // [spec:ars:req:arrowslit.guest.job/test]
     // [spec:ars:req:arrowslit.isolation.signing/test]
@@ -261,16 +645,14 @@ mod tests {
     #[test]
     fn control_session_handles_snapshot_and_job_exit() {
         let snap_wire = format!("{}\n", serde_json::to_string(&ToGuest::Snapshot).unwrap());
-        let mut out = Vec::new();
         let outcome = run_control_session(
-            Cursor::new(snap_wire.as_bytes()),
-            &mut out,
+            Cursor::new(snap_wire.into_bytes()),
+            Vec::new(),
             &std::env::temp_dir(),
             &std::env::temp_dir().join("arsonist-unused-vm.json"),
         )
         .unwrap();
         assert_eq!(outcome, SessionOutcome::Snapshot);
-        assert!(out.is_empty());
 
         let dir = std::env::temp_dir().join(format!("arsonist-wguest-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -305,12 +687,27 @@ mod tests {
             "{}\n",
             serde_json::to_string(&ToGuest::Job(Box::new(job))).unwrap()
         );
-        let mut responses = Vec::new();
-        let outcome =
-            run_control_session(Cursor::new(wire.as_bytes()), &mut responses, &dir, &vm_json)
-                .unwrap();
+        let shared = Arc::new(Mutex::new(Vec::<u8>::new()));
+        struct BufWriter(Arc<Mutex<Vec<u8>>>);
+        impl Write for BufWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let outcome = run_control_session(
+            Cursor::new(wire.into_bytes()),
+            BufWriter(shared.clone()),
+            &dir,
+            &vm_json,
+        )
+        .unwrap();
         assert_eq!(outcome, SessionOutcome::Completed { exit_code: 0 });
         assert!(vm_json.is_file());
+        let responses = shared.lock().unwrap().clone();
         let lines: Vec<ToHost> = String::from_utf8(responses)
             .unwrap()
             .lines()
@@ -327,5 +724,181 @@ mod tests {
             ]
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn guest_session_relays_stdio_and_async_drain() {
+        // Loopback TCP pair serves as the full-duplex control stream.
+        let ctrl_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ctrl_addr = ctrl_srv.local_addr().unwrap();
+        let stdio_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stdio_addr = stdio_srv.local_addr().unwrap();
+
+        struct LoopbackHooks(std::net::SocketAddr);
+        impl GuestHooks for LoopbackHooks {
+            fn connect_stdio(&self) -> Result<DuplexStream> {
+                let s = TcpStream::connect(self.0)?;
+                Ok((Box::new(s.try_clone()?), Box::new(s)))
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("arsonist-wstdio-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let dir_c = dir.clone();
+
+        let guest = thread::spawn(move || {
+            let (conn, _) = ctrl_srv.accept().unwrap();
+            let reader = conn.try_clone().unwrap();
+            run_control_session_with_hooks(
+                reader,
+                conn,
+                &dir_c,
+                &dir_c.join("vm.json"),
+                Arc::new(LoopbackHooks(stdio_addr)),
+            )
+            .unwrap()
+        });
+
+        let mut host = TcpStream::connect(ctrl_addr).unwrap();
+        let mut host_in = BufReader::new(host.try_clone().unwrap());
+
+        #[cfg(unix)]
+        let command = vec!["/bin/sh".into(), "-c".into(), "cat; exec sleep 30".into()];
+        #[cfg(windows)]
+        let command = vec!["cmd.exe".into(), "/C".into(), "more".into()];
+
+        let job = Job {
+            env: vec![],
+            command,
+            working_dir: None,
+            cache: None,
+            files: 0,
+            ssh_agent: false,
+            stdio: true,
+            bridges: vec![],
+            volumes: vec![],
+            info: None,
+            entropy_seed: None,
+        };
+        writeln!(
+            host,
+            "{}",
+            serde_json::to_string(&ToGuest::Job(Box::new(job))).unwrap()
+        )
+        .unwrap();
+        host.flush().unwrap();
+
+        let mut started_line = String::new();
+        host_in.read_line(&mut started_line).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ToHost>(started_line.trim()).unwrap(),
+            ToHost::Started
+        );
+
+        let (mut stdio_stream, _) = stdio_srv.accept().unwrap();
+        write_frame(&mut stdio_stream, &StdioFrame::Stdin(b"hello".to_vec())).unwrap();
+        write_frame(&mut stdio_stream, &StdioFrame::StdinEof).unwrap();
+
+        let frame = read_frame(&mut stdio_stream).unwrap();
+        assert_eq!(frame, Some(StdioFrame::Stdout(b"hello".to_vec())));
+
+        // Send async Drain while the child is sleeping; it should terminate promptly.
+        writeln!(host, "{}", serde_json::to_string(&ToGuest::Drain).unwrap()).unwrap();
+        host.flush().unwrap();
+
+        let mut exited_line = String::new();
+        host_in.read_line(&mut exited_line).unwrap();
+        assert!(matches!(
+            serde_json::from_str::<ToHost>(exited_line.trim()).unwrap(),
+            ToHost::Exited { .. }
+        ));
+        let _ = guest.join().unwrap();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn volume_mount_script_and_cache_prune_work() {
+        let dir = std::env::temp_dir().join(format!("arsonist-wcache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("sub/file.txt"), b"x").unwrap();
+
+        assert!(!prune_cache_if_over_usage(&dir, 0.5, 0.9).unwrap());
+        assert!(dir.join("sub/file.txt").is_file());
+        assert!(prune_cache_if_over_usage(&dir, 0.95, 0.9).unwrap());
+        assert!(fs::read_dir(&dir).unwrap().next().is_none());
+        fs::remove_dir_all(dir).unwrap();
+
+        let script = build_volume_mount_script(
+            Some(&Cache {
+                paths: vec![r"C:\cache\cargo".into()],
+                reset_usage: 0.9,
+            }),
+            &[GuestVolume {
+                label: "av-0001".into(),
+                guest_path: r"C:\tenant".into(),
+            }],
+        );
+        assert!(script.contains(CACHE_LABEL));
+        assert!(script.contains("av-0001"));
+        assert!(script.contains(r"C:\cache\cargo"));
+        assert!(script.contains(r"C:\tenant"));
+        assert!(script.contains("Junction"));
+    }
+
+    #[test]
+    fn guest_bridge_listener_relays_tcp_and_notifies_host() {
+        let host_backend = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host_addr = host_backend.local_addr().unwrap();
+        let backend_thread = thread::spawn(move || {
+            let (mut s, _) = host_backend.accept().unwrap();
+            let mut buf = [0u8; 4];
+            s.read_exact(&mut buf).unwrap();
+            assert_eq!(&buf, b"ping");
+            s.write_all(b"pong").unwrap();
+        });
+
+        struct BridgeHooks(std::net::SocketAddr);
+        impl GuestHooks for BridgeHooks {
+            fn connect_bridge(&self, index: usize) -> Result<DuplexStream> {
+                assert_eq!(index, 0);
+                let s = TcpStream::connect(self.0)?;
+                Ok((Box::new(s.try_clone()?), Box::new(s)))
+            }
+        }
+
+        // Reserve an ephemeral loopback port, then hand it to spawn_bridge_listener.
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let guest_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let writer = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let done = Arc::new(AtomicBool::new(false));
+        let handle = spawn_bridge_listener(
+            0,
+            &GuestEndpoint::Tcp { port: guest_port },
+            writer.clone(),
+            Arc::new(BridgeHooks(host_addr)),
+            done.clone(),
+        )
+        .unwrap();
+
+        let mut client = TcpStream::connect(("127.0.0.1", guest_port)).unwrap();
+        client.write_all(b"ping").unwrap();
+        let mut reply = [0u8; 4];
+        client.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"pong");
+        drop(client);
+
+        done.store(true, Ordering::Release);
+        handle.join().unwrap();
+        backend_thread.join().unwrap();
+
+        let notices = String::from_utf8(writer.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ToHost>(notices.trim()).unwrap(),
+            ToHost::Bridge { index: 0 }
+        );
     }
 }
