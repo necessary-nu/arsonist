@@ -392,7 +392,8 @@ pub fn warm_snapshot(
         serial_log: Some(staging.join("serial.log")),
     };
 
-    let capture = capture_warming_vm(&qemu_cfg, &staging);
+    let settle = Duration::from_secs(config.windows_kvm.snapshot_settle_secs);
+    let capture = capture_warming_vm(&qemu_cfg, &staging, settle);
     if let Err(err) = capture {
         let _ = fs::remove_dir_all(&staging);
         return Err(err);
@@ -438,12 +439,18 @@ pub(crate) fn make_snapshot_world_readable(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn snapshot_settle_remaining(elapsed: Duration, settle: Duration) -> Option<Duration> {
+    settle.checked_sub(elapsed).filter(|d| !d.is_zero())
+}
+
 #[cfg(target_os = "linux")]
-fn capture_warming_vm(qemu_cfg: &QemuConfig, staging: &Path) -> Result<()> {
+fn capture_warming_vm(qemu_cfg: &QemuConfig, staging: &Path, settle: Duration) -> Result<()> {
     use std::io::{Read, Write};
+    use std::time::Instant;
 
     use crate::windows::protocol::ToGuest;
 
+    let boot_started = Instant::now();
     let mut inst = QemuInstance::spawn(qemu_cfg)?;
     let mut qmp = QmpClient::connect_unix(inst.qmp_socket(), Duration::from_secs(10))?;
 
@@ -452,6 +459,13 @@ fn capture_warming_vm(qemu_cfg: &QemuConfig, staging: &Path) -> Result<()> {
         vsock::CONTROL_PORT,
         Duration::from_secs(180),
     )?;
+    if let Some(remaining) = snapshot_settle_remaining(boot_started.elapsed(), settle) {
+        info!(
+            "waiting {}s for Windows post-boot background activity to settle before snapshot",
+            remaining.as_secs()
+        );
+        std::thread::sleep(remaining);
+    }
     writeln!(stream, "{}", serde_json::to_string(&ToGuest::Snapshot)?)?;
     stream.flush()?;
     let mut eof_buf = [0u8; 64];
@@ -467,7 +481,7 @@ fn capture_warming_vm(qemu_cfg: &QemuConfig, staging: &Path) -> Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn capture_warming_vm(_qemu_cfg: &QemuConfig, _staging: &Path) -> Result<()> {
+fn capture_warming_vm(_qemu_cfg: &QemuConfig, _staging: &Path, _settle: Duration) -> Result<()> {
     anyhow::bail!("windows-kvm snapshot warming requires Linux x86_64")
 }
 
@@ -755,5 +769,25 @@ mod tests {
         assert!(!snap.exists());
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn snapshot_settle_remaining_accounts_for_boot_time() {
+        assert_eq!(
+            snapshot_settle_remaining(Duration::from_secs(25), Duration::from_secs(90)),
+            Some(Duration::from_secs(65))
+        );
+        assert_eq!(
+            snapshot_settle_remaining(Duration::from_secs(90), Duration::from_secs(90)),
+            None
+        );
+        assert_eq!(
+            snapshot_settle_remaining(Duration::from_secs(120), Duration::from_secs(90)),
+            None
+        );
+        assert_eq!(
+            snapshot_settle_remaining(Duration::from_secs(0), Duration::from_secs(0)),
+            None
+        );
     }
 }

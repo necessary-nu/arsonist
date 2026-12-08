@@ -55,6 +55,8 @@ pub trait GuestHooks: Send + Sync + 'static {
     fn sync_clock_utc(&self, _unix_secs: u64) -> Result<()> {
         Ok(())
     }
+
+    fn prepare_snapshot(&self) {}
 }
 
 /// Guest-side control/stdio/bridge transport selected at startup.
@@ -318,7 +320,10 @@ pub fn run_control_session_with_hooks<R: Read + Send + 'static, W: Write + Send 
         return Ok(SessionOutcome::Disconnected);
     };
     match msg {
-        ToGuest::Snapshot => Ok(SessionOutcome::Snapshot),
+        ToGuest::Snapshot => {
+            hooks.prepare_snapshot();
+            Ok(SessionOutcome::Snapshot)
+        }
         ToGuest::Drain => Ok(SessionOutcome::DrainedBeforeJob),
         ToGuest::Job(job) => {
             ensure!(!job.command.is_empty(), "job command must be nonempty");
@@ -615,6 +620,10 @@ impl GuestHooks for HvGuestHooks {
     fn sync_clock_utc(&self, unix_secs: u64) -> Result<()> {
         arrowslit::viosock::set_system_time_utc(unix_secs)
     }
+
+    fn prepare_snapshot(&self) {
+        flush_windows_memory_for_snapshot();
+    }
 }
 
 #[cfg(windows)]
@@ -655,6 +664,130 @@ impl GuestHooks for VioSockGuestHooks {
 
     fn sync_clock_utc(&self, unix_secs: u64) -> Result<()> {
         arrowslit::viosock::set_system_time_utc(unix_secs)
+    }
+
+    fn prepare_snapshot(&self) {
+        flush_windows_memory_for_snapshot();
+    }
+}
+
+/// Best-effort flush of modified pages and purge of the Windows Standby Cache
+/// right before a warm snapshot so `snapshot.mem` stays lean and clones do not
+/// inherit stale boot file cache.
+#[cfg(windows)]
+fn flush_windows_memory_for_snapshot() {
+    use std::ffi::{CString, c_void};
+
+    const TOKEN_ADJUST_PRIVILEGES: u32 = 0x0020;
+    const TOKEN_QUERY: u32 = 0x0008;
+    const SE_PRIVILEGE_ENABLED: u32 = 0x0000_0002;
+    const SYSTEM_MEMORY_LIST_INFORMATION: u32 = 80;
+    const MEMORY_FLUSH_MODIFIED_LIST: i32 = 3;
+    const MEMORY_PURGE_STANDBY_LIST: i32 = 4;
+
+    #[repr(C)]
+    struct Luid {
+        low_part: u32,
+        high_part: i32,
+    }
+
+    #[repr(C)]
+    struct LuidAndAttributes {
+        luid: Luid,
+        attributes: u32,
+    }
+
+    #[repr(C)]
+    struct TokenPrivileges {
+        privilege_count: u32,
+        privileges: [LuidAndAttributes; 1],
+    }
+
+    type NtSetSystemInformationFn = unsafe extern "system" fn(u32, *mut c_void, u32) -> i32;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn GetModuleHandleA(module_name: *const i8) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, proc_name: *const i8) -> *mut c_void;
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn OpenProcessToken(
+            process_handle: *mut c_void,
+            desired_access: u32,
+            token_handle: *mut *mut c_void,
+        ) -> i32;
+        fn LookupPrivilegeValueA(system_name: *const i8, name: *const i8, luid: *mut Luid) -> i32;
+        fn AdjustTokenPrivileges(
+            token_handle: *mut c_void,
+            disable_all: i32,
+            new_state: *const TokenPrivileges,
+            buffer_length: u32,
+            previous_state: *mut c_void,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    unsafe {
+        let mut token: *mut c_void = std::ptr::null_mut();
+        if OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        ) != 0
+            && !token.is_null()
+        {
+            if let Ok(priv_name) = CString::new("SeProfileSingleProcessPrivilege") {
+                let mut luid = Luid {
+                    low_part: 0,
+                    high_part: 0,
+                };
+                if LookupPrivilegeValueA(std::ptr::null(), priv_name.as_ptr(), &mut luid) != 0 {
+                    let tp = TokenPrivileges {
+                        privilege_count: 1,
+                        privileges: [LuidAndAttributes {
+                            luid,
+                            attributes: SE_PRIVILEGE_ENABLED,
+                        }],
+                    };
+                    let _ = AdjustTokenPrivileges(
+                        token,
+                        0,
+                        &tp,
+                        0,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                    );
+                }
+            }
+            let _ = CloseHandle(token);
+        }
+
+        let (Ok(dll), Ok(sym)) = (
+            CString::new("ntdll.dll"),
+            CString::new("NtSetSystemInformation"),
+        ) else {
+            return;
+        };
+        let ntdll = GetModuleHandleA(dll.as_ptr());
+        if ntdll.is_null() {
+            return;
+        }
+        let proc = GetProcAddress(ntdll, sym.as_ptr());
+        if proc.is_null() {
+            return;
+        }
+        let nt_set: NtSetSystemInformationFn = std::mem::transmute(proc);
+        for mut cmd in [MEMORY_FLUSH_MODIFIED_LIST, MEMORY_PURGE_STANDBY_LIST] {
+            let _ = nt_set(
+                SYSTEM_MEMORY_LIST_INFORMATION,
+                (&mut cmd as *mut i32).cast::<c_void>(),
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
     }
 }
 
@@ -752,15 +885,25 @@ mod tests {
     // [spec:ars:req:arrowslit.guest.protocol/test]
     #[test]
     fn control_session_handles_snapshot_and_job_exit() {
+        struct SnapshotHook(Arc<AtomicBool>);
+        impl GuestHooks for SnapshotHook {
+            fn prepare_snapshot(&self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let snap_called = Arc::new(AtomicBool::new(false));
         let snap_wire = format!("{}\n", serde_json::to_string(&ToGuest::Snapshot).unwrap());
-        let outcome = run_control_session(
+        let outcome = run_control_session_with_hooks(
             Cursor::new(snap_wire.into_bytes()),
             Vec::new(),
             &std::env::temp_dir(),
             &std::env::temp_dir().join("arsonist-unused-vm.json"),
+            Arc::new(SnapshotHook(snap_called.clone())),
         )
         .unwrap();
         assert_eq!(outcome, SessionOutcome::Snapshot);
+        assert!(snap_called.load(Ordering::SeqCst));
 
         let dir = std::env::temp_dir().join(format!("arsonist-wguest-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);

@@ -21,6 +21,8 @@ impl Default for Arrowslit {
     }
 }
 
+pub const DEFAULT_SNAPSHOT_SETTLE_SECS: u64 = 90;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct WindowsKvm {
@@ -40,6 +42,10 @@ pub struct WindowsKvm {
     /// KVM Utility VM used to host standard `windows/amd64` OCI container images
     /// with process-isolated HCS (`HvPartition: false`).
     pub uvm_image: Option<String>,
+    /// Minimum seconds after boot before capturing a warm `MAP_PRIVATE` snapshot,
+    /// letting Windows finish delayed-start services and zero-page scrubbing so
+    /// clones do not independently CoW-dirty those pages after resume.
+    pub snapshot_settle_secs: u64,
 }
 
 impl Default for WindowsKvm {
@@ -52,6 +58,7 @@ impl Default for WindowsKvm {
             swtpm: PathBuf::from("/usr/bin/swtpm"),
             mkfs_ntfs: PathBuf::from("/usr/sbin/mkfs.ntfs"),
             uvm_image: None,
+            snapshot_settle_secs: DEFAULT_SNAPSHOT_SETTLE_SECS,
         }
     }
 }

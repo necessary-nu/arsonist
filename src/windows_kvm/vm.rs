@@ -170,11 +170,11 @@ pub fn build_qemu_args(cfg: &QemuConfig) -> Result<Vec<String>> {
         "virtio-scsi-pci,id=scsi0".into(),
         "-blockdev".into(),
         format!(
-            "driver=qcow2,node-name=osdisk,file.driver=file,file.filename={}",
+            "driver=qcow2,node-name=osdisk,discard=unmap,detect-zeroes=unmap,file.driver=file,file.filename={}",
             cfg.boot_disk.display()
         ),
         "-device".into(),
-        "scsi-hd,id=os0,bus=scsi0.0,lun=0,drive=osdisk,bootindex=1".into(),
+        "scsi-hd,id=os0,bus=scsi0.0,lun=0,drive=osdisk,bootindex=1,rotation_rate=1".into(),
         "-device".into(),
         format!("vhost-vsock-pci,id=vsock0,guest-cid={}", cfg.vsock_cid),
     ]);
@@ -512,6 +512,12 @@ mod tests {
         assert!(joined.contains(
             "memory-backend-file,id=ram0,mem-path=/tmp/snap/snapshot.mem,size=4294967296,share=off,readonly=on,rom=off"
         ));
+        assert!(joined.contains("discard=unmap,detect-zeroes=unmap"));
+        assert!(
+            joined.contains(
+                "scsi-hd,id=os0,bus=scsi0.0,lun=0,drive=osdisk,bootindex=1,rotation_rate=1"
+            )
+        );
         assert!(joined.contains("vhost-vsock-pci,id=vsock0,guest-cid=10"));
         assert!(joined.contains("tpm-tis,tpmdev=tpm0"));
         assert!(joined.contains("tap,id=net0,fd=7"));

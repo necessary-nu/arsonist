@@ -943,6 +943,7 @@ memory = "4G"
         )
         .unwrap();
         assert_eq!(example.backend, Backend::WindowsKvm);
+        assert_eq!(example.windows_kvm.snapshot_settle_secs, 90);
         assert_eq!(example.pools["win"].vcpus(), 4);
         assert_eq!(example.pools["win"].memory_mib(), 4096);
 
@@ -951,6 +952,7 @@ backend = "windows-kvm"
 
 [windows_kvm]
 uvm_image = "ghcr.io/example/win2025-uvm:latest"
+snapshot_settle_secs = 0
 
 [cache]
 paths = ['C:\cache\cargo']
@@ -962,6 +964,7 @@ memory = "2G"
 "#;
         let parsed = parse(uvm_cfg).unwrap();
         assert_eq!(parsed.backend, Backend::WindowsKvm);
+        assert_eq!(parsed.windows_kvm.snapshot_settle_secs, 0);
         assert_eq!(
             parsed.windows_kvm.uvm_image.as_deref(),
             Some("ghcr.io/example/win2025-uvm:latest")

@@ -9,6 +9,7 @@ qemu = "/usr/bin/qemu-system-x86_64"
 qemu_img = "/usr/bin/qemu-img"
 swtpm = "/usr/bin/swtpm"
 mkfs_ntfs = "/usr/sbin/mkfs.ntfs"
+snapshot_settle_secs = 90
 # Optional: point at a stripped Windows Server 2025 LTSC Server Core KVM UVM
 # image (built with scripts/build-windows-kvm-uvm.sh) to run standard
 # windows/amd64 OCI container images with HvPartition:false inside KVM.
