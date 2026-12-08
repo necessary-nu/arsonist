@@ -394,9 +394,8 @@ pub fn pull_one(config: &Config, image: &str) -> Result<bool> {
         crate::backend::Backend::Firecracker => build_image(c, r, res, d, compression),
         crate::backend::Backend::Crabapple => macos::build(c, r, res, d),
         crate::backend::Backend::WindowsContainer => windows::build_container(c, r, res, d),
-        crate::backend::Backend::WindowsHyperv | crate::backend::Backend::WindowsKvm => {
-            windows::build_vm(c, r, res, d)
-        }
+        crate::backend::Backend::WindowsHyperv => windows::build_vm(c, r, res, d),
+        crate::backend::Backend::WindowsKvm => windows::build_kvm(c, r, res, d),
     };
     let moved = update(&mut client, &image_dir(config, image), image, &mut build)?;
     if !moved {
@@ -452,6 +451,26 @@ pub fn update_all(config: &Config) -> Result<()> {
             Err(e) => {
                 error!("{}: {e:#}", config.kernel.image);
                 failures.push(config.kernel.image.clone());
+            }
+        }
+    }
+    if config.backend == crate::backend::Backend::WindowsKvm
+        && let Some(uvm_image) = &config.windows_kvm.uvm_image
+    {
+        let mut build = |c: &mut Client, r: &Reference, res: &Resolved, d: &Path| {
+            windows::build_kvm(c, r, res, d)
+        };
+        match update(
+            &mut client,
+            &image_dir(config, uvm_image),
+            uvm_image,
+            &mut build,
+        ) {
+            Ok(false) => info!("{uvm_image}: up to date"),
+            Ok(true) => {}
+            Err(e) => {
+                error!("{uvm_image}: {e:#}");
+                failures.push(uvm_image.clone());
             }
         }
     }

@@ -15,7 +15,30 @@ use crate::{
 };
 
 pub const DISK_FILE: &str = "disk.vhdx";
+pub const DISK_QCOW2_FILE: &str = "disk.qcow2";
+pub const OVMF_VARS_FILE: &str = "ovmf_vars.fd";
+pub const KVM_OVERLAY_FILE: &str = "boot.qcow2";
 pub const LAYERCHAIN_FILE: &str = "layerchain.json";
+
+/// Locate a direct KVM VM base disk (`disk.qcow2` or `disk.vhdx`) inside a
+/// published generation directory and return `(path, qemu_format)`.
+pub fn kvm_base_disk(version_dir: &Path) -> Option<(PathBuf, &'static str)> {
+    let qcow2 = version_dir.join(DISK_QCOW2_FILE);
+    if qcow2.is_file() {
+        return Some((qcow2, "qcow2"));
+    }
+    let vhdx = version_dir.join(DISK_FILE);
+    if vhdx.is_file() {
+        return Some((vhdx, "vhdx"));
+    }
+    None
+}
+
+/// Return the image-bundled `ovmf_vars.fd` template if the generation provided one.
+pub fn kvm_ovmf_vars(version_dir: &Path) -> Option<PathBuf> {
+    let vars = version_dir.join(OVMF_VARS_FILE);
+    vars.is_file().then_some(vars)
+}
 
 /// Per-boot writable storage prepared from an immutable Windows generation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +98,161 @@ pub fn build_container(
         macos: None,
         windows: Some(metadata),
     })
+}
+
+// [spec:ars:req:windows-kvm.images.vm]
+pub fn build_kvm(
+    client: &mut Client,
+    reference: &Reference,
+    resolved: &Resolved,
+    directory: &Path,
+) -> Result<Meta> {
+    let config = client.image_config(reference, &resolved.manifest)?;
+    Platform::WindowsAmd64.check(&config)?;
+    let blobs = download_layers(client, reference, resolved, directory)?;
+    let plan = layers::plan(&blobs)?;
+    let mut probe_meta = Limited {
+        bytes: Vec::new(),
+        limit: 64 * 1024,
+    };
+    let metadata = if layers::extract(&blobs, &plan, "windows.json", &mut probe_meta)? {
+        extract_kvm_vm_bundle_with_meta(&blobs, &plan, &probe_meta.bytes, directory)?
+    } else {
+        stage_kvm_container_blobs(&blobs, directory)?
+    };
+    fs::remove_dir_all(directory.join("blobs"))?;
+    Ok(Meta {
+        image: reference.pinned(&resolved.digest),
+        env: parse_env(config.config.env.as_deref().unwrap_or_default()),
+        entrypoint: config.config.entrypoint.unwrap_or_default(),
+        cmd: config.config.cmd.unwrap_or_default(),
+        user: config.config.user.filter(|s| !s.is_empty()),
+        working_dir: config.config.working_dir.filter(|s| !s.is_empty()),
+        macos: None,
+        windows: Some(metadata),
+    })
+}
+
+// [spec:ars:req:windows-kvm.images.vm]
+fn extract_kvm_vm_bundle_with_meta(
+    blobs: &[PathBuf],
+    plan: &layers::Plan,
+    raw_meta: &[u8],
+    directory: &Path,
+) -> Result<Metadata> {
+    let metadata: Metadata = serde_json::from_slice(raw_meta).context("invalid /windows.json")?;
+    if let Some(template) = &metadata.secure_boot_template {
+        arrowslit::validate_uuid(template)?;
+    }
+
+    let mut extracted_disk = false;
+    for disk_name in [DISK_QCOW2_FILE, DISK_FILE] {
+        let dest = directory.join(disk_name);
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)?;
+        let mut output = Sparse::new(file);
+        if layers::extract(blobs, plan, disk_name, &mut output)? {
+            let file = output.finish()?;
+            ensure!(file.metadata()?.len() > 0, "Windows /{disk_name} is empty");
+            file.sync_all()?;
+            extracted_disk = true;
+            break;
+        }
+        drop(output);
+        let _ = fs::remove_file(&dest);
+    }
+    ensure!(
+        extracted_disk,
+        "Windows KVM VM image lacks regular /{DISK_QCOW2_FILE} or /{DISK_FILE}"
+    );
+
+    let mut ovmf_vars = Limited {
+        bytes: Vec::new(),
+        limit: 16 * 1024 * 1024,
+    };
+    if layers::extract(blobs, plan, OVMF_VARS_FILE, &mut ovmf_vars)? && !ovmf_vars.bytes.is_empty()
+    {
+        fs::write(directory.join(OVMF_VARS_FILE), &ovmf_vars.bytes)?;
+    }
+    Ok(metadata)
+}
+
+/// Stage raw Windows OCI container layer blobs for UVM prep-boot finalization.
+fn stage_kvm_container_blobs(blobs: &[PathBuf], directory: &Path) -> Result<Metadata> {
+    ensure!(!blobs.is_empty(), "Windows container image has no layers");
+    let oci_dir = directory.join("oci-layers");
+    fs::create_dir_all(&oci_dir)?;
+    let mut ordered_top_to_base = Vec::with_capacity(blobs.len());
+    for (idx, blob) in blobs.iter().enumerate() {
+        let name = format!("layer-{idx:03}.blob");
+        let dest = oci_dir.join(&name);
+        if fs::rename(blob, &dest).is_err() {
+            fs::copy(blob, &dest)?;
+        }
+        ordered_top_to_base.insert(0, format!("oci-layers/{name}"));
+    }
+    Ok(Metadata {
+        layers: ordered_top_to_base,
+        enable_ui: false,
+        ..Default::default()
+    })
+}
+
+/// Create an O(1) `qcow2` backing-file overlay referencing `base_disk` without
+/// mutating `base_disk`.
+// [spec:ars:req:windows-kvm.images.vm]
+pub fn create_qcow2_overlay(
+    qemu_img: &Path,
+    base_disk: &Path,
+    base_format: &str,
+    overlay: &Path,
+) -> Result<()> {
+    ensure!(
+        base_disk.is_file(),
+        "base disk missing at {}",
+        base_disk.display()
+    );
+    ensure!(
+        matches!(base_format, "qcow2" | "vhdx" | "raw"),
+        "unsupported backing disk format {base_format:?}"
+    );
+    if let Some(parent) = overlay.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let abs_base = fs::canonicalize(base_disk).unwrap_or_else(|_| base_disk.to_path_buf());
+    let output = std::process::Command::new(qemu_img)
+        .args(["create", "-f", "qcow2", "-F", base_format, "-b"])
+        .arg(&abs_base)
+        .arg(overlay)
+        .output()
+        .with_context(|| format!("running {}", qemu_img.display()))?;
+    ensure!(
+        output.status.success(),
+        "qemu-img create overlay failed ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
+}
+
+/// Prepare a fresh per-boot `qcow2` overlay for a `windows-kvm` VM generation.
+// [spec:ars:req:windows-kvm.images.vm]
+pub fn prepare_kvm_boot_overlay(
+    qemu_img: &Path,
+    version_dir: &Path,
+    boot_dir: &Path,
+) -> Result<PathBuf> {
+    let (base_disk, base_format) = kvm_base_disk(version_dir).with_context(|| {
+        format!(
+            "generation {} has neither {DISK_QCOW2_FILE} nor {DISK_FILE}",
+            version_dir.display()
+        )
+    })?;
+    let overlay = boot_dir.join(KVM_OVERLAY_FILE);
+    create_qcow2_overlay(qemu_img, &base_disk, base_format, &overlay)?;
+    Ok(overlay)
 }
 
 // [spec:ars:req:arrowslit.images.vm]
@@ -612,6 +790,84 @@ mod tests {
             }
         );
         assert_eq!(fs::read(gen_dir.join(DISK_FILE)).unwrap(), b"vhdx-bytes");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // [spec:ars:req:windows-kvm.images.vm/test]
+    #[test]
+    fn kvm_bundle_extracts_and_creates_overlay() {
+        let root = temp_dir("arsonist-win-kvm-img");
+        let qemu_img = Path::new("/usr/bin/qemu-img");
+        let has_qemu_img = qemu_img.is_file();
+        let base_bytes = if has_qemu_img {
+            let base_qcow2 = root.join("src.qcow2");
+            let created = std::process::Command::new(qemu_img)
+                .args(["create", "-f", "qcow2"])
+                .arg(&base_qcow2)
+                .arg("4M")
+                .status()
+                .unwrap();
+            assert!(created.success());
+            fs::read(&base_qcow2).unwrap()
+        } else {
+            b"qcow2-stub-bytes".to_vec()
+        };
+
+        let layer = root.join("layer.tar");
+        let meta_json = br#"{"enable_vtpm":true,"enable_ui":false,"os_build":26100}"#;
+        write_tar(
+            &layer,
+            &[
+                ("windows.json", meta_json),
+                (DISK_QCOW2_FILE, &base_bytes),
+                (OVMF_VARS_FILE, b"ovmf-vars-template"),
+            ],
+        );
+
+        let gen_dir = root.join("gen");
+        fs::create_dir_all(&gen_dir).unwrap();
+        let plan = layers::plan(std::slice::from_ref(&layer)).unwrap();
+        let meta = extract_kvm_vm_bundle_with_meta(&[layer], &plan, meta_json, &gen_dir).unwrap();
+        assert!(meta.enable_vtpm);
+        assert_eq!(meta.os_build, Some(26100));
+        assert_eq!(
+            kvm_base_disk(&gen_dir),
+            Some((gen_dir.join(DISK_QCOW2_FILE), "qcow2"))
+        );
+        assert_eq!(kvm_ovmf_vars(&gen_dir), Some(gen_dir.join(OVMF_VARS_FILE)));
+
+        if has_qemu_img {
+            let boot_dir = root.join("boot");
+            let overlay = prepare_kvm_boot_overlay(qemu_img, &gen_dir, &boot_dir).unwrap();
+            assert!(overlay.is_file());
+            assert_eq!(fs::read(gen_dir.join(DISK_QCOW2_FILE)).unwrap(), base_bytes);
+
+            let info = std::process::Command::new(qemu_img)
+                .args(["info", "--output=json"])
+                .arg(&overlay)
+                .output()
+                .unwrap();
+            assert!(info.status.success());
+            let info_json: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
+            assert_eq!(info_json["format"], "qcow2");
+            assert_eq!(info_json["backing-filename-format"], "qcow2");
+            assert!(
+                info_json["backing-filename"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(DISK_QCOW2_FILE)
+            );
+        }
+
+        // Also verify container blob staging when no windows.json is present.
+        let ctr_dir = root.join("ctr");
+        fs::create_dir_all(&ctr_dir).unwrap();
+        let raw_blob = root.join("blob0");
+        fs::write(&raw_blob, b"tar-bytes").unwrap();
+        let ctr_meta = stage_kvm_container_blobs(&[raw_blob], &ctr_dir).unwrap();
+        assert_eq!(ctr_meta.layers, ["oci-layers/layer-000.blob"]);
+        assert!(ctr_dir.join("oci-layers/layer-000.blob").is_file());
+
         fs::remove_dir_all(root).unwrap();
     }
 

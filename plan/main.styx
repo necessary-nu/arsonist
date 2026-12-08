@@ -2036,6 +2036,14 @@ children (
                     main ([spec:ars:req:windows-kvm.images.vm])
                 }
                 deps (windows-kvm.config)
+                log (
+                    {
+                        at 2026-12-08T18:50:09.198685269Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {
