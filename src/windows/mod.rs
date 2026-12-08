@@ -7,3 +7,4 @@ pub mod hv_socket;
 pub mod network;
 pub mod protocol;
 pub mod runtime;
+pub mod service;

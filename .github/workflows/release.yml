@@ -48,8 +48,29 @@ jobs:
           name: release-macos
           path: dist/*
 
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo test --workspace --locked
+      - run: cargo build --workspace --release --locked
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          foreach ($bin in @("arsonist", "bao-ssh-agent", "arrowslit")) {
+            $dst = "dist/$bin-x86_64-windows.exe"
+            Copy-Item "target/release/$bin.exe" $dst
+            $hash = (Get-FileHash $dst -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $bin-x86_64-windows.exe" | Set-Content "$dst.sha256"
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: dist/*
+
   publish:
-    needs: [linux, macos]
+    needs: [linux, macos, windows]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v8

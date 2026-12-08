@@ -30,7 +30,7 @@ const EXAMPLE_CONFIG: &str = include_str!("../config.example.toml");
 #[cfg(target_os = "macos")]
 const EXAMPLE_CONFIG: &str = include_str!("../config.macos.example.toml");
 #[cfg(target_os = "windows")]
-const EXAMPLE_CONFIG: &str = include_str!("../config.example.toml");
+const EXAMPLE_CONFIG: &str = include_str!("../config.windows.example.toml");
 
 pub fn install(config: &Config, print: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
@@ -44,6 +44,16 @@ pub fn install(config: &Config, print: bool) -> Result<()> {
         }
         #[cfg(target_os = "macos")]
         (Backend::Crabapple, false) => crate::launchd::install(config),
+        (Backend::WindowsContainer | Backend::WindowsHyperv, true) => {
+            for spec in crate::windows::service::render_services(&exe, config)? {
+                println!("# {}\n{}", spec.name, serde_json::to_string_pretty(&spec)?);
+            }
+            Ok(())
+        }
+        #[cfg(windows)]
+        (Backend::WindowsContainer | Backend::WindowsHyperv, false) => {
+            crate::windows::service::install(config)
+        }
         (_, true) => {
             for (name, text) in systemd::render_units(&exe, &config.path, config.sandbox.is_some())
             {
@@ -104,6 +114,11 @@ pub fn setup(config_path: &Path) -> Result<()> {
         && config.backend == Backend::Crabapple
     {
         check_macos_preflight(&config);
+    }
+    #[cfg(windows)]
+    {
+        let loaded = Config::load(config_path).ok();
+        crate::windows::service::check_setup_prerequisites(loaded.as_ref())?;
     }
     Ok(())
 }
@@ -188,6 +203,12 @@ fn slot_state(config: &Config, slot: &str) -> String {
     if config.backend == Backend::Crabapple {
         return crate::launchd::state(&crate::launchd::slot_label(slot));
     }
+    #[cfg(windows)]
+    if config.backend.is_windows() {
+        return crate::windows::service::service_state(
+            &crate::windows::service::slot_service_name(slot),
+        );
+    }
     let _ = config;
     Cmd::new("systemctl")
         .args(["is-active", &systemd::slot_unit(slot)])
@@ -258,6 +279,11 @@ pub fn status(config: &Config) -> Result<()> {
             #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
             {
                 "in the guest".into()
+            }
+        } else if config.backend.is_windows() {
+            match crate::windows::cache::cache_disk_bytes(config, slot) {
+                Some(bytes) => format!("{} GiB VHDX", bytes >> 30),
+                None => "none yet".into(),
             }
         } else if disk.exists() {
             match ext4_usage(&disk) {

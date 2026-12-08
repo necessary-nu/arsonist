@@ -1,0 +1,45 @@
+# Arsonist Windows x86_64 host configuration (Windows Server 2022/2025 or Windows 11).
+# Choose either:
+#   backend = "windows-container"  (Hyper-V-isolated Windows OCI containers)
+#   backend = "windows-hyperv"     (Generation 2 UEFI Windows VMs with UI support)
+backend = "windows-container"
+state_dir = 'C:\ProgramData\arsonist\state'
+
+[arrowslit]
+executable = 'C:\Program Files\Arsonist\arrowslit.exe'
+network_name = "arsonist"
+
+[runner]
+# Optional for windows-container (OCI ENTRYPOINT/CMD are used when omitted).
+# Required for windows-hyperv (or set `prepare`).
+command = ['C:\runner\run.exe', '--once']
+
+[cache]
+paths = ['C:\cache\cargo']
+reset_on_image_change = true
+reset_usage = 0.9
+
+[network]
+subnet = "172.30.0.0/16"
+
+[sandbox]
+socket = '\\.\pipe\arsonist'
+max_concurrent = 4
+# Additional Windows client SIDs (SYSTEM and Administrators are always permitted).
+allowed_sids = []
+memory = "2G"
+timeout_secs = 1800
+
+[pools.win]
+image = "mcr.microsoft.com/windows/servercore:ltsc2025"
+count = 2
+vcpus = 4
+memory = "4G"
+cache = "100G"
+
+# Example UI-capable Generation 2 Windows VM pool (when backend = "windows-hyperv"):
+# [pools.win11]
+# image = "ghcr.io/example/windows11-vm:latest"
+# count = 1
+# vcpus = 4
+# memory = "8G"

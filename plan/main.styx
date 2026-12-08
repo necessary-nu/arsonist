@@ -1761,6 +1761,14 @@ children (
                     main ([spec:ars:req:arrowslit.host.service])
                 }
                 deps (arrowslit.runtime)
+                log (
+                    {
+                        at 2026-12-08T14:24:25.61723939Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

@@ -65,6 +65,66 @@ mod macos {
     }
 }
 
+#[cfg(windows)]
+mod windows_log {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    use windows_sys::Win32::System::EventLog::{
+        EVENTLOG_ERROR_TYPE, EVENTLOG_INFORMATION_TYPE, EVENTLOG_WARNING_TYPE,
+        RegisterEventSourceW, ReportEventW,
+    };
+
+    static SOURCE: AtomicIsize = AtomicIsize::new(0);
+
+    fn handle() -> isize {
+        let existing = SOURCE.load(Ordering::Acquire);
+        if existing != 0 {
+            return existing;
+        }
+        let name: Vec<u16> = OsStr::new("Arsonist")
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        // SAFETY: `name` is NUL-terminated UTF-16; returned handle stays valid for process lifetime.
+        let h = unsafe { RegisterEventSourceW(ptr::null(), name.as_ptr()) } as isize;
+        if h != 0 {
+            SOURCE.store(h, Ordering::Release);
+        }
+        h
+    }
+
+    pub fn emit(priority: u8, text: &str) {
+        let h = handle();
+        if h == 0 {
+            return;
+        }
+        let kind = match priority {
+            0..=3 => EVENTLOG_ERROR_TYPE,
+            4 => EVENTLOG_WARNING_TYPE,
+            _ => EVENTLOG_INFORMATION_TYPE,
+        };
+        let wide: Vec<u16> = OsStr::new(text).encode_wide().chain(Some(0)).collect();
+        let strings = [wide.as_ptr()];
+        // SAFETY: `h` came from `RegisterEventSourceW` and `strings` points to one valid UTF-16 string.
+        unsafe {
+            ReportEventW(
+                h as *mut core::ffi::c_void,
+                kind,
+                0,
+                1,
+                ptr::null_mut(),
+                1,
+                0,
+                strings.as_ptr(),
+                ptr::null(),
+            );
+        }
+    }
+}
+
 pub fn init() {
     PRIORITY_PREFIX.store(
         std::env::var_os("JOURNAL_STREAM").is_some(),
@@ -123,6 +183,8 @@ pub fn write(priority: u8, args: fmt::Arguments) {
     let message = args.to_string();
     #[cfg(target_os = "macos")]
     macos::emit(priority <= 4, &message);
+    #[cfg(windows)]
+    windows_log::emit(priority, &message);
 
     if PRIORITY_PREFIX.load(Ordering::Relaxed) {
         eprintln!("<{priority}>arsonist: {message}");
@@ -141,6 +203,8 @@ pub fn write(priority: u8, args: fmt::Arguments) {
 pub fn write_guest_line(is_stderr: bool, line: &str) {
     #[cfg(target_os = "macos")]
     macos::emit(is_stderr, line);
+    #[cfg(windows)]
+    windows_log::emit(if is_stderr { 3 } else { 6 }, line);
 
     if is_stderr {
         let mut err = std::io::stderr().lock();

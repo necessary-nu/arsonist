@@ -255,6 +255,13 @@ impl_evidence (
         {id arrowslit.guest.protocol, version 0}
         {id arrowslit.isolation.signing, version 0}
     )}
+    {id arrowslit.host-service, covered_rules (
+        arrowslit.host.service
+    ), covered_claims (
+        {impl_name main, rule arrowslit.host.service}
+    ), rule_versions_seen (
+        {id arrowslit.host.service, version 0}
+    )}
     {id arrowslit.images, covered_rules (
         arrowslit.images.clone
         arrowslit.images.container
