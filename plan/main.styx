@@ -2226,9 +2226,32 @@ children (
                 title "Add warm-snapshot settle window, guest memory flush, and runtime discard"
                 kind @feat
                 deps (windows-kvm.strip-extra-services)
+                sealed true
                 log (
                     {
                         at 2026-12-08T22:33:10.642532097Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-08T22:54:32.193667588Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id windows-kvm.docs-update
+                title "Update windows-kvm README and design doc with measured UVM and snapshot details"
+                kind @docs
+                deps (windows-kvm.snapshot-settle-and-flush)
+                log (
+                    {
+                        at 2026-12-08T22:54:56.555444174Z
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan start)"
