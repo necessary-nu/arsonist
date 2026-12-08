@@ -2,7 +2,8 @@ platforms (
     {
         platform "rust"
         files (
-            Cargo.toml Cargo.lock crates/bao-ssh-agent/Cargo.toml
+            Cargo.toml Cargo.lock crates/arrowslit/Cargo.toml
+            crates/arrowslit/src/**/*.rs crates/bao-ssh-agent/Cargo.toml
             crates/crabapple/Cargo.toml crates/crabapple/src/**/*.rs
             src/**/*.rs crates/bao-ssh-agent/**/*.rs examples/**/*.rs
             config.example.toml config.macos.example.toml kernel/Dockerfile

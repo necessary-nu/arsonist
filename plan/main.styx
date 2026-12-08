@@ -1660,6 +1660,14 @@ children (
                     )
                 }
                 deps (arrowslit.portability)
+                log (
+                    {
+                        at 2026-12-08T14:13:57.548611083Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

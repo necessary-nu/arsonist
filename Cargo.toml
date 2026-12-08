@@ -64,4 +64,4 @@ codegen-units = 1
 strip = true
 
 [workspace]
-members = ["crates/bao-ssh-agent", "crates/crabapple"]
+members = ["crates/arrowslit", "crates/bao-ssh-agent", "crates/crabapple"]

@@ -223,6 +223,25 @@ assertions (
 )
 
 impl_evidence (
+    {id arrowslit.executor, covered_rules (
+        arrowslit.boundary
+        arrowslit.confinement.identity
+        arrowslit.executor.config
+        arrowslit.executor.process
+        arrowslit.host.compatibility
+    ), covered_claims (
+        {impl_name main, rule arrowslit.boundary}
+        {impl_name main, rule arrowslit.confinement.identity}
+        {impl_name main, rule arrowslit.executor.config}
+        {impl_name main, rule arrowslit.executor.process}
+        {impl_name main, rule arrowslit.host.compatibility}
+    ), rule_versions_seen (
+        {id arrowslit.boundary, version 0}
+        {id arrowslit.confinement.identity, version 0}
+        {id arrowslit.executor.config, version 0}
+        {id arrowslit.executor.process, version 0}
+        {id arrowslit.host.compatibility, version 0}
+    )}
     {id arrowslit.portability, covered_rules (
         arrowslit.host.platform
     ), covered_claims (
