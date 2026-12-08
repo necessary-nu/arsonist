@@ -16,7 +16,6 @@ use crate::{
 
 pub const DISK_FILE: &str = "disk.vhdx";
 pub const LAYERCHAIN_FILE: &str = "layerchain.json";
-const DEFAULT_SANDBOX_VHDX_BYTES: u64 = 20 << 30;
 
 /// Per-boot writable storage prepared from an immutable Windows generation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,7 +63,7 @@ pub fn build_container(
     let config = client.image_config(reference, &resolved.manifest)?;
     Platform::WindowsAmd64.check(&config)?;
     let blobs = download_layers(client, reference, resolved, directory)?;
-    let metadata = unpack_container_layers(&blobs, directory)?;
+    let metadata = unpack_container_layers_with(&blobs, directory, cfg!(windows))?;
     fs::remove_dir_all(directory.join("blobs"))?;
     Ok(Meta {
         image: reference.pinned(&resolved.digest),
@@ -112,9 +111,36 @@ fn extract_vm_bundle(blobs: &[PathBuf], directory: &Path) -> Result<Metadata> {
     Ok(metadata)
 }
 
-// [spec:ars:req:arrowslit.images.container]
+#[cfg(test)]
 fn unpack_container_layers(blobs: &[PathBuf], directory: &Path) -> Result<Metadata> {
+    unpack_container_layers_with(blobs, directory, false)
+}
+
+#[derive(Default)]
+struct WinEntryMeta {
+    raw_sd: Option<Vec<u8>>,
+    sddl: Option<String>,
+    file_attr: Option<u32>,
+    reparse: Option<Vec<u8>>,
+    mount_point: bool,
+    eas: Vec<(String, Vec<u8>)>,
+}
+
+fn strip_verbatim(path: &Path) -> PathBuf {
+    path.to_string_lossy()
+        .strip_prefix(r"\\?\")
+        .map_or_else(|| path.to_path_buf(), PathBuf::from)
+}
+
+// [spec:ars:req:arrowslit.images.container]
+fn unpack_container_layers_with(
+    blobs: &[PathBuf],
+    directory: &Path,
+    stage_children: bool,
+) -> Result<Metadata> {
     ensure!(!blobs.is_empty(), "Windows container image has no layers");
+    #[cfg(windows)]
+    arrowslit::layer::enable_backup_restore_privileges();
     let layers_root = directory.join("layers");
     fs::create_dir_all(&layers_root)?;
 
@@ -122,16 +148,25 @@ fn unpack_container_layers(blobs: &[PathBuf], directory: &Path) -> Result<Metada
     let mut ordered_top_to_base: Vec<String> = Vec::with_capacity(blobs.len());
 
     for (idx, blob) in blobs.iter().enumerate() {
-        let rel = format!("layers/layer-{idx:03}");
-        let layer_dir = directory.join(&rel);
-        fs::create_dir_all(&layer_dir)?;
-        unpack_layer_tar(blob, &layer_dir)?;
+        let name = format!("layer-{idx:03}");
+        let rel = format!("layers/{name}");
+        let layer_dir = layers_root.join(&name);
 
-        let chain_json = serde_json::to_vec_pretty(&parent_chain)?;
-        fs::write(layer_dir.join(LAYERCHAIN_FILE), chain_json)?;
+        if stage_children && idx > 0 {
+            let stage_dir = layers_root.join(format!(".stage-{idx:03}"));
+            let _ = fs::remove_dir_all(&stage_dir);
+            fs::create_dir_all(&stage_dir)?;
+            unpack_layer_tar(blob, &stage_dir)?;
+        } else {
+            fs::create_dir_all(&layer_dir)?;
+            unpack_layer_tar(blob, &layer_dir)?;
+            let chain_json = serde_json::to_vec_pretty(&parent_chain)?;
+            fs::write(layer_dir.join(LAYERCHAIN_FILE), chain_json)?;
+            let abs =
+                strip_verbatim(&fs::canonicalize(&layer_dir).unwrap_or_else(|_| layer_dir.clone()));
+            parent_chain.insert(0, abs.to_string_lossy().into_owned());
+        }
 
-        let abs = fs::canonicalize(&layer_dir).unwrap_or_else(|_| layer_dir.clone());
-        parent_chain.insert(0, abs.to_string_lossy().into_owned());
         ordered_top_to_base.insert(0, rel);
     }
 
@@ -142,9 +177,149 @@ fn unpack_container_layers(blobs: &[PathBuf], directory: &Path) -> Result<Metada
     })
 }
 
+/// Finalize Windows container layers at their permanent `version_dir` path
+/// (after renaming out of `.partial`) so `vmcompute.dll`'s differencing VHDX
+/// chains (`blank.vhdx`, `SystemTemplate.vhdx`) and `layerchain.json` record
+/// the final directory paths.
+#[cfg(windows)]
+pub fn finalize_container_layers(version_dir: &Path, meta: &Metadata) -> Result<()> {
+    if meta.layers.is_empty() {
+        return Ok(());
+    }
+    arrowslit::layer::enable_backup_restore_privileges();
+    let layers_root = version_dir.join("layers");
+    let mut parent_paths: Vec<PathBuf> = Vec::new();
+    let mut parent_chain: Vec<String> = Vec::new();
+
+    // `meta.layers` is ordered top-to-base; finalize base-to-top.
+    for (idx, rel) in meta.layers.iter().rev().enumerate() {
+        let name = rel
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|s| !s.is_empty())
+            .context("invalid layer name in metadata")?;
+        let layer_dir = layers_root.join(name);
+        if idx == 0 {
+            arrowslit::layer::process_base_layer(&layer_dir)?;
+        } else {
+            let stage_dir = layers_root.join(format!(".stage-{idx:03}"));
+            arrowslit::layer::import_child_layer(&layers_root, name, &stage_dir, &parent_paths)?;
+            let _ = fs::remove_dir_all(&stage_dir);
+        }
+        let chain_json = serde_json::to_vec_pretty(&parent_chain)?;
+        fs::write(layer_dir.join(LAYERCHAIN_FILE), chain_json)?;
+        let abs =
+            strip_verbatim(&fs::canonicalize(&layer_dir).unwrap_or_else(|_| layer_dir.clone()));
+        parent_chain.insert(0, abs.to_string_lossy().into_owned());
+        parent_paths.insert(0, abs);
+    }
+    Ok(())
+}
+
+/// Destroy Windows container layers under `version_dir/layers` (top-to-base) so
+/// `fs::remove_dir_all` can cleanly remove pruned or aborted versions.
+pub fn destroy_container_layers(version_dir: &Path) {
+    #[cfg(windows)]
+    {
+        let layers_root = version_dir.join("layers");
+        let Ok(entries) = fs::read_dir(&layers_root) else {
+            return;
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|ft| ft.is_dir()))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names.reverse();
+        for name in names {
+            if !name.starts_with('.') {
+                let _ = arrowslit::layer::destroy_layer(&layers_root, &name);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = version_dir;
+}
+
+fn parse_win_pax_meta<R: io::Read>(entry: &mut tar::Entry<'_, R>) -> Result<WinEntryMeta> {
+    let mut meta = WinEntryMeta::default();
+    if let Ok(Some(exts)) = entry.pax_extensions() {
+        for ext in exts {
+            let Ok(ext) = ext else { continue };
+            let Ok(key) = ext.key() else { continue };
+            let Ok(val) = ext.value() else { continue };
+            if let Some(ea_name) = key.strip_prefix("MSWINDOWS.xattr.") {
+                use base64::Engine;
+                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(val.trim()) {
+                    meta.eas.push((ea_name.to_owned(), bytes));
+                }
+                continue;
+            }
+            match key {
+                "MSWINDOWS.rawsd" => {
+                    use base64::Engine;
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(val.trim())
+                    {
+                        meta.raw_sd = Some(bytes);
+                    }
+                }
+                "MSWINDOWS.sd" => {
+                    meta.sddl = Some(val.to_owned());
+                }
+                "MSWINDOWS.fileattr" => {
+                    if let Ok(v) = val.trim().parse::<u32>() {
+                        meta.file_attr = Some(v);
+                    }
+                }
+                "MSWINDOWS.mountpoint" => {
+                    meta.mount_point = true;
+                }
+                "MSWINDOWS.reparsepoint" => {
+                    use base64::Engine;
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(val.trim())
+                    {
+                        meta.reparse = Some(bytes);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(meta)
+}
+
+#[cfg(windows)]
+fn apply_win_entry_meta(target: &Path, meta: &WinEntryMeta) {
+    if !meta.eas.is_empty() {
+        let _ = arrowslit::layer::apply_extended_attributes(target, &meta.eas);
+    }
+    if let Some(reparse) = &meta.reparse {
+        let _ = arrowslit::layer::apply_reparse_point(target, reparse);
+    }
+    if let Some(raw_sd) = &meta.raw_sd {
+        let _ = arrowslit::layer::apply_raw_security_descriptor(target, raw_sd);
+    } else if let Some(sddl) = &meta.sddl {
+        let _ = arrowslit::layer::apply_sddl_security_descriptor(target, sddl);
+    }
+    if let Some(attrs) = meta.file_attr {
+        let _ = arrowslit::layer::apply_file_attributes(target, attrs);
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_win_entry_meta(_target: &Path, _meta: &WinEntryMeta) {}
+
 fn unpack_layer_tar(blob: &Path, dest: &Path) -> Result<()> {
+    #[cfg(windows)]
+    let dest = PathBuf::from(arrowslit::layer::extended_length_path(dest));
+    #[cfg(not(windows))]
+    let dest = dest.to_path_buf();
     let reader = layers::open_layer(blob)?;
     let mut archive = tar::Archive::new(reader);
+    let mut deferred_dirs: Vec<(PathBuf, WinEntryMeta)> = Vec::new();
+    let mut deferred_hardlinks: Vec<(PathBuf, PathBuf, WinEntryMeta)> = Vec::new();
+
     for entry in archive.entries()? {
         let mut entry = entry?;
         let rel = safe_relative_path(&entry.path()?)?;
@@ -153,15 +328,60 @@ fn unpack_layer_tar(blob: &Path, dest: &Path) -> Result<()> {
         }
         let target = dest.join(&rel);
         let entry_type = entry.header().entry_type();
+        let meta = parse_win_pax_meta(&mut entry)?;
+
         if entry_type.is_dir() {
             fs::create_dir_all(&target)?;
+            deferred_dirs.push((target, meta));
         } else if entry_type.is_file() {
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let mut out = File::create(&target)?;
-            io::copy(&mut entry, &mut out)?;
+            {
+                let mut out = File::create(&target)?;
+                io::copy(&mut entry, &mut out)?;
+            }
+            apply_win_entry_meta(&target, &meta);
+        } else if entry_type.is_symlink() {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            #[cfg(windows)]
+            if let Some(link) = entry.link_name()? {
+                let is_dir = meta.mount_point || meta.file_attr.is_some_and(|a| (a & 0x10) != 0);
+                let _ = fs::remove_file(&target);
+                let _ = fs::remove_dir(&target);
+                let link_str = link.to_string_lossy();
+                let _ = arrowslit::layer::create_symlink(&target, &link_str, is_dir);
+                apply_win_entry_meta(&target, &meta);
+            }
+        } else if entry_type.is_hard_link() {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            if let Some(link) = entry.link_name()? {
+                let existing = dest.join(safe_relative_path(&link)?);
+                deferred_hardlinks.push((target, existing, meta));
+            }
         }
+    }
+
+    #[cfg(windows)]
+    for (target, existing, meta) in deferred_hardlinks {
+        if existing.exists() {
+            let _ = fs::remove_file(&target);
+            arrowslit::layer::create_hardlink(&target, &existing)?;
+            apply_win_entry_meta(&target, &meta);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = deferred_hardlinks;
+
+    // Apply directory metadata deepest-first so restrictive Windows DACLs on
+    // ancestor directories never block child extraction or metadata updates.
+    deferred_dirs.sort_by_key(|(p, _)| std::cmp::Reverse(p.components().count()));
+    for (dir, meta) in deferred_dirs {
+        apply_win_entry_meta(&dir, &meta);
     }
     Ok(())
 }
@@ -202,15 +422,15 @@ pub fn prepare_boot_clone(
                 bail!("differencing VHDX creation requires Windows")
             }
         },
-        |path, bytes| {
+        |boot_dir, sandbox_name, layers| {
             #[cfg(windows)]
             {
-                arrowslit::hcs::create_dynamic_vhdx(path, bytes)
+                arrowslit::layer::create_sandbox_layer(boot_dir, sandbox_name, layers)
             }
             #[cfg(not(windows))]
             {
-                let _ = (path, bytes);
-                bail!("sandbox VHDX creation requires Windows")
+                let _ = (boot_dir, sandbox_name, layers);
+                bail!("sandbox layer creation requires Windows")
             }
         },
     )
@@ -222,7 +442,7 @@ fn prepare_boot_clone_with(
     meta: &Metadata,
     boot_dir: &Path,
     make_diff: impl FnOnce(&Path, &Path) -> Result<()>,
-    make_sandbox: impl FnOnce(&Path, u64) -> Result<()>,
+    make_sandbox: impl FnOnce(&Path, &str, &[PathBuf]) -> Result<()>,
 ) -> Result<BootClone> {
     fs::create_dir_all(boot_dir)?;
     match backend {
@@ -240,15 +460,25 @@ fn prepare_boot_clone_with(
             );
             let mut layers = Vec::with_capacity(meta.layers.len());
             for rel in &meta.layers {
-                let p = version_dir.join(rel);
+                let mut p = version_dir.to_path_buf();
+                for part in rel.split(['/', '\\']) {
+                    if !part.is_empty() {
+                        p.push(part);
+                    }
+                }
                 ensure!(p.is_dir(), "container layer missing at {}", p.display());
                 layers.push(p);
             }
+            make_sandbox(boot_dir, "sandbox", &layers)?;
             let sandbox_folder = boot_dir.join("sandbox");
             fs::create_dir_all(&sandbox_folder)?;
-            make_sandbox(
-                &sandbox_folder.join("sandbox.vhdx"),
-                DEFAULT_SANDBOX_VHDX_BYTES,
+            let parent_paths: Vec<String> = layers
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            fs::write(
+                sandbox_folder.join(LAYERCHAIN_FILE),
+                serde_json::to_vec_pretty(&parent_paths)?,
             )?;
             Ok(BootClone::Container {
                 layers,
@@ -372,7 +602,7 @@ mod tests {
                 fs::write(child, b"diff-vhdx")?;
                 Ok(())
             },
-            |_, _| panic!("unexpected sandbox call"),
+            |_, _, _| panic!("unexpected sandbox call"),
         )
         .unwrap();
         assert_eq!(
@@ -419,8 +649,11 @@ mod tests {
             &meta,
             &boot_dir,
             |_, _| panic!("unexpected diff call"),
-            |sandbox_vhdx, _| {
-                fs::write(sandbox_vhdx, b"sandbox")?;
+            |dir, name, layers| {
+                assert_eq!(layers.len(), 2);
+                let sb = dir.join(name);
+                fs::create_dir_all(&sb)?;
+                fs::write(sb.join("sandbox.vhdx"), b"sandbox")?;
                 Ok(())
             },
         )

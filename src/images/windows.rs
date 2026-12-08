@@ -6,8 +6,11 @@ use serde::{Deserialize, Serialize};
 
 mod bundle;
 
+#[cfg(windows)]
+pub use bundle::finalize_container_layers;
 pub use bundle::{
-    BootClone, DISK_FILE, LAYERCHAIN_FILE, build_container, build_vm, prepare_boot_clone,
+    BootClone, DISK_FILE, LAYERCHAIN_FILE, build_container, build_vm, destroy_container_layers,
+    prepare_boot_clone,
 };
 
 fn default_true() -> bool {

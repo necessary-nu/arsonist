@@ -13,6 +13,7 @@ pub mod hcs_schema;
 pub mod hv_socket;
 #[cfg(windows)]
 pub mod job;
+pub mod layer;
 #[cfg(windows)]
 pub mod pipe;
 
@@ -421,8 +422,9 @@ mod tests {
         assert!(vm_doc.get("VirtualMachine").is_some());
 
         let ctr_doc = hcs_schema::build_compute_system_document(&sample_container()).unwrap();
-        assert_eq!(ctr_doc["ShouldTerminateOnLastHandleClosed"], true);
-        assert!(ctr_doc.get("Container").is_some());
+        assert_eq!(ctr_doc["TerminateOnLastHandleClosed"], true);
+        assert_eq!(ctr_doc["SystemType"], "Container");
+        assert_eq!(ctr_doc["HvPartition"], true);
     }
 
     #[test]

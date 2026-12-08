@@ -78,6 +78,10 @@ pub fn boot_dir_for(config: &Config, slot_name: &str) -> PathBuf {
 // [spec:ars:req:arrowslit.lifecycle.recovery]
 pub fn reset_boot_dir(dir: &Path) -> Result<()> {
     if dir.exists() {
+        #[cfg(windows)]
+        if dir.join("sandbox").is_dir() {
+            let _ = arrowslit::layer::destroy_layer(dir, "sandbox");
+        }
         fs::remove_dir_all(dir)
             .with_context(|| format!("clearing previous boot dir {}", dir.display()))?;
     }
@@ -866,6 +870,10 @@ impl SupervisorBoot for WindowsBoot {
 /// directory as clean and propagating removal failures so the slot stops.
 // [spec:ars:req:arrowslit.lifecycle.dispose]
 pub fn dispose_boot_dir(dir: &Path) -> Result<()> {
+    #[cfg(windows)]
+    if dir.join("sandbox").is_dir() {
+        let _ = arrowslit::layer::destroy_layer(dir, "sandbox");
+    }
     match fs::remove_dir_all(dir) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),

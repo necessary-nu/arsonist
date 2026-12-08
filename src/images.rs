@@ -142,6 +142,7 @@ fn prune(dir: &Path) -> Result<()> {
         }
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.ends_with(".partial") {
+            windows::destroy_container_layers(&entry.path());
             fs::remove_dir_all(entry.path())?;
             continue;
         }
@@ -159,8 +160,10 @@ fn prune(dir: &Path) -> Result<()> {
     }
     for (_, name) in versions {
         if !keep.contains(&name) {
-            info!("removing {}", dir.join(&name).display());
-            fs::remove_dir_all(dir.join(&name))?;
+            let old = dir.join(&name);
+            info!("removing {}", old.display());
+            windows::destroy_container_layers(&old);
+            fs::remove_dir_all(old)?;
         }
     }
     Ok(())
@@ -184,15 +187,26 @@ fn update(client: &mut Client, dir: &Path, image: &str, build: Build) -> Result<
 
     fs::create_dir_all(dir)?;
     if !version_dir.join(META).exists() {
+        if version_dir.exists() {
+            windows::destroy_container_layers(&version_dir);
+            let _ = fs::remove_dir_all(&version_dir);
+        }
         let partial = dir.join(format!("{hex}.partial"));
+        windows::destroy_container_layers(&partial);
         let _ = fs::remove_dir_all(&partial);
         fs::create_dir_all(&partial)?;
         let pinned = reference.pinned(&resolved.digest);
         info!("converting {pinned}");
         let started = Instant::now();
         let meta = build(client, &reference, &resolved, &partial)?;
-        fs::write(partial.join(META), serde_json::to_vec_pretty(&meta)?)?;
         fs::rename(&partial, &version_dir)?;
+        #[cfg(windows)]
+        if let Some(win_meta) = &meta.windows
+            && !win_meta.layers.is_empty()
+        {
+            windows::finalize_container_layers(&version_dir, win_meta)?;
+        }
+        fs::write(version_dir.join(META), serde_json::to_vec_pretty(&meta)?)?;
         info!("converted {pinned} in {}s", started.elapsed().as_secs());
     }
     set_current(dir, hex)?;

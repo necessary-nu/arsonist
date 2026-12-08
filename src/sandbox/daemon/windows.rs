@@ -74,7 +74,11 @@ pub fn build_pipe_sddl(allowed_sids: &[String]) -> Result<String> {
 /// Serve one HTTP/1.1 request over a duplex byte stream (used by Windows named
 /// pipes and portable tests).
 // [spec:ars:req:arrowslit.sandbox.daemon]
-pub fn handle_stream_request<B: SandboxBackend, R: Read, W: Write>(
+pub fn handle_stream_request<
+    B: SandboxBackend,
+    R: Read + Send + 'static,
+    W: Write + Send + 'static,
+>(
     reader: R,
     mut writer: W,
     backend: &B,
@@ -187,7 +191,7 @@ pub fn handle_stream_request<B: SandboxBackend, R: Read, W: Write>(
             };
             let framed = query.split('&').any(|kv| kv == "stream=framed");
             if framed {
-                handle_framed_pipe(&mut br, &mut writer, backend, &request)
+                handle_framed_pipe(br, writer, backend, &request)
             } else {
                 handle_ndjson_pipe(&mut writer, backend, &request)
             }
@@ -227,56 +231,79 @@ fn handle_ndjson_pipe<B: SandboxBackend, W: Write>(
     writer.flush().map_err(Into::into)
 }
 
-fn handle_framed_pipe<B: SandboxBackend, R: BufRead, W: Write>(
-    reader: &mut R,
-    writer: &mut W,
+fn handle_framed_pipe<B: SandboxBackend, R: BufRead + Send + 'static, W: Write + Send + 'static>(
+    mut reader: R,
+    writer: W,
     backend: &B,
     request: &RunRequest,
 ) -> Result<()> {
     let (tx, rx) = std::sync::mpsc::channel::<StdinInput>();
-    while let Ok(Some(frame)) = read_frame(reader) {
-        match frame {
-            StdioFrame::Stdin(b) => {
-                let _ = tx.send(StdinInput::Data(b));
+    std::thread::spawn(move || {
+        while let Ok(Some(frame)) = read_frame(&mut reader) {
+            match frame {
+                StdioFrame::Stdin(b) => {
+                    if tx.send(StdinInput::Data(b)).is_err() {
+                        break;
+                    }
+                }
+                StdioFrame::StdinEof => {
+                    let _ = tx.send(StdinInput::Eof);
+                    break;
+                }
+                _ => {}
             }
-            StdioFrame::StdinEof => {
-                let _ = tx.send(StdinInput::Eof);
-                break;
+        }
+    });
+
+    struct StreamState<W> {
+        writer: W,
+        headers_sent: bool,
+    }
+    impl<W: Write> StreamState<W> {
+        fn send_headers(&mut self, run_id: &str) {
+            if !self.headers_sent {
+                self.headers_sent = true;
+                let _ = write!(
+                    self.writer,
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: arsonist-stdio\r\nConnection: Upgrade\r\nX-Arsonist-Run-Id: {run_id}\r\n\r\n"
+                );
+                let _ = self.writer.flush();
             }
-            _ => {}
         }
     }
-    drop(tx);
-    let stdout = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-    let stderr = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-    let run_id = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-    let out_c = stdout.clone();
-    let err_c = stderr.clone();
-    let id_c = run_id.clone();
+
+    let state = std::sync::Arc::new(std::sync::Mutex::new(StreamState {
+        writer,
+        headers_sent: false,
+    }));
+    let s_start = state.clone();
+    let s_out = state.clone();
+    let s_err = state.clone();
 
     let outcome = backend.run(
         request,
         RunIo {
             stdin: Some(rx),
-            on_stdout: Box::new(move |b| out_c.lock().unwrap().extend_from_slice(b)),
-            on_stderr: Box::new(move |b| err_c.lock().unwrap().extend_from_slice(b)),
+            on_stdout: Box::new(move |b| {
+                let mut g = s_out.lock().unwrap_or_else(|e| e.into_inner());
+                g.send_headers("");
+                let _ = write_frame(&mut g.writer, &StdioFrame::Stdout(b.to_vec()));
+            }),
+            on_stderr: Box::new(move |b| {
+                let mut g = s_err.lock().unwrap_or_else(|e| e.into_inner());
+                g.send_headers("");
+                let _ = write_frame(&mut g.writer, &StdioFrame::Stderr(b.to_vec()));
+            }),
         },
-        Box::new(move |id| *id_c.lock().unwrap() = id.to_owned()),
+        Box::new(move |id| {
+            let mut g = s_start.lock().unwrap_or_else(|e| e.into_inner());
+            g.send_headers(id);
+        }),
     )?;
-    let id = run_id.lock().unwrap().clone();
-    write!(
-        writer,
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: arsonist-stdio\r\nConnection: Upgrade\r\nX-Arsonist-Run-Id: {id}\r\n\r\n"
-    )?;
-    let out_bytes = stdout.lock().unwrap();
-    if !out_bytes.is_empty() {
-        write_frame(writer, &StdioFrame::Stdout(out_bytes.clone()))?;
-    }
-    let err_bytes = stderr.lock().unwrap();
-    if !err_bytes.is_empty() {
-        write_frame(writer, &StdioFrame::Stderr(err_bytes.clone()))?;
-    }
-    write_frame(writer, &StdioFrame::Exit(outcome.exit_code))
+
+    let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
+    g.send_headers("");
+    write_frame(&mut g.writer, &StdioFrame::Exit(outcome.exit_code))
 }
 
 fn write_http<W: Write>(writer: &mut W, status: u16, reason: &str, body: &[u8]) -> Result<()> {
@@ -366,10 +393,10 @@ fn serve_pipe_loop<B: SandboxBackend>(
         };
         let backend = backend.clone();
         std::thread::spawn(move || {
-            let mut conn = conn;
-            if let Ok(writer) = conn.try_clone() {
-                let _ = handle_stream_request(conn.file_mut(), writer, &*backend);
-            }
+            let pipe = conn.into_pipe();
+            let writer = pipe.clone();
+            let _ = handle_stream_request(pipe.clone(), writer, &*backend);
+            pipe.cancel_io();
         });
     }
     backend.cancel_all(false);
@@ -497,20 +524,27 @@ impl Client {
             payload.len()
         )?;
         pipe.write_all(&payload)?;
-        if let Some(rx) = io.stdin.take() {
-            while let Ok(item) = rx.recv() {
-                match item {
-                    StdinInput::Data(b) => write_frame(&mut pipe, &StdioFrame::Stdin(b))?,
-                    StdinInput::Eof => {
-                        write_frame(&mut pipe, &StdioFrame::StdinEof)?;
-                        break;
+        pipe.flush()?;
+        let mut pipe_w = pipe.try_clone()?;
+        let stdin_rx = io.stdin.take();
+        std::thread::spawn(move || {
+            if let Some(rx) = stdin_rx {
+                while let Ok(item) = rx.recv() {
+                    match item {
+                        StdinInput::Data(b) => {
+                            if write_frame(&mut pipe_w, &StdioFrame::Stdin(b)).is_err() {
+                                break;
+                            }
+                        }
+                        StdinInput::Eof => {
+                            let _ = write_frame(&mut pipe_w, &StdioFrame::StdinEof);
+                            return;
+                        }
                     }
                 }
             }
-        } else {
-            write_frame(&mut pipe, &StdioFrame::StdinEof)?;
-        }
-        pipe.flush()?;
+            let _ = write_frame(&mut pipe_w, &StdioFrame::StdinEof);
+        });
 
         let mut br = BufReader::new(pipe);
         let mut line = String::new();
@@ -627,14 +661,26 @@ mod tests {
     // [spec:ars:req:arrowslit.sandbox.daemon/test]
     #[test]
     fn pipe_http_handler_serves_health_and_framed_runs() {
-        let mut resp = Vec::new();
+        #[derive(Clone, Default)]
+        struct SharedBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for SharedBuf {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let resp_buf = SharedBuf::default();
         handle_stream_request(
             Cursor::new(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n"),
-            &mut resp,
+            resp_buf.clone(),
             &StubBackend,
         )
         .unwrap();
-        let text = String::from_utf8(resp).unwrap();
+        let text = String::from_utf8(resp_buf.0.lock().unwrap().clone()).unwrap();
         assert!(text.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(text.contains("\"active_runs\":1"));
 
@@ -661,8 +707,9 @@ mod tests {
         write_frame(&mut framed_req, &StdioFrame::Stdin(b"ping".to_vec())).unwrap();
         write_frame(&mut framed_req, &StdioFrame::StdinEof).unwrap();
 
-        let mut framed_resp = Vec::new();
-        handle_stream_request(Cursor::new(framed_req), &mut framed_resp, &StubBackend).unwrap();
+        let framed_buf = SharedBuf::default();
+        handle_stream_request(Cursor::new(framed_req), framed_buf.clone(), &StubBackend).unwrap();
+        let framed_resp = framed_buf.0.lock().unwrap().clone();
         let split = framed_resp
             .windows(4)
             .position(|w| w == b"\r\n\r\n")

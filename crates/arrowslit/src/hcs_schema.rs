@@ -26,6 +26,44 @@ pub fn build_compute_system_document(cfg: &Config) -> Result<Value> {
     }
 }
 
+/// Derive a deterministic RFC 4122 UUID (Windows binary `GUID` layout) from
+/// a container layer directory path so `vmcompute.dll` (`CreateSandboxLayer`,
+/// `ImportLayer`) and HCS `Layers[].ID` always agree on each layer's ID.
+pub fn layer_guid_bytes(path: &Path) -> [u8; 16] {
+    let text = path.to_string_lossy();
+    // Two independent FNV-1a 64-bit hashes give a deterministic 128-bit ID
+    // without extra crate dependencies.
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+    for byte in text.as_bytes() {
+        let lower = byte.to_ascii_lowercase();
+        h1 ^= u64::from(lower);
+        h1 = h1.wrapping_mul(0x0000_0100_0000_01b3);
+        h2 ^= u64::from(lower).wrapping_add(0x9e);
+        h2 = h2.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let mut b = [0u8; 16];
+    b[0..8].copy_from_slice(&h1.to_le_bytes());
+    b[8..16].copy_from_slice(&h2.to_le_bytes());
+    // Set RFC 4122 version 5 (high nibble of Data3 = b[7] in Windows LE GUID)
+    // and variant 1 (top bits of b[8]).
+    b[7] = (b[7] & 0x0f) | 0x50;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    b
+}
+
+/// Format a Windows binary `GUID` (`layer_guid_bytes`) as a canonical UUID string.
+pub fn layer_guid_string(path: &Path) -> String {
+    let b = layer_guid_bytes(path);
+    let d1 = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    let d2 = u16::from_le_bytes([b[4], b[5]]);
+    let d3 = u16::from_le_bytes([b[6], b[7]]);
+    format!(
+        "{d1:08x}-{d2:04x}-{d3:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    )
+}
+
 fn build_container_document(cfg: &Config) -> Result<Value> {
     let storage = cfg
         .container
@@ -34,60 +72,44 @@ fn build_container_document(cfg: &Config) -> Result<Value> {
     let layers: Vec<Value> = storage
         .layers
         .iter()
-        .enumerate()
-        .map(|(i, p)| {
+        .map(|p| {
             json!({
-                "Id": format!("{}-layer-{i}", cfg.vm_id),
+                "ID": layer_guid_string(p),
                 "Path": p.to_string_lossy(),
             })
         })
         .collect();
 
+    let uvm_image_path = storage
+        .utility_vm_path
+        .clone()
+        .or_else(|| storage.layers.last().map(|base| base.join("UtilityVM")))
+        .context("cannot determine UtilityVM ImagePath for windows-container")?;
+
     let mut hv_runtime = json!({
-        "SkipTemplate": storage.clone_template_id.is_none(),
+        "ImagePath": uvm_image_path.to_string_lossy(),
     });
-    if let Some(uvm_path) = &storage.utility_vm_path {
-        hv_runtime["ImagePath"] = json!(uvm_path.to_string_lossy());
-    }
     if let Some(template_id) = &storage.clone_template_id {
         hv_runtime["TemplateId"] = json!(template_id);
     }
 
-    let mut container = json!({
-        "GuestOs": {
-            "HostName": format!("ars-{}", &cfg.vm_id[..8]),
-        },
-        "Storage": {
-            "Layers": layers,
-            "Path": storage.sandbox_folder.to_string_lossy(),
-        },
-        "Processor": {
-            "Count": cfg.cpus,
-        },
-        "Memory": {
-            "SizeInMB": cfg.memory_mib,
-        },
+    let mut doc = json!({
+        "SystemType": "Container",
+        "Name": cfg.vm_id,
+        "Owner": "arsonist",
+        "HostName": format!("ars-{}", &cfg.vm_id[..8]),
+        "IgnoreFlushesDuringBoot": true,
+        "LayerFolderPath": storage.sandbox_folder.to_string_lossy(),
+        "Layers": layers,
+        "HvPartition": true,
         "HvRuntime": hv_runtime,
+        "ProcessorCount": cfg.cpus,
+        "MemoryMaximumInMB": cfg.memory_mib,
+        "TerminateOnLastHandleClosed": true,
     });
 
     if let Some(endpoint_id) = &cfg.hns_endpoint_id {
-        container["Networking"] = json!({
-            "AllowUnqualifiedDnsQuery": false,
-            "NetworkSharedContainerName": cfg.vm_id,
-            "EndpointList": [endpoint_id],
-        });
-    }
-
-    let mut doc = json!({
-        "SchemaVersion": { "Major": 2, "Minor": 0 },
-        "Owner": "arsonist",
-        "ShouldTerminateOnLastHandleClosed": true,
-        "Container": container,
-    });
-    if let Some(restore) = &cfg.restore_state {
-        doc["RestoreState"] = json!({
-            "SaveStateFilePath": restore.to_string_lossy(),
-        });
+        doc["EndpointList"] = json!([endpoint_id]);
     }
     Ok(doc)
 }
@@ -325,9 +347,11 @@ mod tests {
             container_process: None,
         };
         let doc = build_compute_system_document(&cfg).unwrap();
-        assert_eq!(doc["Container"]["HvRuntime"]["ImagePath"], r"C:\uvm");
+        assert_eq!(doc["SystemType"], "Container");
+        assert_eq!(doc["HvPartition"], true);
+        assert_eq!(doc["HvRuntime"]["ImagePath"], r"C:\uvm");
         assert_eq!(
-            doc["Container"]["Networking"]["EndpointList"][0],
+            doc["EndpointList"][0],
             "22222222-3333-4444-8555-666666666666"
         );
         let attach = build_scsi_hot_attach_document(2, Path::new(r"C:\vol.vhdx"), false);
@@ -421,13 +445,29 @@ mod tests {
             container_process: None,
         };
         let doc = build_compute_system_document(&cfg).unwrap();
-        assert!(doc["Container"].get("Networking").is_none());
-        assert_eq!(
-            doc["Container"]["Storage"]["Layers"]
-                .as_array()
+        assert!(doc.get("EndpointList").is_none());
+        assert_eq!(doc["Layers"].as_array().unwrap().len(), 2);
+        assert!(
+            doc["HvRuntime"]["ImagePath"]
+                .as_str()
                 .unwrap()
-                .len(),
-            2
+                .ends_with("UtilityVM")
         );
+    }
+
+    #[test]
+    fn layer_guid_is_deterministic_case_insensitive_uuid() {
+        let p1 = Path::new(r"C:\ProgramData\arsonist\layers\layer-000");
+        let p2 = Path::new(r"c:\programdata\arsonist\layers\layer-000");
+        let p3 = Path::new(r"C:\ProgramData\arsonist\layers\layer-001");
+        let g1 = layer_guid_string(p1);
+        let g2 = layer_guid_string(p2);
+        let g3 = layer_guid_string(p3);
+        assert_eq!(g1, g2);
+        assert_ne!(g1, g3);
+        crate::validate_uuid(&g1).unwrap();
+        assert_eq!(crate::parse_guid_bytes(&g1).unwrap(), layer_guid_bytes(p1));
+        assert_eq!(&g1[14..15], "5");
+        assert!(matches!(&g1[19..20], "8" | "9" | "a" | "b"));
     }
 }

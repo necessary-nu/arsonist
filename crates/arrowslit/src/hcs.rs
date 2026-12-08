@@ -80,6 +80,7 @@ type FnCreateProcess = unsafe extern "system" fn(
 ) -> Hresult;
 type FnGetProcessProperties =
     unsafe extern "system" fn(HcsProcess, HcsOperation, *const u16) -> Hresult;
+type FnModifyProcess = unsafe extern "system" fn(HcsProcess, HcsOperation, *const u16) -> Hresult;
 type FnSignalProcess = unsafe extern "system" fn(HcsProcess, HcsOperation, *const u16) -> Hresult;
 type FnTerminateProcess =
     unsafe extern "system" fn(HcsProcess, HcsOperation, *const u16) -> Hresult;
@@ -129,6 +130,7 @@ pub struct HcsApi {
     close_system: FnCloseSystem,
     create_process: FnCreateProcess,
     get_process_properties: FnGetProcessProperties,
+    modify_process: FnModifyProcess,
     signal_process: FnSignalProcess,
     terminate_process: FnTerminateProcess,
     close_process: FnCloseProcess,
@@ -173,6 +175,7 @@ impl HcsApi {
                 close_system: sym(module, b"HcsCloseComputeSystem\0")?,
                 create_process: sym(module, b"HcsCreateProcess\0")?,
                 get_process_properties: sym(module, b"HcsGetProcessProperties\0")?,
+                modify_process: sym(module, b"HcsModifyProcess\0")?,
                 signal_process: sym(module, b"HcsSignalProcess\0")?,
                 terminate_process: sym(module, b"HcsTerminateProcess\0")?,
                 close_process: sym(module, b"HcsCloseProcess\0")?,
@@ -379,12 +382,16 @@ impl ComputeSystem<'_> {
         };
 
         let valid_handle = |h: HANDLE| !h.is_null() && h != INVALID_HANDLE_VALUE;
+        let stdin_eof = std::sync::Arc::new(AtomicBool::new(false));
         if valid_handle(proc_info.std_input) {
             // SAFETY: HCS transfers ownership of `StdInput` pipe handle to caller.
             let mut guest_in = unsafe { File::from_raw_handle(proc_info.std_input) };
+            let eof_flag = stdin_eof.clone();
             std::thread::spawn(move || {
                 let mut host_in = io::stdin().lock();
                 let _ = io::copy(&mut host_in, &mut guest_in);
+                drop(guest_in);
+                eof_flag.store(true, Ordering::Release);
             });
         }
         let stdout_pump = valid_handle(proc_info.std_output).then(|| {
@@ -404,8 +411,17 @@ impl ComputeSystem<'_> {
             })
         });
 
+        let mut stdin_closed = false;
         let mut drain_started: Option<Instant> = None;
         let exit_code = loop {
+            if !stdin_closed && stdin_eof.load(Ordering::Acquire) {
+                stdin_closed = true;
+                let close_req =
+                    wide(r#"{"Operation":"CloseHandle","CloseHandle":{"Handle":"StdIn"}}"#);
+                let _ = self.api.run_op("HcsModifyProcess", 5_000, |op| unsafe {
+                    (self.api.modify_process)(proc.handle, op, close_req.as_ptr())
+                });
+            }
             let props = self
                 .api
                 .run_op("HcsGetProcessProperties", 15_000, |op| unsafe {
