@@ -1743,6 +1743,14 @@ children (
                     arrowslit.guest
                     arrowslit.network
                 )
+                log (
+                    {
+                        at 2026-12-08T14:22:59.102852361Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

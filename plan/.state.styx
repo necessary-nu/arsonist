@@ -282,6 +282,25 @@ impl_evidence (
     ), rule_versions_seen (
         {id arrowslit.host.platform, version 0}
     )}
+    {id arrowslit.runtime, covered_rules (
+        arrowslit.isolation.cache
+        arrowslit.isolation.freshness
+        arrowslit.lifecycle.dispose
+        arrowslit.lifecycle.drain
+        arrowslit.lifecycle.recovery
+    ), covered_claims (
+        {impl_name main, rule arrowslit.isolation.cache}
+        {impl_name main, rule arrowslit.isolation.freshness}
+        {impl_name main, rule arrowslit.lifecycle.dispose}
+        {impl_name main, rule arrowslit.lifecycle.drain}
+        {impl_name main, rule arrowslit.lifecycle.recovery}
+    ), rule_versions_seen (
+        {id arrowslit.isolation.cache, version 0}
+        {id arrowslit.isolation.freshness, version 0}
+        {id arrowslit.lifecycle.dispose, version 0}
+        {id arrowslit.lifecycle.drain, version 0}
+        {id arrowslit.lifecycle.recovery, version 0}
+    )}
     {id crabapple.confinement, covered_rules (
         crabapple.confinement.identity
         crabapple.confinement.resources

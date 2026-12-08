@@ -163,6 +163,9 @@ pub fn reset_cache(config: &Config, slot: &Slot) -> Result<()> {
     if config.backend == crate::backend::Backend::Crabapple {
         return crate::apple::reset_cache(config, slot);
     }
+    if config.backend.is_windows() {
+        return crate::windows::cache::reset_cache(config, slot);
+    }
     let paths = cache_paths(config, slot);
     match fs::remove_file(&paths.disk) {
         Ok(()) => info!(
@@ -484,12 +487,15 @@ pub fn run(config_path: &Path, slot_name: &str) -> Result<supervisor::Exit> {
 }
 
 #[cfg(windows)]
-pub fn run(config_path: &Path, _slot_name: &str) -> Result<supervisor::Exit> {
+pub fn run(config_path: &Path, slot_name: &str) -> Result<supervisor::Exit> {
     let config = Config::load(config_path)?;
-    anyhow::bail!(
-        "Windows slot runtime for {:?} is not implemented yet",
+    anyhow::ensure!(
+        config.backend.is_windows(),
+        "{:?} is not supported on Windows",
         config.backend
-    )
+    );
+    let mut runtime = crate::windows::runtime::WindowsRuntime::default();
+    supervisor::run(config_path, slot_name, &mut runtime)
 }
 
 #[cfg(unix)]
