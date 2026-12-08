@@ -119,7 +119,7 @@ elements (
         name "Arsonist Windows platform adapters"
         kind @subsystem
         lifecycle @provisional
-        exposes (src/windows/ src/images/windows.rs src/images/windows/)
+        exposes (src/windows/mod.rs src/windows/cache.rs src/windows/hv_socket.rs src/windows/network.rs src/windows/runtime.rs src/windows/sandbox.rs src/windows/service.rs src/windows/snapshot.rs src/windows/vm_tests.rs src/sandbox/daemon/windows.rs)
         owns (
             [spec:ars:req:arrowslit.host.platform]
             [spec:ars:req:arrowslit.host.service]

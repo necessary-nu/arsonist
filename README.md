@@ -1,31 +1,31 @@
 # arsonist
 
-Single-use microVMs from OCI images on **Linux** (Firecracker) and **Apple silicon macOS** (Crabapple).
+Single-use microVMs from OCI images on **Linux** (Firecracker), **Apple silicon macOS** (Crabapple), and **Windows x86_64** (Arrowslit).
 
-Every run boots a fresh VM with its own kernel, clean copy-on-write root filesystem, and hardware isolation — then throws the VM away on exit. No Docker daemon, sysbox, or privileged containers on the host. One binary acts as both the host controller and the guest bootstrap (`/init` on Linux, `arsonist macos-guest` on macOS).
+Every run boots a fresh VM with its own kernel, clean copy-on-write root filesystem, and hardware isolation — then throws the VM away on exit. No Docker daemon, sysbox, or privileged containers on the host. One binary acts as both the host controller and the guest bootstrap (`/init` on Linux, `arsonist macos-guest` on macOS, `arsonist windows-guest` on Windows).
 
 ## Two ways to use it
 
 | Mode | Driven by | Best for |
 | --- | --- | --- |
-| **CI pools (slots)** | `systemd` / `launchd` looping one job per boot | Buildkite, GitHub Actions ephemeral runners, GitLab, or custom CI workers |
-| **On-demand sandboxes** | `arsonist serve` (Unix-socket API) or `arsonist run` (CLI) | Multi-tenant workloads, hosted coding/ACP agents, untrusted code execution |
+| **CI pools (slots)** | `systemd` / `launchd` / Windows Services (SCM) looping one job per boot | Buildkite, GitHub Actions ephemeral runners, GitLab, or custom CI workers |
+| **On-demand sandboxes** | `arsonist serve` (Unix-socket or Windows named-pipe API) or `arsonist run` (CLI) | Multi-tenant workloads, hosted coding/ACP agents, untrusted code execution |
 
-Both modes share the same image pipeline, per-slot `/30` subnet & UID isolation, and Linux/macOS backends. Dynamic sandboxes lease non-overlapping slot indices above any configured static pools.
+Both modes share the same image pipeline, per-slot `/30` subnet & identity isolation, and Linux/macOS/Windows backends. Dynamic sandboxes lease non-overlapping slot indices above any configured static pools.
 
 ## Architecture
 
 ```mermaid
 flowchart TB
     subgraph Callers
-        ci["CI Pools<br/>systemd / launchd"]
-        api["On-Demand Callers<br/>CLI / Unix-socket API"]
+        ci["CI Pools<br/>systemd / launchd / Windows SCM"]
+        api["On-Demand Callers<br/>CLI / Unix Socket / Named Pipe"]
     end
 
     ci --> slot["arsonist slot run"]
     api --> serve["arsonist serve"]
 
-    slot --> core["Shared Slot Isolation<br/>/30 subnet · per-slot UID · volumes · bridges · OpenBao SSH"]
+    slot --> core["Shared Slot Isolation<br/>/30 subnet · per-slot identity · volumes · bridges · OpenBao SSH"]
     serve --> core
 
     subgraph Linux["Linux (Firecracker)"]
@@ -36,8 +36,13 @@ flowchart TB
         cb["App Sandbox + Virtualization.framework<br/>Warm VM snapshots · APFS clonefile<br/>smoltcp Link · USB hot-attach APFS volumes"]
     end
 
+    subgraph Windows["Windows x86_64 (Arrowslit)"]
+        win["Hyper-V HCS (computecore.dll)<br/>windows-container (UVM) &amp; windows-hyperv (Gen 2 VM)<br/>Differencing VHDX · HNS VFP ACLs · AF_HYPERV"]
+    end
+
     core --> fc
     core --> cb
+    core --> win
 ```
 
 ### Generic CI runners (`[runner]`)
@@ -145,6 +150,10 @@ If Docker also runs on the host, Arsonist inserts allowances in `DOCKER-USER`; o
 
 On Apple silicon, download `arsonist-aarch64-darwin` and `Crabapple-aarch64-darwin.app.tar.gz` (or build and sign [Crabapple](crates/crabapple) with `crates/crabapple/package.sh`), set `backend = "crabapple"`, and run `sudo arsonist setup` to write the example config and verify Crabapple's entitlements and slot user accounts. Each slot runs as its own macOS user (`uid_base + index`) inside Crabapple's App Sandbox container, with slots, image updates, and `arsonist serve` managed as launchd daemons by `arsonist install`. On first boot of an image digest + VM shape (or ahead of time via `arsonist snapshot warm`), Crabapple warms a local `VZVirtualMachine` snapshot (post-boot, pre-workload) and clones it via APFS `clonefile` on every subsequent run, hot-attaching cache and tenant APFS volumes over XHCI USB after resume, cutting boot times roughly 3× (~5 s warm vs ~15 s cold). Logs go to Apple Unified Logging (`os_log`) under subsystem `nu.necessary.arsonist`. See [`docs/design/crabapple.md`](docs/design/crabapple.md) and [`config.macos.example.toml`](config.macos.example.toml).
 
+### CI pools and sandboxes on Windows
+
+On `x86_64` Windows Server 2022/2025 or Windows 11 with the Hyper-V and Containers features enabled, install `arsonist-x86_64-windows.exe` and `arrowslit-x86_64-windows.exe` (built from [Arrowslit](crates/arrowslit)), pick either `backend = "windows-container"` (Hyper-V-isolated Windows OCI containers via HCS `Container` + `HvRuntime`) or `backend = "windows-hyperv"` (UI-capable Generation 2 UEFI Windows VMs via HCS `VirtualMachine` + differencing VHDX), and run `arsonist setup` followed by `arsonist install`. Each compute system runs in a Hyper-V partition under its own `NT VIRTUAL MACHINE\<VM-GUID>` virtual account with protected NTFS DACLs, HNS NAT + VFP outbound ACLs (`none`, `egress`, `allowlist`), `AF_HYPERV` boot-private channels (control, framed stdio, OpenBao SSH agent on `\\.\pipe\openssh-ssh-agent`, and scoped bridges), SDDL-protected named-pipe `arsonist serve` (`\\.\pipe\arsonist`), exclusively locked VHDX volumes, warm snapshots (`HcsSaveComputeSystem` / UVM templates) with virtual SCSI hot-attach, Windows Services (SCM), and Windows Application Event Log reporting. See [`docs/design/arrowslit.md`](docs/design/arrowslit.md) and [`config.windows.example.toml`](config.windows.example.toml).
+
 ### OpenBao SSH agent
 
 Create a transit key and scoped AppRole per [bao-ssh-agent's README](crates/bao-ssh-agent/README.md#setting-up-openbao), then:
@@ -205,7 +214,7 @@ crates/bao-ssh-agent/scripts/e2e.sh
 ## Specs & Design
 
 - Specifications: [`docs/spec/`](docs/spec) (tracked with `nplan` under namespace `ars`)
-- Design docs: [`docs/design/sandbox.md`](docs/design/sandbox.md), [`docs/design/crabapple.md`](docs/design/crabapple.md)
+- Design docs: [`docs/design/sandbox.md`](docs/design/sandbox.md), [`docs/design/crabapple.md`](docs/design/crabapple.md), [`docs/design/arrowslit.md`](docs/design/arrowslit.md)
 - Work breakdown: [`plan/main.styx`](plan/main.styx)
 
 ## Licence

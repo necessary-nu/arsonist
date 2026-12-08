@@ -10,3 +10,5 @@ pub mod runtime;
 pub mod sandbox;
 pub mod service;
 pub mod snapshot;
+#[cfg(all(test, windows, feature = "windows-vm-tests"))]
+mod vm_tests;
