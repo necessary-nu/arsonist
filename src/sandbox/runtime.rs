@@ -472,6 +472,8 @@ pub struct SandboxManager {
     volumes: VolumeStore,
     active: Mutex<HashMap<String, ActiveRun>>,
     #[cfg(unix)]
+    linux_init_path: Option<PathBuf>,
+    #[cfg(unix)]
     linux_init: Mutex<Option<Arc<Vec<u8>>>>,
     next_id: AtomicU64,
 }
@@ -498,15 +500,33 @@ impl SandboxManager {
             .context("no [sandbox] table in config")?;
         let slots = SlotAllocator::new(config.slots.len() as u32, sandbox.max_concurrent);
         let volumes = VolumeStore::new(&config.state_dir);
+        #[cfg(unix)]
+        let linux_init_path = config.firecracker.init.clone();
         Ok(Self {
             config,
             slots,
             volumes,
             active: Mutex::new(HashMap::new()),
             #[cfg(unix)]
+            linux_init_path,
+            #[cfg(unix)]
             linux_init: Mutex::new(None),
             next_id: AtomicU64::new(1),
         })
+    }
+
+    /// Set an explicit static Linux guest init binary path for library embedders.
+    pub fn with_linux_init(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        #[cfg(unix)]
+        {
+            self.linux_init_path = Some(path.into());
+            *self.linux_init.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path.into();
+        }
+        self
     }
 
     pub fn config(&self) -> &Config {
@@ -547,7 +567,12 @@ impl SandboxManager {
         if let Some(init) = guard.as_ref() {
             return Ok(init.clone());
         }
-        let init = fs::read("/proc/self/exe").context("reading this binary to boot guests with")?;
+        let path = self
+            .linux_init_path
+            .as_deref()
+            .unwrap_or(std::path::Path::new("/proc/self/exe"));
+        let init = fs::read(path)
+            .with_context(|| format!("reading guest init binary {}", path.display()))?;
         elf::check_static(&init)?;
         let init = Arc::new(init);
         *guard = Some(init.clone());
@@ -1224,5 +1249,52 @@ memory = "2G"
             on_cancel.step(start + Duration::from_secs(4), &token),
             StopAction::None
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_init_override_reads_configured_static_elf() {
+        let mut elf = vec![0u8; 120];
+        elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        elf[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
+        elf[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
+        elf[0x38..0x3a].copy_from_slice(&1u16.to_le_bytes());
+        elf[64..68].copy_from_slice(&1u32.to_le_bytes());
+
+        let dir = std::env::temp_dir().join(format!("arsonist-init-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let init_path = dir.join("static-init");
+        fs::write(&init_path, &elf).unwrap();
+
+        let cfg = Arc::new(sample_config());
+        let mgr = SandboxManager::new(cfg).unwrap().with_linux_init(&init_path);
+        let loaded = mgr.load_linux_init().unwrap();
+        assert_eq!(&*loaded, &elf);
+
+        let parsed = Config::parse(
+            &format!(
+                r#"
+[firecracker]
+init = {:?}
+
+[sandbox]
+max_concurrent = 1
+
+[pools.linux]
+image = "ghcr.io/example/worker:latest"
+count = 0
+memory = "1G"
+"#,
+                init_path
+            ),
+            Path::new("c.toml"),
+            4,
+        )
+        .unwrap();
+        assert_eq!(parsed.firecracker.init.as_deref(), Some(init_path.as_path()));
+        let mgr2 = SandboxManager::new(Arc::new(parsed)).unwrap();
+        assert_eq!(&*mgr2.load_linux_init().unwrap(), &elf);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
