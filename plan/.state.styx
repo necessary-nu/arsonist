@@ -318,6 +318,13 @@ impl_evidence (
         {id arrowslit.sandbox.daemon, version 0}
         {id arrowslit.sandbox.io, version 0}
     )}
+    {id arrowslit.snapshots, covered_rules (
+        arrowslit.snapshot
+    ), covered_claims (
+        {impl_name main, rule arrowslit.snapshot}
+    ), rule_versions_seen (
+        {id arrowslit.snapshot, version 0}
+    )}
     {id crabapple.confinement, covered_rules (
         crabapple.confinement.identity
         crabapple.confinement.resources

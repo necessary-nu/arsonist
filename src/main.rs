@@ -260,10 +260,45 @@ fn run_snapshot(config_path: &Path, cmd: SnapshotCommand) -> Result<()> {
             }
         }
     }
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(windows)]
+    {
+        let config = Config::load(config_path)?;
+        match cmd {
+            SnapshotCommand::List { json } => {
+                let snaps = arsonist::windows::snapshot::list_all(&config)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&snaps)?);
+                } else if snaps.is_empty() {
+                    println!("no snapshots");
+                } else {
+                    for s in snaps {
+                        let state = if s.ready { "ready" } else { "incomplete" };
+                        println!(
+                            "{}\t{}\t{:.1} GiB\t{state}",
+                            s.slot,
+                            s.key,
+                            (s.state_bytes >> 20) as f64 / 1024.0
+                        );
+                    }
+                }
+                Ok(())
+            }
+            SnapshotCommand::Warm { image } => {
+                let count = arsonist::windows::snapshot::warm_all(&config, image.as_deref())?;
+                println!("warmed {count} snapshot(s)");
+                Ok(())
+            }
+            SnapshotCommand::Prune => {
+                let removed = arsonist::windows::snapshot::prune_all(&config)?;
+                println!("removed {removed} snapshot(s)");
+                Ok(())
+            }
+        }
+    }
+    #[cfg(not(any(all(target_os = "macos", target_arch = "aarch64"), windows)))]
     {
         let _ = (config_path, cmd);
-        anyhow::bail!("warm VM snapshots are only supported on Apple silicon macOS")
+        anyhow::bail!("warm VM snapshots are supported on Apple silicon macOS and Windows x86_64")
     }
 }
 

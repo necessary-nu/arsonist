@@ -323,6 +323,15 @@ pub fn status(config: &Config) -> Result<()> {
             state_mib as f64 / 1024.0
         );
     }
+    if config.backend.is_windows() {
+        let snaps = crate::windows::snapshot::list_all(config)?;
+        let ready = snaps.iter().filter(|s| s.ready).count();
+        let state_mib: u64 = snaps.iter().map(|s| s.state_bytes >> 20).sum();
+        println!(
+            "snaps   {ready} ready ({:.1} GiB state)",
+            state_mib as f64 / 1024.0
+        );
+    }
     Ok(())
 }
 

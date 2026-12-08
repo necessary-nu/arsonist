@@ -1797,6 +1797,14 @@ children (
                     main ([spec:ars:req:arrowslit.snapshot])
                 }
                 deps (arrowslit.sandbox)
+                log (
+                    {
+                        at 2026-12-08T14:28:04.955413218Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

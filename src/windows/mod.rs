@@ -9,3 +9,4 @@ pub mod protocol;
 pub mod runtime;
 pub mod sandbox;
 pub mod service;
+pub mod snapshot;
