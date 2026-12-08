@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-08T19:03:21.983194465Z
+last_sync_at 2026-12-08T19:06:53.245762654Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -828,6 +828,13 @@ impl_evidence (
         {impl_name main, rule windows-kvm.snapshot}
     ), rule_versions_seen (
         {id windows-kvm.snapshot, version 0}
+    )}
+    {id windows-kvm.uvm-containers, covered_rules (
+        windows-kvm.uvm.container
+    ), covered_claims (
+        {impl_name main, rule windows-kvm.uvm.container}
+    ), rule_versions_seen (
+        {id windows-kvm.uvm.container, version 0}
     )}
 )
 

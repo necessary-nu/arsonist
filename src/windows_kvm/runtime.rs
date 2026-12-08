@@ -23,11 +23,12 @@ use crate::sandbox::network::{Ipv4Cidr, NetworkMode, ResolvedNetwork};
 use crate::slot::prepare::ResolvedRunner;
 use crate::slot::supervisor::{Boot, Runtime};
 use crate::windows::protocol::{self, Cache, Job};
-use crate::windows::runtime::{ControlHandle, HostEvent, pack_shared_files};
+use crate::windows::runtime::{ControlHandle, HostEvent, pack_files_tar, pack_shared_files};
 use crate::windows_kvm::{
     cache,
     qmp::QmpClient,
     snapshot::{self, PreparedRestore, SnapshotKeyInput},
+    uvm,
     vm::{QemuConfig, QemuInstance, ScsiDisk, TapAttach, qemu_version},
     vsock,
 };
@@ -252,16 +253,26 @@ impl Runtime for WindowsKvmRuntime {
         let _ = fs::remove_dir_all(&boot_dir);
         fs::create_dir_all(&boot_dir)?;
 
+        let uvm_plan = if uvm::is_container_image(&image) {
+            let plan = uvm::plan_uvm_container(config, &image, &boot_dir)?;
+            uvm::ensure_uvm_layer_disk(config, &plan, slot.index)?;
+            uvm::prepare_sandbox_disk(config, &plan)?;
+            Some(plan)
+        } else {
+            None
+        };
+        let vm_image = uvm_plan.as_ref().map(|p| &p.uvm_image).unwrap_or(&image);
+
         let overlay = win_images::prepare_kvm_boot_overlay(
             &config.windows_kvm.qemu_img,
-            &image.dir,
+            &vm_image.dir,
             &boot_dir,
         )?;
         let (ovmf_code, default_vars) = resolve_ovmf_pair(
             config.windows_kvm.ovmf_code.as_deref(),
             config.windows_kvm.ovmf_vars.as_deref(),
         )?;
-        let vars_template = win_images::kvm_ovmf_vars(&image.dir).unwrap_or(default_vars);
+        let vars_template = win_images::kvm_ovmf_vars(&vm_image.dir).unwrap_or(default_vars);
         let ovmf_vars = copy_ovmf_vars(&vars_template, &boot_dir)?;
 
         let cache_disk = cache::prepare_cache_disk(config, slot, &image.meta.image)?;
@@ -276,13 +287,16 @@ impl Runtime for WindowsKvmRuntime {
                 lun: 1,
             });
         }
+        if let Some(plan) = &uvm_plan {
+            hot_attach_disks.extend(uvm::uvm_container_scsi_disks(plan));
+        }
 
         let slot_addr = config.network.subnet.slot(slot.index)?;
         let restore = qemu_version(&config.windows_kvm.qemu)
             .ok()
             .and_then(|qver| {
                 let key = snapshot::snapshot_key(&SnapshotKeyInput {
-                    image_digest: image.meta.image.clone(),
+                    image_digest: vm_image.meta.image.clone(),
                     cpus: pool.vcpus(),
                     memory_mib: pool.memory_mib(),
                     mac: slot_addr.guest_mac.clone(),
@@ -304,13 +318,13 @@ impl Runtime for WindowsKvmRuntime {
         #[cfg(target_os = "linux")]
         network.apply(&slot_addr, uid)?;
 
-        let files_tar = pack_shared_files(&config.files)?;
+        let mut files_tar = pack_shared_files(&config.files)?;
         #[cfg(target_os = "linux")]
         let ssh_agent = self.ensure_ssh_agent_socket(config, slot, &boot_dir)?;
         #[cfg(not(target_os = "linux"))]
         let ssh_agent: Option<(PathBuf, ())> = None;
 
-        let job = build_kvm_slot_job(
+        let mut job = build_kvm_slot_job(
             config,
             slot,
             &image,
@@ -318,7 +332,27 @@ impl Runtime for WindowsKvmRuntime {
             files_tar.len() as u64,
             ssh_agent.is_some(),
         )?;
-        let win_meta = image.meta.windows.clone().unwrap_or_default();
+        if let Some(plan) = &uvm_plan {
+            let (mut outer, arrowslit_cfg) = uvm::build_uvm_container_job(
+                &job,
+                plan.layer_count,
+                pool.vcpus(),
+                pool.memory_mib(),
+            )?;
+            let mut extra_files = vec![(
+                uvm::UVM_VM_JSON_PATH.to_string(),
+                serde_json::to_vec_pretty(&arrowslit_cfg)?,
+            )];
+            for f in &config.files {
+                if let Ok(data) = fs::read(&f.host) {
+                    extra_files.push((f.guest.clone(), data));
+                }
+            }
+            files_tar = pack_files_tar(&extra_files)?;
+            outer.files = files_tar.len() as u64;
+            job = outer;
+        }
+        let win_meta = vm_image.meta.windows.clone().unwrap_or_default();
         let vsock_cid = vsock::slot_vsock_cid(slot.index)?;
 
         let qemu_cfg = QemuConfig {

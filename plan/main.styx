@@ -2126,6 +2126,14 @@ children (
                     main ([spec:ars:req:windows-kvm.uvm.container])
                 }
                 deps (windows-kvm.snapshots)
+                log (
+                    {
+                        at 2026-12-08T19:03:59.35477005Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

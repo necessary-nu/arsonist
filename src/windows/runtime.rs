@@ -462,6 +462,7 @@ pub fn build_slot_executor_config(
                 host_os_build: None,
                 image_os_build: win_meta.os_build,
                 clone_template_id: None,
+                process_isolated: false,
             }),
             None,
         ),

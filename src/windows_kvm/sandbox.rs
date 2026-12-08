@@ -28,9 +28,10 @@ use crate::sandbox::volumes::{GuestVolume, VolumeLease};
 use crate::windows::protocol::{Job, fresh_entropy_seed};
 use crate::windows::runtime::{HostEvent, pack_files_tar};
 use crate::windows_kvm::{
-    qmp::QmpClient,
     runtime::{NetworkPlan, copy_ovmf_vars, now_utc_unix_secs},
-    vm::{QemuConfig, QemuInstance, ScsiDisk},
+    snapshot::{self, PreparedRestore, SnapshotKeyInput},
+    uvm,
+    vm::{QemuConfig, ScsiDisk, qemu_version},
     vsock,
 };
 
@@ -202,27 +203,40 @@ pub fn run(
     let _ = fs::remove_dir_all(&boot_dir);
     fs::create_dir_all(&boot_dir)?;
 
-    let overlay =
-        win_images::prepare_kvm_boot_overlay(&config.windows_kvm.qemu_img, &image.dir, &boot_dir)?;
+    let uvm_plan = if uvm::is_container_image(&image) {
+        let plan = uvm::plan_uvm_container(config, &image, &boot_dir)?;
+        uvm::ensure_uvm_layer_disk(config, &plan, slot.index)?;
+        uvm::prepare_sandbox_disk(config, &plan)?;
+        Some(plan)
+    } else {
+        None
+    };
+    let vm_image = uvm_plan.as_ref().map(|p| &p.uvm_image).unwrap_or(&image);
+
+    let overlay = win_images::prepare_kvm_boot_overlay(
+        &config.windows_kvm.qemu_img,
+        &vm_image.dir,
+        &boot_dir,
+    )?;
     let (ovmf_code, default_vars) = resolve_ovmf_pair(
         config.windows_kvm.ovmf_code.as_deref(),
         config.windows_kvm.ovmf_vars.as_deref(),
     )?;
-    let vars_template = win_images::kvm_ovmf_vars(&image.dir).unwrap_or(default_vars);
+    let vars_template = win_images::kvm_ovmf_vars(&vm_image.dir).unwrap_or(default_vars);
     let ovmf_vars = copy_ovmf_vars(&vars_template, &boot_dir)?;
 
-    let decoded_pairs: Vec<(String, Vec<u8>)> = validated
+    let mut decoded_pairs: Vec<(String, Vec<u8>)> = validated
         .files
         .iter()
         .map(|f| (f.guest_path.clone(), f.data.clone()))
         .collect();
-    let files_tar = pack_files_tar(&decoded_pairs)?;
     let vol_specs: Vec<(PathBuf, String, String)> = volumes
         .iter()
         .map(|(lease, gp)| (lease.path.clone(), lease.label.clone(), gp.clone()))
         .collect();
 
-    let plan = plan_kvm_sandbox(
+    let mut files_tar = pack_files_tar(&decoded_pairs)?;
+    let mut plan = plan_kvm_sandbox(
         config,
         slot,
         &image,
@@ -234,11 +248,49 @@ pub fn run(
         overlay,
         files_tar.len() as u64,
     )?;
+    if let Some(uvm_p) = &uvm_plan {
+        let (mut outer, arrowslit_cfg) = uvm::build_uvm_container_job(
+            &plan.job,
+            uvm_p.layer_count,
+            validated.vcpus,
+            validated.memory_mib,
+        )?;
+        decoded_pairs.push((
+            uvm::UVM_VM_JSON_PATH.to_string(),
+            serde_json::to_vec_pretty(&arrowslit_cfg)?,
+        ));
+        files_tar = pack_files_tar(&decoded_pairs)?;
+        outer.files = files_tar.len() as u64;
+        plan.job = outer;
+        plan.hot_attach_volumes
+            .extend(uvm::uvm_container_scsi_disks(uvm_p));
+        let uvm_win = vm_image.meta.windows.clone().unwrap_or_default();
+        plan.qemu_cfg.secure_boot = uvm_win.secure_boot_template.is_some();
+        plan.qemu_cfg.enable_vtpm = uvm_win.enable_vtpm;
+        plan.qemu_cfg.enable_ui = uvm_win.enable_ui;
+    }
+
+    let restore = qemu_version(&config.windows_kvm.qemu)
+        .ok()
+        .and_then(|qver| {
+            let key = snapshot::snapshot_key(&SnapshotKeyInput {
+                image_digest: vm_image.meta.image.clone(),
+                cpus: validated.vcpus,
+                memory_mib: validated.memory_mib,
+                mac: plan.slot_addr.guest_mac.clone(),
+                arsonist_version: env!("CARGO_PKG_VERSION").into(),
+                qemu_version: qver,
+            });
+            let dir = snapshot::snapshot_dir(config, &slot.name, &key);
+            snapshot::prepare_restore(&dir, &key, &boot_dir, &config.windows_kvm.qemu_img)
+                .ok()
+                .flatten()
+        });
 
     #[cfg(target_os = "linux")]
     plan.network.apply(&plan.slot_addr, plan.qemu_cfg.uid)?;
 
-    let result = run_planned_sandbox(&plan, validated, &files_tar, io, cancel);
+    let result = run_planned_sandbox(&plan, restore.as_ref(), validated, &files_tar, io, cancel);
 
     #[cfg(target_os = "linux")]
     plan.network.teardown(&plan.slot_addr);
@@ -249,24 +301,14 @@ pub fn run(
 #[cfg(target_os = "linux")]
 fn run_planned_sandbox(
     plan: &KvmSandboxPlan,
+    restore: Option<&PreparedRestore>,
     validated: &ValidatedRun,
     files_tar: &[u8],
     io: RunIo,
     cancel: &CancelToken,
 ) -> Result<RunOutcome> {
-    let mut instance = QemuInstance::spawn(&plan.qemu_cfg)?;
-    let mut qmp = QmpClient::connect_unix(instance.qmp_socket(), Duration::from_secs(10))?;
-
-    for vol in &plan.hot_attach_volumes {
-        qmp.hot_attach_scsi_disk(
-            &vol.node_name,
-            &vol.dev_id,
-            &vol.path,
-            &vol.format,
-            vol.read_only,
-            vol.lun,
-        )?;
-    }
+    let (mut instance, mut qmp) =
+        snapshot::launch_with_warm_fallback(&plan.qemu_cfg, restore, &plan.hot_attach_volumes)?;
 
     let stop_relays = Arc::new(AtomicBool::new(false));
     let mut relay_threads = Vec::new();
@@ -362,6 +404,7 @@ fn run_planned_sandbox(
 #[cfg(not(target_os = "linux"))]
 fn run_planned_sandbox(
     _plan: &KvmSandboxPlan,
+    _restore: Option<&PreparedRestore>,
     _validated: &ValidatedRun,
     _files_tar: &[u8],
     _io: RunIo,

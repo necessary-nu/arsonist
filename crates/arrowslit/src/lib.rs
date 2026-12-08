@@ -63,6 +63,11 @@ pub struct ContainerStorage {
     /// Optional warm UVM template ID to clone from instead of cold boot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clone_template_id: Option<String>,
+    /// Run as a process-isolated Windows Server Silo (`HvPartition: false`,
+    /// omitting `HvRuntime`), used inside a KVM-isolated Windows Server 2025
+    /// LTSC Utility VM without nested Hyper-V.
+    #[serde(default)]
+    pub process_isolated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -353,6 +358,7 @@ mod tests {
                 host_os_build: Some(26100),
                 image_os_build: Some(20348),
                 clone_template_id: None,
+                process_isolated: false,
             }),
             hyperv: None,
             cache_vhdx: None,

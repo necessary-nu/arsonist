@@ -6,5 +6,6 @@ pub mod qmp;
 pub mod runtime;
 pub mod sandbox;
 pub mod snapshot;
+pub mod uvm;
 pub mod vm;
 pub mod vsock;

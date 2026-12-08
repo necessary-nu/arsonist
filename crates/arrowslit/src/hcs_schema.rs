@@ -80,19 +80,6 @@ fn build_container_document(cfg: &Config) -> Result<Value> {
         })
         .collect();
 
-    let uvm_image_path = storage
-        .utility_vm_path
-        .clone()
-        .or_else(|| storage.layers.last().map(|base| base.join("UtilityVM")))
-        .context("cannot determine UtilityVM ImagePath for windows-container")?;
-
-    let mut hv_runtime = json!({
-        "ImagePath": uvm_image_path.to_string_lossy(),
-    });
-    if let Some(template_id) = &storage.clone_template_id {
-        hv_runtime["TemplateId"] = json!(template_id);
-    }
-
     let mut doc = json!({
         "SystemType": "Container",
         "Name": cfg.vm_id,
@@ -101,12 +88,27 @@ fn build_container_document(cfg: &Config) -> Result<Value> {
         "IgnoreFlushesDuringBoot": true,
         "LayerFolderPath": storage.sandbox_folder.to_string_lossy(),
         "Layers": layers,
-        "HvPartition": true,
-        "HvRuntime": hv_runtime,
+        "HvPartition": !storage.process_isolated,
         "ProcessorCount": cfg.cpus,
         "MemoryMaximumInMB": cfg.memory_mib,
         "TerminateOnLastHandleClosed": true,
     });
+
+    if !storage.process_isolated {
+        let uvm_image_path = storage
+            .utility_vm_path
+            .clone()
+            .or_else(|| storage.layers.last().map(|base| base.join("UtilityVM")))
+            .context("cannot determine UtilityVM ImagePath for windows-container")?;
+
+        let mut hv_runtime = json!({
+            "ImagePath": uvm_image_path.to_string_lossy(),
+        });
+        if let Some(template_id) = &storage.clone_template_id {
+            hv_runtime["TemplateId"] = json!(template_id);
+        }
+        doc["HvRuntime"] = hv_runtime;
+    }
 
     if let Some(endpoint_id) = &cfg.hns_endpoint_id {
         doc["EndpointList"] = json!([endpoint_id]);
@@ -337,6 +339,7 @@ mod tests {
                 host_os_build: Some(26100),
                 image_os_build: Some(20348),
                 clone_template_id: None,
+                process_isolated: false,
             }),
             hyperv: None,
             cache_vhdx: None,
@@ -435,6 +438,7 @@ mod tests {
                 host_os_build: None,
                 image_os_build: None,
                 clone_template_id: Some("tpl-1".into()),
+                process_isolated: false,
             }),
             hyperv: None,
             cache_vhdx: None,
@@ -453,6 +457,14 @@ mod tests {
                 .unwrap()
                 .ends_with("UtilityVM")
         );
+
+        // Process-isolated container (HvPartition: false) for Server 2025 LTSC KVM UVM.
+        let mut proc_cfg = cfg;
+        proc_cfg.container.as_mut().unwrap().process_isolated = true;
+        let proc_doc = build_compute_system_document(&proc_cfg).unwrap();
+        assert_eq!(proc_doc["SystemType"], "Container");
+        assert_eq!(proc_doc["HvPartition"], false);
+        assert!(proc_doc.get("HvRuntime").is_none());
     }
 
     #[test]
