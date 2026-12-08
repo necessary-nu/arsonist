@@ -595,7 +595,15 @@ impl SandboxManager {
 
         let mut volume_leases = Vec::with_capacity(validated.volumes.len());
         for mount in &validated.volumes {
-            let lease = self.volumes.acquire(&mount.name, mount.size_mib)?;
+            let lease = if self.config.backend == Backend::WindowsKvm {
+                self.volumes.acquire_ntfs(
+                    &mount.name,
+                    mount.size_mib,
+                    &self.config.windows_kvm.mkfs_ntfs,
+                )?
+            } else {
+                self.volumes.acquire(&mount.name, mount.size_mib)?
+            };
             volume_leases.push((lease, mount.guest_path.clone()));
         }
 
@@ -649,10 +657,14 @@ impl SandboxManager {
                 io,
                 &cancel,
             ),
-            Backend::WindowsKvm => {
-                let _ = (io, &cancel);
-                bail!("windows-kvm sandbox execution not yet wired")
-            }
+            Backend::WindowsKvm => crate::windows_kvm::sandbox::run(
+                &self.config,
+                &slot_lease,
+                &validated,
+                &volume_leases,
+                io,
+                &cancel,
+            ),
         };
 
         // Release volume locks before releasing the slot lease.

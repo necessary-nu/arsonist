@@ -123,6 +123,20 @@ impl VolumeStore {
         self.root.join(format!("{name}.lock"))
     }
 
+    pub fn acquire_ntfs(&self, name: &str, size_mib: u64, mkfs_ntfs: &Path) -> Result<VolumeLease> {
+        ensure!(
+            size_mib >= 16,
+            "volume {name:?}: size_mib must be at least 16"
+        );
+        let bytes = size_mib
+            .checked_mul(1024 * 1024)
+            .context("volume size overflows u64")?;
+        let label = volume_label(name);
+        self.acquire_with(name, &label, |path| {
+            crate::windows_kvm::cache::create_ntfs_image(mkfs_ntfs, path, bytes, &label)
+        })
+    }
+
     pub fn acquire(&self, name: &str, size_mib: u64) -> Result<VolumeLease> {
         ensure!(
             size_mib >= 16,
