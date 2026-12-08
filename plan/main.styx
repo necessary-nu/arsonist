@@ -2249,9 +2249,32 @@ children (
                 title "Update windows-kvm README and design doc with measured UVM and snapshot details"
                 kind @docs
                 deps (windows-kvm.snapshot-settle-and-flush)
+                sealed true
                 log (
                     {
                         at 2026-12-08T22:54:56.555444174Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-08T23:18:36.871937121Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id windows-kvm.readme-diagram
+                title "Clean up README architecture Mermaid diagram and include windows-kvm"
+                kind @docs
+                deps (windows-kvm.docs-update)
+                log (
+                    {
+                        at 2026-12-08T23:18:47.430248698Z
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan start)"

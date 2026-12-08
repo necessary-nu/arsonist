@@ -1,6 +1,6 @@
 # arsonist
 
-Single-use microVMs from OCI images on **Linux** (Firecracker), **Apple silicon macOS** (Crabapple), and **Windows x86_64** (Arrowslit).
+Single-use microVMs from OCI images on **Linux** (Firecracker & Windows-on-KVM), **Apple silicon macOS** (Crabapple), and **Windows x86_64** (Arrowslit).
 
 Every run boots a fresh VM with its own kernel, clean copy-on-write root filesystem, and hardware isolation — then throws the VM away on exit. No Docker daemon, sysbox, or privileged containers on the host. One binary acts as both the host controller and the guest bootstrap (`/init` on Linux, `arsonist macos-guest` on macOS, `arsonist windows-guest` on Windows).
 
@@ -17,39 +17,30 @@ Both modes share the same image pipeline, per-slot `/30` subnet & identity isola
 
 ```mermaid
 flowchart TB
-    subgraph Callers
-        ci["CI Pools<br/>systemd / launchd / Windows SCM"]
-        api["On-Demand Callers<br/>CLI / Unix Socket / Named Pipe"]
-    end
+    ci["<b>CI Pools</b><br/>systemd · launchd · SCM"] --> slot["arsonist slot run"]
+    api["<b>On-Demand Sandboxes</b><br/>CLI · socket · pipe"] --> serve["arsonist serve"]
 
-    ci --> slot["arsonist slot run"]
-    api --> serve["arsonist serve"]
-
-    slot --> core["Shared Slot Isolation<br/>/30 subnet · per-slot identity · volumes · bridges · OpenBao SSH"]
+    slot --> core
     serve --> core
 
-    subgraph Linux["Linux (Firecracker)"]
-        fc["Jailer chroot + Firecracker<br/>EROFS rootfs · static /init<br/>TAP + nftables · vsock · ext4"]
-    end
-
-    subgraph macOS["macOS (Crabapple)"]
-        cb["App Sandbox + Virtualization.framework<br/>Warm VM snapshots · APFS clonefile<br/>smoltcp Link · USB hot-attach APFS volumes"]
-    end
-
-    subgraph Windows["Windows x86_64 (Arrowslit)"]
-        win["Hyper-V HCS (computecore.dll)<br/>windows-container (UVM) &amp; windows-hyperv (Gen 2 VM)<br/>Differencing VHDX · HNS VFP ACLs · AF_HYPERV"]
-    end
+    core["<b>Shared Control Plane</b><br/>/30 net · per-slot ID<br/>volumes · bridges · SSH"]
 
     core --> fc
+    core --> wkvm
     core --> cb
     core --> win
+
+    fc["<b>Linux (firecracker)</b><br/>Jailer + Firecracker<br/>EROFS · static /init<br/>TAP + nftables · vsock"]
+    wkvm["<b>Linux KVM (windows-kvm)</b><br/>QEMU/KVM · OVMF · swtpm<br/>MAP_PRIVATE snaps · NTFS<br/>viosock · 2025 UVM HCS"]
+    cb["<b>macOS (crabapple)</b><br/>Virtualization.framework<br/>Warm snaps · APFS clone<br/>smoltcp Link · USB APFS"]
+    win["<b>Windows (arrowslit)</b><br/>Hyper-V HCS containers<br/>Gen 2 VMs · diff VHDX<br/>HNS VFP ACLs · AF_HYPERV"]
 ```
 
 ### Generic CI runners (`[runner]`)
 
 Arsonist is runner-agnostic. Configure a workload once under `[runner]` and override per pool under `[pools.<name>]`:
 
-- `command` — guest argv for one job (optional on Linux and `windows-container`, where the image's OCI `ENTRYPOINT`, `CMD`, `USER`, and `WORKDIR` are honoured automatically).
+- `command` — guest argv for one job (optional on Linux, `windows-container`, and `windows-kvm` UVM mode, where the image's OCI `ENTRYPOINT`, `CMD`, `USER`, and `WORKDIR` are honoured automatically).
 - `env` & `env_files` — static environment and host files read fresh and trimmed on every boot (kept in guest memory, never written to guest disks).
 - `prepare` — optional host pre-boot hook receiving slot/image metadata as JSON on stdin and returning per-boot `command`/`env` JSON on stdout (for JIT registration tokens, dynamic labels, etc.).
 - `dockerd` — if the Linux image ships `dockerd`, guest init starts it automatically so jobs can build and run containers inside their own VM.
@@ -58,8 +49,8 @@ Arsonist is runner-agnostic. Configure a workload once under `[runner]` and over
 
 Built for services that need one hardware-isolated VM per request without granting the caller root:
 
-- **Streaming stdio**: full-duplex stdin/stdout/stderr over vsock (Linux), the guest Link (macOS), or HCS `HcsCreateProcess` pipes / `AF_HYPERV` (Windows) with bounded 64 KiB frames, backpressure, stdin EOF half-close, and exact guest exit-code propagation.
-- **Named per-tenant volumes**: isolated ext4 (Linux), APFS (macOS), or NTFS VHDX (Windows) images under `<state_dir>/volumes/`, guarded by exclusive advisory `flock` (Unix) or exclusive `CreateFileW` share-mode (Windows) locks so concurrent runs cannot corrupt a volume and active volumes cannot be deleted.
+- **Streaming stdio**: full-duplex stdin/stdout/stderr over vsock (Linux & `windows-kvm`), the guest Link (macOS), or HCS `HcsCreateProcess` pipes / `AF_HYPERV` (Windows) with bounded 64 KiB frames, backpressure, stdin EOF half-close, and exact guest exit-code propagation.
+- **Named per-tenant volumes**: isolated ext4 (Linux), APFS (macOS), NTFS (`windows-kvm`), or NTFS VHDX (Windows) images under `<state_dir>/volumes/`, guarded by exclusive advisory `flock` (Unix) or exclusive `CreateFileW` share-mode (Windows) locks so concurrent runs cannot corrupt a volume and active volumes cannot be deleted.
 - **Scoped host-service bridges**: expose allowlisted host Unix sockets or loopback TCP ports inside one guest (for example an MCP callback endpoint on `127.0.0.1:4400`) without exposing the host or LAN; revoked immediately when the run ends.
 - **Per-run network policies**:
   - `none` — no NIC on Linux or Windows, no uplink on macOS; all egress dropped while stdio and bridges keep working.
