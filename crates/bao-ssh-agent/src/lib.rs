@@ -6,7 +6,5 @@
 pub mod agent;
 pub mod openbao;
 
-pub use agent::{Agent, KeyStore, public_key};
-#[cfg(unix)]
-pub use agent::{Background, Serving};
+pub use agent::{Agent, Background, KeyStore, Serving, public_key};
 pub use openbao::{Login, OpenBao, Transit};

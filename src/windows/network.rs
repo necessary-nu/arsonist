@@ -7,11 +7,73 @@ use std::net::Ipv4Addr;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::{
     net::{SlotAddress, Subnet},
     sandbox::network::{Ipv4Cidr, ResolvedNetwork},
 };
+
+pub const HNS_NETWORK_NAME: &str = "arsonist-nat";
+
+/// Derive a stable RFC 4122 UUID string for a named HNS NAT network so every
+/// slot and sandbox shares one host NAT switch.
+pub fn hns_network_id(name: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(b"arsonist-hns-network:");
+    h.update(name.as_bytes());
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&h.finalize()[..16]);
+    b[6] = (b[6] & 0x0f) | 0x50;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
+    )
+}
+
+/// Discover non-loopback IPv4 addresses bound to this host so VFP ACLs deny
+/// guest traffic to host interfaces at highest priority.
+#[cfg(windows)]
+pub fn host_ipv4_addresses() -> Vec<Ipv4Addr> {
+    let mut out = Vec::new();
+    if let Ok(output) = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(Get-NetIPAddress -AddressFamily IPv4 | Select-Object -ExpandProperty IPAddress) -join \"`n\"",
+        ])
+        .output()
+        && output.status.success()
+    {
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if let Ok(ip) = line.trim().parse::<Ipv4Addr>()
+                && !ip.is_loopback()
+                && !ip.is_unspecified()
+                && !out.contains(&ip)
+            {
+                out.push(ip);
+            }
+        }
+    }
+    out
+}
 
 const PRIO_DENY_PROTECTED: u16 = 100;
 const PRIO_ALLOW_EGRESS: u16 = 200;

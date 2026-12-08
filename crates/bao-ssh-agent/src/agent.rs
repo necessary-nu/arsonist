@@ -10,7 +10,6 @@ use ssh_agent_lib::error::AgentError;
 use ssh_agent_lib::proto::{Identity, PublicCredential, SignRequest};
 use ssh_agent_lib::ssh_key::public::{Ed25519PublicKey, KeyData};
 use ssh_agent_lib::ssh_key::{Algorithm, PublicKey, Signature};
-#[cfg(unix)]
 use tokio::task::JoinHandle;
 use tokio::task::spawn_blocking;
 
@@ -156,25 +155,21 @@ pub async fn serve_pipe(name: &str, agent: Agent) -> Result<()> {
 }
 
 /// Agents served from a runtime of their own, for callers that have none.
-#[cfg(unix)]
 pub struct Background {
     runtime: tokio::runtime::Runtime,
 }
 
 /// One agent being served; dropping it stops the listening. Connections
 /// already made are answered until their clients hang up.
-#[cfg(unix)]
 pub struct Serving(JoinHandle<()>);
 
 // [spec:ars:sem:security.agent.listener-lifetime]
-#[cfg(unix)]
 impl Drop for Serving {
     fn drop(&mut self) {
         self.0.abort();
     }
 }
 
-#[cfg(unix)]
 impl Background {
     pub fn new() -> Result<Background> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -187,6 +182,7 @@ impl Background {
 
     /// Serve `agent` on `listener`, which the caller has bound and given
     /// the permissions it wants.
+    #[cfg(unix)]
     pub fn serve(
         &self,
         listener: std::os::unix::net::UnixListener,
@@ -204,17 +200,35 @@ impl Background {
             }
         })))
     }
+
+    /// Serve `agent` on a Windows named pipe until the returned handle drops.
+    #[cfg(windows)]
+    pub fn serve_pipe(&self, name: String, agent: Agent) -> Result<Serving> {
+        let label = agent.label.clone();
+        Ok(Serving(self.runtime.spawn(async move {
+            if let Err(e) = serve_pipe(&name, agent).await {
+                log::error!("{label}: the agent stopped: {e}");
+            }
+        })))
+    }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::unix::net::{UnixListener, UnixStream};
+    #[cfg(unix)]
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
+    #[cfg(unix)]
     use anyhow::bail;
-    use signature::{Signer as _, Verifier as _};
+    use signature::Signer as _;
+    #[cfg(unix)]
+    use signature::Verifier as _;
+    #[cfg(unix)]
     use ssh_agent_lib::blocking::Client;
     use ssh_agent_lib::ssh_key::private::Ed25519Keypair;
 
@@ -236,6 +250,7 @@ mod tests {
             Ed25519Keypair::from_seed(&[version as u8; 32])
         }
 
+        #[cfg(unix)]
         fn key(version: u64) -> KeyData {
             KeyData::Ed25519(Memory::keypair(version).public)
         }
@@ -258,8 +273,10 @@ mod tests {
     }
 
     /// OpenBao out of reach.
+    #[cfg(unix)]
     struct Unreachable;
 
+    #[cfg(unix)]
     impl KeyStore for Unreachable {
         fn latest(&self) -> Result<(u64, [u8; 32])> {
             bail!("could not reach OpenBao")
@@ -274,24 +291,28 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     struct Served {
         _background: Background,
         serving: Option<Serving>,
         path: PathBuf,
     }
 
+    #[cfg(unix)]
     impl Served {
         fn client(&self) -> Client<UnixStream> {
             Client::new(UnixStream::connect(&self.path).unwrap())
         }
     }
 
+    #[cfg(unix)]
     impl Drop for Served {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.path);
         }
     }
 
+    #[cfg(unix)]
     fn serve(store: Arc<dyn KeyStore>) -> Served {
         static N: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
@@ -312,6 +333,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn sign_request(key: KeyData, data: &[u8]) -> SignRequest {
         SignRequest {
             credential: PublicCredential::Key(key),
@@ -322,6 +344,7 @@ mod tests {
 
     // [spec:ars:req:security.agent/test]
     // [spec:ars:def:security.agent.identity/test]
+    #[cfg(unix)]
     #[test]
     fn it_offers_the_one_key_and_signs_with_it() {
         let served = serve(Memory::at(1));
@@ -339,6 +362,7 @@ mod tests {
     }
 
     // [spec:ars:req:security.agent.versioned-signing/test]
+    #[cfg(unix)]
     #[test]
     fn a_rotation_while_it_runs_changes_nothing_it_offers() {
         let store = Memory::at(1);
@@ -360,6 +384,7 @@ mod tests {
     }
 
     // [spec:ars:req:security.agent.versioned-signing/test]
+    #[cfg(unix)]
     #[test]
     fn it_signs_with_no_other_key() {
         let served = serve(Memory::at(1));
@@ -368,6 +393,7 @@ mod tests {
     }
 
     // [spec:ars:req:security.agent.refusals/test]
+    #[cfg(unix)]
     #[test]
     fn it_refuses_what_it_does_not_do_and_keeps_answering() {
         let served = serve(Memory::at(1));
@@ -378,6 +404,7 @@ mod tests {
     }
 
     // [spec:ars:req:security.agent.refusals/test]
+    #[cfg(unix)]
     #[test]
     fn openbao_out_of_reach_is_a_refusal_not_a_hang() {
         let served = serve(Arc::new(Unreachable));
@@ -387,6 +414,7 @@ mod tests {
     }
 
     // [spec:ars:sem:security.agent.listener-lifetime/test]
+    #[cfg(unix)]
     #[test]
     fn it_stops_listening_when_dropped() {
         let mut served = serve(Memory::at(1));
@@ -412,5 +440,10 @@ mod tests {
         let line = public_key(&*Memory::at(3)).unwrap();
         assert!(line.starts_with("ssh-ed25519 AAAA"), "{line}");
         assert!(line.ends_with(" transit/test v3"), "{line}");
+    }
+
+    #[test]
+    fn background_runtime_starts_on_all_platforms() {
+        let _bg = Background::new().unwrap();
     }
 }

@@ -88,26 +88,31 @@ pub fn write_vm_info(info: &VmInfo, dest: &Path) -> Result<()> {
     fs::write(dest, bytes).with_context(|| format!("writing {}", dest.display()))
 }
 
-/// Extract a bounded tar payload sent over the control channel into guest paths.
+/// Extract a bounded tar payload sent over the control channel into guest paths,
+/// always consuming all `tar_bytes` so subsequent `ToGuest` lines stay aligned.
 pub fn unpack_job_files<R: Read>(reader: R, tar_bytes: u64, root: &Path) -> Result<()> {
     if tar_bytes == 0 {
         return Ok(());
     }
-    let mut archive = tar::Archive::new(reader.take(tar_bytes));
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let rel = entry.path()?.into_owned();
-        let target = map_guest_target(root, &rel)?;
-        if entry.header().entry_type().is_dir() {
-            fs::create_dir_all(&target)?;
-        } else if entry.header().entry_type().is_file() {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
+    let mut limited = reader.take(tar_bytes);
+    {
+        let mut archive = tar::Archive::new(&mut limited);
+        for entry in archive.entries()? {
+            let mut entry = entry?;
+            let rel = entry.path()?.into_owned();
+            let target = map_guest_target(root, &rel)?;
+            if entry.header().entry_type().is_dir() {
+                fs::create_dir_all(&target)?;
+            } else if entry.header().entry_type().is_file() {
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut out = fs::File::create(&target)?;
+                io::copy(&mut entry, &mut out)?;
             }
-            let mut out = fs::File::create(&target)?;
-            io::copy(&mut entry, &mut out)?;
         }
     }
+    io::copy(&mut limited, &mut io::sink())?;
     Ok(())
 }
 
@@ -819,7 +824,8 @@ mod tests {
 
     #[test]
     fn volume_mount_script_and_cache_prune_work() {
-        let dir = std::env::temp_dir().join(format!("arsonist-wcache-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("arsonist-wguest-cache-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("sub")).unwrap();
         fs::write(dir.join("sub/file.txt"), b"x").unwrap();

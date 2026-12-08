@@ -4,8 +4,14 @@
 
 use std::{
     fs,
+    io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -18,15 +24,19 @@ use crate::{
     images::{self, Version, windows::BootClone},
     protocol::VmInfo,
     sandbox::{
-        io::{GuestEndpoint, ResolvedBridge},
+        io::{GuestEndpoint, MAX_FRAME, ResolvedBridge, StdioFrame, read_frame, write_frame},
         runtime::{
-            CancelToken, RunIo, RunOutcome, SlotLease, StopAction, StopController, ValidatedRun,
+            CancelToken, RunIo, RunOutcome, SlotLease, StdinInput, StopAction, StopController,
+            ValidatedRun,
         },
         volumes::{GuestVolume, VolumeLease},
     },
     windows::{
-        protocol::{BRIDGE_PORT_BASE, Job, fresh_entropy_seed},
-        runtime::{DISPOSE_GRACE, boot_dir_for, dispose_boot_dir, fresh_vm_uuid, reset_boot_dir},
+        protocol::{BRIDGE_PORT_BASE, Job, build_hcs_process_params, fresh_entropy_seed},
+        runtime::{
+            DISPOSE_GRACE, boot_dir_for, dispose_boot_dir, fresh_vm_uuid, pack_files_tar,
+            reset_boot_dir,
+        },
     },
 };
 
@@ -57,6 +67,7 @@ pub struct SandboxTarget {
     pub vm_id: String,
     pub clone: BootClone,
     pub hns: Option<(String, Option<String>)>,
+    pub files_tar_len: u64,
 }
 
 /// Build the `arrowslit::Config` and guest `Job` for one on-demand Windows run.
@@ -69,7 +80,12 @@ pub fn build_sandbox_plan(
     volumes: &[(PathBuf, String, String)],
     target: SandboxTarget,
 ) -> Result<(ExecutorConfig, Job)> {
-    let SandboxTarget { vm_id, clone, hns } = target;
+    let SandboxTarget {
+        vm_id,
+        clone,
+        hns,
+        files_tar_len,
+    } = target;
     let command = match &validated.command {
         Some(cmd) => cmd.clone(),
         None => {
@@ -141,24 +157,6 @@ pub fn build_sandbox_plan(
         (backend, clone) => bail!("mismatched backend {backend:?} and boot clone {clone:?}"),
     };
 
-    let exec_cfg = ExecutorConfig {
-        mode,
-        vm_id,
-        cpus: validated.vcpus,
-        memory_mib: validated.memory_mib,
-        hns_endpoint_id,
-        hns_network_id,
-        container,
-        hyperv,
-        cache_vhdx: None,
-        volume_vhdxs,
-        save_state: None,
-        restore_state: None,
-        hot_attach_vhdxs: Vec::new(),
-        container_process: None,
-    };
-    exec_cfg.validate()?;
-
     let mut env = image.meta.env.clone();
     env.extend(validated.env.iter().cloned());
 
@@ -169,7 +167,7 @@ pub fn build_sandbox_plan(
         command,
         working_dir: image.meta.working_dir.clone(),
         cache: None,
-        files: 0,
+        files: files_tar_len,
         ssh_agent: false,
         stdio: validated.stdio,
         bridges: guest_bridges,
@@ -187,7 +185,183 @@ pub fn build_sandbox_plan(
         entropy_seed: Some(fresh_entropy_seed()?),
     };
 
+    let container_process = if mode == Mode::WindowsContainer {
+        Some(build_hcs_process_params(&job)?)
+    } else {
+        None
+    };
+
+    let exec_cfg = ExecutorConfig {
+        mode,
+        vm_id,
+        cpus: validated.vcpus,
+        memory_mib: validated.memory_mib,
+        hns_endpoint_id,
+        hns_network_id,
+        container,
+        hyperv,
+        cache_vhdx: None,
+        volume_vhdxs,
+        save_state: None,
+        restore_state: None,
+        hot_attach_vhdxs: Vec::new(),
+        container_process,
+    };
+    exec_cfg.validate()?;
+
     Ok((exec_cfg, job))
+}
+
+/// Pipe a `windows-container` `arrowslit.exe` child's stdin/stdout/stderr
+/// through `RunIo`, returning stdout/stderr pump handles to join on exit.
+pub fn relay_process_io(child: &mut Child, mut io: RunIo) -> Vec<JoinHandle<()>> {
+    if let Some(mut child_stdin) = child.stdin.take() {
+        let rx = io.stdin.take();
+        thread::spawn(move || {
+            if let Some(rx) = rx {
+                while let Ok(item) = rx.recv() {
+                    match item {
+                        StdinInput::Data(bytes) => {
+                            if child_stdin.write_all(&bytes).is_err()
+                                || child_stdin.flush().is_err()
+                            {
+                                break;
+                            }
+                        }
+                        StdinInput::Eof => break,
+                    }
+                }
+            }
+            drop(child_stdin);
+        });
+    }
+    let mut joins = Vec::new();
+    if let Some(mut child_stdout) = child.stdout.take() {
+        let mut on_stdout = io.on_stdout;
+        joins.push(thread::spawn(move || {
+            let mut buf = vec![0u8; MAX_FRAME];
+            while let Ok(n) = child_stdout.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                on_stdout(&buf[..n]);
+            }
+        }));
+    }
+    if let Some(mut child_stderr) = child.stderr.take() {
+        let mut on_stderr = io.on_stderr;
+        joins.push(thread::spawn(move || {
+            let mut buf = vec![0u8; MAX_FRAME];
+            while let Ok(n) = child_stderr.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                on_stderr(&buf[..n]);
+            }
+        }));
+    }
+    joins
+}
+
+/// Relay framed `StdioFrame` messages between a host `RunIo` and a guest
+/// `AF_HYPERV` `STDIO_PORT` stream, returning the guest `Exit` code if seen.
+// [spec:ars:req:arrowslit.sandbox.io]
+pub fn relay_hv_stdio<R, W>(mut reader: R, mut writer: W, mut io: RunIo) -> Result<Option<i32>>
+where
+    R: Read,
+    W: Write + Send + 'static,
+{
+    let rx = io.stdin.take();
+    thread::spawn(move || {
+        if let Some(rx) = rx {
+            while let Ok(item) = rx.recv() {
+                match item {
+                    StdinInput::Data(bytes) => {
+                        if write_frame(&mut writer, &StdioFrame::Stdin(bytes)).is_err() {
+                            break;
+                        }
+                    }
+                    StdinInput::Eof => {
+                        let _ = write_frame(&mut writer, &StdioFrame::StdinEof);
+                        return;
+                    }
+                }
+            }
+        }
+        let _ = write_frame(&mut writer, &StdioFrame::StdinEof);
+    });
+
+    let mut exit_code = None;
+    while let Some(frame) = read_frame(&mut reader)? {
+        match frame {
+            StdioFrame::Stdout(bytes) => (io.on_stdout)(&bytes),
+            StdioFrame::Stderr(bytes) => (io.on_stderr)(&bytes),
+            StdioFrame::Exit(code) => {
+                exit_code = Some(code);
+                break;
+            }
+            StdioFrame::Stdin(_) | StdioFrame::StdinEof => {}
+        }
+    }
+    Ok(exit_code)
+}
+
+#[cfg(windows)]
+fn spawn_hv_bridges(
+    vm_id: &str,
+    bindings: &[HvBridgeBinding],
+    done: Arc<AtomicBool>,
+) -> Result<Vec<JoinHandle<()>>> {
+    use std::io;
+    use std::net::{Shutdown, TcpStream};
+
+    use crate::sandbox::io::HostEndpoint;
+    use crate::windows::hv_socket::{HvAddr, HvListener};
+
+    let mut handles = Vec::with_capacity(bindings.len());
+    for binding in bindings {
+        let host_port = match &binding.bridge.host {
+            HostEndpoint::Tcp { port } => *port,
+            HostEndpoint::Unix { path } => {
+                bail!(
+                    "Windows bridge {:?} target {} requires TCP host endpoint",
+                    binding.bridge.name,
+                    path.display()
+                );
+            }
+        };
+        let listener = HvListener::bind(&HvAddr::new(vm_id, binding.port)?)?;
+        listener.set_nonblocking(true)?;
+        let done = done.clone();
+        handles.push(thread::spawn(move || {
+            while !done.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok(hv) => {
+                        thread::spawn(move || {
+                            let Ok(mut host_w) = TcpStream::connect(("127.0.0.1", host_port))
+                            else {
+                                return;
+                            };
+                            let Ok(mut host_r) = host_w.try_clone() else {
+                                return;
+                            };
+                            let mut hv_r = hv.clone();
+                            let mut hv_w = hv;
+                            let up = thread::spawn(move || {
+                                let _ = io::copy(&mut hv_r, &mut host_w);
+                                let _ = host_w.shutdown(Shutdown::Write);
+                            });
+                            let _ = io::copy(&mut host_r, &mut hv_w);
+                            hv_w.shutdown_both();
+                            let _ = up.join();
+                        });
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(50)),
+                }
+            }
+        }));
+    }
+    Ok(handles)
 }
 
 /// Execute one ephemeral on-demand Windows sandbox run.
@@ -197,7 +371,7 @@ pub fn run(
     slot: &SlotLease,
     validated: &ValidatedRun,
     volumes: &[(VolumeLease, String)],
-    _io: RunIo,
+    io: RunIo,
     cancel: &CancelToken,
 ) -> Result<RunOutcome> {
     config.backend.check_host()?;
@@ -212,6 +386,39 @@ pub fn run(
         let win_meta = image.meta.windows.clone().unwrap_or_default();
         let clone =
             images::windows::prepare_boot_clone(config.backend, &image.dir, &win_meta, &boot_dir)?;
+        let file_entries: Vec<(String, Vec<u8>)> = validated
+            .files
+            .iter()
+            .map(|f| (f.guest_path.clone(), f.data.clone()))
+            .collect();
+        let files_tar = pack_files_tar(&file_entries)?;
+
+        #[cfg(windows)]
+        let (hns_ids, _hns_lease) = {
+            let addr = config.network.subnet.slot(slot.index)?;
+            let net_id =
+                crate::windows::network::hns_network_id(crate::windows::network::HNS_NETWORK_NAME);
+            let ep_id = fresh_vm_uuid()?;
+            let host_ips = crate::windows::network::host_ipv4_addresses();
+            let lease = crate::windows::network::allocate_hns_endpoint(
+                &net_id,
+                crate::windows::network::HNS_NETWORK_NAME,
+                &ep_id,
+                &format!("arsonist-{}", slot.name),
+                &addr,
+                config.network.subnet,
+                &host_ips,
+                &config.network.dns,
+                &validated.network,
+            )?;
+            let ids = lease
+                .as_ref()
+                .map(|l| (l.endpoint_id.clone(), Some(l.network_id.clone())));
+            (ids, lease)
+        };
+        #[cfg(not(windows))]
+        let hns_ids = None;
+
         let vol_tuples: Vec<(PathBuf, String, String)> = volumes
             .iter()
             .map(|(lease, guest_path)| {
@@ -225,46 +432,214 @@ pub fn run(
             validated,
             &vol_tuples,
             SandboxTarget {
-                vm_id,
+                vm_id: vm_id.clone(),
                 clone,
-                hns: None,
+                hns: hns_ids,
+                files_tar_len: files_tar.len() as u64,
             },
         )?;
-        let _bridges = plan_hv_bridges(&validated.bridges);
         let config_path = boot_dir.join(arrowslit::CONFIG_FILE);
         fs::write(&config_path, serde_json::to_vec_pretty(&exec_cfg)?)?;
-        fs::write(boot_dir.join("job.json"), serde_json::to_vec_pretty(&job)?)?;
 
-        let mut child = Command::new(&config.arrowslit.executable)
-            .arg(&config_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .with_context(|| format!("starting {}", config.arrowslit.executable.display()))?;
-
-        let mut stop_ctrl = StopController::new(Instant::now() + validated.timeout, DISPOSE_GRACE);
-        let exit_code = loop {
-            if let Some(status) = child.try_wait()? {
-                break crate::sandbox::io::status_code(status);
-            }
-            match stop_ctrl.step(Instant::now(), cancel) {
-                StopAction::Drain | StopAction::Force => {
-                    let _ = child.kill();
-                }
-                StopAction::None => {}
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        };
-        Ok(RunOutcome {
-            exit_code,
-            timed_out: stop_ctrl.timed_out(),
-            cancelled: stop_ctrl.cancelled(),
-        })
+        if config.backend == Backend::WindowsContainer {
+            return run_container_sandbox(config, &config_path, validated, io, cancel);
+        }
+        run_hyperv_sandbox(
+            config,
+            &config_path,
+            &vm_id,
+            validated,
+            &job,
+            &files_tar,
+            io,
+            cancel,
+        )
     })();
 
     let _ = dispose_boot_dir(&boot_dir);
     result
+}
+
+fn run_container_sandbox(
+    config: &Config,
+    config_path: &Path,
+    validated: &ValidatedRun,
+    io: RunIo,
+    cancel: &CancelToken,
+) -> Result<RunOutcome> {
+    let mut cmd = Command::new(&config.arrowslit.executable);
+    cmd.arg(config_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("starting {}", config.arrowslit.executable.display()))?;
+    let io_joins = relay_process_io(&mut child, io);
+
+    let mut stop_ctrl = StopController::new(Instant::now() + validated.timeout, DISPOSE_GRACE);
+    let exit_code = loop {
+        if let Some(status) = child.try_wait()? {
+            break crate::sandbox::io::status_code(status);
+        }
+        match stop_ctrl.step(Instant::now(), cancel) {
+            StopAction::Drain => {
+                #[cfg(windows)]
+                let _ = arrowslit::job::send_ctrl_break(child.id());
+                #[cfg(not(windows))]
+                let _ = child.kill();
+            }
+            StopAction::Force => {
+                let _ = child.kill();
+            }
+            StopAction::None => {}
+        }
+        thread::sleep(Duration::from_millis(25));
+    };
+    for h in io_joins {
+        let _ = h.join();
+    }
+    Ok(RunOutcome {
+        exit_code,
+        timed_out: stop_ctrl.timed_out(),
+        cancelled: stop_ctrl.cancelled(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_hyperv_sandbox(
+    config: &Config,
+    config_path: &Path,
+    vm_id: &str,
+    validated: &ValidatedRun,
+    job: &Job,
+    files_tar: &[u8],
+    io: RunIo,
+    cancel: &CancelToken,
+) -> Result<RunOutcome> {
+    let done = Arc::new(AtomicBool::new(false));
+    let bindings = plan_hv_bridges(&validated.bridges);
+
+    #[cfg(windows)]
+    let bridge_threads = spawn_hv_bridges(vm_id, &bindings, done.clone())?;
+    #[cfg(windows)]
+    let stdio_thread: Option<JoinHandle<Result<Option<i32>>>> = if validated.stdio {
+        let listener = crate::windows::hv_socket::HvListener::bind(
+            &crate::windows::hv_socket::HvAddr::new(vm_id, crate::windows::protocol::STDIO_PORT)?,
+        )?;
+        listener.set_nonblocking(true)?;
+        let done_c = done.clone();
+        Some(thread::spawn(move || {
+            while !done_c.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok(hv) => return relay_hv_stdio(hv.clone(), hv, io),
+                    Err(_) => thread::sleep(Duration::from_millis(50)),
+                }
+            }
+            Ok(None)
+        }))
+    } else {
+        drop(io);
+        None
+    };
+
+    #[cfg(not(windows))]
+    let _ = (vm_id, &bindings, job, files_tar, io);
+
+    let mut cmd = Command::new(&config.arrowslit.executable);
+    cmd.arg(config_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("starting {}", config.arrowslit.executable.display()))?;
+
+    let mut stop_ctrl = StopController::new(Instant::now() + validated.timeout, DISPOSE_GRACE);
+
+    #[cfg(windows)]
+    let (control_handle, events_rx) = {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let hv = crate::windows::runtime::dial_hv_control(
+            vm_id,
+            Instant::now() + validated.timeout.min(crate::windows::runtime::BOOT_TIMEOUT),
+            &done,
+        )?;
+        let (handle, _reader) = crate::windows::runtime::start_host_control_session(
+            hv.clone(),
+            hv,
+            job,
+            files_tar,
+            tx,
+        )?;
+        (Some(handle), Some(rx))
+    };
+    #[cfg(not(windows))]
+    let (control_handle, events_rx): (
+        Option<crate::windows::runtime::ControlHandle>,
+        Option<std::sync::mpsc::Receiver<crate::windows::runtime::HostEvent>>,
+    ) = (None, None);
+
+    let mut guest_exit_code: Option<i32> = None;
+    let exit_code = loop {
+        if let Some(rx) = &events_rx {
+            while let Ok(ev) = rx.try_recv() {
+                if let crate::windows::runtime::HostEvent::Exited { code, success } = ev {
+                    guest_exit_code = Some(code.unwrap_or(if success { 0 } else { 1 }));
+                }
+            }
+        }
+        if let Some(status) = child.try_wait()? {
+            break guest_exit_code.unwrap_or_else(|| crate::sandbox::io::status_code(status));
+        }
+        if let Some(code) = guest_exit_code {
+            let _ = child.kill();
+            let _ = child.wait();
+            break code;
+        }
+        match stop_ctrl.step(Instant::now(), cancel) {
+            StopAction::Drain => {
+                if let Some(handle) = &control_handle {
+                    let _ = handle.send_drain();
+                } else {
+                    let _ = child.kill();
+                }
+            }
+            StopAction::Force => {
+                let _ = child.kill();
+            }
+            StopAction::None => {}
+        }
+        thread::sleep(Duration::from_millis(25));
+    };
+
+    done.store(true, Ordering::Release);
+    #[cfg(windows)]
+    {
+        if let Some(t) = stdio_thread {
+            let _ = t.join();
+        }
+        for t in bridge_threads {
+            let _ = t.join();
+        }
+    }
+    Ok(RunOutcome {
+        exit_code,
+        timed_out: stop_ctrl.timed_out(),
+        cancelled: stop_ctrl.cancelled(),
+    })
 }
 
 pub fn volume_disk_extension() -> &'static str {
@@ -277,6 +652,9 @@ pub fn is_windows_volume_file(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{Mutex, mpsc};
+
     use super::*;
     use crate::{
         images::{Meta, windows::Metadata as WinMeta},
@@ -347,14 +725,17 @@ mod tests {
                 vm_id: "11111111-2222-4333-8444-555555555555".into(),
                 clone,
                 hns: None,
+                files_tar_len: 512,
             },
         )
         .unwrap();
         assert_eq!(exec.mode, Mode::WindowsContainer);
         assert!(exec.hns_endpoint_id.is_none());
+        assert!(exec.container_process.is_some());
         assert_eq!(exec.volume_vhdxs.len(), 1);
         assert_eq!(exec.volume_vhdxs[0].lun, 2);
         assert_eq!(job.command, ["cmd.exe", "/C", "echo ok"]);
+        assert_eq!(job.files, 512);
         assert_eq!(job.volumes.len(), 1);
         assert_eq!(job.bridges, vec![GuestEndpoint::Tcp { port: 4400 }]);
 
@@ -362,5 +743,82 @@ mod tests {
         assert_eq!(bindings.len(), 1);
         assert_eq!(bindings[0].port, BRIDGE_PORT_BASE);
         assert!(is_windows_volume_file(&vols[0].0));
+    }
+
+    #[test]
+    fn host_stdio_relays_process_and_framed_streams() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(StdinInput::Data(b"hi-proc".to_vec())).unwrap();
+        tx.send(StdinInput::Eof).unwrap();
+        let stdout = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let out_c = stdout.clone();
+
+        #[cfg(unix)]
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        #[cfg(windows)]
+        let mut child = Command::new("cmd.exe")
+            .args(["/C", "findstr", "^"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let joins = relay_process_io(
+            &mut child,
+            RunIo {
+                stdin: Some(rx),
+                on_stdout: Box::new(move |b| out_c.lock().unwrap().extend_from_slice(b)),
+                on_stderr: Box::new(|_| {}),
+            },
+        );
+        assert!(child.wait().unwrap().success());
+        for j in joins {
+            j.join().unwrap();
+        }
+        assert_eq!(*stdout.lock().unwrap(), b"hi-proc");
+
+        // Verify framed HV stdio relay over loopback TCP.
+        let srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = srv.local_addr().unwrap();
+        let guest = thread::spawn(move || {
+            let (mut s, _) = srv.accept().unwrap();
+            assert_eq!(
+                read_frame(&mut s).unwrap(),
+                Some(StdioFrame::Stdin(b"abc".to_vec()))
+            );
+            assert_eq!(read_frame(&mut s).unwrap(), Some(StdioFrame::StdinEof));
+            write_frame(&mut s, &StdioFrame::Stdout(b"out".to_vec())).unwrap();
+            write_frame(&mut s, &StdioFrame::Stderr(b"err".to_vec())).unwrap();
+            write_frame(&mut s, &StdioFrame::Exit(42)).unwrap();
+        });
+
+        let stream = TcpStream::connect(addr).unwrap();
+        let (tx2, rx2) = mpsc::channel();
+        tx2.send(StdinInput::Data(b"abc".to_vec())).unwrap();
+        tx2.send(StdinInput::Eof).unwrap();
+        let out2 = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let err2 = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let o2 = out2.clone();
+        let e2 = err2.clone();
+        let code = relay_hv_stdio(
+            stream.try_clone().unwrap(),
+            stream,
+            RunIo {
+                stdin: Some(rx2),
+                on_stdout: Box::new(move |b| o2.lock().unwrap().extend_from_slice(b)),
+                on_stderr: Box::new(move |b| e2.lock().unwrap().extend_from_slice(b)),
+            },
+        )
+        .unwrap();
+        assert_eq!(code, Some(42));
+        assert_eq!(*out2.lock().unwrap(), b"out");
+        assert_eq!(*err2.lock().unwrap(), b"err");
+        guest.join().unwrap();
     }
 }

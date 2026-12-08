@@ -1865,6 +1865,22 @@ children (
                 title "Wire host HNS, AF_HYPERV, tar files, stdio and bridges"
                 kind @feat
                 deps (arrowslit.guest-wiring)
+                sealed true
+                log (
+                    {
+                        at 2026-12-08T15:30:31.948756374Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-08T15:34:43.993994417Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

@@ -1,10 +1,18 @@
 //! Windows CI slot runtime (`windows-container` and `windows-hyperv`) driven
-//! by `src/slot/supervisor.rs`.
+//! by `src/slot/supervisor.rs`, including `AF_HYPERV` host control sessions,
+//! HNS endpoint lifecycle, per-boot OpenBao SSH agent piping, and file packing.
 
 use std::{
     fs,
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -14,15 +22,19 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 
 use crate::{
     backend::Backend,
-    config::{Config, Slot},
+    config::{Config, SharedFile, Slot},
     images::{self, Version, windows::BootClone},
     info,
+    protocol::VmInfo,
     slot::{
         SshAgents, prepare,
         supervisor::{Boot as SupervisorBoot, Runtime as SupervisorRuntime},
     },
     warn,
-    windows::{cache, protocol},
+    windows::{
+        cache,
+        protocol::{self, Cache, Job, ToGuest, ToHost},
+    },
 };
 
 pub const BOOT_TIMEOUT: Duration = Duration::from_secs(300);
@@ -69,6 +81,213 @@ pub fn reset_boot_dir(dir: &Path) -> Result<()> {
             .with_context(|| format!("clearing previous boot dir {}", dir.display()))?;
     }
     fs::create_dir_all(dir).with_context(|| format!("creating boot dir {}", dir.display()))
+}
+
+/// Pack `(guest_path, bytes)` entries into an in-memory tar stream whose
+/// relative paths unpack cleanly under `C:\` inside a Windows guest.
+pub fn pack_files_tar(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut builder = tar::Builder::new(Vec::new());
+    for (guest_path, data) in entries {
+        let rel = normalize_guest_tar_path(guest_path)?;
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, &rel, &data[..])
+            .with_context(|| format!("packing guest file {guest_path:?}"))?;
+    }
+    builder.into_inner().context("finalizing job files tar")
+}
+
+/// Read configured host-shared files and pack them into an in-memory tar stream.
+pub fn pack_shared_files(files: &[SharedFile]) -> Result<Vec<u8>> {
+    let mut entries = Vec::with_capacity(files.len());
+    for file in files {
+        let data = fs::read(&file.host)
+            .with_context(|| format!("reading shared file {}", file.host.display()))?;
+        entries.push((file.guest.clone(), data));
+    }
+    pack_files_tar(&entries)
+}
+
+fn normalize_guest_tar_path(guest_path: &str) -> Result<String> {
+    let mut rest = guest_path.replace('\\', "/");
+    let bytes = rest.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        rest = rest[2..].to_owned();
+    }
+    let mut parts = Vec::new();
+    for seg in rest.split('/') {
+        match seg {
+            "" | "." => continue,
+            ".." => bail!("guest file path {guest_path:?} contains parent traversal"),
+            other => parts.push(other),
+        }
+    }
+    ensure!(!parts.is_empty(), "guest file path {guest_path:?} is empty");
+    Ok(parts.join("/"))
+}
+
+/// Events emitted by the host-side `AF_HYPERV` control channel reader thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostEvent {
+    Started,
+    Exited { success: bool, code: Option<i32> },
+    Disconnected(String),
+}
+
+/// Shared control-channel writer allowing the supervisor or sandbox runner to
+/// deliver `ToGuest::Drain` asynchronously while the guest job executes.
+pub struct ControlHandle {
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+}
+
+impl ControlHandle {
+    pub fn send_drain(&self) -> Result<()> {
+        let line = serde_json::to_string(&ToGuest::Drain)?;
+        let mut guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        writeln!(guard, "{line}")?;
+        guard.flush().context("flushing ToGuest::Drain")
+    }
+}
+
+/// Send `ToGuest::Job` plus `files_tar` over a connected control stream and
+/// spawn a background reader emitting `HostEvent`s until the guest exits.
+// [spec:ars:req:arrowslit.guest.protocol]
+pub fn start_host_control_session<R, W>(
+    reader: R,
+    mut writer: W,
+    job: &Job,
+    files_tar: &[u8],
+    events: Sender<HostEvent>,
+) -> Result<(ControlHandle, JoinHandle<()>)>
+where
+    R: Read + Send + 'static,
+    W: Write + Send + 'static,
+{
+    ensure!(
+        job.files == files_tar.len() as u64,
+        "job.files ({}) does not match tar length ({})",
+        job.files,
+        files_tar.len()
+    );
+    let wire = serde_json::to_string(&ToGuest::Job(Box::new(job.clone())))?;
+    writeln!(writer, "{wire}")?;
+    if !files_tar.is_empty() {
+        writer.write_all(files_tar)?;
+    }
+    writer.flush().context("flushing ToGuest::Job")?;
+
+    let handle = ControlHandle {
+        writer: Arc::new(Mutex::new(Box::new(writer))),
+    };
+
+    let reader_thread = thread::spawn(move || {
+        let mut br = BufReader::new(reader);
+        loop {
+            let mut line = String::new();
+            match br.read_line(&mut line) {
+                Ok(0) => {
+                    let _ = events.send(HostEvent::Disconnected(
+                        "guest closed control stream".into(),
+                    ));
+                    break;
+                }
+                Ok(_) => match serde_json::from_str::<ToHost>(line.trim()) {
+                    Ok(ToHost::Started) => {
+                        let _ = events.send(HostEvent::Started);
+                    }
+                    Ok(ToHost::Exited { success, code }) => {
+                        let _ = events.send(HostEvent::Exited { success, code });
+                        break;
+                    }
+                    Ok(ToHost::SshAgent | ToHost::Bridge { .. }) => {}
+                    Err(err) => {
+                        let _ = events.send(HostEvent::Disconnected(format!(
+                            "invalid ToHost frame: {err}"
+                        )));
+                        break;
+                    }
+                },
+                Err(err) => {
+                    let _ = events.send(HostEvent::Disconnected(format!(
+                        "reading control stream: {err}"
+                    )));
+                    break;
+                }
+            }
+        }
+    });
+
+    Ok((handle, reader_thread))
+}
+
+#[cfg(windows)]
+pub fn dial_hv_control(
+    vm_id: &str,
+    deadline: Instant,
+    stop: &AtomicBool,
+) -> Result<crate::windows::hv_socket::HvStream> {
+    let addr = crate::windows::hv_socket::HvAddr::new(vm_id, protocol::CONTROL_PORT)?;
+    loop {
+        if stop.load(Ordering::Acquire) {
+            bail!("cancelled while waiting for guest AF_HYPERV control connection");
+        }
+        match crate::windows::hv_socket::HvStream::connect(&addr) {
+            Ok(stream) => return Ok(stream),
+            Err(err) => {
+                if Instant::now() >= deadline {
+                    return Err(err)
+                        .context("timed out connecting to guest AF_HYPERV control port");
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn spawn_hv_ssh_listener(
+    vm_id: &str,
+    pipe_name: String,
+    done: Arc<AtomicBool>,
+) -> Result<JoinHandle<()>> {
+    let listener = crate::windows::hv_socket::HvListener::bind(
+        &crate::windows::hv_socket::HvAddr::new(vm_id, protocol::SSH_AGENT_PORT)?,
+    )?;
+    listener.set_nonblocking(true)?;
+    Ok(thread::spawn(move || {
+        while !done.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok(hv) => {
+                    let pipe = pipe_name.clone();
+                    thread::spawn(move || {
+                        let Ok(mut agent_r) = arrowslit::pipe::open_pipe(Path::new(&pipe), 5_000)
+                        else {
+                            return;
+                        };
+                        let Ok(mut agent_w) = agent_r.try_clone() else {
+                            return;
+                        };
+                        let mut hv_r = hv.clone();
+                        let mut hv_w = hv;
+                        let up = thread::spawn(move || {
+                            let _ = io::copy(&mut hv_r, &mut agent_w);
+                        });
+                        let _ = io::copy(&mut agent_r, &mut hv_w);
+                        hv_w.shutdown_both();
+                        let _ = up.join();
+                    });
+                }
+                Err(_) => thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +378,47 @@ impl BootLifecycle {
     }
 }
 
+/// Build the guest `Job` payload for one static CI slot boot.
+pub fn build_slot_job(
+    config: &Config,
+    slot: &Slot,
+    image: &Version,
+    resolved: &prepare::ResolvedRunner,
+    files_tar_len: u64,
+    ssh_agent: bool,
+) -> Result<Job> {
+    let cache = if config.cache.paths.is_empty() {
+        None
+    } else {
+        Some(Cache {
+            paths: config.cache.paths.clone(),
+            reset_usage: config.cache.reset_usage,
+        })
+    };
+    Ok(Job {
+        env: resolved.env.clone(),
+        command: resolved.command.clone(),
+        working_dir: image.meta.working_dir.clone(),
+        cache,
+        files: files_tar_len,
+        ssh_agent,
+        stdio: false,
+        bridges: Vec::new(),
+        volumes: Vec::new(),
+        info: Some(VmInfo {
+            slot: slot.name.clone(),
+            host: crate::slot::host_name(),
+            image: image.meta.image.clone(),
+            kernel: match config.backend {
+                Backend::WindowsContainer => "windows-container".into(),
+                _ => "windows-hyperv".into(),
+            },
+            arsonist: env!("CARGO_PKG_VERSION").into(),
+        }),
+        entropy_seed: Some(protocol::fresh_entropy_seed()?),
+    })
+}
+
 /// Build the validated `arrowslit::Config` for one static CI slot boot.
 pub fn build_slot_executor_config(
     config: &Config,
@@ -234,12 +494,25 @@ pub struct WindowsRuntime {
 }
 
 pub struct WindowsBoot {
+    backend: Backend,
     slot_name: String,
+    vm_id: String,
     boot_dir: PathBuf,
     executor: PathBuf,
     config_path: PathBuf,
+    job: Job,
+    files_tar: Vec<u8>,
     child: Option<Child>,
     lifecycle: BootLifecycle,
+    done: Arc<AtomicBool>,
+    control: Arc<Mutex<Option<ControlHandle>>>,
+    events_rx: Option<Receiver<HostEvent>>,
+    #[cfg(windows)]
+    ssh_pipe_name: Option<String>,
+    #[cfg(windows)]
+    ssh_serving: Option<bao_ssh_agent::Serving>,
+    #[cfg(windows)]
+    hns_lease: Option<crate::windows::network::HnsEndpointLease>,
 }
 
 impl SupervisorRuntime for WindowsRuntime {
@@ -257,8 +530,58 @@ impl SupervisorRuntime for WindowsRuntime {
 
         let vm_id = fresh_vm_uuid()?;
         let hostname = crate::vm::guest_hostname(&crate::slot::host_name(), &slot.name);
-        let _resolved = prepare::resolve(config, slot, &image, &hostname)?;
-        let _ssh = self.ssh_agents.agent(config, slot)?;
+        let resolved = prepare::resolve(config, slot, &image, &hostname)?;
+        let files_tar = pack_shared_files(&config.files)?;
+        let ssh = self.ssh_agents.agent(config, slot)?;
+        let ssh_enabled = ssh.is_some();
+
+        let job = build_slot_job(
+            config,
+            slot,
+            &image,
+            &resolved,
+            files_tar.len() as u64,
+            ssh_enabled,
+        )?;
+
+        #[cfg(windows)]
+        let (ssh_pipe_name, ssh_serving) = match ssh {
+            Some((bg, agent)) => {
+                let pipe = format!(r"\\.\pipe\arsonist-ssh-{vm_id}");
+                let serving = bg.serve_pipe(pipe.clone(), agent)?;
+                (Some(pipe), Some(serving))
+            }
+            None => (None, None),
+        };
+        #[cfg(not(windows))]
+        let _ = ssh;
+
+        #[cfg(windows)]
+        let (hns_ids, hns_lease) = {
+            let addr = config.network.subnet.slot(slot.index)?;
+            let net_id =
+                crate::windows::network::hns_network_id(crate::windows::network::HNS_NETWORK_NAME);
+            let ep_id = fresh_vm_uuid()?;
+            let host_ips = crate::windows::network::host_ipv4_addresses();
+            let lease = crate::windows::network::allocate_hns_endpoint(
+                &net_id,
+                crate::windows::network::HNS_NETWORK_NAME,
+                &ep_id,
+                &format!("arsonist-{}", slot.name),
+                &addr,
+                config.network.subnet,
+                &host_ips,
+                &config.network.dns,
+                &crate::sandbox::network::ResolvedNetwork::Egress,
+            )?;
+            let ids = lease
+                .as_ref()
+                .map(|l| (l.endpoint_id.clone(), Some(l.network_id.clone())));
+            (ids, lease)
+        };
+        #[cfg(not(windows))]
+        let hns_ids = None;
+
         let win_meta = image.meta.windows.clone().unwrap_or_default();
         let clone =
             images::windows::prepare_boot_clone(config.backend, &image.dir, &win_meta, &boot_dir)?;
@@ -268,18 +591,42 @@ impl SupervisorRuntime for WindowsRuntime {
             Some(cache::ensure_cache(config, slot, &image.meta.image)?)
         };
 
-        let exec_cfg =
-            build_slot_executor_config(config, slot, &image, clone, vm_id, cache_vhdx, None)?;
+        let mut exec_cfg = build_slot_executor_config(
+            config,
+            slot,
+            &image,
+            clone,
+            vm_id.clone(),
+            cache_vhdx,
+            hns_ids,
+        )?;
+        if exec_cfg.mode == Mode::WindowsContainer {
+            exec_cfg.container_process = Some(protocol::build_hcs_process_params(&job)?);
+            exec_cfg.validate()?;
+        }
         let config_path = boot_dir.join(arrowslit::CONFIG_FILE);
         fs::write(&config_path, serde_json::to_vec_pretty(&exec_cfg)?)?;
 
         Ok(Some(WindowsBoot {
+            backend: config.backend,
             slot_name: slot.name.clone(),
+            vm_id,
             boot_dir,
             executor: config.arrowslit.executable.clone(),
             config_path,
+            job,
+            files_tar,
             child: None,
             lifecycle: BootLifecycle::new(Instant::now()),
+            done: Arc::new(AtomicBool::new(false)),
+            control: Arc::new(Mutex::new(None)),
+            events_rx: None,
+            #[cfg(windows)]
+            ssh_pipe_name,
+            #[cfg(windows)]
+            ssh_serving,
+            #[cfg(windows)]
+            hns_lease,
         }))
     }
 }
@@ -288,19 +635,87 @@ impl SupervisorBoot for WindowsBoot {
     fn start(&mut self) -> Result<()> {
         ensure!(self.child.is_none(), "boot already started");
         self.lifecycle = BootLifecycle::new(Instant::now());
-        let child = Command::new(&self.executor)
-            .arg(&self.config_path)
+
+        let mut cmd = Command::new(&self.executor);
+        cmd.arg(&self.config_path)
             .stdin(Stdio::null())
             .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        }
+        let child = cmd
             .spawn()
             .with_context(|| format!("starting {}", self.executor.display()))?;
         self.child = Some(child);
+
+        if self.backend == Backend::WindowsContainer {
+            self.lifecycle.on_job_started();
+            return Ok(());
+        }
+
+        let (tx, rx) = mpsc::channel();
+        self.events_rx = Some(rx);
+        #[cfg(windows)]
+        {
+            if let Some(pipe_name) = &self.ssh_pipe_name {
+                let _ = spawn_hv_ssh_listener(&self.vm_id, pipe_name.clone(), self.done.clone())?;
+            }
+            let vm_id = self.vm_id.clone();
+            let job = self.job.clone();
+            let files_tar = self.files_tar.clone();
+            let done = self.done.clone();
+            let control_slot = self.control.clone();
+            thread::spawn(move || {
+                let deadline = Instant::now() + BOOT_TIMEOUT;
+                match dial_hv_control(&vm_id, deadline, &done) {
+                    Ok(hv) => {
+                        match start_host_control_session(
+                            hv.clone(),
+                            hv,
+                            &job,
+                            &files_tar,
+                            tx.clone(),
+                        ) {
+                            Ok((handle, _reader)) => {
+                                *control_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some(handle);
+                            }
+                            Err(err) => {
+                                let _ = tx.send(HostEvent::Disconnected(format!("{err:#}")));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(HostEvent::Disconnected(format!("{err:#}")));
+                    }
+                }
+            });
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (&self.vm_id, &self.job, &self.files_tar, tx);
+        }
         Ok(())
     }
 
     // [spec:ars:req:arrowslit.lifecycle.recovery]
     fn poll(&mut self) -> Result<Option<bool>> {
+        if let Some(rx) = &self.events_rx {
+            while let Ok(ev) = rx.try_recv() {
+                match ev {
+                    HostEvent::Started => self.lifecycle.on_job_started(),
+                    HostEvent::Exited { success, .. } => self.lifecycle.on_job_exited(success),
+                    HostEvent::Disconnected(reason) => {
+                        warn!("{}: guest control channel closed: {reason}", self.slot_name);
+                        self.lifecycle.on_disconnect();
+                    }
+                }
+            }
+        }
         if let Some(child) = self.child.as_mut()
             && let Some(status) = child.try_wait()?
         {
@@ -329,6 +744,20 @@ impl SupervisorBoot for WindowsBoot {
             LifecycleAction::PowerOff => self.force(),
             LifecycleAction::SendDrain => {
                 info!("{}: draining guest job", self.slot_name);
+                if let Some(handle) = self
+                    .control
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                {
+                    let _ = handle.send_drain();
+                }
+                #[cfg(windows)]
+                if self.backend == Backend::WindowsContainer
+                    && let Some(child) = self.child.as_ref()
+                {
+                    let _ = arrowslit::job::send_ctrl_break(child.id());
+                }
                 Ok(())
             }
             LifecycleAction::Continue | LifecycleAction::Completed(_) => Ok(()),
@@ -338,6 +767,7 @@ impl SupervisorBoot for WindowsBoot {
     // [spec:ars:req:arrowslit.lifecycle.drain]
     fn force(&mut self) -> Result<()> {
         let _ = self.lifecycle.on_force();
+        self.done.store(true, Ordering::Release);
         if let Some(child) = self.child.as_mut() {
             let _ = child.kill();
         }
@@ -346,6 +776,16 @@ impl SupervisorBoot for WindowsBoot {
 
     // [spec:ars:req:arrowslit.lifecycle.dispose]
     fn dispose(&mut self) -> Result<()> {
+        self.done.store(true, Ordering::Release);
+        self.control
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        #[cfg(windows)]
+        {
+            self.ssh_serving.take();
+            self.hns_lease.take();
+        }
         if let Some(mut child) = self.child.take() {
             let deadline = Instant::now() + DISPOSE_GRACE;
             let exited = loop {
@@ -355,7 +795,7 @@ impl SupervisorBoot for WindowsBoot {
                 if Instant::now() >= deadline {
                     break false;
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                thread::sleep(Duration::from_millis(50));
             };
             if !exited {
                 let _ = child.kill();
@@ -376,14 +816,17 @@ impl SupervisorBoot for WindowsBoot {
 pub fn dispose_boot_dir(dir: &Path) -> Result<()> {
     match fs::remove_dir_all(dir) {
         Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e).with_context(|| format!("removing boot dir {}", dir.display())),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::net::{TcpListener, TcpStream};
+
     use super::*;
+    use crate::windows::guest::{SessionOutcome, run_control_session, unpack_job_files};
 
     // [spec:ars:req:arrowslit.lifecycle.drain/test]
     // [spec:ars:req:arrowslit.lifecycle.recovery/test]
@@ -391,12 +834,10 @@ mod tests {
     fn lifecycle_drains_and_recovers_stalled_boots() {
         let t0 = Instant::now();
 
-        // Stop before job start powers off immediately.
         let mut early = BootLifecycle::new(t0);
         assert_eq!(early.on_drain(), LifecycleAction::PowerOff);
         assert_eq!(early.poll(t0), LifecycleAction::Completed(false));
 
-        // First stop on a running job drains; second forces power-off.
         let mut running = BootLifecycle::new(t0);
         running.on_job_started();
         assert_eq!(running.on_drain(), LifecycleAction::SendDrain);
@@ -404,7 +845,6 @@ mod tests {
         assert_eq!(running.on_force(), LifecycleAction::PowerOff);
         assert_eq!(running.poll(t0), LifecycleAction::Completed(false));
 
-        // 5-minute startup timeout powers off stalled boot.
         let mut stalled = BootLifecycle::new(t0);
         assert_eq!(
             stalled.poll(t0 + Duration::from_secs(299)),
@@ -412,7 +852,6 @@ mod tests {
         );
         assert_eq!(stalled.poll(t0 + BOOT_TIMEOUT), LifecycleAction::PowerOff);
 
-        // Unexpected guest disconnect marks boot failed for backoff retry.
         let mut crashed = BootLifecycle::new(t0);
         crashed.on_job_started();
         crashed.on_disconnect();
@@ -439,7 +878,81 @@ mod tests {
 
         dispose_boot_dir(&dir).unwrap();
         assert!(!dir.exists());
-        // Disposing an already-absent directory is idempotent.
         dispose_boot_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn files_tar_packs_and_unpacks_with_guest_session() {
+        let tar_bytes = pack_files_tar(&[(
+            r"C:\ProgramData\app\secret.txt".into(),
+            b"token-42".to_vec(),
+        )])
+        .unwrap();
+        assert!(pack_files_tar(&[(r"C:\..\escape.txt".into(), b"x".to_vec())]).is_err());
+
+        let dir = std::env::temp_dir().join(format!("arsonist-whost-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        unpack_job_files(&tar_bytes[..], tar_bytes.len() as u64, &dir).unwrap();
+        assert_eq!(
+            fs::read(dir.join("ProgramData/app/secret.txt")).unwrap(),
+            b"token-42"
+        );
+
+        let srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = srv.local_addr().unwrap();
+        let guest_dir = dir.join("guest-root");
+        fs::create_dir_all(&guest_dir).unwrap();
+        let guest_dir_c = guest_dir.clone();
+
+        let guest = thread::spawn(move || {
+            let (conn, _) = srv.accept().unwrap();
+            let r = conn.try_clone().unwrap();
+            run_control_session(r, conn, &guest_dir_c, &guest_dir_c.join("vm.json")).unwrap()
+        });
+
+        let client = TcpStream::connect(addr).unwrap();
+        #[cfg(unix)]
+        let command = vec!["/bin/sh".into(), "-c".into(), "exec sleep 30".into()];
+        #[cfg(windows)]
+        let command = vec!["cmd.exe".into(), "/C".into(), "timeout /T 30".into()];
+
+        let job = Job {
+            env: vec![],
+            command,
+            working_dir: None,
+            cache: None,
+            files: tar_bytes.len() as u64,
+            ssh_agent: false,
+            stdio: false,
+            bridges: vec![],
+            volumes: vec![],
+            info: None,
+            entropy_seed: None,
+        };
+        let (tx, rx) = mpsc::channel();
+        let (handle, reader) =
+            start_host_control_session(client.try_clone().unwrap(), client, &job, &tar_bytes, tx)
+                .unwrap();
+
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            HostEvent::Started
+        );
+        assert_eq!(
+            fs::read(guest_dir.join("ProgramData/app/secret.txt")).unwrap(),
+            b"token-42"
+        );
+        handle.send_drain().unwrap();
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            HostEvent::Exited { .. }
+        ));
+        reader.join().unwrap();
+        assert!(matches!(
+            guest.join().unwrap(),
+            SessionOutcome::Completed { .. }
+        ));
+        let _ = fs::remove_dir_all(dir);
     }
 }
