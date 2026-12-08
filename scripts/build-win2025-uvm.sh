@@ -14,6 +14,7 @@
 #   --cpus <N>                vCPUs during build (default: 8)
 #   --memory <MB>             Build RAM in MiB (default: 4096)
 #   --bench-memory <MB>       VM RAM in MiB during --benchmark (default: 1024)
+#   --bench-settle <sec>      Cold-boot settle time before snapshot (default: 90)
 #   --benchmark               After building, measure MAP_PRIVATE warm snapshot RAM
 #                             for 1 VM vs 2 concurrent VMs via /proc/<pid>/smaps_rollup
 #   --skip-build              Skip image build (use existing --output-dir for --benchmark)
@@ -40,6 +41,7 @@ ARROWSLIT_EXE=""
 CPUS="8"
 MEMORY="4096"
 BENCH_MEMORY="1024"
+BENCH_SETTLE="90"
 BENCHMARK=0
 SKIP_BUILD=0
 OCI_TAR=0
@@ -57,11 +59,12 @@ while (($# > 0)); do
     --cpus) CPUS="$2"; shift 2 ;;
     --memory) MEMORY="$2"; shift 2 ;;
     --bench-memory) BENCH_MEMORY="$2"; shift 2 ;;
+    --bench-settle) BENCH_SETTLE="$2"; shift 2 ;;
     --benchmark) BENCHMARK=1; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     --oci-tar) OCI_TAR=1; shift ;;
     -h|--help)
-      sed -n '2,22p' "$0" | sed 's/^# \?//'
+      sed -n '2,23p' "$0" | sed 's/^# \?//'
       exit 0
       ;;
     *) die "Unknown argument: $1" ;;
@@ -147,11 +150,11 @@ run_benchmark() {
   fi
 
   mkdir -p "${WORK_ROOT}"
-  log "Running MAP_PRIVATE warm-snapshot RAM benchmark (${BENCH_MEMORY} MiB guest RAM, work=${WORK_ROOT})..."
-  "${sudo_prefix[@]}" python3 - "$disk" "$ovmf_code" "$vars" "$BENCH_MEMORY" "$WORK_ROOT" <<'PY'
+  log "Running MAP_PRIVATE warm-snapshot RAM benchmark (${BENCH_MEMORY} MiB guest RAM, settle=${BENCH_SETTLE}s, work=${WORK_ROOT})..."
+  "${sudo_prefix[@]}" python3 - "$disk" "$ovmf_code" "$vars" "$BENCH_MEMORY" "$WORK_ROOT" "$BENCH_SETTLE" <<'PY'
 import json, os, shutil, socket, subprocess, sys, tempfile, time
 
-base_disk, ovmf_code, ovmf_vars, mem_mib, work_root = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
+base_disk, ovmf_code, ovmf_vars, mem_mib, work_root, settle_secs = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5], int(sys.argv[6])
 mem_bytes = mem_mib * 1024 * 1024
 work = tempfile.mkdtemp(prefix="arsonist-uvm-bench-", dir=work_root)
 
@@ -260,8 +263,8 @@ try:
         "-qmp", f"unix:{qmp1},server=on,wait=off",
     ], stderr=subprocess.PIPE)
     procs.append(p1)
-    print("Cold-booting Server 2025 UVM for 45s to settle at idle...")
-    time.sleep(45)
+    print(f"Cold-booting Server 2025 UVM for {settle_secs}s to settle at idle...")
+    time.sleep(settle_secs)
     cold_smaps = read_smaps(p1.pid)
     print(f"Cold idle VM (pid {p1.pid}): Rss={fmt_mib(cold_smaps['Rss'])}, Pss={fmt_mib(cold_smaps['Pss'])}, Private_Dirty={fmt_mib(cold_smaps['Private_Dirty'])}, Shared_Dirty={fmt_mib(cold_smaps['Shared_Dirty'])}")
 
@@ -313,19 +316,21 @@ try:
         print(f"Warm restore #{i+1} resumed in {dt*1000:.0f} ms (pid {pr.pid})")
         restored.append((pr, qr))
 
-    time.sleep(5)
-    total_pss = 0
-    for i, (pr, qmpr) in enumerate(restored):
-        sm = read_smaps(pr.pid)
-        total_pss += sm["Pss"]
-        print(
-            f"Restored VM #{i+1} (pid {pr.pid}): "
-            f"Rss={fmt_mib(sm['Rss'])}, Pss={fmt_mib(sm['Pss'])}, "
-            f"Shared_Clean={fmt_mib(sm['Shared_Clean'])}, "
-            f"Private_Clean={fmt_mib(sm['Private_Clean'])}, "
-            f"Private_Dirty={fmt_mib(sm['Private_Dirty'])}"
-        )
-    print(f"Combined PSS for 2 concurrent Windows Server 2025 VMs: {fmt_mib(total_pss)}")
+    for delay in (2, 13):
+        time.sleep(delay)
+        elapsed = 2 if delay == 2 else 15
+        total_pss = 0
+        for i, (pr, qr) in enumerate(restored):
+            sm = read_smaps(pr.pid)
+            total_pss += sm["Pss"]
+            print(
+                f"Restored VM #{i+1} @ +{elapsed}s (pid {pr.pid}): "
+                f"Rss={fmt_mib(sm['Rss'])}, Pss={fmt_mib(sm['Pss'])}, "
+                f"Shared_Clean={fmt_mib(sm['Shared_Clean'])}, "
+                f"Private_Clean={fmt_mib(sm['Private_Clean'])}, "
+                f"Private_Dirty={fmt_mib(sm['Private_Dirty'])}"
+            )
+        print(f"Combined PSS @ +{elapsed}s for 2 concurrent Windows Server 2025 VMs: {fmt_mib(total_pss)}")
     for pr, qr in restored:
         qr.call({"execute": "quit"})
         qr.close()

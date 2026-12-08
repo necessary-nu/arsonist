@@ -775,7 +775,17 @@ function Disable-UnneededServices {
     'BITS',
     'SysMain',
     'WinRM',
-    'Spooler'
+    'Spooler',
+    'DispBrokerDesktopSvc',
+    'LanmanServer',
+    'LanmanWorkstation',
+    'RemoteRegistry',
+    'SharedAccess',
+    'nvagent',
+    'WinHttpAutoProxySvc',
+    'W32Time',
+    'wmiApSrv',
+    'gpsvc'
   )
   foreach (\$svc in \$services) {
     try {

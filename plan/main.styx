@@ -2180,9 +2180,32 @@ children (
                 title "Strip unused q35 legacy devices from headless KVM VMs"
                 kind @perf
                 deps (windows-kvm.uvm-builder-fixes)
+                sealed true
                 log (
                     {
                         at 2026-12-08T22:21:41.585383501Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-08T22:26:26.368598042Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id windows-kvm.strip-extra-services
+                title "Disable additional unneeded Windows services and settle 90s before snapshot"
+                kind @perf
+                deps (windows-kvm.trim-q35-devices)
+                log (
+                    {
+                        at 2026-12-08T22:26:34.914697583Z
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan start)"
