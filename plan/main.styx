@@ -2108,6 +2108,14 @@ children (
                     main ([spec:ars:req:windows-kvm.snapshot])
                 }
                 deps (windows-kvm.sandbox)
+                log (
+                    {
+                        at 2026-12-08T19:00:46.959078169Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

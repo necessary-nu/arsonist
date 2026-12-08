@@ -295,10 +295,56 @@ fn run_snapshot(config_path: &Path, cmd: SnapshotCommand) -> Result<()> {
             }
         }
     }
-    #[cfg(not(any(all(target_os = "macos", target_arch = "aarch64"), windows)))]
+    #[cfg(target_os = "linux")]
+    {
+        let config = Config::load(config_path)?;
+        if config.backend != arsonist::backend::Backend::WindowsKvm {
+            anyhow::bail!(
+                "warm VM snapshots on Linux are supported with backend = \"windows-kvm\""
+            );
+        }
+        match cmd {
+            SnapshotCommand::List { json } => {
+                let snaps = arsonist::windows_kvm::snapshot::list_all(&config)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&snaps)?);
+                } else if snaps.is_empty() {
+                    println!("no snapshots");
+                } else {
+                    for s in snaps {
+                        let state = if s.ready { "ready" } else { "incomplete" };
+                        println!(
+                            "{}\t{}\t{:.1} GiB\t{state}",
+                            s.slot,
+                            s.key,
+                            (s.state_bytes >> 20) as f64 / 1024.0
+                        );
+                    }
+                }
+                Ok(())
+            }
+            SnapshotCommand::Warm { image } => {
+                let count = arsonist::windows_kvm::snapshot::warm_all(&config, image.as_deref())?;
+                println!("warmed {count} snapshot(s)");
+                Ok(())
+            }
+            SnapshotCommand::Prune => {
+                let removed = arsonist::windows_kvm::snapshot::prune_all(&config)?;
+                println!("removed {removed} snapshot(s)");
+                Ok(())
+            }
+        }
+    }
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        windows,
+        target_os = "linux"
+    )))]
     {
         let _ = (config_path, cmd);
-        anyhow::bail!("warm VM snapshots are supported on Apple silicon macOS and Windows x86_64")
+        anyhow::bail!(
+            "warm VM snapshots are supported on Linux (windows-kvm), Apple silicon macOS, and Windows x86_64"
+        )
     }
 }
 

@@ -169,6 +169,22 @@ impl<R: BufRead, W: Write> QmpClient<R, W> {
         Ok(())
     }
 
+    /// Enable `x-ignore-shared` migration capability so `memory-backend-file`
+    /// RAM stays in the backing file (`MAP_PRIVATE` CoW on restore) rather than
+    /// being copied into `device.state`.
+    // [spec:ars:req:windows-kvm.snapshot]
+    pub fn set_ignore_shared(&mut self) -> Result<()> {
+        self.execute(
+            "migrate-set-capabilities",
+            Some(json!({
+                "capabilities": [
+                    { "capability": "x-ignore-shared", "state": true }
+                ]
+            })),
+        )?;
+        Ok(())
+    }
+
     /// Save VM device/RAM state to `state_path` via QEMU's `file:` migration URI.
     pub fn migrate_to_file(&mut self, state_path: &Path, timeout: Duration) -> Result<()> {
         let uri = format!("file:{}", state_path.display());

@@ -5,5 +5,6 @@ pub mod cache;
 pub mod qmp;
 pub mod runtime;
 pub mod sandbox;
+pub mod snapshot;
 pub mod vm;
 pub mod vsock;

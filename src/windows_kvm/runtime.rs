@@ -27,7 +27,8 @@ use crate::windows::runtime::{ControlHandle, HostEvent, pack_shared_files};
 use crate::windows_kvm::{
     cache,
     qmp::QmpClient,
-    vm::{QemuConfig, QemuInstance, ScsiDisk, TapAttach},
+    snapshot::{self, PreparedRestore, SnapshotKeyInput},
+    vm::{QemuConfig, QemuInstance, ScsiDisk, TapAttach, qemu_version},
     vsock,
 };
 use crate::{info, warn};
@@ -264,9 +265,9 @@ impl Runtime for WindowsKvmRuntime {
         let ovmf_vars = copy_ovmf_vars(&vars_template, &boot_dir)?;
 
         let cache_disk = cache::prepare_cache_disk(config, slot, &image.meta.image)?;
-        let mut extra_disks = Vec::new();
+        let mut hot_attach_disks = Vec::new();
         if let Some(path) = cache_disk {
-            extra_disks.push(ScsiDisk {
+            hot_attach_disks.push(ScsiDisk {
                 node_name: "cachedisk".into(),
                 dev_id: "cache0".into(),
                 path,
@@ -277,6 +278,22 @@ impl Runtime for WindowsKvmRuntime {
         }
 
         let slot_addr = config.network.subnet.slot(slot.index)?;
+        let restore = qemu_version(&config.windows_kvm.qemu)
+            .ok()
+            .and_then(|qver| {
+                let key = snapshot::snapshot_key(&SnapshotKeyInput {
+                    image_digest: image.meta.image.clone(),
+                    cpus: pool.vcpus(),
+                    memory_mib: pool.memory_mib(),
+                    mac: slot_addr.guest_mac.clone(),
+                    arsonist_version: env!("CARGO_PKG_VERSION").into(),
+                    qemu_version: qver,
+                });
+                let dir = snapshot::snapshot_dir(config, &slot.name, &key);
+                snapshot::prepare_restore(&dir, &key, &boot_dir, &config.windows_kvm.qemu_img)
+                    .ok()
+                    .flatten()
+            });
         let dns = if config.network.dns.is_empty() {
             crate::net::host_resolvers().unwrap_or_default()
         } else {
@@ -322,7 +339,7 @@ impl Runtime for WindowsKvmRuntime {
             enable_ui: win_meta.enable_ui,
             vsock_cid,
             tap: network.tap_attach(),
-            extra_disks,
+            extra_disks: Vec::new(),
             memory_backing: None,
             incoming_defer: false,
             serial_log: Some(boot_dir.join("serial.log")),
@@ -334,6 +351,8 @@ impl Runtime for WindowsKvmRuntime {
             slot_addr,
             network,
             qemu_cfg,
+            restore,
+            hot_attach_disks,
             job,
             files_tar,
             instance: None,
@@ -359,6 +378,8 @@ pub struct KvmBoot {
     slot_addr: SlotAddress,
     network: NetworkPlan,
     qemu_cfg: QemuConfig,
+    restore: Option<PreparedRestore>,
+    hot_attach_disks: Vec<ScsiDisk>,
     job: Job,
     files_tar: Vec<u8>,
     instance: Option<QemuInstance>,
@@ -380,14 +401,17 @@ impl Boot for KvmBoot {
         if self.instance.is_some() {
             bail!("KVM boot already started");
         }
-        let instance = QemuInstance::spawn(&self.qemu_cfg)?;
-        let qmp_path = instance.qmp_socket().to_path_buf();
         #[cfg(unix)]
-        {
-            let _qmp = QmpClient::connect_unix(&qmp_path, Duration::from_secs(10))?;
-        }
+        let instance = {
+            let (inst, _qmp) = snapshot::launch_with_warm_fallback(
+                &self.qemu_cfg,
+                self.restore.as_ref(),
+                &self.hot_attach_disks,
+            )?;
+            inst
+        };
         #[cfg(not(unix))]
-        let _ = qmp_path;
+        let instance = QemuInstance::spawn(&self.qemu_cfg)?;
         self.instance = Some(instance);
 
         #[cfg(target_os = "linux")]
