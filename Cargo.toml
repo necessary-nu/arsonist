@@ -14,6 +14,7 @@ windows-vm-tests = []
 
 [dependencies]
 anyhow = "1.0.104"
+arrowslit = { path = "crates/arrowslit" }
 bao-ssh-agent = { path = "crates/bao-ssh-agent" }
 base64 = "0.23.1"
 clap = { version = "4.6.8", features = ["derive"] }

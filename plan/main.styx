@@ -1678,6 +1678,14 @@ children (
                     main ([spec:ars:req:arrowslit.images.container] [spec:ars:req:arrowslit.images.vm] [spec:ars:req:arrowslit.images.clone])
                 }
                 deps (arrowslit.portability)
+                log (
+                    {
+                        at 2026-12-08T14:17:51.030314103Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

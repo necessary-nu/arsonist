@@ -79,6 +79,7 @@ name = "arsonist"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arrowslit",
  "bao-ssh-agent",
  "base64",
  "clap",

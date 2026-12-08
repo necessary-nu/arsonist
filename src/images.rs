@@ -23,6 +23,7 @@ use crate::{error, info};
 const VERSIONS_KEPT: usize = 2;
 const META: &str = "image.json";
 pub mod macos;
+pub mod windows;
 pub const KERNEL_FILE: &str = "vmlinux";
 pub const ROOTFS_FILE: &str = "rootfs.erofs";
 pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -45,6 +46,8 @@ pub struct Meta {
     pub working_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macos: Option<macos::Metadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<windows::Metadata>,
 }
 
 #[derive(Debug, Clone)]
@@ -331,6 +334,7 @@ fn build_image(
         user: image_config.config.user.filter(|s| !s.is_empty()),
         working_dir: image_config.config.working_dir.filter(|s| !s.is_empty()),
         macos: None,
+        windows: None,
     })
 }
 
@@ -370,10 +374,12 @@ pub fn pull_one(config: &Config, image: &str) -> Result<bool> {
         )?;
     }
     let compression = &config.images.compression;
-    let mut build = |c: &mut Client, r: &Reference, res: &Resolved, d: &Path| match platform {
-        Platform::LinuxAmd64 => build_image(c, r, res, d, compression),
-        Platform::MacosArm64 => macos::build(c, r, res, d),
-        Platform::WindowsAmd64 => bail!("Windows image conversion is not implemented yet"),
+    let backend = config.backend;
+    let mut build = |c: &mut Client, r: &Reference, res: &Resolved, d: &Path| match backend {
+        crate::backend::Backend::Firecracker => build_image(c, r, res, d, compression),
+        crate::backend::Backend::Crabapple => macos::build(c, r, res, d),
+        crate::backend::Backend::WindowsContainer => windows::build_container(c, r, res, d),
+        crate::backend::Backend::WindowsHyperv => windows::build_vm(c, r, res, d),
     };
     let moved = update(&mut client, &image_dir(config, image), image, &mut build)?;
     if !moved {
@@ -433,10 +439,12 @@ pub fn update_all(config: &Config) -> Result<()> {
         }
     }
     for image in config.pool_images() {
-        let mut build = |c: &mut Client, r: &Reference, res: &Resolved, d: &Path| match platform {
-            Platform::LinuxAmd64 => build_image(c, r, res, d, compression),
-            Platform::MacosArm64 => macos::build(c, r, res, d),
-            Platform::WindowsAmd64 => bail!("Windows image conversion is not implemented yet"),
+        let backend = config.backend;
+        let mut build = |c: &mut Client, r: &Reference, res: &Resolved, d: &Path| match backend {
+            crate::backend::Backend::Firecracker => build_image(c, r, res, d, compression),
+            crate::backend::Backend::Crabapple => macos::build(c, r, res, d),
+            crate::backend::Backend::WindowsContainer => windows::build_container(c, r, res, d),
+            crate::backend::Backend::WindowsHyperv => windows::build_vm(c, r, res, d),
         };
         match update(&mut client, &image_dir(config, image), image, &mut build) {
             Ok(false) => info!("{image}: up to date"),

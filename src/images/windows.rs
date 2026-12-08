@@ -1,0 +1,37 @@
+//! Windows image conversion and per-boot cloning for both
+//! `windows-container` (standard `windows/amd64` OCI layers with HCS
+//! `layerchain.json`) and `windows-hyperv` (`/disk.vhdx` + `/windows.json`).
+
+use serde::{Deserialize, Serialize};
+
+mod bundle;
+
+pub use bundle::{
+    BootClone, DISK_FILE, LAYERCHAIN_FILE, build_container, build_vm, prepare_boot_clone,
+};
+
+fn default_true() -> bool {
+    true
+}
+
+// [spec:ars:req:arrowslit.images.vm]
+// [spec:ars:req:arrowslit.images.container]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Metadata {
+    /// Optional UEFI Secure Boot template GUID for `windows-hyperv`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secure_boot_template: Option<String>,
+    /// Enable virtual TPM 2.0 (required for Windows 11 guests).
+    #[serde(default)]
+    pub enable_vtpm: bool,
+    /// Expose a synthetic display for interactive UI sessions.
+    #[serde(default = "default_true")]
+    pub enable_ui: bool,
+    /// Optional Windows OS build number for container compatibility checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_build: Option<u32>,
+    /// Relative layer directory names (top-most to base) for `windows-container`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<String>,
+}
