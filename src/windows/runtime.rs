@@ -221,6 +221,8 @@ pub fn build_slot_executor_config(
         volume_vhdxs: Vec::new(),
         save_state: None,
         restore_state: None,
+        hot_attach_vhdxs: Vec::new(),
+        container_process: None,
     };
     exec_cfg.validate()?;
     Ok(exec_cfg)

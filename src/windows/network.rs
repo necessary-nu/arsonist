@@ -178,188 +178,44 @@ pub fn evaluate_vfp_rules(rules: &[VfpAclRule], dest: Ipv4Addr) -> bool {
 }
 
 #[cfg(windows)]
-mod hcn {
-    use std::ffi::{OsStr, c_void};
-    use std::os::windows::ffi::OsStrExt;
-    use std::ptr;
+pub use arrowslit::hcn::{HcnApi, HnsEndpointLease};
 
-    use anyhow::{Result, bail};
-    use windows_sys::Win32::Foundation::{HMODULE, LocalFree};
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-
-    use super::{build_endpoint_document, build_hns_network_document};
-    use crate::{
-        net::{SlotAddress, Subnet},
-        sandbox::network::ResolvedNetwork,
-        windows::hv_socket::parse_guid_bytes,
-    };
-
-    type HcnNetwork = *mut c_void;
-    type HcnEndpoint = *mut c_void;
-    type Hresult = i32;
-
-    type FnCreateNetwork = unsafe extern "system" fn(
-        *const [u8; 16],
-        *const u16,
-        *mut HcnNetwork,
-        *mut *mut u16,
-    ) -> Hresult;
-    type FnCloseNetwork = unsafe extern "system" fn(HcnNetwork) -> Hresult;
-    type FnCreateEndpoint = unsafe extern "system" fn(
-        HcnNetwork,
-        *const [u8; 16],
-        *const u16,
-        *mut HcnEndpoint,
-        *mut *mut u16,
-    ) -> Hresult;
-    type FnDeleteEndpoint = unsafe extern "system" fn(*const [u8; 16], *mut *mut u16) -> Hresult;
-    type FnCloseEndpoint = unsafe extern "system" fn(HcnEndpoint) -> Hresult;
-
-    fn wide(text: &str) -> Vec<u16> {
-        OsStr::new(text).encode_wide().chain(Some(0)).collect()
-    }
-
-    unsafe fn take_hcn_string(ptr: *mut u16) -> String {
-        if ptr.is_null() {
-            return String::new();
-        }
-        let mut len = 0usize;
-        unsafe {
-            while *ptr.add(len) != 0 {
-                len += 1;
-            }
-            let text = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
-            LocalFree(ptr as *mut c_void);
-            text
-        }
-    }
-
-    pub struct HcnApi {
-        _module: HMODULE,
-        create_network: FnCreateNetwork,
-        close_network: FnCloseNetwork,
-        create_endpoint: FnCreateEndpoint,
-        delete_endpoint: FnDeleteEndpoint,
-        close_endpoint: FnCloseEndpoint,
-    }
-
-    impl HcnApi {
-        pub fn load() -> Result<Self> {
-            let dll = wide("computenetwork.dll");
-            let module = unsafe { LoadLibraryW(dll.as_ptr()) };
-            if module.is_null() {
-                bail!(
-                    "computenetwork.dll is unavailable: {}",
-                    std::io::Error::last_os_error()
-                );
-            }
-            unsafe fn sym<T>(module: HMODULE, name: &[u8]) -> Result<T> {
-                let p = unsafe { GetProcAddress(module, name.as_ptr()) };
-                if p.is_none() {
-                    bail!(
-                        "computenetwork.dll missing export {}",
-                        String::from_utf8_lossy(name)
-                    );
-                }
-                Ok(unsafe { std::mem::transmute_copy(&p) })
-            }
-            unsafe {
-                Ok(Self {
-                    _module: module,
-                    create_network: sym(module, b"HcnCreateNetwork\0")?,
-                    close_network: sym(module, b"HcnCloseNetwork\0")?,
-                    create_endpoint: sym(module, b"HcnCreateEndpoint\0")?,
-                    delete_endpoint: sym(module, b"HcnDeleteEndpoint\0")?,
-                    close_endpoint: sym(module, b"HcnCloseEndpoint\0")?,
-                })
-            }
-        }
-
-        pub fn create_endpoint(
-            &self,
-            network_id: &str,
-            network_name: &str,
-            endpoint_id: &str,
-            endpoint_name: &str,
-            addr: &SlotAddress,
-            subnet: Subnet,
-            host_ips: &[std::net::Ipv4Addr],
-            dns: &[std::net::Ipv4Addr],
-            policy: &ResolvedNetwork,
-        ) -> Result<Option<HnsEndpointLease<'_>>> {
-            let Some(ep_doc) = build_endpoint_document(
-                network_id,
-                endpoint_name,
-                addr,
-                subnet,
-                host_ips,
-                dns,
-                policy,
-            )?
-            else {
-                return Ok(None);
-            };
-            let net_guid = parse_guid_bytes(network_id)?;
-            let ep_guid = parse_guid_bytes(endpoint_id)?;
-            let net_doc = build_hns_network_document(network_name, subnet)?;
-            let net_doc_w = wide(&net_doc.to_string());
-            let mut net_handle: HcnNetwork = ptr::null_mut();
-            let mut err_doc: *mut u16 = ptr::null_mut();
-            let hr = unsafe {
-                (self.create_network)(&net_guid, net_doc_w.as_ptr(), &mut net_handle, &mut err_doc)
-            };
-            let detail = unsafe { take_hcn_string(err_doc) };
-            if hr < 0 {
-                bail!("HcnCreateNetwork failed (0x{:08x}): {detail}", hr as u32);
-            }
-            let ep_doc_w = wide(&ep_doc.to_string());
-            let mut ep_handle: HcnEndpoint = ptr::null_mut();
-            let mut ep_err: *mut u16 = ptr::null_mut();
-            let hr = unsafe {
-                (self.create_endpoint)(
-                    net_handle,
-                    &ep_guid,
-                    ep_doc_w.as_ptr(),
-                    &mut ep_handle,
-                    &mut ep_err,
-                )
-            };
-            let ep_detail = unsafe { take_hcn_string(ep_err) };
-            unsafe { (self.close_network)(net_handle) };
-            if hr < 0 {
-                bail!(
-                    "HcnCreateEndpoint failed (0x{:08x}): {ep_detail}",
-                    hr as u32
-                );
-            }
-            unsafe { (self.close_endpoint)(ep_handle) };
-            Ok(Some(HnsEndpointLease {
-                api: self,
-                endpoint_id: endpoint_id.to_owned(),
-                endpoint_guid: ep_guid,
-            }))
-        }
-    }
-
-    pub struct HnsEndpointLease<'a> {
-        api: &'a HcnApi,
-        pub endpoint_id: String,
-        endpoint_guid: [u8; 16],
-    }
-
-    impl Drop for HnsEndpointLease<'_> {
-        fn drop(&mut self) {
-            let mut err_doc: *mut u16 = ptr::null_mut();
-            unsafe {
-                (self.api.delete_endpoint)(&self.endpoint_guid, &mut err_doc);
-                let _ = take_hcn_string(err_doc);
-            }
-        }
-    }
-}
-
+/// Allocate an HNS endpoint on Windows when `policy` permits outbound traffic,
+/// returning `None` for `ResolvedNetwork::None`.
 #[cfg(windows)]
-pub use hcn::{HcnApi, HnsEndpointLease};
+pub fn allocate_hns_endpoint(
+    network_id: &str,
+    network_name: &str,
+    endpoint_id: &str,
+    endpoint_name: &str,
+    addr: &SlotAddress,
+    subnet: Subnet,
+    host_ips: &[Ipv4Addr],
+    dns: &[Ipv4Addr],
+    policy: &ResolvedNetwork,
+) -> Result<Option<HnsEndpointLease>> {
+    let Some(ep_doc) = build_endpoint_document(
+        network_id,
+        endpoint_name,
+        addr,
+        subnet,
+        host_ips,
+        dns,
+        policy,
+    )?
+    else {
+        return Ok(None);
+    };
+    let net_doc = build_hns_network_document(network_name, subnet)?;
+    let api = HcnApi::load()?;
+    let lease = api.create_endpoint(
+        network_id,
+        &net_doc.to_string(),
+        endpoint_id,
+        &ep_doc.to_string(),
+    )?;
+    Ok(Some(lease))
+}
 
 #[cfg(test)]
 mod tests {

@@ -41,22 +41,7 @@ nix = { version = "0.32.0", features = ["net"] }
 smoltcp = { version = "0.14.0", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "proto-dhcpv4", "socket-tcp", "socket-udp"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_Networking_WinSock",
-    "Win32_Security",
-    "Win32_Security_Authorization",
-    "Win32_Storage_FileSystem",
-    "Win32_Storage_Vhd",
-    "Win32_System_Console",
-    "Win32_System_EventLog",
-    "Win32_System_IO",
-    "Win32_System_JobObjects",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Pipes",
-    "Win32_System_Services",
-    "Win32_System_Threading",
-] }
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 [profile.release]
 # The binary is also the guests' init, copied into every boot's initramfs.

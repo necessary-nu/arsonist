@@ -154,6 +154,8 @@ pub fn build_sandbox_plan(
         volume_vhdxs,
         save_state: None,
         restore_state: None,
+        hot_attach_vhdxs: Vec::new(),
+        container_process: None,
     };
     exec_cfg.validate()?;
 

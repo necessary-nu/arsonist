@@ -4,12 +4,13 @@
 use std::process::ExitCode;
 
 #[cfg(windows)]
-fn run() -> anyhow::Result<()> {
+fn run() -> anyhow::Result<i32> {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use anyhow::{Context, bail};
-    use arrowslit::Config;
+    use arrowslit::confinement::apply_boot_dacl;
     use arrowslit::hcs::{HcsApi, verify_host_ready};
+    use arrowslit::{Config, Mode};
     use windows_sys::Win32::System::Console::{
         CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_SHUTDOWN_EVENT,
         SetConsoleCtrlHandler,
@@ -32,7 +33,8 @@ fn run() -> anyhow::Result<()> {
         bail!("usage: arrowslit [--check | <vm.json>]");
     };
     if arg == "--check" {
-        return verify_host_ready();
+        verify_host_ready()?;
+        return Ok(0);
     }
 
     let raw = std::fs::read(&arg)
@@ -49,26 +51,42 @@ fn run() -> anyhow::Result<()> {
     let system = api.create(&cfg)?;
     system.start()?;
 
+    for disk in &cfg.hot_attach_vhdxs {
+        apply_boot_dacl(&disk.path, &cfg.vm_id)?;
+        system.hot_attach_vhdx(disk.lun, &disk.path, disk.read_only)?;
+    }
+
+    if cfg.mode == Mode::WindowsContainer
+        && let Some(proc_params) = &cfg.container_process
+    {
+        let code = system.run_process_with_stdio(&proc_params.to_string(), &STOP)?;
+        let _ = system.shutdown();
+        if !system.wait_exit(15_000)? {
+            let _ = system.terminate();
+        }
+        return Ok(code);
+    }
+
     loop {
         if system.wait_exit(250)? {
-            return Ok(());
+            return Ok(0);
         }
         if STOP.load(Ordering::Acquire) {
             if let Some(save_path) = &cfg.save_state {
                 system.save(save_path)?;
-                return Ok(());
+                return Ok(0);
             }
             let _ = system.shutdown();
             if !system.wait_exit(30_000)? {
                 let _ = system.terminate();
             }
-            return Ok(());
+            return Ok(0);
         }
     }
 }
 
 #[cfg(not(windows))]
-fn run() -> anyhow::Result<()> {
+fn run() -> anyhow::Result<i32> {
     let mut args = std::env::args_os().skip(1);
     if let Some(arg) = args.next()
         && arg == "--validate"
@@ -77,7 +95,7 @@ fn run() -> anyhow::Result<()> {
         let raw = std::fs::read(&path)?;
         let cfg: arrowslit::Config = serde_json::from_slice(&raw)?;
         cfg.validate()?;
-        return Ok(());
+        return Ok(0);
     }
     anyhow::bail!("arrowslit requires Windows x86_64 with Hyper-V HCS")
 }
@@ -85,7 +103,8 @@ fn run() -> anyhow::Result<()> {
 // [spec:ars:req:arrowslit.executor.process]
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(0) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from((code & 0xff).max(1) as u8),
         Err(err) => {
             eprintln!("arrowslit: {err:#}");
             ExitCode::FAILURE

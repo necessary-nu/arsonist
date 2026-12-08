@@ -167,60 +167,14 @@ pub enum SessionOutcome {
 fn spawn_confined(mut cmd: Command) -> Result<Child> {
     let child = cmd.spawn().context("spawning guest workload")?;
     #[cfg(windows)]
-    attach_kill_on_close_job(&child)?;
-    Ok(child)
-}
-
-#[cfg(windows)]
-fn attach_kill_on_close_job(child: &Child) -> Result<()> {
-    use std::mem::{size_of, zeroed};
-    use std::os::windows::io::AsRawHandle;
-    use std::ptr;
-
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
-    };
-
-    // SAFETY: creates an anonymous Job Object with KILL_ON_JOB_CLOSE and assigns `child`.
-    unsafe {
-        let job = CreateJobObjectW(ptr::null(), ptr::null());
-        if job.is_null() {
-            bail!(
-                "CreateJobObjectW failed: {}",
-                std::io::Error::last_os_error()
-            );
-        }
-        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let ok = SetInformationJobObject(
-            job,
-            JobObjectExtendedLimitInformation,
-            (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        );
-        if ok == 0 {
-            CloseHandle(job);
-            bail!(
-                "SetInformationJobObject failed: {}",
-                std::io::Error::last_os_error()
-            );
-        }
-        let assigned = AssignProcessToJobObject(job, child.as_raw_handle());
-        if assigned == 0 {
-            CloseHandle(job);
-            bail!(
-                "AssignProcessToJobObject failed: {}",
-                std::io::Error::last_os_error()
-            );
-        }
-        // Keep the Job handle open for the process lifetime by letting Windows
-        // close it on guest process exit (or explicit termination).
+    {
+        let job = arrowslit::job::JobObject::create_kill_on_close()?;
+        job.assign(&child)?;
+        // Keep the Job Object handle alive until the guest agent exits so the
+        // entire workload tree is terminated if the agent shuts down.
         std::mem::forget(job);
     }
-    Ok(())
+    Ok(child)
 }
 
 /// Guest entrypoint for `arsonist windows-guest` inside `windows-hyperv` VMs.

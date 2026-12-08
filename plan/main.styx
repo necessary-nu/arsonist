@@ -1811,7 +1811,51 @@ children (
                 id arrowslit.acceptance
                 title "Verify Windows containers and VMs end to end on Windows"
                 kind @test
-                deps (arrowslit.host-service arrowslit.snapshots)
+                deps (arrowslit.host-service arrowslit.snapshot-wiring)
+            }
+
+            {
+                id arrowslit.win32-ffi
+                title "Consolidate Win32 FFI in arrowslit and complete HCS exec"
+                kind @refactor
+                deps (arrowslit.snapshots)
+                sealed true
+                log (
+                    {
+                        at 2026-12-08T15:19:06.65540341Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-08T15:26:44.120227432Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id arrowslit.guest-wiring
+                title "Wire Windows guest drain, stdio, SSH, bridges and mounts"
+                kind @feat
+                deps (arrowslit.win32-ffi)
+            }
+
+            {
+                id arrowslit.host-wiring
+                title "Wire host HNS, AF_HYPERV, tar files, stdio and bridges"
+                kind @feat
+                deps (arrowslit.guest-wiring)
+            }
+
+            {
+                id arrowslit.snapshot-wiring
+                title "Wire live Windows warm snapshot save, restore and fallback"
+                kind @feat
+                deps (arrowslit.host-wiring)
             }
         )
     }

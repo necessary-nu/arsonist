@@ -273,6 +273,8 @@ mod tests {
             }],
             save_state: None,
             restore_state: None,
+            hot_attach_vhdxs: vec![],
+            container_process: None,
         };
         let doc = build_compute_system_document(&cfg).unwrap();
         assert_eq!(doc["Owner"], "arsonist");
@@ -326,6 +328,8 @@ mod tests {
             volume_vhdxs: vec![],
             save_state: None,
             restore_state: None,
+            hot_attach_vhdxs: vec![],
+            container_process: None,
         };
         let doc = build_compute_system_document(&cfg).unwrap();
         assert_eq!(doc["Container"]["HvRuntime"]["ImagePath"], r"C:\uvm");
@@ -341,6 +345,96 @@ mod tests {
         assert_eq!(
             hv_socket_service_id(1023),
             "000003ff-facb-11e6-bd58-64006a7986d3"
+        );
+    }
+
+    #[test]
+    fn schema_supports_restore_headless_and_save_state() {
+        let cfg = Config {
+            mode: Mode::WindowsHyperv,
+            vm_id: "11111111-2222-4333-8444-555555555555".into(),
+            cpus: 2,
+            memory_mib: 2048,
+            hns_endpoint_id: Some("22222222-3333-4444-8555-666666666666".into()),
+            hns_network_id: Some("33333333-4444-4555-8666-777777777777".into()),
+            container: None,
+            hyperv: Some(HypervStorage {
+                boot_vhdx: PathBuf::from(r"C:\boot\disk.vhdx"),
+                secure_boot_template: None,
+                enable_vtpm: false,
+                mac_address: "06:00:ac:1e:00:02".into(),
+                enable_ui: false,
+            }),
+            cache_vhdx: None,
+            volume_vhdxs: vec![],
+            save_state: None,
+            restore_state: Some(PathBuf::from(r"C:\snap\state.vmrs")),
+            hot_attach_vhdxs: vec![VolumeDisk {
+                path: PathBuf::from(r"C:\cache\win-1.vhdx"),
+                read_only: true,
+                lun: 1,
+            }],
+            container_process: None,
+        };
+        let doc = build_compute_system_document(&cfg).unwrap();
+        assert_eq!(
+            doc["VirtualMachine"]["RestoreState"]["SaveStateFilePath"],
+            r"C:\snap\state.vmrs"
+        );
+        assert!(
+            doc["VirtualMachine"]["Devices"]
+                .get("VideoMonitor")
+                .is_none()
+        );
+        assert_eq!(
+            doc["VirtualMachine"]["Devices"]["NetworkAdapters"]["0"]["EndpointId"],
+            "22222222-3333-4444-8555-666666666666"
+        );
+
+        let save = build_save_state_document(Path::new(r"C:\snap\out.vmrs"));
+        assert_eq!(save["SaveType"], "ToFile");
+        assert_eq!(save["SaveStateFilePath"], r"C:\snap\out.vmrs");
+
+        let ro = build_scsi_hot_attach_document(1, Path::new(r"C:\cache\win-1.vhdx"), true);
+        assert_eq!(ro["Settings"]["ReadOnly"], true);
+    }
+
+    #[test]
+    fn container_schema_omits_networking_when_none() {
+        let cfg = Config {
+            mode: Mode::WindowsContainer,
+            vm_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".into(),
+            cpus: 2,
+            memory_mib: 1024,
+            hns_endpoint_id: None,
+            hns_network_id: None,
+            container: Some(ContainerStorage {
+                layers: vec![
+                    PathBuf::from(r"C:\layers\top"),
+                    PathBuf::from(r"C:\layers\base"),
+                ],
+                sandbox_folder: PathBuf::from(r"C:\boot\sandbox"),
+                utility_vm_path: None,
+                host_os_build: None,
+                image_os_build: None,
+                clone_template_id: Some("tpl-1".into()),
+            }),
+            hyperv: None,
+            cache_vhdx: None,
+            volume_vhdxs: vec![],
+            save_state: None,
+            restore_state: None,
+            hot_attach_vhdxs: vec![],
+            container_process: None,
+        };
+        let doc = build_compute_system_document(&cfg).unwrap();
+        assert!(doc["Container"].get("Networking").is_none());
+        assert_eq!(
+            doc["Container"]["Storage"]["Layers"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
         );
     }
 }

@@ -4,8 +4,17 @@
 
 pub mod confinement;
 #[cfg(windows)]
+pub mod event_log;
+#[cfg(windows)]
+pub mod hcn;
+#[cfg(windows)]
 pub mod hcs;
 pub mod hcs_schema;
+pub mod hv_socket;
+#[cfg(windows)]
+pub mod job;
+#[cfg(windows)]
+pub mod pipe;
 
 use std::path::PathBuf;
 
@@ -109,6 +118,31 @@ pub struct Config {
     /// Restore compute system runtime state from this saved-state file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_state: Option<PathBuf>,
+    /// VHDXs hot-attached over virtual SCSI immediately after snapshot restore.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hot_attach_vhdxs: Vec<VolumeDisk>,
+    /// Optional HCS `ProcessParameters` JSON executed inside a `windows-container`
+    /// compute system with stdio relayed to this process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_process: Option<serde_json::Value>,
+}
+
+/// Convert a canonical UUID string into Windows binary `GUID` layout
+/// (little-endian `Data1`, `Data2`, `Data3`; big-endian `Data4`).
+pub fn parse_guid_bytes(uuid: &str) -> Result<[u8; 16]> {
+    validate_uuid(uuid)?;
+    let hex: String = uuid.chars().filter(|c| *c != '-').collect();
+    let d1 = u32::from_str_radix(&hex[0..8], 16)?;
+    let d2 = u16::from_str_radix(&hex[8..12], 16)?;
+    let d3 = u16::from_str_radix(&hex[12..16], 16)?;
+    let mut out = [0u8; 16];
+    out[0..4].copy_from_slice(&d1.to_le_bytes());
+    out[4..6].copy_from_slice(&d2.to_le_bytes());
+    out[6..8].copy_from_slice(&d3.to_le_bytes());
+    for i in 0..8 {
+        out[8 + i] = u8::from_str_radix(&hex[16 + i * 2..18 + i * 2], 16)?;
+    }
+    Ok(out)
 }
 
 pub fn validate_uuid(raw: &str) -> Result<()> {
@@ -160,6 +194,23 @@ impl Config {
             );
         }
 
+        if !self.hot_attach_vhdxs.is_empty() {
+            ensure!(
+                self.restore_state.is_some(),
+                "hot_attach_vhdxs requires restore_state"
+            );
+        }
+        if self.container_process.is_some() {
+            ensure!(
+                self.mode == Mode::WindowsContainer,
+                "container_process is only valid for windows-container"
+            );
+            ensure!(
+                self.save_state.is_none(),
+                "container_process cannot be combined with save_state"
+            );
+        }
+
         let mut used_luns = std::collections::HashSet::new();
         if self.mode == Mode::WindowsHyperv {
             used_luns.insert(0u8);
@@ -167,7 +218,7 @@ impl Config {
         if self.cache_vhdx.is_some() {
             used_luns.insert(1u8);
         }
-        for vol in &self.volume_vhdxs {
+        for vol in self.volume_vhdxs.iter().chain(&self.hot_attach_vhdxs) {
             ensure!(
                 !vol.path.as_os_str().is_empty(),
                 "volume VHDX path must be nonempty"
@@ -280,6 +331,8 @@ mod tests {
             }],
             save_state: None,
             restore_state: None,
+            hot_attach_vhdxs: vec![],
+            container_process: None,
         }
     }
 
@@ -304,6 +357,8 @@ mod tests {
             volume_vhdxs: vec![],
             save_state: None,
             restore_state: None,
+            hot_attach_vhdxs: vec![],
+            container_process: None,
         }
     }
 
@@ -337,6 +392,25 @@ mod tests {
         let mut newer_img = ctr.clone();
         newer_img.container.as_mut().unwrap().image_os_build = Some(26200);
         assert!(newer_img.validate().is_err());
+
+        let mut hot_without_restore = vm.clone();
+        hot_without_restore.hot_attach_vhdxs.push(VolumeDisk {
+            path: PathBuf::from(r"C:\vol.vhdx"),
+            read_only: false,
+            lun: 3,
+        });
+        assert!(hot_without_restore.validate().is_err());
+
+        hot_without_restore.restore_state = Some(PathBuf::from(r"C:\snap\state.vmrs"));
+        hot_without_restore.validate().unwrap();
+
+        let mut proc_on_vm = vm.clone();
+        proc_on_vm.container_process = Some(serde_json::json!({"CommandLine": "cmd.exe"}));
+        assert!(proc_on_vm.validate().is_err());
+
+        let mut proc_on_ctr = ctr.clone();
+        proc_on_ctr.container_process = Some(serde_json::json!({"CommandLine": "cmd.exe"}));
+        proc_on_ctr.validate().unwrap();
     }
 
     // [spec:ars:req:arrowslit.executor.process/test]
@@ -349,5 +423,102 @@ mod tests {
         let ctr_doc = hcs_schema::build_compute_system_document(&sample_container()).unwrap();
         assert_eq!(ctr_doc["ShouldTerminateOnLastHandleClosed"], true);
         assert!(ctr_doc.get("Container").is_some());
+    }
+
+    #[test]
+    fn guid_parser_handles_mixed_endian_and_rejects_bad() {
+        let zero = parse_guid_bytes("00000000-0000-0000-0000-000000000000").unwrap();
+        assert_eq!(zero, [0u8; 16]);
+        let upper = parse_guid_bytes("A42E7CDA-D03F-480C-9CC2-A4DE20ABB878").unwrap();
+        let lower = parse_guid_bytes("a42e7cda-d03f-480c-9cc2-a4de20abb878").unwrap();
+        assert_eq!(upper, lower);
+        assert_eq!(&upper[0..4], &[0xda, 0x7c, 0x2e, 0xa4]);
+        assert_eq!(&upper[4..6], &[0x3f, 0xd0]);
+        assert_eq!(&upper[6..8], &[0x0c, 0x48]);
+        assert_eq!(
+            &upper[8..16],
+            &[0x9c, 0xc2, 0xa4, 0xde, 0x20, 0xab, 0xb8, 0x78]
+        );
+        for bad in [
+            "",
+            "11111111-2222-4333-8444-55555555555",
+            "11111111_2222-4333-8444-555555555555",
+            "zzzzzzzz-2222-4333-8444-555555555555",
+        ] {
+            assert!(parse_guid_bytes(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn config_rejects_bounds_and_lun_collisions() {
+        let vm = sample_hyperv();
+        let ctr = sample_container();
+
+        let mut both_states = vm.clone();
+        both_states.save_state = Some(PathBuf::from(r"C:\s1.vmrs"));
+        both_states.restore_state = Some(PathBuf::from(r"C:\s2.vmrs"));
+        assert!(both_states.validate().is_err());
+
+        let mut bad_ep = ctr.clone();
+        bad_ep.hns_endpoint_id = Some("not-a-guid".into());
+        assert!(bad_ep.validate().is_err());
+
+        let mut bad_net = ctr.clone();
+        bad_net.hns_network_id = Some("not-a-guid".into());
+        assert!(bad_net.validate().is_err());
+
+        let mut lun_dup = vm.clone();
+        lun_dup.restore_state = Some(PathBuf::from(r"C:\s.vmrs"));
+        lun_dup.hot_attach_vhdxs.push(VolumeDisk {
+            path: PathBuf::from(r"C:\dup.vhdx"),
+            read_only: false,
+            lun: 2,
+        });
+        assert!(lun_dup.validate().is_err());
+
+        let mut empty_vol = vm.clone();
+        empty_vol.volume_vhdxs[0].path = PathBuf::new();
+        assert!(empty_vol.validate().is_err());
+
+        let mut ctr_low_mem = ctr.clone();
+        ctr_low_mem.memory_mib = 256;
+        assert!(ctr_low_mem.validate().is_err());
+
+        let mut ctr_no_layers = ctr.clone();
+        ctr_no_layers.container.as_mut().unwrap().layers.clear();
+        assert!(ctr_no_layers.validate().is_err());
+
+        let mut ctr_empty_sandbox = ctr.clone();
+        ctr_empty_sandbox.container.as_mut().unwrap().sandbox_folder = PathBuf::new();
+        assert!(ctr_empty_sandbox.validate().is_err());
+
+        let mut ctr_with_hv = ctr.clone();
+        ctr_with_hv.hyperv = vm.hyperv.clone();
+        assert!(ctr_with_hv.validate().is_err());
+
+        let mut ctr_proc_save = ctr.clone();
+        ctr_proc_save.save_state = Some(PathBuf::from(r"C:\save.vmrs"));
+        ctr_proc_save.container_process = Some(serde_json::json!({"CommandLine": "cmd.exe"}));
+        assert!(ctr_proc_save.validate().is_err());
+
+        let mut vm_low_cpu = vm.clone();
+        vm_low_cpu.cpus = 1;
+        assert!(vm_low_cpu.validate().is_err());
+
+        let mut vm_low_mem = vm.clone();
+        vm_low_mem.memory_mib = 1024;
+        assert!(vm_low_mem.validate().is_err());
+
+        let mut vm_bad_mac = vm.clone();
+        vm_bad_mac.hyperv.as_mut().unwrap().mac_address = "not-a-mac".into();
+        assert!(vm_bad_mac.validate().is_err());
+
+        let mut vm_bad_sb = vm.clone();
+        vm_bad_sb.hyperv.as_mut().unwrap().secure_boot_template = Some("bad".into());
+        assert!(vm_bad_sb.validate().is_err());
+
+        let mut vm_with_ctr = vm.clone();
+        vm_with_ctr.container = ctr.container.clone();
+        assert!(vm_with_ctr.validate().is_err());
     }
 }

@@ -334,98 +334,26 @@ fn serve_pipe_loop<B: SandboxBackend>(
     allowed_sids: &[String],
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
-    use std::ffi::OsStr;
-    use std::fs::File;
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::FromRawHandle;
-    use std::ptr;
     use std::sync::atomic::Ordering;
-
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, LocalFree,
-    };
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-    };
-    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-    use windows_sys::Win32::Storage::FileSystem::{FlushFileBuffers, PIPE_ACCESS_DUPLEX};
-    use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
-    };
 
     validate_pipe_path(socket_path)?;
     let sddl = build_pipe_sddl(allowed_sids)?;
-    let sddl_w: Vec<u16> = OsStr::new(&sddl).encode_wide().chain(Some(0)).collect();
-    let pipe_w: Vec<u16> = socket_path
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
-
-    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
-    let ok = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl_w.as_ptr(),
-            SDDL_REVISION_1,
-            &mut sd,
-            ptr::null_mut(),
-        )
-    };
-    if ok == 0 {
-        bail!("SDDL conversion failed: {}", io::Error::last_os_error());
-    }
-
-    let sa = SECURITY_ATTRIBUTES {
-        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: sd,
-        bInheritHandle: 0,
-    };
 
     while !shutdown.load(Ordering::Acquire) {
-        // SAFETY: `pipe_w` is NUL-terminated UTF-16 and `sa` holds valid SDDL descriptor.
-        let handle = unsafe {
-            CreateNamedPipeW(
-                pipe_w.as_ptr(),
-                PIPE_ACCESS_DUPLEX,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                PIPE_UNLIMITED_INSTANCES,
-                64 * 1024,
-                64 * 1024,
-                0,
-                &sa,
-            )
+        let conn = match arrowslit::pipe::accept_secure_pipe(socket_path, &sddl) {
+            Ok(c) => c,
+            Err(_) if shutdown.load(Ordering::Acquire) => break,
+            Err(err) => return Err(err),
         };
-        if handle == INVALID_HANDLE_VALUE {
-            unsafe { LocalFree(sd) };
-            bail!(
-                "CreateNamedPipeW({}) failed: {}",
-                socket_path.display(),
-                io::Error::last_os_error()
-            );
-        }
-        let connected = unsafe { ConnectNamedPipe(handle, ptr::null_mut()) };
-        if connected == 0
-            && io::Error::last_os_error().raw_os_error() != Some(ERROR_PIPE_CONNECTED as i32)
-        {
-            unsafe { CloseHandle(handle) };
-            continue;
-        }
         let backend = backend.clone();
         std::thread::spawn(move || {
-            // SAFETY: `handle` is an exclusively owned connected named pipe handle.
-            let file = unsafe { File::from_raw_handle(handle) };
-            if let Ok(writer) = file.try_clone() {
-                let _ = handle_stream_request(file, writer, &*backend);
-            }
-            unsafe {
-                FlushFileBuffers(handle);
-                DisconnectNamedPipe(handle);
+            let mut conn = conn;
+            if let Ok(writer) = conn.try_clone() {
+                let _ = handle_stream_request(conn.file_mut(), writer, &*backend);
             }
         });
     }
     backend.cancel_all(false);
-    unsafe { LocalFree(sd) };
     Ok(())
 }
 
@@ -456,6 +384,9 @@ impl Client {
 
     fn send_json(&self, method: &str, target: &str, body: Option<&[u8]>) -> Result<(u16, String)> {
         validate_pipe_path(&self.socket)?;
+        #[cfg(windows)]
+        let mut pipe = arrowslit::pipe::open_pipe(&self.socket, 5_000)?;
+        #[cfg(not(windows))]
         let mut pipe = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -532,6 +463,9 @@ impl Client {
         on_started: impl FnOnce(&str),
     ) -> Result<(String, i32)> {
         validate_pipe_path(&self.socket)?;
+        #[cfg(windows)]
+        let mut pipe = arrowslit::pipe::open_pipe(&self.socket, 5_000)?;
+        #[cfg(not(windows))]
         let mut pipe = std::fs::OpenOptions::new()
             .read(true)
             .write(true)

@@ -376,6 +376,8 @@ mod tests {
             }],
             save_state: None,
             restore_state: None,
+            hot_attach_vhdxs: vec![],
+            container_process: None,
         };
 
         let warm = build_warm_config(&base, PathBuf::from(r"C:\snaps\state.vmrs")).unwrap();

@@ -5,12 +5,19 @@
 //! failing at executable load time.
 
 use std::ffi::{OsStr, c_void};
+use std::fs::File;
+use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::FromRawHandle;
 use std::path::Path;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HMODULE, LocalFree};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_SUCCESS, HANDLE, HMODULE, INVALID_HANDLE_VALUE, LocalFree,
+};
 use windows_sys::Win32::Storage::Vhd::{
     CREATE_VIRTUAL_DISK_FLAG_NONE, CREATE_VIRTUAL_DISK_PARAMETERS,
     CREATE_VIRTUAL_DISK_PARAMETERS_0, CREATE_VIRTUAL_DISK_PARAMETERS_0_1,
@@ -30,9 +37,24 @@ type HcsSystem = *mut c_void;
 type HcsProcess = *mut c_void;
 type Hresult = i32;
 
+#[repr(C)]
+struct HcsProcessInformation {
+    process_id: u32,
+    reserved: u32,
+    std_input: HANDLE,
+    std_output: HANDLE,
+    std_error: HANDLE,
+}
+
 type FnCreateOperation = unsafe extern "system" fn(*const c_void, *const c_void) -> HcsOperation;
 type FnCloseOperation = unsafe extern "system" fn(HcsOperation);
 type FnWaitOperation = unsafe extern "system" fn(HcsOperation, u32, *mut *mut u16) -> Hresult;
+type FnWaitOpProcessInfo = unsafe extern "system" fn(
+    HcsOperation,
+    u32,
+    *mut HcsProcessInformation,
+    *mut *mut u16,
+) -> Hresult;
 type FnCreateSystem = unsafe extern "system" fn(
     *const u16,
     *const u16,
@@ -55,6 +77,11 @@ type FnCreateProcess = unsafe extern "system" fn(
     *const c_void,
     *mut HcsProcess,
 ) -> Hresult;
+type FnGetProcessProperties =
+    unsafe extern "system" fn(HcsProcess, HcsOperation, *const u16) -> Hresult;
+type FnSignalProcess = unsafe extern "system" fn(HcsProcess, HcsOperation, *const u16) -> Hresult;
+type FnTerminateProcess =
+    unsafe extern "system" fn(HcsProcess, HcsOperation, *const u16) -> Hresult;
 type FnCloseProcess = unsafe extern "system" fn(HcsProcess);
 
 fn wide(text: &str) -> Vec<u16> {
@@ -89,6 +116,7 @@ pub struct HcsApi {
     create_operation: FnCreateOperation,
     close_operation: FnCloseOperation,
     wait_operation: FnWaitOperation,
+    wait_op_proc: FnWaitOpProcessInfo,
     create_system: FnCreateSystem,
     start_system: FnStartSystem,
     shutdown_system: FnShutDownSystem,
@@ -98,6 +126,9 @@ pub struct HcsApi {
     wait_system: FnWaitSystem,
     close_system: FnCloseSystem,
     create_process: FnCreateProcess,
+    get_process_properties: FnGetProcessProperties,
+    signal_process: FnSignalProcess,
+    terminate_process: FnTerminateProcess,
     close_process: FnCloseProcess,
 }
 
@@ -128,6 +159,7 @@ impl HcsApi {
                 create_operation: sym(module, b"HcsCreateOperation\0")?,
                 close_operation: sym(module, b"HcsCloseOperation\0")?,
                 wait_operation: sym(module, b"HcsWaitForOperationResult\0")?,
+                wait_op_proc: sym(module, b"HcsWaitForOperationResultAndProcessInfo\0")?,
                 create_system: sym(module, b"HcsCreateComputeSystem\0")?,
                 start_system: sym(module, b"HcsStartComputeSystem\0")?,
                 shutdown_system: sym(module, b"HcsShutDownComputeSystem\0")?,
@@ -137,6 +169,9 @@ impl HcsApi {
                 wait_system: sym(module, b"HcsWaitForComputeSystemExit\0")?,
                 close_system: sym(module, b"HcsCloseComputeSystem\0")?,
                 create_process: sym(module, b"HcsCreateProcess\0")?,
+                get_process_properties: sym(module, b"HcsGetProcessProperties\0")?,
+                signal_process: sym(module, b"HcsSignalProcess\0")?,
+                terminate_process: sym(module, b"HcsTerminateProcess\0")?,
                 close_process: sym(module, b"HcsCloseProcess\0")?,
             })
         }
@@ -264,11 +299,22 @@ impl ComputeSystem<'_> {
         Ok(true)
     }
 
-    /// Launch one process inside a `windows-container` compute system.
-    pub fn exec_process(&self, process_params_json: &str) -> Result<()> {
+    /// Launch one process inside a `windows-container` compute system, relay
+    /// host stdin/stdout/stderr to the HCS process pipes, honor graceful stop
+    /// signals, and return the guest process exit code.
+    pub fn run_process_with_stdio(
+        &self,
+        process_params_json: &str,
+        stop: &AtomicBool,
+    ) -> Result<i32> {
         let params_w = wide(process_params_json);
+        // SAFETY: synchronous HCS operation handle closed before returning.
+        let op = unsafe { (self.api.create_operation)(ptr::null(), ptr::null()) };
+        if op.is_null() {
+            bail!("HcsCreateProcess: HcsCreateOperation returned null");
+        }
         let mut proc_handle: HcsProcess = ptr::null_mut();
-        self.api.run_op("HcsCreateProcess", 60_000, |op| unsafe {
+        let hr = unsafe {
             (self.api.create_process)(
                 self.handle,
                 params_w.as_ptr(),
@@ -276,12 +322,114 @@ impl ComputeSystem<'_> {
                 ptr::null(),
                 &mut proc_handle,
             )
-        })?;
-        if !proc_handle.is_null() {
-            // SAFETY: `proc_handle` was allocated by `HcsCreateProcess`.
-            unsafe { (self.api.close_process)(proc_handle) };
+        };
+        let mut proc_info = HcsProcessInformation {
+            process_id: 0,
+            reserved: 0,
+            std_input: ptr::null_mut(),
+            std_output: ptr::null_mut(),
+            std_error: ptr::null_mut(),
+        };
+        let mut result_doc: *mut u16 = ptr::null_mut();
+        let wait_hr = if hr >= 0 {
+            unsafe { (self.api.wait_op_proc)(op, 60_000, &mut proc_info, &mut result_doc) }
+        } else {
+            hr
+        };
+        unsafe { (self.api.close_operation)(op) };
+        let detail = unsafe { take_hcs_string(result_doc) };
+        if wait_hr < 0 {
+            if !proc_handle.is_null() {
+                unsafe { (self.api.close_process)(proc_handle) };
+            }
+            bail!(
+                "HcsCreateProcess failed (HRESULT 0x{:08x}): {detail}",
+                wait_hr as u32
+            );
         }
-        Ok(())
+
+        struct OwnedProcess<'a> {
+            api: &'a HcsApi,
+            handle: HcsProcess,
+        }
+        impl Drop for OwnedProcess<'_> {
+            fn drop(&mut self) {
+                if !self.handle.is_null() {
+                    unsafe { (self.api.close_process)(self.handle) };
+                }
+            }
+        }
+        let proc = OwnedProcess {
+            api: self.api,
+            handle: proc_handle,
+        };
+
+        let valid_handle = |h: HANDLE| !h.is_null() && h != INVALID_HANDLE_VALUE;
+        if valid_handle(proc_info.std_input) {
+            // SAFETY: HCS transfers ownership of `StdInput` pipe handle to caller.
+            let mut guest_in = unsafe { File::from_raw_handle(proc_info.std_input) };
+            std::thread::spawn(move || {
+                let mut host_in = io::stdin().lock();
+                let _ = io::copy(&mut host_in, &mut guest_in);
+            });
+        }
+        let stdout_pump = valid_handle(proc_info.std_output).then(|| {
+            // SAFETY: HCS transfers ownership of `StdOutput` pipe handle to caller.
+            let mut guest_out = unsafe { File::from_raw_handle(proc_info.std_output) };
+            std::thread::spawn(move || {
+                let mut host_out = io::stdout();
+                let _ = io::copy(&mut guest_out, &mut host_out);
+            })
+        });
+        let stderr_pump = valid_handle(proc_info.std_error).then(|| {
+            // SAFETY: HCS transfers ownership of `StdError` pipe handle to caller.
+            let mut guest_err = unsafe { File::from_raw_handle(proc_info.std_error) };
+            std::thread::spawn(move || {
+                let mut host_err = io::stderr();
+                let _ = io::copy(&mut guest_err, &mut host_err);
+            })
+        });
+
+        let mut drain_started: Option<Instant> = None;
+        let exit_code = loop {
+            let props = self
+                .api
+                .run_op("HcsGetProcessProperties", 15_000, |op| unsafe {
+                    (self.api.get_process_properties)(proc.handle, op, ptr::null())
+                })?;
+            if let Ok(doc) = serde_json::from_str::<serde_json::Value>(&props)
+                && doc.get("Exited").and_then(|v| v.as_bool()) == Some(true)
+            {
+                let code = doc.get("ExitCode").and_then(|v| v.as_i64()).unwrap_or(1) as i32;
+                break code;
+            }
+            if stop.load(Ordering::Acquire) {
+                match drain_started {
+                    None => {
+                        let sig = wide(r#"{"Signal":0}"#);
+                        let _ = self.api.run_op("HcsSignalProcess", 10_000, |op| unsafe {
+                            (self.api.signal_process)(proc.handle, op, sig.as_ptr())
+                        });
+                        drain_started = Some(Instant::now());
+                    }
+                    Some(since) if since.elapsed() >= Duration::from_secs(20) => {
+                        let _ = self.api.run_op("HcsTerminateProcess", 10_000, |op| unsafe {
+                            (self.api.terminate_process)(proc.handle, op, ptr::null())
+                        });
+                    }
+                    Some(_) => {}
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+
+        if let Some(t) = stdout_pump {
+            let _ = t.join();
+        }
+        if let Some(t) = stderr_pump {
+            let _ = t.join();
+        }
+        Ok(exit_code)
     }
 }
 
