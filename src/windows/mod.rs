@@ -3,4 +3,5 @@
 
 pub mod guest;
 pub mod hv_socket;
+pub mod network;
 pub mod protocol;

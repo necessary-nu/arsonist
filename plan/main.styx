@@ -1714,6 +1714,14 @@ children (
                     main ([spec:ars:req:arrowslit.isolation.network])
                 }
                 deps (arrowslit.executor)
+                log (
+                    {
+                        at 2026-12-08T14:21:37.13055916Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {
