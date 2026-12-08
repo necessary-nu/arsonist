@@ -109,7 +109,14 @@ impl VolumeStore {
     }
 
     fn image_path(&self, name: &str) -> PathBuf {
-        self.root.join(format!("{name}.img"))
+        #[cfg(windows)]
+        {
+            self.root.join(format!("{name}.vhdx"))
+        }
+        #[cfg(not(windows))]
+        {
+            self.root.join(format!("{name}.img"))
+        }
     }
 
     fn lock_path(&self, name: &str) -> PathBuf {
@@ -130,7 +137,12 @@ impl VolumeStore {
             {
                 crate::apple::cache::create_apfs(path, bytes, &label)
             }
-            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+            #[cfg(windows)]
+            {
+                // [spec:ars:req:arrowslit.sandbox.io]
+                arrowslit::hcs::create_dynamic_vhdx(path, bytes)
+            }
+            #[cfg(all(unix, not(all(target_os = "macos", target_arch = "aarch64"))))]
             {
                 let f = File::create(path).with_context(|| format!("{}", path.display()))?;
                 f.set_len(bytes)?;
@@ -187,7 +199,8 @@ impl VolumeStore {
         for entry in entries {
             let entry = entry?;
             let file_name = entry.file_name();
-            let Some(name) = file_name.to_str().and_then(|s| s.strip_suffix(".img")) else {
+            let suffix = if cfg!(windows) { ".vhdx" } else { ".img" };
+            let Some(name) = file_name.to_str().and_then(|s| s.strip_suffix(suffix)) else {
                 continue;
             };
             if validate_name(name).is_err() {
@@ -245,6 +258,7 @@ fn open_lock(lock_path: &Path, name: &str) -> Result<File> {
     Ok(file)
 }
 
+// [spec:ars:req:arrowslit.sandbox.io]
 #[cfg(windows)]
 fn open_lock(lock_path: &Path, name: &str) -> Result<File> {
     match OpenOptions::new()

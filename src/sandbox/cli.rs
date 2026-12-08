@@ -174,7 +174,14 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
         shutdown_sig.store(true, Ordering::Release);
     });
 
-    serve_until(&socket, manager, sandbox.allowed_uids, shutdown)
+    #[cfg(unix)]
+    {
+        serve_until(&socket, manager, sandbox.allowed_uids, shutdown)
+    }
+    #[cfg(not(unix))]
+    {
+        serve_until(&socket, manager, sandbox.allowed_sids, shutdown)
+    }
 }
 
 /// Coordinates `SIGINT`/`SIGTERM` cancellation with asynchronous run-ID

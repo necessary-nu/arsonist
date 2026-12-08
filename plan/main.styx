@@ -1779,6 +1779,14 @@ children (
                     main ([spec:ars:req:arrowslit.sandbox.daemon] [spec:ars:req:arrowslit.sandbox.io])
                 }
                 deps (arrowslit.runtime)
+                log (
+                    {
+                        at 2026-12-08T14:25:42.746558293Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

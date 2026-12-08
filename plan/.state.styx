@@ -308,6 +308,16 @@ impl_evidence (
         {id arrowslit.lifecycle.drain, version 0}
         {id arrowslit.lifecycle.recovery, version 0}
     )}
+    {id arrowslit.sandbox, covered_rules (
+        arrowslit.sandbox.daemon
+        arrowslit.sandbox.io
+    ), covered_claims (
+        {impl_name main, rule arrowslit.sandbox.daemon}
+        {impl_name main, rule arrowslit.sandbox.io}
+    ), rule_versions_seen (
+        {id arrowslit.sandbox.daemon, version 0}
+        {id arrowslit.sandbox.io, version 0}
+    )}
     {id crabapple.confinement, covered_rules (
         crabapple.confinement.identity
         crabapple.confinement.resources

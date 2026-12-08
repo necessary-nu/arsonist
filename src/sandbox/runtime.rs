@@ -635,13 +635,14 @@ impl SandboxManager {
                     bail!("firecracker backend is only supported on x86_64 Linux")
                 }
             }
-            Backend::WindowsContainer | Backend::WindowsHyperv => {
-                let _ = (io, &cancel);
-                bail!(
-                    "Windows sandbox execution for {:?} is not implemented yet",
-                    self.config.backend
-                )
-            }
+            Backend::WindowsContainer | Backend::WindowsHyperv => crate::windows::sandbox::run(
+                &self.config,
+                &slot_lease,
+                &validated,
+                &volume_leases,
+                io,
+                &cancel,
+            ),
         };
 
         // Release volume locks before releasing the slot lease.
