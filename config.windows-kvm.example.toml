@@ -1,0 +1,40 @@
+# Arsonist Linux x86_64 KVM host running Windows guests (Windows Server 2025
+# LTSC / Windows 11 VMs, and optionally stock windows/amd64 OCI containers via
+# a warm-snapshotted Server 2025 LTSC KVM Utility VM).
+backend = "windows-kvm"
+state_dir = "/var/lib/arsonist"
+
+[windows_kvm]
+qemu = "/usr/bin/qemu-system-x86_64"
+qemu_img = "/usr/bin/qemu-img"
+swtpm = "/usr/bin/swtpm"
+mkfs_ntfs = "/usr/sbin/mkfs.ntfs"
+# Optional: point at a stripped Windows Server 2025 LTSC Server Core KVM UVM
+# image (built with scripts/build-windows-kvm-uvm.sh) to run standard
+# windows/amd64 OCI container images with HvPartition:false inside KVM.
+# uvm_image = "ghcr.io/example/win2025-uvm:latest"
+
+[runner]
+command = ['C:\runner\run.exe', '--once']
+
+[cache]
+paths = ['C:\cache\cargo']
+reset_on_image_change = true
+reset_usage = 0.9
+
+[network]
+subnet = "172.30.0.0/16"
+
+[sandbox]
+socket = "/run/arsonist/daemon.sock"
+max_concurrent = 4
+allowed_uids = [1000]
+memory = "4G"
+timeout_secs = 1800
+
+[pools.win]
+image = "ghcr.io/example/windows2025-vm:latest"
+count = 2
+vcpus = 4
+memory = "4G"
+cache = "100G"

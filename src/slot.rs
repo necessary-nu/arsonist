@@ -190,7 +190,7 @@ pub fn logs_command(
     last: &str,
 ) -> (String, Vec<String>) {
     match backend {
-        crate::backend::Backend::Firecracker => {
+        crate::backend::Backend::Firecracker | crate::backend::Backend::WindowsKvm => {
             let mut args = vec!["-u".into(), crate::systemd::slot_unit(slot_name)];
             if follow {
                 args.push("-f".into());

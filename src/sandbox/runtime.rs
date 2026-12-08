@@ -372,7 +372,11 @@ pub fn validate_request(config: &Config, request: &RunRequest) -> Result<Validat
             !command.is_empty() && !command[0].is_empty(),
             "command must be nonempty when set"
         );
-    } else if matches!(config.backend, Backend::Crabapple | Backend::WindowsHyperv) {
+    } else if matches!(
+        config.backend,
+        Backend::Crabapple | Backend::WindowsHyperv | Backend::WindowsKvm
+    ) && config.windows_kvm.uvm_image.is_none()
+    {
         bail!(
             "{:?} sandbox runs require an explicit command",
             config.backend
@@ -645,6 +649,10 @@ impl SandboxManager {
                 io,
                 &cancel,
             ),
+            Backend::WindowsKvm => {
+                let _ = (io, &cancel);
+                bail!("windows-kvm sandbox execution not yet wired")
+            }
         };
 
         // Release volume locks before releasing the slot lease.

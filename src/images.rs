@@ -357,9 +357,9 @@ fn backend_platform(backend: crate::backend::Backend) -> Platform {
     match backend {
         crate::backend::Backend::Firecracker => Platform::LinuxAmd64,
         crate::backend::Backend::Crabapple => Platform::MacosArm64,
-        crate::backend::Backend::WindowsContainer | crate::backend::Backend::WindowsHyperv => {
-            Platform::WindowsAmd64
-        }
+        crate::backend::Backend::WindowsContainer
+        | crate::backend::Backend::WindowsHyperv
+        | crate::backend::Backend::WindowsKvm => Platform::WindowsAmd64,
     }
 }
 
@@ -394,7 +394,9 @@ pub fn pull_one(config: &Config, image: &str) -> Result<bool> {
         crate::backend::Backend::Firecracker => build_image(c, r, res, d, compression),
         crate::backend::Backend::Crabapple => macos::build(c, r, res, d),
         crate::backend::Backend::WindowsContainer => windows::build_container(c, r, res, d),
-        crate::backend::Backend::WindowsHyperv => windows::build_vm(c, r, res, d),
+        crate::backend::Backend::WindowsHyperv | crate::backend::Backend::WindowsKvm => {
+            windows::build_vm(c, r, res, d)
+        }
     };
     let moved = update(&mut client, &image_dir(config, image), image, &mut build)?;
     if !moved {
@@ -459,7 +461,9 @@ pub fn update_all(config: &Config) -> Result<()> {
             crate::backend::Backend::Firecracker => build_image(c, r, res, d, compression),
             crate::backend::Backend::Crabapple => macos::build(c, r, res, d),
             crate::backend::Backend::WindowsContainer => windows::build_container(c, r, res, d),
-            crate::backend::Backend::WindowsHyperv => windows::build_vm(c, r, res, d),
+            crate::backend::Backend::WindowsHyperv | crate::backend::Backend::WindowsKvm => {
+                windows::build_vm(c, r, res, d)
+            }
         };
         match update(&mut client, &image_dir(config, image), image, &mut build) {
             Ok(false) => info!("{image}: up to date"),

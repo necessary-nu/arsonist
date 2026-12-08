@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-04T23:45:00.573105Z
+last_sync_at 2026-12-08T18:46:51.292705786Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -776,6 +776,13 @@ impl_evidence (
         {id security.transit.platform-trust, version 0}
         {id security.transit.refused-token, version 0}
         {id security.transit.transit-key, version 0}
+    )}
+    {id windows-kvm.config, covered_rules (
+        windows-kvm.host.platform
+    ), covered_claims (
+        {impl_name main, rule windows-kvm.host.platform}
+    ), rule_versions_seen (
+        {id windows-kvm.host.platform, version 0}
     )}
 )
 

@@ -2000,6 +2000,14 @@ children (
                     main ([spec:ars:req:windows-kvm.host.platform])
                 }
                 deps (windows-kvm.spec)
+                log (
+                    {
+                        at 2026-12-08T18:44:48.214323925Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

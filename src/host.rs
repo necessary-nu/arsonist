@@ -109,6 +109,12 @@ pub fn setup(config_path: &Path) -> Result<()> {
             config_path.display()
         );
     }
+    #[cfg(target_os = "linux")]
+    if let Ok(config) = Config::load(config_path)
+        && config.backend == Backend::WindowsKvm
+    {
+        check_windows_kvm_prerequisites(&config)?;
+    }
     #[cfg(target_os = "macos")]
     if let Ok(config) = Config::load(config_path)
         && config.backend == Backend::Crabapple
@@ -120,6 +126,127 @@ pub fn setup(config_path: &Path) -> Result<()> {
         let loaded = Config::load(config_path).ok();
         crate::windows::service::check_setup_prerequisites(loaded.as_ref())?;
     }
+    Ok(())
+}
+
+/// Candidate Debian/Ubuntu/Fedora/Arch paths for UEFI Secure Boot OVMF firmware.
+pub const OVMF_CODE_CANDIDATES: &[&str] = &[
+    "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd",
+    "/usr/share/OVMF/OVMF_CODE_4M.ms.fd",
+    "/usr/share/OVMF/OVMF_CODE.secboot.fd",
+    "/usr/share/edk2/ovmf/OVMF_CODE.secboot.fd",
+    "/usr/share/edk2-ovmf/x64/OVMF_CODE.secboot.4m.fd",
+    "/usr/share/OVMF/OVMF_CODE_4M.fd",
+];
+
+pub const OVMF_VARS_CANDIDATES: &[&str] = &[
+    "/usr/share/OVMF/OVMF_VARS_4M.ms.fd",
+    "/usr/share/OVMF/OVMF_VARS_4M.fd",
+    "/usr/share/OVMF/OVMF_VARS.ms.fd",
+    "/usr/share/edk2/ovmf/OVMF_VARS.secboot.fd",
+    "/usr/share/edk2-ovmf/x64/OVMF_VARS.4m.fd",
+];
+
+pub fn resolve_ovmf_pair(
+    configured_code: Option<&Path>,
+    configured_vars: Option<&Path>,
+) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
+    let code = match configured_code {
+        Some(p) if p.is_file() => p.to_path_buf(),
+        Some(p) => bail!("windows_kvm.ovmf_code not found at {}", p.display()),
+        None => OVMF_CODE_CANDIDATES
+            .iter()
+            .map(Path::new)
+            .find(|p| p.is_file())
+            .map(Path::to_path_buf)
+            .with_context(|| {
+                format!(
+                    "OVMF firmware code image not found (checked {}); install `ovmf`",
+                    OVMF_CODE_CANDIDATES.join(", ")
+                )
+            })?,
+    };
+    let vars = match configured_vars {
+        Some(p) if p.is_file() => p.to_path_buf(),
+        Some(p) => bail!("windows_kvm.ovmf_vars not found at {}", p.display()),
+        None => OVMF_VARS_CANDIDATES
+            .iter()
+            .map(Path::new)
+            .find(|p| p.is_file())
+            .map(Path::to_path_buf)
+            .with_context(|| {
+                format!(
+                    "OVMF firmware vars template not found (checked {}); install `ovmf`",
+                    OVMF_VARS_CANDIDATES.join(", ")
+                )
+            })?,
+    };
+    Ok((code, vars))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsKvmPrereqs {
+    pub kvm_device: bool,
+    pub vhost_vsock_device: bool,
+    pub qemu: bool,
+    pub qemu_img: bool,
+    pub ovmf_code: bool,
+    pub ovmf_vars: bool,
+    pub swtpm: bool,
+    pub mkfs_ntfs: bool,
+}
+
+// [spec:ars:req:windows-kvm.host.platform]
+pub fn validate_windows_kvm_prereqs(prereqs: &WindowsKvmPrereqs) -> Result<()> {
+    let mut missing = Vec::new();
+    if !prereqs.kvm_device {
+        missing.push("/dev/kvm");
+    }
+    if !prereqs.vhost_vsock_device {
+        missing.push("/dev/vhost-vsock (load `vhost_vsock` kernel module)");
+    }
+    if !prereqs.qemu {
+        missing.push("qemu-system-x86_64");
+    }
+    if !prereqs.qemu_img {
+        missing.push("qemu-img");
+    }
+    if !prereqs.ovmf_code {
+        missing.push("OVMF code firmware (install `ovmf`)");
+    }
+    if !prereqs.ovmf_vars {
+        missing.push("OVMF vars firmware template (install `ovmf`)");
+    }
+    if !prereqs.swtpm {
+        missing.push("swtpm");
+    }
+    if !prereqs.mkfs_ntfs {
+        missing.push("mkfs.ntfs (install `ntfs-3g`)");
+    }
+    if !missing.is_empty() {
+        bail!("windows-kvm prerequisites missing: {}", missing.join(", "));
+    }
+    Ok(())
+}
+
+// [spec:ars:req:windows-kvm.host.platform]
+pub fn check_windows_kvm_prerequisites(config: &Config) -> Result<()> {
+    let kvm = &config.windows_kvm;
+    let ovmf = resolve_ovmf_pair(kvm.ovmf_code.as_deref(), kvm.ovmf_vars.as_deref());
+    let prereqs = WindowsKvmPrereqs {
+        kvm_device: Path::new("/dev/kvm").exists(),
+        vhost_vsock_device: Path::new("/dev/vhost-vsock").exists(),
+        qemu: kvm.qemu.is_file(),
+        qemu_img: kvm.qemu_img.is_file(),
+        ovmf_code: ovmf.is_ok(),
+        ovmf_vars: ovmf.is_ok(),
+        swtpm: kvm.swtpm.is_file(),
+        mkfs_ntfs: kvm.mkfs_ntfs.is_file(),
+    };
+    validate_windows_kvm_prereqs(&prereqs)?;
+    info!(
+        "verified windows-kvm host prerequisites (KVM, vhost-vsock, QEMU, OVMF, swtpm, mkfs.ntfs)"
+    );
     Ok(())
 }
 
@@ -419,5 +546,32 @@ memory = "8G"
                 ("sandbox-2".into(), 602),
             ]
         );
+    }
+
+    // [spec:ars:req:windows-kvm.host.platform/test]
+    #[test]
+    fn windows_kvm_prereq_validation_reports_missing_tools() {
+        let ok = WindowsKvmPrereqs {
+            kvm_device: true,
+            vhost_vsock_device: true,
+            qemu: true,
+            qemu_img: true,
+            ovmf_code: true,
+            ovmf_vars: true,
+            swtpm: true,
+            mkfs_ntfs: true,
+        };
+        validate_windows_kvm_prereqs(&ok).unwrap();
+
+        let bad = WindowsKvmPrereqs {
+            vhost_vsock_device: false,
+            swtpm: false,
+            mkfs_ntfs: false,
+            ..ok
+        };
+        let err = validate_windows_kvm_prereqs(&bad).unwrap_err().to_string();
+        assert!(err.contains("vhost-vsock"), "{err}");
+        assert!(err.contains("swtpm"), "{err}");
+        assert!(err.contains("mkfs.ntfs"), "{err}");
     }
 }

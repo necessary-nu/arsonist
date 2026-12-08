@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, de};
 
-use crate::backend::{Arrowslit, Backend};
+use crate::backend::{Arrowslit, Backend, WindowsKvm};
 use crate::net::Subnet;
 
 #[cfg(unix)]
@@ -30,6 +30,8 @@ pub struct Config {
     pub crabapple: Crabapple,
     #[serde(default)]
     pub arrowslit: Arrowslit,
+    #[serde(default)]
+    pub windows_kvm: WindowsKvm,
     #[serde(skip)]
     pub path: PathBuf,
     /// Images, kernels, cache disks and jails. One filesystem, because VMs
@@ -454,8 +456,9 @@ fn valid_pool_name(name: &str) -> bool {
 }
 
 // [spec:ars:syn:host.config.guest-path]
+// [spec:ars:req:windows-kvm.host.platform]
 pub(crate) fn check_guest_path(backend: Backend, path: &str, what: &str) -> Result<()> {
-    if !backend.is_windows() {
+    if !backend.is_windows_guest() {
         if !path.starts_with('/') || path == "/" || path.split('/').any(|c| c == ".." || c == ".") {
             bail!("{what}: {path:?} must be an absolute path below /, without . or ..");
         }
@@ -512,6 +515,13 @@ pub(crate) fn validate_vm_vcpus(
             }
             Ok(vcpus)
         }
+        Backend::WindowsKvm => {
+            let vcpus = vcpus.unwrap_or(host_cpus.clamp(2, MAX_VCPUS));
+            if !(2..=64).contains(&vcpus) {
+                bail!("{field}.vcpus: Windows KVM VMs require 2..=64 CPUs");
+            }
+            Ok(vcpus)
+        }
     }
 }
 
@@ -528,6 +538,9 @@ pub(crate) fn validate_vm_memory_mib(backend: Backend, memory_mib: u64, field: &
         }
         Backend::WindowsHyperv if memory_mib < 2048 => {
             bail!("{field}.memory: Windows Hyper-V VMs require at least 2G");
+        }
+        Backend::WindowsKvm if memory_mib < 1024 => {
+            bail!("{field}.memory: Windows KVM VMs require at least 1G");
         }
         _ => {}
     }
@@ -621,7 +634,11 @@ impl Config {
             }
             let effective_command = pool.command.as_deref().unwrap_or(&self.runner.command);
             let effective_prepare = pool.prepare.as_deref().unwrap_or(&self.runner.prepare);
-            if matches!(self.backend, Backend::Crabapple | Backend::WindowsHyperv)
+            let needs_explicit_command =
+                matches!(self.backend, Backend::Crabapple | Backend::WindowsHyperv)
+                    || (self.backend == Backend::WindowsKvm
+                        && self.windows_kvm.uvm_image.is_none());
+            if needs_explicit_command
                 && effective_command.is_empty()
                 && effective_prepare.is_empty()
             {
@@ -658,7 +675,7 @@ impl Config {
             )?);
             let default_mem = match self.backend {
                 Backend::Firecracker | Backend::WindowsContainer => Size(2 << 30),
-                Backend::Crabapple | Backend::WindowsHyperv => Size(4 << 30),
+                Backend::Crabapple | Backend::WindowsHyperv | Backend::WindowsKvm => Size(4 << 30),
             };
             let memory = sandbox.memory.unwrap_or(default_mem);
             validate_vm_memory_mib(self.backend, memory.0 >> 20, "sandbox")?;
@@ -880,6 +897,7 @@ cache = "500G"
     }
 
     // [spec:ars:req:arrowslit.host.platform/test]
+    // [spec:ars:req:windows-kvm.host.platform/test]
     #[test]
     fn windows_backends_parse_and_validate_windows_guest_paths() {
         let container_cfg = r#"
@@ -917,6 +935,43 @@ memory = "4G"
 
         let missing_cmd = hyperv_cfg.replace("command = ['C:\\runner\\run.exe']", "");
         assert!(parse(&missing_cmd).is_err());
+
+        let example = Config::parse(
+            include_str!("../config.windows-kvm.example.toml"),
+            Path::new("/etc/arsonist/config.toml"),
+            8,
+        )
+        .unwrap();
+        assert_eq!(example.backend, Backend::WindowsKvm);
+        assert_eq!(example.pools["win"].vcpus(), 4);
+        assert_eq!(example.pools["win"].memory_mib(), 4096);
+
+        let uvm_cfg = r#"
+backend = "windows-kvm"
+
+[windows_kvm]
+uvm_image = "ghcr.io/example/win2025-uvm:latest"
+
+[cache]
+paths = ['C:\cache\cargo']
+
+[pools.win]
+image = "mcr.microsoft.com/windows/nanoserver:ltsc2025"
+count = 1
+memory = "2G"
+"#;
+        let parsed = parse(uvm_cfg).unwrap();
+        assert_eq!(parsed.backend, Backend::WindowsKvm);
+        assert_eq!(
+            parsed.windows_kvm.uvm_image.as_deref(),
+            Some("ghcr.io/example/win2025-uvm:latest")
+        );
+
+        let bad_unix_path = uvm_cfg.replace(r"C:\cache\cargo", "/cache/cargo");
+        assert!(parse(&bad_unix_path).is_err());
+
+        let too_small_mem = uvm_cfg.replace(r#"memory = "2G""#, r#"memory = "512M""#);
+        assert!(parse(&too_small_mem).is_err());
     }
 
     // [spec:ars:req:sandbox.run/test]
