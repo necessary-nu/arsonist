@@ -1696,6 +1696,14 @@ children (
                     main ([spec:ars:req:arrowslit.guest.protocol] [spec:ars:req:arrowslit.guest.job] [spec:ars:req:arrowslit.isolation.signing])
                 }
                 deps (arrowslit.portability)
+                log (
+                    {
+                        at 2026-12-08T14:19:52.794019518Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

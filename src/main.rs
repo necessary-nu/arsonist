@@ -37,6 +37,9 @@ enum Command {
         #[arg(long, default_value = "en0")]
         interface: String,
     },
+    /// Inside a Windows Hyper-V guest: accept the job over AF_HYPERV and run it.
+    #[cfg(windows)]
+    WindowsGuest,
     /// Install what the host needs, and an example config.
     Setup,
     /// Run exactly the configured slots: systemd units on Linux, launchd
@@ -290,6 +293,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         Command::MacosGuest { interface } => arsonist::apple::guest::run(&interface),
+        #[cfg(windows)]
+        Command::WindowsGuest => arsonist::windows::guest::run(),
         Command::Setup => host::setup(&cli.config),
         Command::Install { print } => host::install(&Config::load(&cli.config)?, print),
         Command::Status => {

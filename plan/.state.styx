@@ -242,6 +242,19 @@ impl_evidence (
         {id arrowslit.executor.process, version 0}
         {id arrowslit.host.compatibility, version 0}
     )}
+    {id arrowslit.guest, covered_rules (
+        arrowslit.guest.job
+        arrowslit.guest.protocol
+        arrowslit.isolation.signing
+    ), covered_claims (
+        {impl_name main, rule arrowslit.guest.job}
+        {impl_name main, rule arrowslit.guest.protocol}
+        {impl_name main, rule arrowslit.isolation.signing}
+    ), rule_versions_seen (
+        {id arrowslit.guest.job, version 0}
+        {id arrowslit.guest.protocol, version 0}
+        {id arrowslit.isolation.signing, version 0}
+    )}
     {id arrowslit.images, covered_rules (
         arrowslit.images.clone
         arrowslit.images.container
