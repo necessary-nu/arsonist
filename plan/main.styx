@@ -1971,4 +1971,113 @@ children (
             }
         )
     }
+
+    {
+        id windows-kvm
+        title "Windows guests on Linux KVM (direct VMs and Server 2025 LTSC UVM containers)"
+        kind @feat
+        children (
+            {
+                id windows-kvm.spec
+                title "Author windows-kvm ADR, specification, and design doc"
+                kind @docs
+                sealed true
+                log (
+                    {
+                        at 2026-12-08T18:43:51.825776495Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id windows-kvm.config
+                title "Add Backend::WindowsKvm, config, and setup checks"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:windows-kvm.host.platform])
+                }
+                deps (windows-kvm.spec)
+            }
+
+            {
+                id windows-kvm.guest-viosock
+                title "Add viosock transport and UTC clock resync to windows-guest"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:windows-kvm.guest.viosock])
+                }
+                deps (windows-kvm.spec)
+            }
+
+            {
+                id windows-kvm.images
+                title "Extract Windows VM OCI images on Linux with qcow2 overlays"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:windows-kvm.images.vm])
+                }
+                deps (windows-kvm.config)
+            }
+
+            {
+                id windows-kvm.qmp
+                title "Implement QMP client and unprivileged QEMU/OVMF/swtpm launcher"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:windows-kvm.executor.qmp])
+                }
+                deps (windows-kvm.config)
+            }
+
+            {
+                id windows-kvm.runtime
+                title "Wire windows-kvm slot runtime, AF_VSOCK, nftables, and NTFS cache"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:windows-kvm.isolation.network] [spec:ars:req:windows-kvm.lifecycle])
+                }
+                deps (windows-kvm.images windows-kvm.qmp windows-kvm.guest-viosock)
+            }
+
+            {
+                id windows-kvm.sandbox
+                title "Wire windows-kvm on-demand sandboxes, NTFS volumes, and bridges"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:windows-kvm.sandbox])
+                }
+                deps (windows-kvm.runtime)
+            }
+
+            {
+                id windows-kvm.snapshots
+                title "Implement MAP_PRIVATE warm snapshots with QMP SCSI hot-attach"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:windows-kvm.snapshot])
+                }
+                deps (windows-kvm.sandbox)
+            }
+
+            {
+                id windows-kvm.uvm-containers
+                title "Add Server 2025 LTSC KVM UVM builder and HvPartition:false container mode"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:windows-kvm.uvm.container])
+                }
+                deps (windows-kvm.snapshots)
+            }
+
+            {
+                id windows-kvm.acceptance
+                title "Verify windows-kvm live on /dev/kvm"
+                kind @test
+                deps (windows-kvm.uvm-containers)
+            }
+        )
+    }
 )

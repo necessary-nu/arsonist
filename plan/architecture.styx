@@ -145,7 +145,26 @@ elements (
         kind @service
         lifecycle @provisional
         exposes (src/windows/guest.rs src/windows/protocol.rs)
-        owns ([spec:ars:req:arrowslit.guest.protocol] [spec:ars:req:arrowslit.guest.job] [spec:ars:req:arrowslit.isolation.signing])
+        owns ([spec:ars:req:arrowslit.guest.protocol] [spec:ars:req:arrowslit.guest.job] [spec:ars:req:arrowslit.isolation.signing] [spec:ars:req:windows-kvm.guest.viosock])
         decisions ([dec:ars:windows-backend])
+    }
+    {
+        id [arch:ars:windows-kvm]
+        name "Linux KVM Windows guest backend"
+        kind @subsystem
+        lifecycle @provisional
+        exposes (src/windows_kvm/ scripts/build-windows-kvm-uvm.sh)
+        owns (
+            [spec:ars:req:windows-kvm.host.platform]
+            [spec:ars:req:windows-kvm.images.vm]
+            [spec:ars:req:windows-kvm.executor.qmp]
+            [spec:ars:req:windows-kvm.isolation.network]
+            [spec:ars:req:windows-kvm.lifecycle]
+            [spec:ars:req:windows-kvm.sandbox]
+            [spec:ars:req:windows-kvm.snapshot]
+            [spec:ars:req:windows-kvm.uvm.container]
+        )
+        depends_on ([arch:ars:control] [arch:ars:configuration] [arch:ars:images] [arch:ars:network] [arch:ars:signing] [arch:ars:windows-guest] [arch:ars:arrowslit])
+        decisions ([dec:ars:windows-kvm])
     }
 )

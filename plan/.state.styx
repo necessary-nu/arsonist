@@ -128,6 +128,15 @@ rule_versions (
     {id security.transit.platform-trust, version 0}
     {id security.transit.refused-token, version 0}
     {id security.transit.transit-key, version 0}
+    {id windows-kvm.executor.qmp, version 0}
+    {id windows-kvm.guest.viosock, version 0}
+    {id windows-kvm.host.platform, version 0}
+    {id windows-kvm.images.vm, version 0}
+    {id windows-kvm.isolation.network, version 0}
+    {id windows-kvm.lifecycle, version 0}
+    {id windows-kvm.sandbox, version 0}
+    {id windows-kvm.snapshot, version 0}
+    {id windows-kvm.uvm.container, version 0}
 )
 
 derived_priorities (
@@ -200,6 +209,16 @@ derived_priorities (
     {id snapshot.hardening, priority 0, derived_at 2026-12-05T03:20:35.40956Z}
     {id snapshot.host, priority 0, derived_at 2026-12-05T02:35:20.943309Z}
     {id snapshot.spec, priority 0, derived_at 2026-12-05T02:35:20.943309Z}
+    {id windows-kvm.acceptance, priority 7, derived_at 2026-12-08T18:44:00.203267636Z}
+    {id windows-kvm.config, priority 1, derived_at 2026-12-08T18:44:00.203267636Z}
+    {id windows-kvm.guest-viosock, priority 1, derived_at 2026-12-08T18:44:00.203267636Z}
+    {id windows-kvm.images, priority 2, derived_at 2026-12-08T18:44:00.203267636Z}
+    {id windows-kvm.qmp, priority 2, derived_at 2026-12-08T18:44:00.203267636Z}
+    {id windows-kvm.runtime, priority 3, derived_at 2026-12-08T18:44:00.203267636Z}
+    {id windows-kvm.sandbox, priority 4, derived_at 2026-12-08T18:44:00.203267636Z}
+    {id windows-kvm.snapshots, priority 5, derived_at 2026-12-08T18:44:00.203267636Z}
+    {id windows-kvm.spec, priority 0, derived_at 2026-12-08T18:44:00.203267636Z}
+    {id windows-kvm.uvm-containers, priority 6, derived_at 2026-12-08T18:44:00.203267636Z}
 )
 
 assertions (
@@ -235,6 +254,7 @@ assertions (
     {id arrowslit.container-live, kind @complete, author "brendan@necessary.nu", at 2026-12-08T17:48:23.841856004Z}
     {id security.rustls-provider, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:15:45.792885694Z}
     {id arrowslit.docs, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:24:00.170214373Z}
+    {id windows-kvm.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:43:51.825776495Z}
 )
 
 impl_evidence (
