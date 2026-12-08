@@ -2018,6 +2018,14 @@ children (
                     main ([spec:ars:req:windows-kvm.guest.viosock])
                 }
                 deps (windows-kvm.spec)
+                log (
+                    {
+                        at 2026-12-08T18:47:32.09495275Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

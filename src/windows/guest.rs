@@ -51,6 +51,33 @@ pub trait GuestHooks: Send + Sync + 'static {
     fn connect_bridge(&self, _index: usize) -> Result<DuplexStream> {
         bail!("bridge stream requested without a configured transport")
     }
+
+    fn sync_clock_utc(&self, _unix_secs: u64) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Guest-side control/stdio/bridge transport selected at startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestTransport {
+    HyperV,
+    VioSock,
+}
+
+/// Auto-detect the guest transport: prefer `AF_HYPERV` when running on Hyper-V,
+/// falling back to `virtio-vsock` (`viosock`) when running under Linux KVM.
+// [spec:ars:req:windows-kvm.guest.viosock]
+pub fn select_guest_transport(
+    hv_available: bool,
+    viosock_available: bool,
+) -> Result<GuestTransport> {
+    if hv_available {
+        Ok(GuestTransport::HyperV)
+    } else if viosock_available {
+        Ok(GuestTransport::VioSock)
+    } else {
+        bail!("neither AF_HYPERV nor virtio-vsock (viosock) transport is available")
+    }
 }
 
 struct NoopHooks;
@@ -295,6 +322,9 @@ pub fn run_control_session_with_hooks<R: Read + Send + 'static, W: Write + Send 
         ToGuest::Drain => Ok(SessionOutcome::DrainedBeforeJob),
         ToGuest::Job(job) => {
             ensure!(!job.command.is_empty(), "job command must be nonempty");
+            if let Some(utc_secs) = job.utc_unix_secs {
+                let _ = hooks.sync_clock_utc(utc_secs);
+            }
             hooks.prepare_storage(&job)?;
             unpack_job_files(&mut buf, job.files, file_root)?;
             if let Some(info) = &job.info {
@@ -523,28 +553,33 @@ fn signal_child_drain(pid: u32, handle: &ConfinedHandle, force: bool) {
 }
 
 #[cfg(windows)]
+fn prepare_windows_storage(job: &Job) -> Result<()> {
+    if job.cache.is_none() && job.volumes.is_empty() {
+        return Ok(());
+    }
+    let script = build_volume_mount_script(job.cache.as_ref(), &job.volumes);
+    let status = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
+        .status()
+        .context("running Windows guest volume mount script")?;
+    ensure!(status.success(), "volume mount script failed ({status})");
+    Ok(())
+}
+
+#[cfg(windows)]
 struct HvGuestHooks;
 
 #[cfg(windows)]
 impl GuestHooks for HvGuestHooks {
     fn prepare_storage(&self, job: &Job) -> Result<()> {
-        if job.cache.is_none() && job.volumes.is_empty() {
-            return Ok(());
-        }
-        let script = build_volume_mount_script(job.cache.as_ref(), &job.volumes);
-        let status = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                &script,
-            ])
-            .status()
-            .context("running Windows guest volume mount script")?;
-        ensure!(status.success(), "volume mount script failed ({status})");
-        Ok(())
+        prepare_windows_storage(job)
     }
 
     fn connect_stdio(&self) -> Result<DuplexStream> {
@@ -576,18 +611,85 @@ impl GuestHooks for HvGuestHooks {
             )?)?;
         Ok((Box::new(s.clone()), Box::new(s)))
     }
+
+    fn sync_clock_utc(&self, unix_secs: u64) -> Result<()> {
+        arrowslit::viosock::set_system_time_utc(unix_secs)
+    }
 }
 
-/// Guest entrypoint for `arsonist windows-guest` inside `windows-hyperv` VMs.
+#[cfg(windows)]
+struct VioSockGuestHooks;
+
+#[cfg(windows)]
+impl GuestHooks for VioSockGuestHooks {
+    fn prepare_storage(&self, job: &Job) -> Result<()> {
+        prepare_windows_storage(job)
+    }
+
+    fn connect_stdio(&self) -> Result<DuplexStream> {
+        let s = arrowslit::viosock::VioSockStream::connect(arrowslit::viosock::VioSockAddr::new(
+            arrowslit::viosock::VMADDR_CID_HOST,
+            crate::windows::protocol::STDIO_PORT,
+        )?)?;
+        Ok((Box::new(s.clone()), Box::new(s)))
+    }
+
+    fn connect_ssh_agent(&self) -> Result<DuplexStream> {
+        let s = arrowslit::viosock::VioSockStream::connect(arrowslit::viosock::VioSockAddr::new(
+            arrowslit::viosock::VMADDR_CID_HOST,
+            crate::windows::protocol::SSH_AGENT_PORT,
+        )?)?;
+        Ok((Box::new(s.clone()), Box::new(s)))
+    }
+
+    fn connect_bridge(&self, index: usize) -> Result<DuplexStream> {
+        let port = crate::windows::protocol::BRIDGE_PORT_BASE
+            .checked_add(index as u32)
+            .context("bridge port overflow")?;
+        let s = arrowslit::viosock::VioSockStream::connect(arrowslit::viosock::VioSockAddr::new(
+            arrowslit::viosock::VMADDR_CID_HOST,
+            port,
+        )?)?;
+        Ok((Box::new(s.clone()), Box::new(s)))
+    }
+
+    fn sync_clock_utc(&self, unix_secs: u64) -> Result<()> {
+        arrowslit::viosock::set_system_time_utc(unix_secs)
+    }
+}
+
+/// Guest entrypoint for `arsonist windows-guest` inside `windows-hyperv` and
+/// `windows-kvm` VMs; auto-detects `AF_HYPERV` vs `virtio-vsock` (`viosock`).
 // [spec:ars:req:arrowslit.guest.protocol]
 // [spec:ars:req:arrowslit.isolation.signing]
+// [spec:ars:req:windows-kvm.guest.viosock]
 #[cfg(windows)]
 pub fn run() -> Result<()> {
+    use arrowslit::viosock::{VMADDR_CID_ANY, VioSockAddr, VioSockListener};
+
     use crate::windows::hv_socket::{HV_GUID_WILDCARD, HvAddr, HvListener};
     use crate::windows::protocol::CONTROL_PORT;
 
-    let listener = HvListener::bind(&HvAddr::new(HV_GUID_WILDCARD, CONTROL_PORT)?)?;
-    let hooks: Arc<dyn GuestHooks> = Arc::new(HvGuestHooks);
+    if let Ok(listener) = HvListener::bind(&HvAddr::new(HV_GUID_WILDCARD, CONTROL_PORT)?) {
+        let hooks: Arc<dyn GuestHooks> = Arc::new(HvGuestHooks);
+        loop {
+            let stream = listener.accept()?;
+            let outcome = run_control_session_with_hooks(
+                stream.clone(),
+                stream,
+                Path::new(r"C:\"),
+                Path::new(VM_INFO_PATH),
+                hooks.clone(),
+            )?;
+            if outcome != SessionOutcome::Snapshot {
+                return Ok(());
+            }
+        }
+    }
+
+    let listener = VioSockListener::bind(VioSockAddr::new(VMADDR_CID_ANY, CONTROL_PORT)?)
+        .context("binding AF_HYPERV and viosock control listeners failed")?;
+    let hooks: Arc<dyn GuestHooks> = Arc::new(VioSockGuestHooks);
     loop {
         let stream = listener.accept()?;
         let outcome = run_control_session_with_hooks(
@@ -633,6 +735,7 @@ mod tests {
                 arsonist: "0.1.0".into(),
             }),
             entropy_seed: None,
+            utc_unix_secs: None,
         };
         let env = resolve_guest_env(&job, Path::new(VM_INFO_PATH));
         assert_eq!(env.get("K").map(String::as_str), Some("second"));
@@ -687,6 +790,7 @@ mod tests {
                 arsonist: "0.1.0".into(),
             }),
             entropy_seed: None,
+            utc_unix_secs: None,
         };
         let wire = format!(
             "{}\n",
@@ -800,6 +904,7 @@ mod tests {
             volumes: vec![],
             info: None,
             entropy_seed: None,
+            utc_unix_secs: None,
         };
         writeln!(
             host,
@@ -889,21 +994,24 @@ mod tests {
             }
         }
 
-        // Reserve an ephemeral loopback port, then hand it to spawn_bridge_listener.
-        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
-        let guest_port = probe.local_addr().unwrap().port();
-        drop(probe);
-
         let writer = Arc::new(Mutex::new(Vec::<u8>::new()));
         let done = Arc::new(AtomicBool::new(false));
-        let handle = spawn_bridge_listener(
-            0,
-            &GuestEndpoint::Tcp { port: guest_port },
-            writer.clone(),
-            Arc::new(BridgeHooks(host_addr)),
-            done.clone(),
-        )
-        .unwrap();
+        let (guest_port, handle) = (0..5)
+            .find_map(|_| {
+                let probe = TcpListener::bind("127.0.0.1:0").ok()?;
+                let port = probe.local_addr().ok()?.port();
+                drop(probe);
+                spawn_bridge_listener(
+                    0,
+                    &GuestEndpoint::Tcp { port },
+                    writer.clone(),
+                    Arc::new(BridgeHooks(host_addr)),
+                    done.clone(),
+                )
+                .ok()
+                .map(|h| (port, h))
+            })
+            .expect("binding ephemeral guest bridge listener");
 
         let mut client = TcpStream::connect(("127.0.0.1", guest_port)).unwrap();
         client.write_all(b"ping").unwrap();
@@ -921,5 +1029,67 @@ mod tests {
             serde_json::from_str::<ToHost>(notices.trim()).unwrap(),
             ToHost::Bridge { index: 0 }
         );
+    }
+
+    // [spec:ars:req:windows-kvm.guest.viosock/test]
+    #[test]
+    fn guest_transport_autodetects_and_syncs_utc_clock() {
+        assert_eq!(
+            select_guest_transport(true, true).unwrap(),
+            GuestTransport::HyperV
+        );
+        assert_eq!(
+            select_guest_transport(false, true).unwrap(),
+            GuestTransport::VioSock
+        );
+        assert!(select_guest_transport(false, false).is_err());
+
+        struct ClockHooks(Arc<Mutex<Option<u64>>>);
+        impl GuestHooks for ClockHooks {
+            fn sync_clock_utc(&self, unix_secs: u64) -> Result<()> {
+                *self.0.lock().unwrap() = Some(unix_secs);
+                Ok(())
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("arsonist-wclock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let synced = Arc::new(Mutex::new(None));
+
+        #[cfg(unix)]
+        let command = vec!["/bin/sh".into(), "-c".into(), "exit 0".into()];
+        #[cfg(windows)]
+        let command = vec!["cmd.exe".into(), "/C".into(), "exit 0".into()];
+
+        let job = Job {
+            env: vec![],
+            command,
+            working_dir: None,
+            cache: None,
+            files: 0,
+            ssh_agent: false,
+            stdio: false,
+            bridges: vec![],
+            volumes: vec![],
+            info: None,
+            entropy_seed: None,
+            utc_unix_secs: Some(1_796_759_100),
+        };
+        let wire = format!(
+            "{}\n",
+            serde_json::to_string(&ToGuest::Job(Box::new(job))).unwrap()
+        );
+        let outcome = run_control_session_with_hooks(
+            Cursor::new(wire.into_bytes()),
+            Vec::<u8>::new(),
+            &dir,
+            &dir.join("vm.json"),
+            Arc::new(ClockHooks(synced.clone())),
+        )
+        .unwrap();
+        assert_eq!(outcome, SessionOutcome::Completed { exit_code: 0 });
+        assert_eq!(*synced.lock().unwrap(), Some(1_796_759_100));
+        fs::remove_dir_all(dir).unwrap();
     }
 }

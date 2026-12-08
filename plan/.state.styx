@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-08T18:46:51.292705786Z
+last_sync_at 2026-12-08T18:49:52.388060827Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -783,6 +783,13 @@ impl_evidence (
         {impl_name main, rule windows-kvm.host.platform}
     ), rule_versions_seen (
         {id windows-kvm.host.platform, version 0}
+    )}
+    {id windows-kvm.guest-viosock, covered_rules (
+        windows-kvm.guest.viosock
+    ), covered_claims (
+        {impl_name main, rule windows-kvm.guest.viosock}
+    ), rule_versions_seen (
+        {id windows-kvm.guest.viosock, version 0}
     )}
 )
 

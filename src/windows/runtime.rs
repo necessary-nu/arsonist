@@ -425,6 +425,7 @@ pub fn build_slot_job(
             arsonist: env!("CARGO_PKG_VERSION").into(),
         }),
         entropy_seed: Some(protocol::fresh_entropy_seed()?),
+        utc_unix_secs: None,
     })
 }
 
@@ -989,6 +990,7 @@ mod tests {
             volumes: vec![],
             info: None,
             entropy_seed: None,
+            utc_unix_secs: None,
         };
         let (tx, rx) = mpsc::channel();
         let (handle, reader) =

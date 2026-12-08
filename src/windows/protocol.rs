@@ -103,6 +103,10 @@ pub struct Job {
     pub info: Option<VmInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entropy_seed: Option<String>,
+    /// Optional host UTC epoch seconds for resynchronizing the guest clock after
+    /// restoring a warm snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_unix_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -219,6 +223,7 @@ mod tests {
                 arsonist: "0.1.0".into(),
             }),
             entropy_seed: Some(fresh_entropy_seed().unwrap()),
+            utc_unix_secs: Some(1_796_759_100),
         };
 
         let wire = serde_json::to_string(&ToGuest::Job(Box::new(job.clone()))).unwrap();

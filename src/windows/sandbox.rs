@@ -184,6 +184,7 @@ pub fn build_sandbox_plan(
             arsonist: env!("CARGO_PKG_VERSION").into(),
         }),
         entropy_seed: Some(fresh_entropy_seed()?),
+        utc_unix_secs: None,
     };
 
     let container_process = if mode == Mode::WindowsContainer {
