@@ -1086,6 +1086,14 @@ children (
                         kind @status
                         text "Todo → Doing (nplan start)"
                     }
+
+                    {
+                        at 2026-12-09T14:19:41.053695496Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Verified from Linux only: unit tests cover guest-path validation, Tart config parsing, hdiutil/diskutil plist interpretation (attachment devices, Data volume selection excluding the host container, ownership check) and the launch agent plist; the macOS orchestration (clonefile, hdiutil attach/detach, diskutil mount with owners, chown, Tart lock probe via F_GETLK, plutil autologin read and lint) type-checks for aarch64-apple-darwin under clippy -D warnings but has not run on a Mac. First native check: run examples/macos_guest_fixture.rs (now a thin wrapper over prepare) and the macos-vm-tests suite, and `arsonist images prepare-macos` + `images import` + a slot boot on a real Tart VM."
+                        after_done true
+                    }
                 )
             }
         )
