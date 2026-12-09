@@ -37,7 +37,7 @@ rule_versions (
     {id crabapple.host.service, version 0}
     {id crabapple.images.bundle, version 0}
     {id crabapple.images.clone, version 0}
-    {id crabapple.images.prepare, version 0}
+    {id crabapple.images.prepare, version 1}
     {id crabapple.images.prepare.mount, version 0}
     {id crabapple.isolation.cache, version 0}
     {id crabapple.isolation.freshness, version 0}
@@ -480,6 +480,16 @@ impl_evidence (
         crabapple.isolation.network
     ), covered_claims (
         {impl_name main, rule crabapple.isolation.network}
+    )}
+    {id crabapple.prepare, covered_rules (
+        crabapple.images.prepare
+        crabapple.images.prepare.mount
+    ), covered_claims (
+        {impl_name main, rule crabapple.images.prepare}
+        {impl_name main, rule crabapple.images.prepare.mount}
+    ), rule_versions_seen (
+        {id crabapple.images.prepare, version 1}
+        {id crabapple.images.prepare.mount, version 0}
     )}
     {id crabapple.worker, covered_rules (
         crabapple.guest.job

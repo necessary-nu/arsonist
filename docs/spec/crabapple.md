@@ -44,19 +44,20 @@ Virtualization.framework. The [design](../design/crabapple.md) says how.
 > storage, writable only by the slot, with a new machine identifier. The
 > published image MUST NOT change.
 
-> [spec:ars:req:crabapple.images.prepare]
+> [spec:ars:req:crabapple.images.prepare+1]
 > `images prepare-macos` MUST make a directory that `images import` takes
-> from a Tart VM's directory, leaving the VM unchanged: clones of its disk and
-> auxiliary storage, and `macos.json` from the hardware model in its
+> from a stopped Tart VM's directory, leaving the VM unchanged: clones of its
+> disk and auxiliary storage, and `macos.json` from the hardware model in its
 > `config.json`. On the clone's Data volume it MUST install this `arsonist`
 > binary and a launch agent that runs it as `arsonist macos-guest` when the
 > given user logs in, then each requested host file or directory at its guest
 > path under `/Users`, `/Applications`, `/Library`, `/opt` or `/usr/local`,
-> owned as the directory it lands in. It MUST refuse a VM that is not macOS, a
-> user without a home on the image, and an output directory that exists, and
-> MUST remove the output directory if preparation fails. It MUST warn when the
-> image does not log the user in automatically, since the launch agent only
-> runs at login.
+> owned as the directory it lands in, without following a symlink on the
+> image. It MUST refuse a VM that is not macOS or is running, a user without a
+> home on the image, and an output directory that exists, and MUST remove the
+> output directory if preparation fails, unless the clone is still attached.
+> It MUST warn when the image does not log the user in automatically, since
+> the launch agent only runs at login.
 
 > [spec:ars:req:crabapple.images.prepare.mount]
 > Preparation MUST attach the clone without mounting it and mount only the

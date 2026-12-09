@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 mod bundle;
 mod import;
+pub mod prepare;
 pub(super) use bundle::build;
 pub use import::import;
 

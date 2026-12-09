@@ -119,8 +119,30 @@ converts it like a Linux image: the layers are applied, the disk written
 sparse.
 
 A guest image needs `arsonist` installed and run by a launch agent at login,
-with the user logging in automatically, as in the test fixture
-(`examples/macos_guest_fixture.rs`).
+with the user logging in automatically. `arsonist images prepare-macos`
+makes one from a stopped Tart VM (`src/images/macos/prepare.rs`); the test
+fixture (`examples/macos_guest_fixture.rs`) is the same with a fake
+`buildkite-agent` added:
+
+1. Refuse a VM that is not macOS (no `hardwareModel` in Tart's
+   `config.json`) or is running (another process holds Tart's lock on
+   `config.json`), and an output directory that exists.
+2. Clone `disk.img` and `nvram.bin` into the output directory and write
+   `macos.json` from the hardware model.
+3. `hdiutil attach -nomount` the clone, find the Data volume of the APFS
+   container whose physical store is on that attachment (never the host's),
+   mount it with `-mountOptions owners` and check with `diskutil info` that
+   ownership is enabled, so installed files keep the image's owners.
+4. Install `arsonist` at `/Users/<user>/.arsonist/arsonist` and the launch
+   agent `~/Library/LaunchAgents/nu.necessary.arsonist.guest.plist`
+   (`arsonist macos-guest`, `RunAtLoad`, log in `~/.arsonist/guest.log`),
+   then each `--install`. New files and directories take the owner of the
+   directory they are made in; a symlink on the image is never followed,
+   since an absolute one would resolve on the host. Warn if the
+   login window's `autoLoginUser` is not the user.
+5. Unmount and detach on every path (`hdiutil detach -force` if a plain
+   detach fails), and remove the output directory after a failure unless
+   the clone is still attached.
 
 ### Local images
 

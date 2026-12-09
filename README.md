@@ -129,6 +129,15 @@ sudo arsonist images import local/xcode:16 /path/to/vm-files
 sudo arsonist status         # image local/xcode:16 (local import 3f2a9c1d0b4e, 2026-12-09 10:00 UTC from /path/to/vm-files)
 ```
 
+`arsonist images prepare-macos` makes such a directory from a stopped [Tart](https://tart.run) VM whose user logs in automatically, for example one with Xcode already installed. It clones the VM's disk (the VM itself is only read), mounts the clone's Data volume with ownership enabled, and installs this `arsonist` binary at `~/.arsonist/arsonist` with the launch agent `nu.necessary.arsonist.guest` that runs `arsonist macos-guest` at login. The guest's `arsonist` must be the host's own build, so prepare and import with the `arsonist` the host runs, and again after upgrading it. `--install HOST_PATH=GUEST_PATH` (repeatable) copies further files or directories onto the image, below `/Users`, `/Applications`, `/Library`, `/opt` or `/usr/local`, owned as the directory they land in:
+
+```sh
+sudo arsonist images prepare-macos --from-tart ~/.tart/vms/xcode-16 --guest-user admin \
+  --out /var/tmp/xcode-16 \
+  --install /usr/local/bin/my-agent=/Users/admin/.my-agent/my-agent
+sudo arsonist images import local/xcode:16 /var/tmp/xcode-16
+```
+
 The import clones the files on APFS (or copies them sparsely elsewhere) and publishes them as `images update` publishes a pull: a new immutable generation, an atomic switch of `current`, and the previous generation kept for rollback. It refuses incomplete or invalid input without touching `current`. The updater never pulls a `local/` image; it reports a pool's local image as up to date once something has been imported, and as failed until then. Each import is a new generation, so a slot's cache is reset and its warm snapshot rebuilt, as after a pull of a new digest.
 
 #### Windows `x86_64` (`windows-container` / `windows-hyperv`)
@@ -211,7 +220,7 @@ sudo arsonist ssh-agent public-key   # register on your git host
 | Status (host, slots, daemon, snapshots) | `sudo arsonist status` |
 | Tail or query slot logs | `arsonist slot logs <slot> -f` / `--last 30m` |
 | Pull or sync images | `sudo arsonist images pull <ref>` / `images update` |
-| Publish a local macOS image | `sudo arsonist images import local/<name> <dir>` |
+| Publish a local macOS image | `sudo arsonist images prepare-macos --from-tart <vm dir> --guest-user <user> --out <dir>` / `images import local/<name> <dir>` |
 | Active sandbox runs | `arsonist sandbox list` / `sandbox cancel <id>` |
 | Warm snapshots (macOS & Windows) | `arsonist snapshot list` / `warm [--image <ref>]` / `prune` |
 | Reset a slot's cache disk | `sudo arsonist slot reset-cache <slot>` |

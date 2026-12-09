@@ -1079,6 +1079,14 @@ children (
                     main ([spec:ars:req:crabapple.images.prepare] [spec:ars:req:crabapple.images.prepare.mount])
                 }
                 deps (images.local crabapple.guest)
+                log (
+                    {
+                        at 2026-12-09T14:13:36.564748591Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
         )
     }

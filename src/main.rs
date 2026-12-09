@@ -121,6 +121,26 @@ enum ImagesCommand {
         image: String,
         directory: PathBuf,
     },
+    /// From a stopped Tart VM, make a directory `images import` takes: a
+    /// clone of its disk with this arsonist installed as the guest's
+    /// bootstrap, started at the user's login. Run it as root.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    PrepareMacos {
+        /// The Tart VM's directory, e.g. ~/.tart/vms/<name>; only read.
+        #[arg(long, value_name = "VM_DIR")]
+        from_tart: PathBuf,
+        /// The image's user, who must log in automatically.
+        #[arg(long, value_name = "USER")]
+        guest_user: String,
+        /// The directory to make; it must not exist.
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+        /// Also copy a host file or directory onto the image, below /Users,
+        /// /Applications, /Library, /opt or /usr/local, owned as the
+        /// directory it lands in. Repeatable.
+        #[arg(long = "install", value_name = "HOST_PATH=GUEST_PATH")]
+        installs: Vec<String>,
+    },
     /// Write an image's flattened filesystem as a tar, as a guest would see it.
     Export {
         image: String,
@@ -378,6 +398,63 @@ fn die_on_broken_pipe() {
     }
 }
 
+fn run_images(config_path: &Path, command: ImagesCommand) -> Result<()> {
+    match command {
+        ImagesCommand::Update => {
+            log::set_category("images");
+            images::update_all(&Config::load(config_path)?)
+        }
+        ImagesCommand::Pull { image } => {
+            log::set_category("images");
+            images::pull_one(&Config::load(config_path)?, &image)?;
+            Ok(())
+        }
+        ImagesCommand::Import { image, directory } => {
+            log::set_category("images");
+            let version = images::import(&Config::load(config_path)?, &image, &directory)?;
+            println!("{}", images::describe(&version.meta));
+            Ok(())
+        }
+        ImagesCommand::Export {
+            image,
+            platform,
+            output,
+        } => {
+            die_on_broken_pipe();
+            let auth = auth_file(config_path);
+            match output {
+                Some(path) => {
+                    images::export(&auth, &image, platform, BufWriter::new(File::create(path)?))
+                }
+                None => {
+                    images::export(&auth, &image, platform, BufWriter::new(io::stdout().lock()))
+                }
+            }
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        ImagesCommand::PrepareMacos {
+            from_tart,
+            guest_user,
+            out,
+            installs,
+        } => {
+            let installs = installs
+                .iter()
+                .map(|install| install.parse())
+                .collect::<Result<Vec<images::macos::prepare::Install>>>()?;
+            images::macos::prepare::prepare(&images::macos::prepare::Prepare {
+                tart_vm: &from_tart,
+                out: &out,
+                user: &guest_user,
+                arsonist: &std::env::current_exe()?,
+                installs: &installs,
+            })?;
+            println!("{}", out.display());
+            Ok(())
+        }
+    }
+}
+
 fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -390,37 +467,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             die_on_broken_pipe();
             host::status(&Config::load(&cli.config)?)
         }
-        Command::Images(ImagesCommand::Update) => {
-            log::set_category("images");
-            images::update_all(&Config::load(&cli.config)?)
-        }
-        Command::Images(ImagesCommand::Pull { image }) => {
-            log::set_category("images");
-            images::pull_one(&Config::load(&cli.config)?, &image)?;
-            Ok(())
-        }
-        Command::Images(ImagesCommand::Import { image, directory }) => {
-            log::set_category("images");
-            let version = images::import(&Config::load(&cli.config)?, &image, &directory)?;
-            println!("{}", images::describe(&version.meta));
-            Ok(())
-        }
-        Command::Images(ImagesCommand::Export {
-            image,
-            platform,
-            output,
-        }) => {
-            die_on_broken_pipe();
-            let auth = auth_file(&cli.config);
-            match output {
-                Some(path) => {
-                    images::export(&auth, &image, platform, BufWriter::new(File::create(path)?))
-                }
-                None => {
-                    images::export(&auth, &image, platform, BufWriter::new(io::stdout().lock()))
-                }
-            }
-        }
+        Command::Images(command) => run_images(&cli.config, command),
         Command::Network(NetworkCommand::Up) => {
             let network = Config::load(&cli.config)?.network;
             net::network_up(network.subnet, network.uplink.as_deref())
