@@ -2295,9 +2295,32 @@ children (
                 title "Reorganize README Quick Start into concise per-backend setup steps"
                 kind @docs
                 deps (windows-kvm.readme-diagram)
+                sealed true
                 log (
                     {
                         at 2026-12-08T23:41:00.126909294Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-09T00:13:16.773950614Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id windows-kvm.readme-operating
+                title "Tighten README Operating section into concise bullets and table"
+                kind @docs
+                deps (windows-kvm.readme-quickstart)
+                log (
+                    {
+                        at 2026-12-09T00:13:26.958063981Z
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan start)"

@@ -193,24 +193,19 @@ sudo arsonist ssh-agent public-key   # register on your git host
 
 ## Operating
 
-Slots reload configuration between boots, and running VMs keep hard links (or differencing VHDX / finalized OCI layer references on Windows) to the image digest they booted from, so image updates and binary upgrades roll out with zero manual draining. Stopping a slot (`systemctl stop arsonist@<slot>` on Linux, `launchctl bootout system/nu.necessary.arsonist.slot.<slot>` on macOS, `sc stop ArsonistSlot-<slot>` on Windows) sends Ctrl-Alt-Del / `Drain`, delivering one graceful stop signal so the current job finishes cleanly before shutdown; a second stop forces power-off.
-
-Host supervisor logs and guest stdout/stderr go to **journald** on Linux (`arsonist@<slot>.service`), **Apple Unified Logging (`os_log`)** on macOS (subsystem `nu.necessary.arsonist`, category `slot.<slot>` / `images` / `serve`), and the **Windows Application Event Log** on Windows (provider `Arsonist`).
+- **Zero-downtime rollouts**: slots reload config between boots and pin the image digest they booted from. Stopping a slot drains the active job first; a second stop forces power-off.
+- **Unified logs**: host and guest output goes to `journald` (Linux), `os_log` `nu.necessary.arsonist` (macOS), or Windows Event Log `Arsonist` — read anywhere with `arsonist slot logs`.
+- **Guest metadata**: `$ARSONIST_VM_INFO` (`%ARSONIST_VM_INFO%` on Windows) points to `vm.json` (slot, host, image digest, and version).
 
 | Task | Command |
 | --- | --- |
-| Host, slot, daemon & snapshot status | `sudo arsonist status` |
-| Follow slot logs (Linux, macOS & Windows) | `arsonist slot logs <slot> -f` |
-| Recent slot logs (Linux, macOS & Windows) | `arsonist slot logs <slot> --last 30m` |
-| Pull one standalone image | `sudo arsonist images pull <image>` |
-| Trigger pool image sync now | `sudo arsonist images update` |
-| List / cancel active sandbox runs | `arsonist sandbox list` / `arsonist sandbox cancel <id>` |
-| List / pre-warm / prune snapshots (macOS & Windows) | `arsonist snapshot list` / `warm [--image <ref>]` / `prune` |
+| Status (host, slots, daemon, snapshots) | `sudo arsonist status` |
+| Tail or query slot logs | `arsonist slot logs <slot> -f` / `--last 30m` |
+| Pull or sync images | `sudo arsonist images pull <ref>` / `images update` |
+| Active sandbox runs | `arsonist sandbox list` / `sandbox cancel <id>` |
+| Warm snapshots (macOS & Windows) | `arsonist snapshot list` / `warm [--image <ref>]` / `prune` |
 | Reset a slot's cache disk | `sudo arsonist slot reset-cache <slot>` |
-| Export flattened OCI rootfs | `arsonist images export <image> -o rootfs.tar` |
-| Show full Linux kernel boot | Set `[kernel] args = ""` and restart the slot |
-
-Inside Linux, macOS, and Windows guests, `$ARSONIST_VM_INFO` / `%ARSONIST_VM_INFO%` points to a `vm.json` file (`/run/arsonist/vm.json` on Linux, `C:\ProgramData\arsonist\vm.json` on Windows) recording the slot name, host, image digest, kernel, and Arsonist version.
+| Export flattened OCI rootfs | `arsonist images export <ref> -o rootfs.tar` |
 
 ## Developing
 
