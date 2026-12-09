@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
@@ -18,11 +19,12 @@ use crate::windows::protocol::{Job, build_hcs_process_params, fresh_entropy_seed
 use crate::windows::runtime::fresh_vm_uuid;
 use crate::windows_kvm::{
     cache,
-    qmp::QmpClient,
     runtime::{copy_ovmf_vars, now_utc_unix_secs},
-    vm::{QemuConfig, QemuInstance, ScsiDisk},
+    vm::{QemuConfig, ScsiDisk},
     vsock,
 };
+#[cfg(target_os = "linux")]
+use crate::windows_kvm::{qmp::QmpClient, vm::QemuInstance};
 
 pub const LAYERS_DISK_FILE: &str = "layers.ntfs.img";
 pub const SANDBOX_DISK_FILE: &str = "sandbox.ntfs.img";

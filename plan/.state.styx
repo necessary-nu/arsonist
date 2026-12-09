@@ -214,6 +214,7 @@ derived_priorities (
     {id windows-kvm.docs-update, priority 12, derived_at 2026-12-08T22:55:11.864681338Z}
     {id windows-kvm.guest-viosock, priority 1, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.images, priority 2, derived_at 2026-12-08T18:44:00.203267636Z}
+    {id windows-kvm.non-linux-build, priority 17, derived_at 2026-12-09T13:34:49.267272194Z}
     {id windows-kvm.qmp, priority 2, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.readme-diagram, priority 13, derived_at 2026-12-08T23:19:01.130086744Z}
     {id windows-kvm.readme-operating, priority 15, derived_at 2026-12-09T00:13:37.544560282Z}
@@ -272,6 +273,7 @@ assertions (
     {id windows-kvm.readme-diagram, kind @complete, author "brendan@necessary.nu", at 2026-12-08T23:40:30.150297352Z}
     {id windows-kvm.readme-quickstart, kind @complete, author "brendan@necessary.nu", at 2026-12-09T00:13:16.773950614Z}
     {id windows-kvm.readme-operating, kind @doing, author "brendan@necessary.nu", at 2026-12-09T00:13:26.958063981Z}
+    {id windows-kvm.non-linux-build, kind @complete, author "brendan@necessary.nu", at 2026-12-09T13:34:31.574345386Z}
 )
 
 impl_evidence (

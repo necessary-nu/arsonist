@@ -10,7 +10,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(unix)]
+use std::time::Instant;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 
@@ -23,17 +25,24 @@ use crate::sandbox::network::{Ipv4Cidr, NetworkMode, ResolvedNetwork};
 use crate::slot::prepare::ResolvedRunner;
 use crate::slot::supervisor::{Boot, Runtime};
 use crate::windows::protocol::{self, Cache, Job};
-use crate::windows::runtime::{ControlHandle, HostEvent, pack_files_tar, pack_shared_files};
+use crate::windows::runtime::{ControlHandle, HostEvent};
+#[cfg(target_os = "linux")]
+use crate::windows::runtime::{pack_files_tar, pack_shared_files};
+#[cfg(unix)]
 use crate::windows_kvm::{
     cache,
     qmp::QmpClient,
     snapshot::{self, PreparedRestore, SnapshotKeyInput},
+    vm::{ScsiDisk, qemu_version},
+};
+use crate::windows_kvm::{
     uvm,
-    vm::{QemuConfig, QemuInstance, ScsiDisk, TapAttach, qemu_version},
+    vm::{QemuConfig, QemuInstance, TapAttach},
     vsock,
 };
 use crate::{info, warn};
 
+#[cfg(target_os = "linux")]
 const BOOT_WAIT_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Resolved Linux host networking plan for one `windows-kvm` boot.
@@ -248,6 +257,7 @@ impl Runtime for WindowsKvmRuntime {
         let Some(image) = images::current_version(&images::image_dir(config, &pool.image))? else {
             return Ok(None);
         };
+        #[cfg(target_os = "linux")]
         let resolved = crate::slot::prepare::resolve(config, slot, &image, &slot.name)?;
         let boot_dir = boot_dir_for_slot(config, &slot.name);
         let _ = fs::remove_dir_all(&boot_dir);
@@ -275,8 +285,11 @@ impl Runtime for WindowsKvmRuntime {
         let vars_template = win_images::kvm_ovmf_vars(&vm_image.dir).unwrap_or(default_vars);
         let ovmf_vars = copy_ovmf_vars(&vars_template, &boot_dir)?;
 
+        #[cfg(unix)]
         let cache_disk = cache::prepare_cache_disk(config, slot, &image.meta.image)?;
+        #[cfg(unix)]
         let mut hot_attach_disks = Vec::new();
+        #[cfg(unix)]
         if let Some(path) = cache_disk {
             hot_attach_disks.push(ScsiDisk {
                 node_name: "cachedisk".into(),
@@ -287,11 +300,13 @@ impl Runtime for WindowsKvmRuntime {
                 lun: 1,
             });
         }
+        #[cfg(unix)]
         if let Some(plan) = &uvm_plan {
             hot_attach_disks.extend(uvm::uvm_container_scsi_disks(plan));
         }
 
         let slot_addr = config.network.subnet.slot(slot.index)?;
+        #[cfg(unix)]
         let restore = qemu_version(&config.windows_kvm.qemu)
             .ok()
             .and_then(|qver| {
@@ -318,12 +333,14 @@ impl Runtime for WindowsKvmRuntime {
         #[cfg(target_os = "linux")]
         network.apply(&slot_addr, uid)?;
 
+        #[cfg(target_os = "linux")]
         let mut files_tar = pack_shared_files(&config.files)?;
         #[cfg(target_os = "linux")]
         let ssh_agent = self.ensure_ssh_agent_socket(config, slot, &boot_dir)?;
         #[cfg(not(target_os = "linux"))]
         let ssh_agent: Option<(PathBuf, ())> = None;
 
+        #[cfg(target_os = "linux")]
         let mut job = build_kvm_slot_job(
             config,
             slot,
@@ -332,6 +349,7 @@ impl Runtime for WindowsKvmRuntime {
             files_tar.len() as u64,
             ssh_agent.is_some(),
         )?;
+        #[cfg(target_os = "linux")]
         if let Some(plan) = &uvm_plan {
             let (mut outer, arrowslit_cfg) = uvm::build_uvm_container_job(
                 &job,
@@ -383,11 +401,16 @@ impl Runtime for WindowsKvmRuntime {
             slot_name: slot.name.clone(),
             boot_dir,
             slot_addr,
+            #[cfg(target_os = "linux")]
             network,
             qemu_cfg,
+            #[cfg(unix)]
             restore,
+            #[cfg(unix)]
             hot_attach_disks,
+            #[cfg(target_os = "linux")]
             job,
+            #[cfg(target_os = "linux")]
             files_tar,
             instance: None,
             control: None,
@@ -410,11 +433,16 @@ pub struct KvmBoot {
     slot_name: String,
     boot_dir: PathBuf,
     slot_addr: SlotAddress,
+    #[cfg(target_os = "linux")]
     network: NetworkPlan,
     qemu_cfg: QemuConfig,
+    #[cfg(unix)]
     restore: Option<PreparedRestore>,
+    #[cfg(unix)]
     hot_attach_disks: Vec<ScsiDisk>,
+    #[cfg(target_os = "linux")]
     job: Job,
+    #[cfg(target_os = "linux")]
     files_tar: Vec<u8>,
     instance: Option<QemuInstance>,
     control: Option<ControlHandle>,

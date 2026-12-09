@@ -520,16 +520,17 @@ impl SandboxManager {
     }
 
     /// Set an explicit static Linux guest init binary path for library embedders.
+    #[cfg(unix)]
     pub fn with_linux_init(mut self, path: impl Into<std::path::PathBuf>) -> Self {
-        #[cfg(unix)]
-        {
-            self.linux_init_path = Some(path.into());
-            *self.linux_init.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = path.into();
-        }
+        self.linux_init_path = Some(path.into());
+        *self.linux_init.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self
+    }
+
+    /// Ignores `path`: non-Unix hosts never build a Linux guest initramfs.
+    #[cfg(not(unix))]
+    pub fn with_linux_init(self, path: impl Into<std::path::PathBuf>) -> Self {
+        let _ = path.into();
         self
     }
 

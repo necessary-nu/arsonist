@@ -14,10 +14,11 @@ use sha2::{Digest, Sha256};
 use crate::config::Config;
 use crate::host::resolve_ovmf_pair;
 use crate::images::{self, Version, windows as win_images};
+#[cfg(unix)]
+use crate::windows_kvm::{qmp::QmpClient, vm::QemuInstance};
 use crate::windows_kvm::{
-    qmp::QmpClient,
     runtime::copy_ovmf_vars,
-    vm::{MemoryBacking, QemuConfig, QemuInstance, qemu_version},
+    vm::{MemoryBacking, QemuConfig, qemu_version},
     vsock,
 };
 use crate::{info, warn};
@@ -439,6 +440,7 @@ pub(crate) fn make_snapshot_world_readable(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn snapshot_settle_remaining(elapsed: Duration, settle: Duration) -> Option<Duration> {
     settle.checked_sub(elapsed).filter(|d| !d.is_zero())
 }

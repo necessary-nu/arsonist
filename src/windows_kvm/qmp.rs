@@ -1,6 +1,8 @@
 //! Minimal synchronous QEMU Machine Protocol (QMP) client over Unix sockets.
 
-use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
+use std::io::BufReader;
+use std::io::{BufRead, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 

@@ -297,8 +297,6 @@ impl QemuInstance {
 
         #[cfg(unix)]
         let drop_privs = unsafe { libc::geteuid() == 0 };
-        #[cfg(not(unix))]
-        let drop_privs = false;
 
         #[cfg(unix)]
         if drop_privs {

@@ -5,12 +5,16 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
-use std::time::{Duration, Instant};
+#[cfg(any(target_os = "linux", test))]
+use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 
@@ -19,14 +23,18 @@ use crate::host::resolve_ovmf_pair;
 use crate::images::{self, Version, windows as win_images};
 use crate::net::SlotAddress;
 use crate::protocol::VmInfo;
-use crate::sandbox::io::{GuestEndpoint, MAX_FRAME, StdioFrame, read_frame, write_frame};
+use crate::sandbox::io::GuestEndpoint;
+#[cfg(target_os = "linux")]
+use crate::sandbox::io::{MAX_FRAME, StdioFrame, read_frame, write_frame};
 use crate::sandbox::network::ResolvedNetwork;
-use crate::sandbox::runtime::{
-    CancelToken, RunIo, RunOutcome, SlotLease, StdinInput, StopAction, StopController, ValidatedRun,
-};
+use crate::sandbox::runtime::{CancelToken, RunIo, RunOutcome, SlotLease, ValidatedRun};
+#[cfg(target_os = "linux")]
+use crate::sandbox::runtime::{StdinInput, StopAction, StopController};
 use crate::sandbox::volumes::{GuestVolume, VolumeLease};
 use crate::windows::protocol::{Job, fresh_entropy_seed};
-use crate::windows::runtime::{HostEvent, pack_files_tar};
+#[cfg(target_os = "linux")]
+use crate::windows::runtime::HostEvent;
+use crate::windows::runtime::pack_files_tar;
 use crate::windows_kvm::{
     runtime::{NetworkPlan, copy_ovmf_vars, now_utc_unix_secs},
     snapshot::{self, PreparedRestore, SnapshotKeyInput},
@@ -35,6 +43,7 @@ use crate::windows_kvm::{
     vsock,
 };
 
+#[cfg(target_os = "linux")]
 const BOOT_WAIT_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Pure launch + hot-attach plan for one `windows-kvm` on-demand sandbox run.
@@ -408,7 +417,7 @@ fn run_planned_sandbox(
     _validated: &ValidatedRun,
     _files_tar: &[u8],
     _io: RunIo,
-    _cancel: &Arc<CancelToken>,
+    _cancel: &CancelToken,
 ) -> Result<RunOutcome> {
     anyhow::bail!("windows-kvm sandboxes require Linux x86_64")
 }

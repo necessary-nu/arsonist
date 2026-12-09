@@ -2327,6 +2327,36 @@ children (
                     }
                 )
             }
+
+            {
+                id windows-kvm.non-linux-build
+                title "Fix windows-kvm build break and warnings on non-Linux hosts"
+                kind @fix
+                deps (windows-kvm.snapshot-settle-and-flush sandbox.runtime)
+                sealed true
+                log (
+                    {
+                        at 2026-12-09T13:29:12.157145998Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-09T13:33:03.951787717Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "No new CI job. The existing test-windows job (windows-2025, host target x86_64-pc-windows-msvc) already runs `cargo clippy --workspace --locked --all-targets -- -D warnings`, the README cross-check in effect, and it caught this break: it has failed on every push to main since the windows-kvm sandbox work. The gap is that red CI did not block anything, not missing coverage. Locally the break was reproduced and verified with Windows-target cross-clippy from Linux, with the aws-lc-sys C build stubbed out."
+                    }
+
+                    {
+                        at 2026-12-09T13:34:31.574345386Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 )

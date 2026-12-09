@@ -77,19 +77,15 @@ pub fn prepare_cache_disk(config: &Config, slot: &Slot, image_id: &str) -> Resul
     let existing = fs::metadata(&paths.disk).ok().map(|m| m.len());
     let recorded_image = fs::read_to_string(&paths.marker).unwrap_or_default();
 
+    #[cfg(unix)]
     let reason = policy.identity(existing, &recorded_image).or_else(|| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let meta = fs::metadata(&paths.disk).ok()?;
-            let allocated = meta.blocks().saturating_mul(512);
-            policy.usage(allocated, meta.len())
-        }
-        #[cfg(not(unix))]
-        {
-            None
-        }
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(&paths.disk).ok()?;
+        let allocated = meta.blocks().saturating_mul(512);
+        policy.usage(allocated, meta.len())
     });
+    #[cfg(not(unix))]
+    let reason = policy.identity(existing, &recorded_image);
 
     if let Some(reason_text) = reason {
         info!(
