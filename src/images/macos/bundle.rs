@@ -6,16 +6,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 
-use super::Metadata;
+use super::{DISK_FILE, METADATA_FILE, METADATA_LIMIT, Metadata, NVRAM_FILE};
 use crate::{
     images::{Meta, download_layers, parse_env},
     layers,
     registry::{Client, Platform, Reference, Resolved},
 };
 
-mod sparse;
+pub(super) mod sparse;
 
 // [spec:ars:req:crabapple.images.bundle]
 pub(in crate::images) fn build(
@@ -41,19 +41,14 @@ fn extract(blobs: &[PathBuf], directory: &Path) -> Result<Metadata> {
     let plan = layers::plan(blobs)?;
     let mut metadata = Limited {
         bytes: vec![],
-        limit: 64 * 1024,
+        limit: METADATA_LIMIT,
     };
     ensure!(
-        layers::extract(blobs, &plan, "macos.json", &mut metadata)?,
-        "macOS image lacks regular /macos.json"
+        layers::extract(blobs, &plan, METADATA_FILE, &mut metadata)?,
+        "macOS image lacks regular /{METADATA_FILE}"
     );
-    let metadata: Metadata =
-        serde_json::from_slice(&metadata.bytes).context("invalid /macos.json")?;
-    ensure!(
-        !metadata.hardware_model.is_empty(),
-        "/macos.json has no hardware_model"
-    );
-    for name in ["disk.img", "nvram.bin"] {
+    let metadata = Metadata::parse(&metadata.bytes)?;
+    for name in [DISK_FILE, NVRAM_FILE] {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]

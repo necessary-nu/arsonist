@@ -71,3 +71,47 @@
 
 > [spec:ars:sem:images.versions.export]
 > Image export resolves the requested reference, downloads its layers, and writes their merged tar directly to the selected output. Export consumes the registry image and requires neither a configured pool nor an existing converted generation.
+
+## Local images
+
+> [spec:ars:sem:images.local.reference]
+> A reference whose first path component is `local` names a local image: one
+> published on this host from files, never pulled. The rest of it follows the
+> repository and tag syntax of a registry reference, without a digest. Its
+> versions live in the directory its reference names, as a pulled image's do.
+> `docker.io/local/NAME` still names Docker Hub.
+
+> [spec:ars:req:images.local.registry]
+> Arsonist MUST NOT contact a registry for a local image: `images pull` and
+> `images export` MUST refuse one. The updater MUST count a pool's local image
+> as up to date when it has a current generation, and as a failed update when
+> it has none.
+
+> [spec:ars:req:images.local.import]
+> `images import` MUST publish a directory's `disk.img`, `nvram.bin` and
+> `macos.json` as a new generation of a local macOS image, holding the image
+> lock and going through the updater's staging, publication and retention.
+> Before staging anything it MUST refuse a backend other than `crabapple`, a
+> reference that is not local, a disk or auxiliary storage that is missing,
+> empty or not a regular file, and metadata that exceeds 64 KiB, has fields
+> other than `hardware_model`, or whose hardware model is empty or not
+> base64. A failed import MUST leave `current` as it was and no staging
+> directory behind.
+
+> [spec:ars:req:images.local.copy]
+> An import MUST copy each file as an APFS clone owned by the importer where
+> the filesystem allows one, and otherwise as a sparse copy that leaves the
+> source's zero runs unallocated. It MUST publish the disk and auxiliary
+> storage read-only, at the source's lengths.
+
+> [spec:ars:def:images.local.version]
+> An imported generation is named by the SHA-256 digest of its reference, its
+> `macos.json` and the time of the import in nanoseconds, so each import is a
+> new generation. Its `image.json` records the macOS metadata, the pinned
+> reference `local/NAME[:TAG]@import:<digest>`, and `local`: the source
+> directory and the import time in Unix seconds.
+
+> [spec:ars:req:images.local.status]
+> `arsonist status` and `images import` MUST show a local image as imported,
+> with its source directory, import time and generation, and MUST NOT present
+> the generation as a registry digest.

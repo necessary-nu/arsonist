@@ -113,6 +113,14 @@ enum ImagesCommand {
     Update,
     /// Pull and convert one OCI image (for on-demand sandboxes outside pools).
     Pull { image: String },
+    /// Publish a directory's macOS disk.img, nvram.bin and macos.json as a
+    /// new generation of a local image, named local/NAME[:TAG], which pools
+    /// and sandboxes boot like a pulled one and the updater never pulls.
+    Import {
+        /// local/NAME[:TAG]
+        image: String,
+        directory: PathBuf,
+    },
     /// Write an image's flattened filesystem as a tar, as a guest would see it.
     Export {
         image: String,
@@ -389,6 +397,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Images(ImagesCommand::Pull { image }) => {
             log::set_category("images");
             images::pull_one(&Config::load(&cli.config)?, &image)?;
+            Ok(())
+        }
+        Command::Images(ImagesCommand::Import { image, directory }) => {
+            log::set_category("images");
+            let version = images::import(&Config::load(&cli.config)?, &image, &directory)?;
+            println!("{}", images::describe(&version.meta));
             Ok(())
         }
         Command::Images(ImagesCommand::Export {

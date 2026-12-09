@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Instant, SystemTime};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::cmd::Cmd;
@@ -24,6 +24,7 @@ const VERSIONS_KEPT: usize = 2;
 const META: &str = "image.json";
 pub mod macos;
 pub mod windows;
+pub use macos::import;
 pub const KERNEL_FILE: &str = "vmlinux";
 pub const ROOTFS_FILE: &str = "rootfs.erofs";
 pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -48,12 +49,48 @@ pub struct Meta {
     pub macos: Option<macos::Metadata>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows: Option<windows::Metadata>,
+    /// Set on a generation `images import` published, which has no registry
+    /// digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<Local>,
+}
+
+// [spec:ars:def:images.local.version]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Local {
+    /// The directory the generation's files were imported from.
+    pub source: PathBuf,
+    /// Seconds since the Unix epoch.
+    pub imported_at: u64,
 }
 
 #[derive(Debug, Clone)]
 pub struct Version {
     pub dir: PathBuf,
     pub meta: Meta,
+}
+
+pub const LOCAL_PREFIX: &str = "local/";
+
+// [spec:ars:sem:images.local.reference]
+pub fn is_local(image: &str) -> bool {
+    image.starts_with(LOCAL_PREFIX)
+}
+
+/// Refuse anything but `local/NAME[:TAG]`, whose name and tag follow the
+/// registry reference syntax.
+// [spec:ars:sem:images.local.reference]
+pub fn check_local(image: &str) -> Result<()> {
+    ensure!(
+        is_local(image),
+        "{image} is not a local image; local images are named {LOCAL_PREFIX}NAME[:TAG]"
+    );
+    let reference = Reference::parse(image)?;
+    ensure!(
+        reference.digest.is_none(),
+        "{image}: a local image has no digest"
+    );
+    Ok(())
 }
 
 pub fn kernel_dir(config: &Config) -> PathBuf {
@@ -174,11 +211,33 @@ type Build<'a> = &'a mut dyn FnMut(&mut Client, &Reference, &Resolved, &Path) ->
 /// Point `dir/current` at the conversion of the digest `image` resolves to,
 /// converting it first if it is new. Returns whether `current` moved.
 // [spec:ars:req:images.versions]
+// [spec:ars:req:images.local.registry]
 fn update(client: &mut Client, dir: &Path, image: &str, build: Build) -> Result<bool> {
+    ensure!(
+        !is_local(image),
+        "{image} is a local image, published by `arsonist images import`, not pulled"
+    );
     let reference = Reference::parse(image)?;
     let resolved = client.resolve(&reference)?;
     let hex = &resolved.digest["sha256:".len()..];
-    let version_dir = dir.join(hex);
+    let pinned = reference.pinned(&resolved.digest);
+    publish(dir, hex, &pinned, &mut |partial| {
+        build(client, &reference, &resolved, partial)
+    })
+}
+
+/// Make `dir/name` the current generation, building it in a staging
+/// directory first unless it is already complete. A failed build leaves
+/// `current` alone and removes its staging directory. Returns whether
+/// `current` moved.
+// [spec:ars:req:images.versions]
+pub(crate) fn publish(
+    dir: &Path,
+    name: &str,
+    label: &str,
+    build: &mut dyn FnMut(&Path) -> Result<Meta>,
+) -> Result<bool> {
+    let version_dir = dir.join(name);
     if let Some(current) = current_version(dir)?
         && current.dir == version_dir
     {
@@ -191,14 +250,20 @@ fn update(client: &mut Client, dir: &Path, image: &str, build: Build) -> Result<
             windows::destroy_container_layers(&version_dir);
             let _ = fs::remove_dir_all(&version_dir);
         }
-        let partial = dir.join(format!("{hex}.partial"));
+        let partial = dir.join(format!("{name}.partial"));
         windows::destroy_container_layers(&partial);
         let _ = fs::remove_dir_all(&partial);
         fs::create_dir_all(&partial)?;
-        let pinned = reference.pinned(&resolved.digest);
-        info!("converting {pinned}");
+        info!("converting {label}");
         let started = Instant::now();
-        let meta = build(client, &reference, &resolved, &partial)?;
+        let meta = match build(&partial) {
+            Ok(meta) => meta,
+            Err(e) => {
+                windows::destroy_container_layers(&partial);
+                let _ = fs::remove_dir_all(&partial);
+                return Err(e);
+            }
+        };
         fs::rename(&partial, &version_dir)?;
         #[cfg(windows)]
         if let Some(win_meta) = &meta.windows
@@ -207,10 +272,10 @@ fn update(client: &mut Client, dir: &Path, image: &str, build: Build) -> Result<
             windows::finalize_container_layers(&version_dir, win_meta)?;
         }
         fs::write(version_dir.join(META), serde_json::to_vec_pretty(&meta)?)?;
-        info!("converted {pinned} in {}s", started.elapsed().as_secs());
+        info!("converted {label} in {}s", started.elapsed().as_secs());
     }
-    set_current(dir, hex)?;
-    info!("{}: current is now {}", dir.display(), resolved.digest);
+    set_current(dir, name)?;
+    info!("{}: current is now {label}", dir.display());
     prune(dir)?;
     Ok(true)
 }
@@ -350,6 +415,7 @@ fn build_image(
         working_dir: image_config.config.working_dir.filter(|s| !s.is_empty()),
         macos: None,
         windows: None,
+        local: None,
     })
 }
 
@@ -376,7 +442,12 @@ fn acquire_images_lock(config: &Config) -> Result<File> {
 /// Pull and convert one image (plus the Firecracker kernel on Linux if not yet
 /// converted), for standalone on-demand sandboxes outside `[pools.*]`.
 // [spec:ars:req:images.versions]
+// [spec:ars:req:images.local.registry]
 pub fn pull_one(config: &Config, image: &str) -> Result<bool> {
+    ensure!(
+        !is_local(image),
+        "{image} is a local image: publish it with `arsonist images import {image} <directory>`"
+    );
     let _lock = acquire_images_lock(config)?;
     let platform = backend_platform(config.backend);
     let mut client = Client::new(Credentials::load(&config.images.auth_file)?, platform);
@@ -475,6 +546,13 @@ pub fn update_all(config: &Config) -> Result<()> {
         }
     }
     for image in config.pool_images() {
+        if is_local(image) {
+            if let Err(e) = check_imported(config, image) {
+                error!("{image}: {e:#}");
+                failures.push(image.to_string());
+            }
+            continue;
+        }
         let backend = config.backend;
         let mut build = |c: &mut Client, r: &Reference, res: &Resolved, d: &Path| match backend {
             crate::backend::Backend::Firecracker => build_image(c, r, res, d, compression),
@@ -499,10 +577,68 @@ pub fn update_all(config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// A local pool image has nothing to pull: it is up to date if something
+/// has been imported.
+// [spec:ars:req:images.local.registry]
+fn check_imported(config: &Config, image: &str) -> Result<()> {
+    match current_version(&image_dir(config, image))? {
+        Some(version) => {
+            info!("{}: up to date", describe(&version.meta));
+            Ok(())
+        }
+        None => bail!("nothing imported yet: run `arsonist images import {image} <directory>`"),
+    }
+}
+
+/// How `status` and `images import` name a generation: a pulled one by its
+/// pinned reference, a local one by its name, source and import time.
+// [spec:ars:req:images.local.status]
+pub fn describe(meta: &Meta) -> String {
+    let Some(local) = &meta.local else {
+        return meta.image.clone();
+    };
+    let (name, generation) = meta
+        .image
+        .split_once("@import:")
+        .unwrap_or((meta.image.as_str(), ""));
+    format!(
+        "{name} (local import {}, {} from {})",
+        &generation[..generation.len().min(12)],
+        utc(local.imported_at),
+        local.source.display()
+    )
+}
+
+/// `YYYY-MM-DD HH:MM UTC`.
+fn utc(unix: u64) -> String {
+    let days = (unix / 86_400) as i64;
+    let minutes = unix % 86_400 / 60;
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        minutes / 60,
+        minutes % 60
+    )
+}
+
 /// `arsonist image export`: the flattened image as a tar, for looking at
 /// what a guest would get.
 // [spec:ars:sem:images.versions.export]
+// [spec:ars:req:images.local.registry]
 pub fn export(auth_file: &Path, image: &str, platform: Platform, out: impl Write) -> Result<()> {
+    ensure!(
+        !is_local(image),
+        "{image} is a local image, which is not in any registry"
+    );
     let r = Reference::parse(image)?;
     let mut client = Client::new(Credentials::load(auth_file)?, platform);
     let resolved = client.resolve(&r)?;
@@ -575,6 +711,121 @@ mod tests {
         assert_eq!(parsed.cmd, ["--once"]);
         assert_eq!(parsed.user.as_deref(), Some("node"));
         assert_eq!(parsed.working_dir.as_deref(), Some("/work"));
+    }
+
+    // [spec:ars:sem:images.local.reference/test]
+    #[test]
+    fn local_references_are_their_own_namespace() {
+        assert!(is_local("local/xcode"));
+        assert!(!is_local("docker.io/local/xcode"));
+        assert!(!is_local("localhost/xcode"));
+        assert!(!is_local("localhost:5000/xcode"));
+        for good in [
+            "local/xcode",
+            "local/xcode:16.2",
+            "local/ci/macos-15:latest",
+        ] {
+            check_local(good).unwrap();
+        }
+        for bad in [
+            "xcode",
+            "docker.io/local/xcode",
+            "local/Xcode",
+            "local/xcode:-16",
+            "local/xcode@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        ] {
+            assert!(check_local(bad).is_err(), "{bad}");
+        }
+        let config = Config::parse(
+            "[pools.a]\nimage = \"x\"\ncount = 1\nmemory = \"1G\"\n",
+            Path::new("c.toml"),
+            2,
+        )
+        .unwrap();
+        assert_ne!(
+            image_dir(&config, "local/xcode"),
+            image_dir(&config, "docker.io/local/xcode")
+        );
+    }
+
+    // [spec:ars:req:images.local.registry/test]
+    #[test]
+    fn local_images_are_never_pulled() {
+        let dir = std::env::temp_dir().join(format!("arsonist-img-local-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let config = Config::parse(
+            &format!(
+                "state_dir = '{}'\n[images]\nauth_file = '{}'\n[pools.a]\nimage = \"local/xcode\"\ncount = 0\nmemory = \"1G\"\n",
+                dir.join("state").display(),
+                dir.join("auth.json").display(),
+            ),
+            Path::new("config.toml"),
+            8,
+        )
+        .unwrap();
+        let pull = pull_one(&config, "local/xcode").unwrap_err();
+        assert!(format!("{pull:#}").contains("images import"), "{pull:#}");
+        assert!(
+            export(
+                &config.images.auth_file,
+                "local/xcode",
+                Platform::MacosArm64,
+                vec![]
+            )
+            .is_err()
+        );
+        let mut client = Client::new(
+            Credentials::load(&config.images.auth_file).unwrap(),
+            Platform::MacosArm64,
+        );
+        let target = image_dir(&config, "local/xcode");
+        let mut build = |_: &mut Client, _: &Reference, _: &Resolved, _: &Path| -> Result<Meta> {
+            panic!("a local image was converted")
+        };
+        assert!(update(&mut client, &target, "local/xcode", &mut build).is_err());
+        assert!(!dir.exists(), "nothing is written for a refused pull");
+
+        assert!(check_imported(&config, "local/xcode").is_err());
+        let version = target.join("a".repeat(64));
+        fs::create_dir_all(&version).unwrap();
+        let meta = Meta {
+            image: format!("local/xcode@import:{}", "a".repeat(64)),
+            local: Some(Local {
+                source: "/vm".into(),
+                imported_at: 0,
+            }),
+            ..Default::default()
+        };
+        fs::write(version.join(META), serde_json::to_vec(&meta).unwrap()).unwrap();
+        set_current(&target, &"a".repeat(64)).unwrap();
+        check_imported(&config, "local/xcode").unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // [spec:ars:req:images.local.status/test]
+    #[test]
+    fn status_shows_local_images_as_imported() {
+        let generation = "3f2a9c1d0b4e".to_string() + &"0".repeat(52);
+        let local = Meta {
+            image: format!("local/xcode:16@import:{generation}"),
+            local: Some(Local {
+                source: "/Users/admin/xcode-16".into(),
+                imported_at: 1_796_810_400,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            describe(&local),
+            "local/xcode:16 (local import 3f2a9c1d0b4e, 2026-12-09 10:00 UTC from /Users/admin/xcode-16)"
+        );
+        let pulled = Meta {
+            image: "ghcr.io/example/macos@sha256:abc".into(),
+            ..Default::default()
+        };
+        assert_eq!(describe(&pulled), pulled.image);
+        assert_eq!(utc(0), "1970-01-01 00:00 UTC");
+        assert_eq!(utc(951_825_599), "2000-02-29 11:59 UTC");
+        assert_eq!(utc(4_107_542_399), "2100-02-28 23:59 UTC");
     }
 
     #[test]

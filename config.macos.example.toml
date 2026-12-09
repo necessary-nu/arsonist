@@ -28,7 +28,8 @@ subnet = "172.30.0.0/16"
 # paths = ["/Users/admin/Library/Caches"]
 
 [pools.macos]
-# A darwin/arm64 image as docs/design/crabapple.md describes.
+# A darwin/arm64 image as docs/design/crabapple.md describes, or a local
+# image published with `arsonist images import local/NAME <dir>`.
 image = "registry.example/arsonist/macos:latest"
 count = 1
 vcpus = 4

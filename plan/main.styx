@@ -60,6 +60,30 @@ children (
                 }
                 deps (images.registry images.layers host.config)
             }
+
+            {
+                id images.local
+                title "Publish local macOS images from a directory"
+                implements {
+                    main (
+                        [spec:ars:sem:images.local.reference]
+                        [spec:ars:req:images.local.registry]
+                        [spec:ars:req:images.local.import]
+                        [spec:ars:req:images.local.copy]
+                        [spec:ars:def:images.local.version]
+                        [spec:ars:req:images.local.status]
+                    )
+                }
+                deps (images.versions crabapple.images)
+                log (
+                    {
+                        at 2026-12-09T14:08:02.579746354Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
+            }
         )
     }
 
@@ -1046,6 +1070,15 @@ children (
                         text "Doing → Done (nplan complete)"
                     }
                 )
+            }
+
+            {
+                id crabapple.prepare
+                title "Prepare a local macOS image from a Tart VM with the guest bootstrap installed"
+                implements {
+                    main ([spec:ars:req:crabapple.images.prepare] [spec:ars:req:crabapple.images.prepare.mount])
+                }
+                deps (images.local crabapple.guest)
             }
         )
     }

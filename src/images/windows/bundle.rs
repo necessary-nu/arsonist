@@ -73,6 +73,7 @@ pub fn build_vm(
         working_dir: config.config.working_dir.filter(|s| !s.is_empty()),
         macos: None,
         windows: Some(metadata),
+        local: None,
     })
 }
 
@@ -97,6 +98,7 @@ pub fn build_container(
         working_dir: config.config.working_dir.filter(|s| !s.is_empty()),
         macos: None,
         windows: Some(metadata),
+        local: None,
     })
 }
 
@@ -130,6 +132,7 @@ pub fn build_kvm(
         working_dir: config.config.working_dir.filter(|s| !s.is_empty()),
         macos: None,
         windows: Some(metadata),
+        local: None,
     })
 }
 

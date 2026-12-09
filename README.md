@@ -122,6 +122,15 @@ sudo arsonist install        # registers launchd daemons
 sudo arsonist snapshot warm  # optional: pre-warm APFS-cloned VM snapshots (~5 s warm vs ~15 s cold)
 ```
 
+A pool can also boot a **local image**, published on the host from a VM's files rather than pulled from a registry. Name it `local/NAME[:TAG]` in the pool's `image`, then publish a directory holding `disk.img`, `nvram.bin` and `macos.json` (`{"hardware_model": "<base64 VZMacHardwareModel.dataRepresentation>"}`) as its next generation:
+
+```sh
+sudo arsonist images import local/xcode:16 /path/to/vm-files
+sudo arsonist status         # image local/xcode:16 (local import 3f2a9c1d0b4e, 2026-12-09 10:00 UTC from /path/to/vm-files)
+```
+
+The import clones the files on APFS (or copies them sparsely elsewhere) and publishes them as `images update` publishes a pull: a new immutable generation, an atomic switch of `current`, and the previous generation kept for rollback. It refuses incomplete or invalid input without touching `current`. The updater never pulls a `local/` image; it reports a pool's local image as up to date once something has been imported, and as failed until then. Each import is a new generation, so a slot's cache is reset and its warm snapshot rebuilt, as after a pull of a new digest.
+
 #### Windows `x86_64` (`windows-container` / `windows-hyperv`)
 
 Enable the Hyper-V and Containers Windows features, install `arsonist-x86_64-windows.exe` and `arrowslit-x86_64-windows.exe`, copy [`config.windows.example.toml`](config.windows.example.toml) to `C:\ProgramData\arsonist\config.toml`, then run from an elevated prompt:
@@ -202,6 +211,7 @@ sudo arsonist ssh-agent public-key   # register on your git host
 | Status (host, slots, daemon, snapshots) | `sudo arsonist status` |
 | Tail or query slot logs | `arsonist slot logs <slot> -f` / `--last 30m` |
 | Pull or sync images | `sudo arsonist images pull <ref>` / `images update` |
+| Publish a local macOS image | `sudo arsonist images import local/<name> <dir>` |
 | Active sandbox runs | `arsonist sandbox list` / `sandbox cancel <id>` |
 | Warm snapshots (macOS & Windows) | `arsonist snapshot list` / `warm [--image <ref>]` / `prune` |
 | Reset a slot's cache disk | `sudo arsonist slot reset-cache <slot>` |

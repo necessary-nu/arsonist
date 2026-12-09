@@ -122,6 +122,29 @@ A guest image needs `arsonist` installed and run by a launch agent at login,
 with the user logging in automatically, as in the test fixture
 (`examples/macos_guest_fixture.rs`).
 
+### Local images
+
+A pool or sandbox can also boot `local/NAME[:TAG]`, an image published on
+the host from files instead of pulled. `arsonist images import local/NAME
+<dir>` takes a directory with the same three files, checks them as a pull's
+are checked (regular, nonempty files; `macos.json` with nothing but a base64
+hardware model), and hands them to the updater's publication
+(`images::publish`): staged in `<generation>.partial`, renamed into place
+with its `image.json`, `current` switched atomically, older generations
+pruned to one. The files are `clonefile`d without their owner, so the
+importer owns the read-only clone, or copied sparsely where APFS cannot
+clone. A failed import removes its staging directory and leaves `current`
+alone.
+
+There is no registry digest, so a generation is named by a SHA-256 over the
+reference, `macos.json` and the import's time: every import is a new
+generation, which the cache policy and the warm snapshot key see as a new
+image. `image.json` records `local/NAME@import:<generation>` and a `local`
+object with the source directory and time, which `arsonist status` shows in
+place of a digest. `images update` never pulls a `local/` reference, and
+`images pull` and `images export` refuse one; `docker.io/local/NAME` still
+names Docker Hub.
+
 ## Warm snapshots
 
 Cold-booting a full macOS VM takes ~15–20 s. On Apple silicon macOS 15+,

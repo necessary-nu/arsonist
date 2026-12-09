@@ -346,6 +346,7 @@ fn slot_state(config: &Config, slot: &str) -> String {
 }
 
 // [spec:ars:req:host.operations]
+// [spec:ars:req:images.local.status]
 pub fn status(config: &Config) -> Result<()> {
     if config.backend == Backend::Firecracker {
         let kernel = images::current_version(&images::kernel_dir(config))?;
@@ -370,7 +371,7 @@ pub fn status(config: &Config) -> Result<()> {
             "        image {}",
             image.map_or_else(
                 || format!("{}, not converted yet", pool.image),
-                |i| i.meta.image
+                |i| images::describe(&i.meta)
             )
         );
     }
@@ -389,7 +390,7 @@ pub fn status(config: &Config) -> Result<()> {
         .collect();
     if !extra_images.is_empty() {
         for (_dir, meta) in &extra_images {
-            println!("image   {}", meta.image);
+            println!("image   {}", images::describe(meta));
         }
         println!();
     }
