@@ -57,7 +57,7 @@ use crate::{
     images::{self, KERNEL_FILE, ROOTFS_FILE},
     info, initramfs,
     net::{self, SlotAddress},
-    protocol::{GuestConfig, SCRATCH_LABEL, VmInfo},
+    protocol::{GuestConfig, SCRATCH_LABEL, SSH_AGENT_PORT, SSH_AUTH_SOCK, VmInfo},
     signals, slot,
     vm::{self, MachineSpec, jail},
 };
@@ -475,6 +475,8 @@ pub struct SandboxManager {
     linux_init_path: Option<PathBuf>,
     #[cfg(unix)]
     linux_init: Mutex<Option<Arc<Vec<u8>>>>,
+    #[cfg(unix)]
+    ssh_agents: Mutex<slot::SshAgents>,
     next_id: AtomicU64,
 }
 
@@ -511,6 +513,8 @@ impl SandboxManager {
             linux_init_path,
             #[cfg(unix)]
             linux_init: Mutex::new(None),
+            #[cfg(unix)]
+            ssh_agents: Mutex::new(slot::SshAgents::default()),
             next_id: AtomicU64::new(1),
         })
     }
@@ -643,6 +647,7 @@ impl SandboxManager {
                         &slot_lease,
                         &validated,
                         &volume_leases,
+                        &self.ssh_agents,
                         io,
                         &cancel,
                     )
@@ -664,6 +669,7 @@ impl SandboxManager {
                         &validated,
                         &volume_leases,
                         &init,
+                        &self.ssh_agents,
                         io,
                         &cancel,
                     )
@@ -704,6 +710,8 @@ impl SandboxManager {
 struct FirecrackerCleanup {
     child: Option<Child>,
     bridges: Option<HostBridgeSet>,
+    ssh_agent: Option<bao_ssh_agent::Serving>,
+    ssh_agent_socket: Option<PathBuf>,
     stdio_socket: Option<PathBuf>,
     allowlist_tap: Option<String>,
     tap_addr: Option<SlotAddress>,
@@ -721,6 +729,10 @@ impl FirecrackerCleanup {
         }
         if let Some(bridges) = self.bridges.take() {
             bridges.revoke();
+        }
+        drop(self.ssh_agent.take());
+        if let Some(sock) = self.ssh_agent_socket.take() {
+            let _ = fs::remove_file(sock);
         }
         if let Some(sock) = self.stdio_socket.take() {
             let _ = fs::remove_file(sock);
@@ -746,14 +758,29 @@ impl Drop for FirecrackerCleanup {
     }
 }
 
-// [spec:ars:req:sandbox.run]
+/// Wire `SSH_AUTH_SOCK` into the guest environment when host-side
+/// `bao-ssh-agent` signing is enabled, replacing any caller-supplied value so
+/// guest SSH clients always reach the host-bridged OpenBao Transit agent.
 #[cfg(unix)]
+fn inject_ssh_agent_env(env: &mut Vec<(String, String)>, enabled: bool) {
+    if !enabled {
+        return;
+    }
+    env.retain(|(k, _)| k != "SSH_AUTH_SOCK");
+    env.push(("SSH_AUTH_SOCK".into(), SSH_AUTH_SOCK.into()));
+}
+
+// [spec:ars:req:sandbox.run]
+// [spec:ars:req:runtime.guest.ssh-agent]
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
 fn run_firecracker(
     config: &Config,
     slot: &SlotLease,
     validated: &ValidatedRun,
     volumes: &[(VolumeLease, String)],
     init: &[u8],
+    ssh_agents: &Mutex<slot::SshAgents>,
     mut io: RunIo,
     cancel: &CancelToken,
 ) -> Result<RunOutcome> {
@@ -784,6 +811,8 @@ fn run_firecracker(
     let mut cleanup = FirecrackerCleanup {
         child: None,
         bridges: None,
+        ssh_agent: None,
+        ssh_agent_socket: None,
         stdio_socket: None,
         allowlist_tap: None,
         tap_addr: None,
@@ -837,8 +866,10 @@ fn run_firecracker(
         }
     };
 
+    let ssh_agent_enabled = config.ssh_agent.is_some();
     let mut env = image.meta.env.clone();
     env.extend(validated.env.iter().cloned());
+    inject_ssh_agent_env(&mut env, ssh_agent_enabled);
 
     let mut guest_file_paths: Vec<String> = config.files.iter().map(|f| f.guest.clone()).collect();
     let mut file_sources: Vec<initramfs::FileSource<'_>> = config
@@ -863,7 +894,7 @@ fn run_firecracker(
         cache_drive: false,
         files: guest_file_paths,
         discard: validated.io_engine == IoEngine::Sync,
-        ssh_agent: false,
+        ssh_agent: ssh_agent_enabled,
         user: image.meta.user.clone(),
         working_dir: image.meta.working_dir.clone(),
         // Always enable vsock stdio for ephemeral runs so the guest reports
@@ -916,6 +947,20 @@ fn run_firecracker(
     fs::set_permissions(&stdio_path, fs::Permissions::from_mode(0o600))?;
     stdio_listener.set_nonblocking(true)?;
     cleanup.stdio_socket = Some(stdio_path);
+
+    if ssh_agent_enabled {
+        let mut agents = ssh_agents.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((background, agent)) = agents.agent_for_name(config, &slot.name)? {
+            let ssh_path = in_jail(&jail::vsock_listener(SSH_AGENT_PORT));
+            let _ = fs::remove_file(&ssh_path);
+            let ssh_listener = UnixListener::bind(&ssh_path)
+                .with_context(|| format!("listening at {}", ssh_path.display()))?;
+            chown(&ssh_path, Some(uid), Some(uid))?;
+            fs::set_permissions(&ssh_path, fs::Permissions::from_mode(0o600))?;
+            cleanup.ssh_agent = Some(background.serve(ssh_listener, agent)?);
+            cleanup.ssh_agent_socket = Some(ssh_path);
+        }
+    }
 
     let bridge_entries: Vec<(PathBuf, _)> = validated
         .bridges
@@ -1267,7 +1312,9 @@ memory = "2G"
         fs::write(&init_path, &elf).unwrap();
 
         let cfg = Arc::new(sample_config());
-        let mgr = SandboxManager::new(cfg).unwrap().with_linux_init(&init_path);
+        let mgr = SandboxManager::new(cfg)
+            .unwrap()
+            .with_linux_init(&init_path);
         let loaded = mgr.load_linux_init().unwrap();
         assert_eq!(&*loaded, &elf);
 
@@ -1291,10 +1338,31 @@ memory = "1G"
             4,
         )
         .unwrap();
-        assert_eq!(parsed.firecracker.init.as_deref(), Some(init_path.as_path()));
+        assert_eq!(
+            parsed.firecracker.init.as_deref(),
+            Some(init_path.as_path())
+        );
         let mgr2 = SandboxManager::new(Arc::new(parsed)).unwrap();
         assert_eq!(&*mgr2.load_linux_init().unwrap(), &elf);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ephemeral_ssh_agent_env_injection() {
+        let mut env = vec![("EXISTING".into(), "1".into())];
+        inject_ssh_agent_env(&mut env, false);
+        assert_eq!(env, vec![("EXISTING".into(), "1".into())]);
+
+        env.push(("SSH_AUTH_SOCK".into(), "/tmp/stale.sock".into()));
+        inject_ssh_agent_env(&mut env, true);
+        assert_eq!(
+            env,
+            vec![
+                ("EXISTING".into(), "1".into()),
+                ("SSH_AUTH_SOCK".into(), SSH_AUTH_SOCK.into()),
+            ]
+        );
     }
 }

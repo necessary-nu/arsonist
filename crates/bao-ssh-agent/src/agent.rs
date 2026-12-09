@@ -278,7 +278,9 @@ pub async fn serve_unix(path: &std::path::Path, agent: Agent) -> Result<()> {
 pub async fn serve_pipe(name: &str, agent: Agent) -> Result<()> {
     use tokio::net::windows::named_pipe::ServerOptions;
 
-    let mut server = ServerOptions::new().first_pipe_instance(true).create(name)?;
+    let mut server = ServerOptions::new()
+        .first_pipe_instance(true)
+        .create(name)?;
     loop {
         server.connect().await?;
         let connected = server;
@@ -363,9 +365,9 @@ mod tests {
 
     #[cfg(unix)]
     use anyhow::bail;
-    use ed25519_dalek::{Signature as DalekSig, Signer as _, SigningKey};
     #[cfg(unix)]
     use ed25519_dalek::Verifier as _;
+    use ed25519_dalek::{Signature as DalekSig, Signer as _, SigningKey};
 
     use super::*;
 
@@ -394,7 +396,10 @@ mod tests {
     impl KeyStore for Memory {
         fn latest(&self) -> Result<(u64, [u8; 32])> {
             let version = self.latest.load(Ordering::SeqCst);
-            Ok((version, Self::signing_key(version).verifying_key().to_bytes()))
+            Ok((
+                version,
+                Self::signing_key(version).verifying_key().to_bytes(),
+            ))
         }
 
         fn sign(&self, version: u64, data: &[u8]) -> Result<[u8; 64]> {
@@ -457,8 +462,8 @@ mod tests {
             let mut out = Vec::new();
             for _ in 0..count {
                 let blob = read_ssh_string(&mut cursor).unwrap().to_vec();
-                let comment = std::str::from_utf8(read_ssh_string(&mut cursor).unwrap())?
-                    .to_owned();
+                let comment =
+                    std::str::from_utf8(read_ssh_string(&mut cursor).unwrap())?.to_owned();
                 out.push((blob, comment));
             }
             assert!(cursor.is_empty());
@@ -563,10 +568,7 @@ mod tests {
         store.latest.store(2, Ordering::SeqCst);
 
         let mut client = served.client();
-        assert_eq!(
-            client.request_identities().unwrap()[0].1,
-            "transit/test v1"
-        );
+        assert_eq!(client.request_identities().unwrap()[0].1, "transit/test v1");
         let sig_bytes = client.sign(&Memory::key_blob(1), b"data").unwrap();
         let sig = DalekSig::from_bytes(&sig_bytes);
         Memory::signing_key(1)

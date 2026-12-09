@@ -5,7 +5,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::{
         fs::{DirBuilderExt, PermissionsExt},
-        net::UnixStream,
+        net::{UnixListener, UnixStream},
         process::CommandExt,
     },
     path::PathBuf,
@@ -19,6 +19,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use bao_ssh_agent::Serving;
 
 use super::{
     STARTUP, STOP, SlotUser, inheritable_fds_above, link, network,
@@ -49,10 +50,15 @@ struct BootCleanup {
     child: Option<Child>,
     control: Option<UnixStream>,
     link: Option<link::Link>,
+    ssh_agent: Option<(Serving, PathBuf)>,
 }
 
 impl BootCleanup {
     fn dispose(&mut self) -> Result<()> {
+        if let Some((serving, socket)) = self.ssh_agent.take() {
+            drop(serving);
+            let _ = fs::remove_file(socket);
+        }
         if let Some(mut child) = self.child.take() {
             terminate(&mut child)?;
             let deadline = Instant::now() + STOP;
@@ -186,6 +192,7 @@ pub(crate) fn run(
     slot: &SlotLease,
     validated: &ValidatedRun,
     volumes: &[(VolumeLease, String)],
+    ssh_agents: &Mutex<crate::slot::SshAgents>,
     mut io: RunIo,
     cancel: &CancelToken,
 ) -> Result<RunOutcome> {
@@ -234,6 +241,7 @@ pub(crate) fn run(
             command,
             validated,
             volumes,
+            ssh_agents,
             &mut io,
             cancel,
             Some(s),
@@ -260,6 +268,7 @@ pub(crate) fn run(
         command,
         validated,
         volumes,
+        ssh_agents,
         &mut io,
         cancel,
         None,
@@ -317,6 +326,7 @@ fn run_once(
     command: &[String],
     validated: &ValidatedRun,
     volumes: &[(VolumeLease, String)],
+    ssh_agents: &Mutex<crate::slot::SshAgents>,
     io: &mut RunIo,
     cancel: &CancelToken,
     snap: Option<&snapshot::Snapshot>,
@@ -330,6 +340,7 @@ fn run_once(
         child: None,
         control: None,
         link: None,
+        ssh_agent: None,
     };
 
     let address = config
@@ -350,8 +361,34 @@ fn run_once(
     .map_err(BootError::BeforeStart)?;
     let (uplink, dns) = build_uplink(config, &validated.network).map_err(BootError::BeforeStart)?;
 
+    let ssh_agent = {
+        let mut agents = ssh_agents.lock().unwrap_or_else(|e| e.into_inner());
+        match agents
+            .agent_for_name(config, &slot.name)
+            .map_err(BootError::BeforeStart)?
+        {
+            Some((background, agent)) => {
+                let run = config.state_dir.join("run");
+                fs::create_dir_all(&run).map_err(|e| BootError::BeforeStart(e.into()))?;
+                let socket = run.join(format!("{}.ssh-agent.sock", slot.name));
+                let _ = fs::remove_file(&socket);
+                let listener = UnixListener::bind(&socket)
+                    .with_context(|| format!("listening at {}", socket.display()))
+                    .map_err(BootError::BeforeStart)?;
+                let serving = background
+                    .serve(listener, agent)
+                    .map_err(BootError::BeforeStart)?;
+                Some((serving, socket))
+            }
+            None => None,
+        }
+    };
+    let ssh_agent_socket = ssh_agent.as_ref().map(|(_, s)| s.clone());
+    let ssh_agent_enabled = ssh_agent.is_some();
+    cleanup.ssh_agent = ssh_agent;
+
     let (link, worker) =
-        link::Link::new(address, uplink, dns, None).map_err(BootError::BeforeStart)?;
+        link::Link::new(address, uplink, dns, ssh_agent_socket).map_err(BootError::BeforeStart)?;
     cleanup.link = Some(link);
 
     let host_bridges: Vec<HostEndpoint> =
@@ -363,6 +400,7 @@ fn run_once(
         &config.files,
         &validated.files,
         validated.stdio,
+        ssh_agent_enabled,
         guest_bridges,
         staged.guest_volumes,
         Some(crate::protocol::VmInfo {
@@ -515,7 +553,9 @@ fn run_once(
                         .context("message from macOS guest")
                         .map_err(|e| map_err(started, e))?;
                     match msg {
-                        ToHost::SshAgent => {}
+                        ToHost::SshAgent => {
+                            link.dial_ssh_agent().map_err(|e| map_err(started, e))?;
+                        }
                         ToHost::Bridge { index } => {
                             let target = host_bridges
                                 .get(index)
@@ -641,6 +681,7 @@ pub(crate) fn pack_job_payload(
     shared_files: &[SharedFile],
     inline_files: &[DecodedFile],
     stdio: bool,
+    ssh_agent: bool,
     bridges: Vec<crate::sandbox::io::GuestEndpoint>,
     volumes: Vec<GuestVolume>,
     info: Option<crate::protocol::VmInfo>,
@@ -685,7 +726,7 @@ pub(crate) fn pack_job_payload(
         agent: command.to_vec(),
         cache: None,
         files: files.len() as u64,
-        ssh_agent: false,
+        ssh_agent,
         stdio,
         bridges,
         volumes,
@@ -733,6 +774,7 @@ mod tests {
                 mode: 0o640,
             }],
             true,
+            false,
             vec![GuestEndpoint::Tcp { port: 4400 }],
             vec![GuestVolume {
                 label: "av-0123456789abc".into(),
@@ -800,6 +842,7 @@ mod tests {
                 data: b"#!/bin/sh\necho hi\n".to_vec(),
                 mode: 0o755,
             }],
+            false,
             false,
             vec![],
             vec![],

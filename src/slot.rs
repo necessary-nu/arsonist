@@ -277,8 +277,12 @@ pub struct SshAgents {
 }
 
 impl SshAgents {
-    /// The agent for the slot's next boot, if the config wants one.
-    pub fn agent(&mut self, config: &Config, slot: &Slot) -> Result<Option<(&Background, Agent)>> {
+    /// The agent for a named slot's next boot, if the config wants one.
+    pub fn agent_for_name(
+        &mut self,
+        config: &Config,
+        slot_name: &str,
+    ) -> Result<Option<(&Background, Agent)>> {
         self.transit = match (&config.ssh_agent, self.transit.take()) {
             (Some(wanted), Some((had, kept))) if had == *wanted => Some((had, kept)),
             (Some(wanted), _) => Some((wanted.clone(), Arc::new(wanted.transit()?))),
@@ -293,8 +297,13 @@ impl SshAgents {
             .zip(self.background.as_ref())
             .map(|((_, transit), background)| {
                 let store: Arc<dyn KeyStore> = transit.clone();
-                (background, Agent::new(store, &slot.name))
+                (background, Agent::new(store, slot_name))
             }))
+    }
+
+    /// The agent for the slot's next boot, if the config wants one.
+    pub fn agent(&mut self, config: &Config, slot: &Slot) -> Result<Option<(&Background, Agent)>> {
+        self.agent_for_name(config, &slot.name)
     }
 }
 
