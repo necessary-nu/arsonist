@@ -46,9 +46,7 @@ fn main() -> anyhow::Result<()> {
         arsonist: &arsonist,
         installs: &[Install {
             host: agent.clone(),
-            guest: PathBuf::from("/Users")
-                .join(user)
-                .join(".arsonist-fixture/buildkite-agent"),
+            guest: format!("/Users/{user}/.arsonist-fixture/buildkite-agent").parse()?,
         }],
     });
     let _ = fs::remove_file(&agent);

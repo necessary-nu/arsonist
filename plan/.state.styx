@@ -177,6 +177,7 @@ derived_priorities (
     {id crabapple.lifecycle, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
     {id crabapple.network, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
     {id crabapple.prepare, priority 11, derived_at 2026-12-09T14:13:11.623158726Z}
+    {id crabapple.prepare-posix-guest-paths, priority 12, derived_at 2026-12-09T15:07:55.752481764Z}
     {id crabapple.sandbox-test-ssh-agent, priority 18, derived_at 2026-12-09T13:50:34.565281071Z}
     {id crabapple.simplify, priority 0, derived_at 2026-12-04T00:45:16.533288Z}
     {id crabapple.spec, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
@@ -288,6 +289,7 @@ assertions (
     {id windows-kvm.non-linux-build, kind @complete, author "brendan@necessary.nu", at 2026-12-09T13:34:31.574345386Z}
     {id crabapple.sandbox-test-ssh-agent, kind @complete, author "brendan@necessary.nu", at 2026-12-09T13:50:33.686287147Z}
     {id windows-kvm.portable-test-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-09T13:58:10.936428031Z}
+    {id crabapple.prepare-posix-guest-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-09T15:07:46.902032932Z}
 )
 
 impl_evidence (

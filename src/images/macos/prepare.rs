@@ -8,7 +8,8 @@
 )]
 
 use std::{
-    path::{Component, Path, PathBuf},
+    fmt,
+    path::{Path, PathBuf},
     str::FromStr,
 };
 
@@ -41,7 +42,69 @@ pub struct Prepare<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Install {
     pub host: PathBuf,
-    pub guest: PathBuf,
+    pub guest: GuestPath,
+}
+
+/// An absolute path inside the macOS guest, below one of [`DATA_ROOTS`].
+/// It is a `/`-separated string rather than a [`Path`], whose separator is
+/// the host's: on Windows a joined `Path` would put `\` into the image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestPath(String);
+
+impl GuestPath {
+    /// Never empty, `.` or `..`.
+    fn components(&self) -> impl Iterator<Item = &str> {
+        self.0.split('/').skip(1)
+    }
+
+    /// `self/relative`, for `relative` made of known-good components.
+    fn join(&self, relative: &str) -> GuestPath {
+        GuestPath(format!("{}/{relative}", self.0))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Where the path is on the guest's Data volume mounted at `mount`.
+    fn on_volume(&self, mount: &Path) -> PathBuf {
+        let mut path = mount.to_path_buf();
+        path.extend(self.components());
+        path
+    }
+}
+
+impl FromStr for GuestPath {
+    type Err = anyhow::Error;
+
+    // [spec:ars:req:crabapple.images.prepare+1]
+    fn from_str(text: &str) -> Result<Self> {
+        let rest = text
+            .strip_prefix('/')
+            .with_context(|| format!("{text}: a guest path must be absolute"))?;
+        let components: Vec<&str> = rest.split('/').collect();
+        ensure!(
+            components
+                .iter()
+                .all(|c| !c.is_empty() && *c != "." && *c != ".." && !c.contains('\0')),
+            "{text}: a guest path must not contain empty, . or .. components"
+        );
+        ensure!(
+            DATA_ROOTS.iter().any(|root| {
+                let root: Vec<&str> = root[1..].split('/').collect();
+                components.len() > root.len() && components.starts_with(&root)
+            }),
+            "{text}: a guest path must be below {}",
+            DATA_ROOTS.join(", ")
+        );
+        Ok(GuestPath(text.to_owned()))
+    }
+}
+
+impl fmt::Display for GuestPath {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 impl FromStr for Install {
@@ -53,44 +116,11 @@ impl FromStr for Install {
             .split_once('=')
             .with_context(|| format!("{text}: expected HOST_PATH=GUEST_PATH"))?;
         ensure!(!host.is_empty(), "{text}: the host path is empty");
-        let guest = PathBuf::from(guest);
-        data_relative(&guest)?;
         Ok(Install {
             host: host.into(),
-            guest,
+            guest: guest.parse()?,
         })
     }
-}
-
-/// `guest` relative to the Data volume's root, refused unless it is an
-/// absolute, normal path below one of [`DATA_ROOTS`].
-// [spec:ars:req:crabapple.images.prepare+1]
-fn data_relative(guest: &Path) -> Result<PathBuf> {
-    let mut components = guest.components();
-    ensure!(
-        components.next() == Some(Component::RootDir),
-        "{}: a guest path must be absolute",
-        guest.display()
-    );
-    ensure!(
-        components
-            .clone()
-            .all(|c| matches!(c, Component::Normal(_))),
-        "{}: a guest path must not contain . or ..",
-        guest.display()
-    );
-    let relative = components.as_path().to_path_buf();
-    ensure!(
-        DATA_ROOTS.iter().any(|root| {
-            guest
-                .strip_prefix(root)
-                .is_ok_and(|rest| rest.components().next().is_some())
-        }),
-        "{}: a guest path must be below {}",
-        guest.display(),
-        DATA_ROOTS.join(", ")
-    );
-    Ok(relative)
 }
 
 /// A short user name as macOS makes them, so it is one path component and
@@ -208,9 +238,9 @@ fn check_mounted(info: &Value, data: &str) -> Result<()> {
 /// The launch agent that starts the guest's bootstrap at login, as an XML
 /// property list.
 // [spec:ars:req:crabapple.images.prepare+1]
-fn launch_agent(guest_dir: &Path) -> String {
-    let escape = |path: PathBuf| {
-        path.to_string_lossy()
+fn launch_agent(guest_dir: &GuestPath) -> String {
+    let escape = |path: GuestPath| {
+        path.as_str()
             .replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('>', "&gt;")
@@ -274,7 +304,6 @@ mod mac {
         );
         for install in prepare.installs {
             fs::metadata(&install.host).with_context(|| format!("{}", install.host.display()))?;
-            data_relative(&install.guest)?;
         }
         let tart_config = prepare.tart_vm.join("config.json");
         let metadata = tart_metadata(
@@ -416,15 +445,15 @@ mod mac {
 
     // [spec:ars:req:crabapple.images.prepare+1]
     fn install(prepare: &Prepare, mount: &Path) -> Result<()> {
-        let home = Path::new("/Users").join(prepare.user);
+        let home: GuestPath = format!("/Users/{}", prepare.user).parse()?;
         ensure!(
-            fs::symlink_metadata(mount.join(data_relative(&home)?)).is_ok_and(|m| m.is_dir()),
-            "the image has no {}",
-            home.display()
+            fs::symlink_metadata(home.on_volume(mount)).is_ok_and(|m| m.is_dir()),
+            "the image has no {home}"
         );
+        let login_window: GuestPath = "/Library/Preferences/com.apple.loginwindow.plist".parse()?;
         let autologin = Cmd::new("/usr/bin/plutil")
             .args(["-extract", "autoLoginUser", "raw", "-o", "-"])
-            .arg(mount.join("Library/Preferences/com.apple.loginwindow.plist"))
+            .arg(login_window.on_volume(mount))
             .run();
         match autologin {
             Ok(out) if out.stdout.trim() == prepare.user => {}
@@ -439,15 +468,14 @@ mod mac {
             ),
         }
         let guest_dir = home.join(".arsonist");
-        copy_in(mount, prepare.arsonist, &guest_dir.join("arsonist"))?;
+        let guest_arsonist = guest_dir.join("arsonist");
+        copy_in(mount, prepare.arsonist, &guest_arsonist)?;
         fs::set_permissions(
-            mount.join(data_relative(&guest_dir.join("arsonist"))?),
+            guest_arsonist.on_volume(mount),
             fs::Permissions::from_mode(0o755),
         )?;
-        let agent = home
-            .join("Library/LaunchAgents")
-            .join(format!("{LAUNCH_AGENT}.plist"));
-        let target = mount.join(data_relative(&agent)?);
+        let agent = home.join(&format!("Library/LaunchAgents/{LAUNCH_AGENT}.plist"));
+        let target = agent.on_volume(mount);
         make_parents(mount, &target)?;
         write_file(
             &target,
@@ -461,11 +489,7 @@ mod mac {
             .run()?;
         for install in prepare.installs {
             copy_in(mount, &install.host, &install.guest)?;
-            info!(
-                "installed {} at {}",
-                install.host.display(),
-                install.guest.display()
-            );
+            info!("installed {} at {}", install.host.display(), install.guest);
         }
         Ok(())
     }
@@ -505,8 +529,8 @@ mod mac {
     /// Copy the host's `host`, a file or a directory tree, to `guest` on
     /// the image mounted at `mount`.
     // [spec:ars:req:crabapple.images.prepare+1]
-    fn copy_in(mount: &Path, host: &Path, guest: &Path) -> Result<()> {
-        let target = mount.join(data_relative(guest)?);
+    fn copy_in(mount: &Path, host: &Path, guest: &GuestPath) -> Result<()> {
+        let target = guest.on_volume(mount);
         make_parents(mount, &target)?;
         let metadata = fs::metadata(host).with_context(|| format!("{}", host.display()))?;
         copy_entry(host, &metadata, &target)
@@ -593,10 +617,20 @@ mod tests {
     fn installs_land_only_on_the_data_volume() {
         let install: Install = "/opt/cicada/bin/deno=/usr/local/bin/deno".parse().unwrap();
         assert_eq!(install.host, Path::new("/opt/cicada/bin/deno"));
-        assert_eq!(install.guest, Path::new("/usr/local/bin/deno"));
+        assert_eq!(install.guest.as_str(), "/usr/local/bin/deno");
+        let agent: GuestPath = "/Users/admin/.cicada/cicada-agent".parse().unwrap();
+        let mount = Path::new("mnt");
         assert_eq!(
-            data_relative(Path::new("/Users/admin/.cicada/cicada-agent")).unwrap(),
-            Path::new("Users/admin/.cicada/cicada-agent")
+            agent.on_volume(mount),
+            mount
+                .join("Users")
+                .join("admin")
+                .join(".cicada")
+                .join("cicada-agent")
+        );
+        assert_eq!(
+            agent.join("bin/deno").as_str(),
+            "/Users/admin/.cicada/cicada-agent/bin/deno"
         );
         for bad in [
             "deno",
@@ -607,7 +641,11 @@ mod tests {
             "deno=/usr/local",
             "deno=/Users",
             "deno=/usr/local/../bin/deno",
+            "deno=/usr/local/./bin/deno",
+            "deno=/usr/local//deno",
+            "deno=/usr/local/bin/",
             "deno=/usr/localfoo/deno",
+            "deno=\\usr\\local\\bin\\deno",
         ] {
             assert!(bad.parse::<Install>().is_err(), "{bad}");
         }
@@ -691,13 +729,13 @@ mod tests {
     // [spec:ars:req:crabapple.images.prepare+1/test]
     #[test]
     fn launch_agent_runs_the_guest_bootstrap_at_login() {
-        let plist = launch_agent(Path::new("/Users/admin/.arsonist"));
+        let plist = launch_agent(&"/Users/admin/.arsonist".parse().unwrap());
         assert!(plist.contains(&format!("<string>{LAUNCH_AGENT}</string>")));
         assert!(plist.contains(
             "<array>\n\t\t<string>/Users/admin/.arsonist/arsonist</string>\n\t\t<string>macos-guest</string>\n\t</array>"
         ));
         assert!(plist.contains("<key>RunAtLoad</key>\n\t<true/>"));
         assert!(plist.contains("<string>/Users/admin/.arsonist/guest.log</string>"));
-        assert!(launch_agent(Path::new("/Users/a&b")).contains("/Users/a&amp;b/arsonist"));
+        assert!(launch_agent(&"/Users/a&b".parse().unwrap()).contains("/Users/a&amp;b/arsonist"));
     }
 }

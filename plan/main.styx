@@ -1096,6 +1096,29 @@ children (
                     }
                 )
             }
+
+            {
+                id crabapple.prepare-posix-guest-paths
+                title "Build prepare-macos guest paths as POSIX strings on every host"
+                kind @fix
+                deps (crabapple.prepare)
+                sealed true
+                log (
+                    {
+                        at 2026-12-09T15:06:36.324749551Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-09T15:07:46.902032932Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 
