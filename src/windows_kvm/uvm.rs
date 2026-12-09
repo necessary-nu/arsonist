@@ -423,7 +423,7 @@ mod tests {
             &format!(
                 r#"
 backend = "windows-kvm"
-state_dir = "{}"
+state_dir = '{}'
 
 [windows_kvm]
 uvm_image = "ghcr.io/example/win2025-uvm:latest"
@@ -458,10 +458,9 @@ memory = "2G"
             .unwrap(),
         )
         .unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(
+        images::set_current(
+            &images::image_dir(&cfg, "ghcr.io/example/win2025-uvm:latest"),
             "aaa",
-            images::image_dir(&cfg, "ghcr.io/example/win2025-uvm:latest").join("current"),
         )
         .unwrap();
 

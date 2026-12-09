@@ -116,7 +116,7 @@ pub fn current_version(dir: &Path) -> Result<Option<Version>> {
     }))
 }
 
-fn set_current(dir: &Path, name: &str) -> Result<()> {
+pub(crate) fn set_current(dir: &Path, name: &str) -> Result<()> {
     let next = dir.join("current.next");
     let _ = fs::remove_file(&next);
     #[cfg(unix)]

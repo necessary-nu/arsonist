@@ -140,7 +140,7 @@ mod tests {
             &format!(
                 r#"
 backend = "windows-kvm"
-state_dir = "{}"
+state_dir = '{}'
 
 [runner]
 command = ['C:\runner\run.exe']

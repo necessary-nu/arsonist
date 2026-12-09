@@ -2380,6 +2380,29 @@ children (
                     }
                 )
             }
+
+            {
+                id windows-kvm.portable-test-paths
+                title "Make windows-kvm UVM and cache tests portable to Windows host paths"
+                kind @fix
+                deps (windows-kvm.non-linux-build)
+                sealed true
+                log (
+                    {
+                        at 2026-12-09T13:57:24.670666836Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-09T13:58:10.936428031Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 )
