@@ -873,6 +873,7 @@ mod tests {
                 child: None,
                 control: None,
                 link: None,
+                ssh_agent: None,
             };
             assert!(boot_dir.exists());
         }

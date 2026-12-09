@@ -1024,6 +1024,29 @@ children (
                     }
                 )
             }
+
+            {
+                id crabapple.sandbox-test-ssh-agent
+                title "Fix macOS test build: initialize BootCleanup ssh_agent in Apple sandbox tests"
+                kind @fix
+                deps (sandbox.runtime windows-kvm.non-linux-build)
+                sealed true
+                log (
+                    {
+                        at 2026-12-09T13:49:51.878036466Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-09T13:50:33.686287147Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 
