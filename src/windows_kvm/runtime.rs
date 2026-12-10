@@ -254,7 +254,7 @@ impl Runtime for WindowsKvmRuntime {
     // [spec:ars:req:windows-kvm.lifecycle]
     fn prepare(&mut self, config: &Config, slot: &Slot) -> Result<Option<Self::Boot>> {
         let pool = config.pool(slot);
-        let Some(image) = images::current_version(&images::image_dir(config, &pool.image))? else {
+        let Some(image) = images::current_image(config, &pool.image)? else {
             return Ok(None);
         };
         #[cfg(target_os = "linux")]

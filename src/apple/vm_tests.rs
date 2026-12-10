@@ -128,7 +128,8 @@ env = {{ PATH = "{home}/.arsonist-fixture:/usr/bin:/bin:/usr/sbin:/sbin", FIXTUR
     let macos: Metadata =
         serde_json::from_slice(&fs::read(fixture.join("macos.json")).unwrap()).unwrap();
     let meta = Meta {
-        image: "fixture@sha256:0".into(),
+        image: format!("docker.io/library/fixture@sha256:{}", "0".repeat(64)),
+        reference: Some("docker.io/library/fixture:latest".into()),
         macos: Some(macos),
         ..Default::default()
     };
@@ -146,9 +147,7 @@ env = {{ PATH = "{home}/.arsonist-fixture:/usr/bin:/bin:/usr/sbin:/sbin", FIXTUR
 fn boot(runtime: &mut AppleRuntime, config: &Config, drain: bool) -> (bool, Option<bool>) {
     let mut boot = runtime.prepare(config, &config.slots[0]).unwrap().unwrap();
     // Stand in for the OpenBao agent, which needs OpenBao.
-    let image = images::current_version(&images::image_dir(config, "fixture"))
-        .unwrap()
-        .unwrap();
+    let image = images::current_image(config, "fixture").unwrap().unwrap();
     boot.outgoing = job(config, &config.slots[0], &image, "fixture", true).unwrap();
     boot.link.ssh_agent = Some(ssh_agent(&config.state_dir));
     boot.start().unwrap();
@@ -390,7 +389,8 @@ memory = "8G"
     let macos: Metadata =
         serde_json::from_slice(&fs::read(fixture.join("macos.json")).unwrap()).unwrap();
     let meta = Meta {
-        image: "fixture@sha256:0".into(),
+        image: format!("docker.io/library/fixture@sha256:{}", "0".repeat(64)),
+        reference: Some("docker.io/library/fixture:latest".into()),
         macos: Some(macos),
         ..Default::default()
     };

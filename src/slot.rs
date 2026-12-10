@@ -554,8 +554,8 @@ impl supervisor::Runtime for LinuxRuntime {
 
     // [spec:ars:req:runtime.slots.ready-artifacts]
     fn prepare(&mut self, config: &Config, slot: &Slot) -> Result<Option<Boot>> {
-        let kernel = images::current_version(&images::kernel_dir(config))?;
-        let image = images::current_version(&images::image_dir(config, &config.pool(slot).image))?;
+        let kernel = images::current_kernel(config)?;
+        let image = images::current_image(config, &config.pool(slot).image)?;
         let (Some(kernel), Some(image)) = (kernel, image) else {
             return Ok(None);
         };

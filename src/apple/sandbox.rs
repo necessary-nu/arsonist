@@ -196,7 +196,7 @@ pub(crate) fn run(
     mut io: RunIo,
     cancel: &CancelToken,
 ) -> Result<RunOutcome> {
-    let image = images::current_version(&images::image_dir(config, &validated.image))?
+    let image = images::current_image(config, &validated.image)?
         .with_context(|| format!("image {} is not installed", validated.image))?;
     let macos = image
         .meta

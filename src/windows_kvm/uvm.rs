@@ -80,13 +80,11 @@ pub fn plan_uvm_container(
     let uvm_ref = config.windows_kvm.uvm_image.as_deref().context(
         "windows_kvm.uvm_image must be configured to run Windows OCI container images on windows-kvm",
     )?;
-    let uvm_image = images::current_version(&images::image_dir(config, uvm_ref))?.with_context(
-        || {
-            format!(
-                "windows_kvm.uvm_image {uvm_ref} is not installed; run `arsonist images pull {uvm_ref}`"
-            )
-        },
-    )?;
+    let uvm_image = images::current_image(config, uvm_ref)?.with_context(|| {
+        format!(
+            "windows_kvm.uvm_image {uvm_ref} is not installed; run `arsonist images pull {uvm_ref}`"
+        )
+    })?;
     ensure!(
         win_images::kvm_base_disk(&uvm_image.dir).is_some(),
         "windows_kvm.uvm_image {uvm_ref} must contain /disk.qcow2 or /disk.vhdx"
@@ -448,6 +446,7 @@ memory = "2G"
             uvm_dir.join("image.json"),
             serde_json::to_vec(&Meta {
                 image: "ghcr.io/example/win2025-uvm@sha256:aaa".into(),
+                reference: Some("ghcr.io/example/win2025-uvm:latest".into()),
                 windows: Some(WinMeta {
                     os_build: Some(26100),
                     enable_ui: false,

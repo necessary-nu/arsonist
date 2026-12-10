@@ -815,9 +815,8 @@ fn run_firecracker(
     mut io: RunIo,
     cancel: &CancelToken,
 ) -> Result<RunOutcome> {
-    let kernel = images::current_version(&images::kernel_dir(config))?
-        .context("kernel image is not installed")?;
-    let image = images::current_version(&images::image_dir(config, &validated.image))?
+    let kernel = images::current_kernel(config)?.context("kernel image is not installed")?;
+    let image = images::current_image(config, &validated.image)?
         .with_context(|| format!("image {} is not installed", validated.image))?;
 
     let command = match &validated.command {

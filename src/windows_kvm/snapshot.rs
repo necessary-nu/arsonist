@@ -557,7 +557,7 @@ pub fn warm_all(config: &Config, filter_image: Option<&str>) -> Result<usize> {
         {
             continue;
         }
-        let Some(image) = images::current_version(&images::image_dir(config, &pool.image))? else {
+        let Some(image) = images::current_image(config, &pool.image)? else {
             continue;
         };
         if win_images::kvm_base_disk(&image.dir).is_none() {
@@ -590,7 +590,7 @@ pub fn prune_all(config: &Config) -> Result<usize> {
     let mut keep = std::collections::HashSet::new();
     for slot in &config.slots {
         let pool = config.pool(slot);
-        if let Ok(Some(image)) = images::current_version(&images::image_dir(config, &pool.image))
+        if let Ok(Some(image)) = images::current_image(config, &pool.image)
             && let Ok(addr) = config.network.subnet.slot(slot.index)
         {
             let key = snapshot_key(&SnapshotKeyInput {

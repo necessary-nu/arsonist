@@ -21,7 +21,8 @@ use crate::{
     backend::Backend,
     config::Config,
     images::{
-        Local, Meta, Version, acquire_images_lock, check_local, current_version, image_dir, publish,
+        Local, Meta, Version, acquire_images_lock, canonical_reference, check_local,
+        current_version, image_dir, publish,
     },
 };
 
@@ -111,6 +112,7 @@ pub(in crate::images) fn publish_import(
     at: SystemTime,
 ) -> Result<Version> {
     check_local(image)?;
+    let reference = canonical_reference(image)?;
     let input = read_input(source)?;
     let since_epoch = at.duration_since(UNIX_EPOCH)?;
     let name = generation(image, &input.metadata_bytes, since_epoch.as_nanos());
@@ -124,7 +126,7 @@ pub(in crate::images) fn publish_import(
         }),
         ..Default::default()
     };
-    publish(dir, &name, &pinned, &mut |staging| {
+    publish(dir, &name, &pinned, &reference, &mut |staging| {
         for (file, length) in [(DISK_FILE, input.disk), (NVRAM_FILE, input.nvram)] {
             let from = input.source.join(file);
             let to = staging.join(file);
@@ -300,7 +302,7 @@ mod tests {
         // Where a slot or sandbox booting the pool's image looks for it.
         let pool = config.pools.values().next().unwrap();
         let dir = images::image_dir(&config, &pool.image);
-        assert_eq!(dir, config.state_dir.join("images").join("local_xcode_16"));
+        assert_eq!(dir, images::image_dir(&config, "local/xcode:16"));
 
         let first = publish_import(&dir, "local/xcode:16", &source, at(1_796_810_400)).unwrap();
         let current = images::current_version(&dir).unwrap().unwrap();
@@ -309,6 +311,7 @@ mod tests {
         assert_eq!(name.len(), 64);
         assert!(name.bytes().all(|b| b.is_ascii_hexdigit()));
         assert_eq!(current.meta.image, format!("local/xcode:16@import:{name}"));
+        assert_eq!(current.meta.reference.as_deref(), Some("local/xcode:16"));
         assert_eq!(
             current.meta.macos,
             Some(Metadata {
@@ -443,10 +446,16 @@ mod tests {
 
         // A failure while staging leaves the same.
         assert!(
-            images::publish(&dir, &"f".repeat(64), "failing", &mut |staging| {
-                fs::write(staging.join(DISK_FILE), b"partial")?;
-                bail!("the copy failed")
-            })
+            images::publish(
+                &dir,
+                &"f".repeat(64),
+                "failing",
+                "local/xcode:16",
+                &mut |staging| {
+                    fs::write(staging.join(DISK_FILE), b"partial")?;
+                    bail!("the copy failed")
+                }
+            )
             .is_err()
         );
         assert_eq!(

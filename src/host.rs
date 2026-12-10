@@ -349,7 +349,7 @@ fn slot_state(config: &Config, slot: &str) -> String {
 // [spec:ars:req:images.local.status]
 pub fn status(config: &Config) -> Result<()> {
     if config.backend == Backend::Firecracker {
-        let kernel = images::current_version(&images::kernel_dir(config))?;
+        let kernel = images::current_kernel(config)?;
         println!(
             "kernel  {}",
             kernel.map_or_else(
@@ -359,7 +359,7 @@ pub fn status(config: &Config) -> Result<()> {
         );
     }
     for pool in config.pools.values() {
-        let image = images::current_version(&images::image_dir(config, &pool.image))?;
+        let image = images::current_image(config, &pool.image)?;
         println!(
             "pool    {}: {} x {} vCPU, {} GiB",
             pool.name,

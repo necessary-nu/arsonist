@@ -375,7 +375,7 @@ pub fn run(
     cancel: &CancelToken,
 ) -> Result<RunOutcome> {
     config.backend.check_host()?;
-    let image = images::current_version(&images::image_dir(config, &validated.image))?
+    let image = images::current_image(config, &validated.image)?
         .with_context(|| format!("image {} is not installed", validated.image))?;
 
     let boot_dir = slot.boot_dir(config);

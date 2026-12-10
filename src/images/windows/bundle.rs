@@ -66,6 +66,7 @@ pub fn build_vm(
     fs::remove_dir_all(directory.join("blobs"))?;
     Ok(Meta {
         image: reference.pinned(&resolved.digest),
+        reference: None,
         env: parse_env(config.config.env.as_deref().unwrap_or_default()),
         entrypoint: config.config.entrypoint.unwrap_or_default(),
         cmd: config.config.cmd.unwrap_or_default(),
@@ -91,6 +92,7 @@ pub fn build_container(
     fs::remove_dir_all(directory.join("blobs"))?;
     Ok(Meta {
         image: reference.pinned(&resolved.digest),
+        reference: None,
         env: parse_env(config.config.env.as_deref().unwrap_or_default()),
         entrypoint: config.config.entrypoint.unwrap_or_default(),
         cmd: config.config.cmd.unwrap_or_default(),
@@ -125,6 +127,7 @@ pub fn build_kvm(
     fs::remove_dir_all(directory.join("blobs"))?;
     Ok(Meta {
         image: reference.pinned(&resolved.digest),
+        reference: None,
         env: parse_env(config.config.env.as_deref().unwrap_or_default()),
         entrypoint: config.config.entrypoint.unwrap_or_default(),
         cmd: config.config.cmd.unwrap_or_default(),

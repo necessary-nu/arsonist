@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T08:32:07.236100016Z
+last_sync_at 2026-12-10T08:38:32.330284259Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -878,6 +878,16 @@ impl_evidence (
         {impl_name main, rule security.dependencies}
     ), rule_versions_seen (
         {id security.dependencies, version 0}
+    )}
+    {id security-hardening.image-reference-identity, covered_rules (
+        images.versions.directory
+        images.versions.identity
+    ), covered_claims (
+        {impl_name main, rule images.versions.directory}
+        {impl_name main, rule images.versions.identity}
+    ), rule_versions_seen (
+        {id images.versions.directory, version 2}
+        {id images.versions.identity, version 0}
     )}
     {id security-hardening.openbao-origin, covered_rules (
         security.transit.address

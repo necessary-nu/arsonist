@@ -29,11 +29,17 @@ pub const KERNEL_FILE: &str = "vmlinux";
 pub const ROOTFS_FILE: &str = "rootfs.erofs";
 pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-// [spec:ars:def:images.versions.directory+1]
+// [spec:ars:def:images.versions.directory+2]
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
     /// `registry/repository@sha256:…`
     pub image: String,
+    /// The complete canonical reference the generation was published for.
+    /// `image` pins the manifest converted, which is not the digest a
+    /// reference pinning an index names. Absent from generations published
+    /// before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
     /// The image config's `Env`, which Docker would have set.
     #[serde(default)]
     pub env: Vec<(String, String)>,
@@ -97,21 +103,123 @@ pub fn kernel_dir(config: &Config) -> PathBuf {
     config.state_dir.join("kernel")
 }
 
-/// One directory per configured ref, tag included, digest left out.
-// [spec:ars:def:images.versions.directory+1]
-pub fn image_dir(config: &Config, image: &str) -> PathBuf {
-    let without_digest = image.split('@').next().unwrap_or(image);
-    let name: String = without_digest
+/// A registry image with its registry and repository spelled out, `latest`
+/// when it names neither tag nor digest, and its digest kept; a local image
+/// as written.
+// [spec:ars:def:images.versions.directory+2]
+pub fn canonical_reference(image: &str) -> Result<String> {
+    if is_local(image) {
+        check_local(image)?;
+        return Ok(image.to_string());
+    }
+    let mut reference = Reference::parse(image)?;
+    if reference.tag.is_none() && reference.digest.is_none() {
+        reference.tag = Some("latest".into());
+    }
+    Ok(reference.to_string())
+}
+
+/// The directories named before keys were hashed never contain it, so a
+/// name without it is a directory no current reference can select.
+const KEY_SEPARATOR: char = '+';
+const KEY_HINT_LEN: usize = 48;
+
+/// A readable hint, then the SHA-256 of the complete canonical reference.
+/// An invalid reference is hashed as written: every canonical reference is
+/// valid, so it cannot collide with one, and nothing is converted for it.
+// [spec:ars:def:images.versions.directory+2]
+// [spec:ars:req:images.versions.identity]
+fn ref_key(image: &str) -> String {
+    let canonical = canonical_reference(image).unwrap_or_else(|_| image.to_string());
+    let hint: String = canonical
+        .split('@')
+        .next()
+        .unwrap_or_default()
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-' {
                 c
             } else {
                 '_'
             }
         })
+        .take(KEY_HINT_LEN)
         .collect();
-    config.state_dir.join("images").join(name)
+    format!(
+        "{hint}{KEY_SEPARATOR}{}",
+        crate::registry::sha256_hex(canonical.as_bytes())
+    )
+}
+
+fn is_ref_key(name: &str) -> bool {
+    name.rsplit_once(KEY_SEPARATOR).is_some_and(|(hint, hash)| {
+        hint.len() <= KEY_HINT_LEN
+            && hint
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_'))
+            && hash.len() == 64
+            && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// One directory per complete canonical reference, tag and digest included.
+// [spec:ars:def:images.versions.directory+2]
+// [spec:ars:req:images.versions.identity]
+pub fn image_dir(config: &Config, image: &str) -> PathBuf {
+    config.state_dir.join("images").join(ref_key(image))
+}
+
+/// Refuse a generation unless its record is a conversion of `image`: the
+/// same registry and repository, the digest `image` pins, and, once
+/// recorded, the same complete reference.
+// [spec:ars:req:images.versions.identity]
+pub fn verify(meta: &Meta, image: &str) -> Result<()> {
+    let canonical = canonical_reference(image)?;
+    let mismatch = || {
+        format!(
+            "the generation recorded as {} is not a conversion of {canonical}",
+            meta.image
+        )
+    };
+    if let Some(recorded) = &meta.reference {
+        ensure!(
+            *recorded == canonical,
+            "{}: it was published for {recorded}",
+            mismatch()
+        );
+    }
+    if is_local(&canonical) {
+        let generation = meta
+            .image
+            .strip_prefix(canonical.as_str())
+            .and_then(|rest| rest.strip_prefix("@import:"));
+        ensure!(
+            meta.local.is_some() && generation.is_some_and(|g| !g.is_empty()),
+            "{}",
+            mismatch()
+        );
+        return Ok(());
+    }
+    let reference = Reference::parse(&canonical)?;
+    let (name, digest) = meta
+        .image
+        .split_once('@')
+        .unwrap_or((meta.image.as_str(), ""));
+    ensure!(
+        meta.local.is_none() && name == reference.name(),
+        "{}",
+        mismatch()
+    );
+    if let Some(pinned) = &reference.digest {
+        // A pinned index selects a manifest with another digest: only the
+        // recorded reference, compared above, can vouch for that selection.
+        ensure!(
+            digest == pinned || meta.reference.is_some(),
+            "{}",
+            mismatch()
+        );
+    }
+    Ok(())
 }
 
 fn read_current(dir: &Path) -> Result<Option<PathBuf>> {
@@ -137,20 +245,75 @@ fn read_current(dir: &Path) -> Result<Option<PathBuf>> {
     }
 }
 
+/// The generation `dir/current` selects. In a directory named for a
+/// reference, it must have been published for that reference.
+// [spec:ars:req:images.versions.identity]
 pub fn current_version(dir: &Path) -> Result<Option<Version>> {
     let Some(target) = read_current(dir)? else {
         return Ok(None);
     };
     let version_dir = dir.join(target);
     let meta_path = version_dir.join(META);
-    let meta = serde_json::from_slice(
+    let meta: Meta = serde_json::from_slice(
         &fs::read(&meta_path).with_context(|| format!("{}", meta_path.display()))?,
     )
     .with_context(|| format!("{}", meta_path.display()))?;
+    if let Some(key) = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| is_ref_key(name))
+    {
+        let reference = meta
+            .reference
+            .as_deref()
+            .with_context(|| format!("{} records no reference", meta_path.display()))?;
+        ensure!(
+            ref_key(reference) == key,
+            "{} was published for {reference}, which this directory is not named for",
+            meta_path.display()
+        );
+        verify(&meta, reference).with_context(|| format!("{}", meta_path.display()))?;
+    }
     Ok(Some(Version {
         dir: version_dir,
         meta,
     }))
+}
+
+/// The current generation of `image`, refused unless it is a conversion of
+/// exactly that reference.
+// [spec:ars:req:images.versions.identity]
+pub fn current_image(config: &Config, image: &str) -> Result<Option<Version>> {
+    canonical_reference(image)?;
+    let Some(version) = current_version(&image_dir(config, image))? else {
+        return Ok(None);
+    };
+    verify(&version.meta, image).with_context(|| format!("{}", version.dir.display()))?;
+    Ok(Some(version))
+}
+
+/// The current kernel, refused unless it is a conversion of the configured
+/// kernel image: the kernel's directory is not named for a reference.
+// [spec:ars:req:images.versions.identity]
+pub fn current_kernel(config: &Config) -> Result<Option<Version>> {
+    let Some(version) = current_version(&kernel_dir(config))? else {
+        return Ok(None);
+    };
+    verify(&version.meta, &config.kernel.image)
+        .with_context(|| format!("{}", version.dir.display()))?;
+    Ok(Some(version))
+}
+
+fn read_meta(version_dir: &Path) -> Option<Meta> {
+    serde_json::from_slice(&fs::read(version_dir.join(META)).ok()?).ok()
+}
+
+/// Replaces `image.json` whole, so a reader never sees half a record.
+fn write_meta(version_dir: &Path, meta: &Meta) -> Result<()> {
+    let next = version_dir.join(format!("{META}.next"));
+    fs::write(&next, serde_json::to_vec_pretty(meta)?)?;
+    fs::rename(&next, version_dir.join(META))?;
+    Ok(())
 }
 
 pub(crate) fn set_current(dir: &Path, name: &str) -> Result<()> {
@@ -217,35 +380,44 @@ fn update(client: &mut Client, dir: &Path, image: &str, build: Build) -> Result<
         !is_local(image),
         "{image} is a local image, published by `arsonist images import`, not pulled"
     );
+    let canonical = canonical_reference(image)?;
     let reference = Reference::parse(image)?;
     let resolved = client.resolve(&reference)?;
     let hex = &resolved.digest["sha256:".len()..];
     let pinned = reference.pinned(&resolved.digest);
-    publish(dir, hex, &pinned, &mut |partial| {
+    publish(dir, hex, &pinned, &canonical, &mut |partial| {
         build(client, &reference, &resolved, partial)
     })
 }
 
-/// Make `dir/name` the current generation, building it in a staging
-/// directory first unless it is already complete. A failed build leaves
-/// `current` alone and removes its staging directory. Returns whether
+/// Make `dir/name` the current generation of `reference`, building it in a
+/// staging directory first unless it is already complete. A failed build
+/// leaves `current` alone and removes its staging directory. Returns whether
 /// `current` moved.
 // [spec:ars:req:images.versions]
+// [spec:ars:req:images.versions.identity]
 pub(crate) fn publish(
     dir: &Path,
     name: &str,
-    label: &str,
+    pinned: &str,
+    reference: &str,
     build: &mut dyn FnMut(&Path) -> Result<Meta>,
 ) -> Result<bool> {
     let version_dir = dir.join(name);
-    if let Some(current) = current_version(dir)?
-        && current.dir == version_dir
-    {
-        return Ok(false);
-    }
-
-    fs::create_dir_all(dir)?;
-    if !version_dir.join(META).exists() {
+    // A complete generation pinned to the same manifest is its conversion
+    // whichever reference selected it, so it is recorded for this one rather
+    // than converted again. Any other record is rebuilt, never selected.
+    let complete = read_meta(&version_dir).filter(|meta| meta.image == pinned);
+    if let Some(mut meta) = complete {
+        if meta.reference.as_deref() != Some(reference) {
+            meta.reference = Some(reference.to_string());
+            write_meta(&version_dir, &meta)?;
+        }
+        if read_current(dir)?.is_some_and(|current| dir.join(current) == version_dir) {
+            return Ok(false);
+        }
+    } else {
+        fs::create_dir_all(dir)?;
         if version_dir.exists() {
             windows::destroy_container_layers(&version_dir);
             let _ = fs::remove_dir_all(&version_dir);
@@ -254,9 +426,9 @@ pub(crate) fn publish(
         windows::destroy_container_layers(&partial);
         let _ = fs::remove_dir_all(&partial);
         fs::create_dir_all(&partial)?;
-        info!("converting {label}");
+        info!("converting {pinned}");
         let started = Instant::now();
-        let meta = match build(&partial) {
+        let mut meta = match build(&partial) {
             Ok(meta) => meta,
             Err(e) => {
                 windows::destroy_container_layers(&partial);
@@ -271,11 +443,12 @@ pub(crate) fn publish(
         {
             windows::finalize_container_layers(&version_dir, win_meta)?;
         }
-        fs::write(version_dir.join(META), serde_json::to_vec_pretty(&meta)?)?;
-        info!("converted {label} in {}s", started.elapsed().as_secs());
+        meta.reference = Some(reference.to_string());
+        write_meta(&version_dir, &meta)?;
+        info!("converted {pinned} in {}s", started.elapsed().as_secs());
     }
     set_current(dir, name)?;
-    info!("{}: current is now {label}", dir.display());
+    info!("{}: current is now {pinned}", dir.display());
     prune(dir)?;
     Ok(true)
 }
@@ -408,6 +581,7 @@ fn build_image(
     );
     Ok(Meta {
         image: r.pinned(&resolved.digest),
+        reference: None,
         env,
         entrypoint: image_config.config.entrypoint.unwrap_or_default(),
         cmd: image_config.config.cmd.unwrap_or_default(),
@@ -451,7 +625,7 @@ pub fn pull_one(config: &Config, image: &str) -> Result<bool> {
     let _lock = acquire_images_lock(config)?;
     let platform = backend_platform(config.backend);
     let mut client = Client::new(Credentials::load(&config.images.auth_file)?, platform);
-    if platform == Platform::LinuxAmd64 && current_version(&kernel_dir(config))?.is_none() {
+    if platform == Platform::LinuxAmd64 && !matches!(current_kernel(config), Ok(Some(_))) {
         update(
             &mut client,
             &kernel_dir(config),
@@ -475,7 +649,10 @@ pub fn pull_one(config: &Config, image: &str) -> Result<bool> {
     Ok(moved)
 }
 
-/// All locally converted images under `<state_dir>/images/`.
+/// All locally converted images under `<state_dir>/images/`, by directory
+/// name. A directory whose name is not a reference key predates those keys:
+/// nothing selects it, so it is not listed.
+// [spec:ars:req:images.versions.identity]
 pub fn list_installed(config: &Config) -> Result<Vec<(String, Meta)>> {
     let root = config.state_dir.join("images");
     let entries = match fs::read_dir(&root) {
@@ -486,14 +663,12 @@ pub fn list_installed(config: &Config) -> Result<Vec<(String, Meta)>> {
     let mut out = Vec::new();
     for entry in entries {
         let entry = entry?;
-        if !entry.file_type()?.is_dir() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !entry.file_type()?.is_dir() || !is_ref_key(&name) {
             continue;
         }
         if let Some(version) = current_version(&entry.path())? {
-            out.push((
-                entry.file_name().to_string_lossy().into_owned(),
-                version.meta,
-            ));
+            out.push((name, version.meta));
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -581,7 +756,7 @@ pub fn update_all(config: &Config) -> Result<()> {
 /// has been imported.
 // [spec:ars:req:images.local.registry]
 fn check_imported(config: &Config, image: &str) -> Result<()> {
-    match current_version(&image_dir(config, image))? {
+    match current_image(config, image)? {
         Some(version) => {
             info!("{}: up to date", describe(&version.meta));
             Ok(())
@@ -680,37 +855,273 @@ mod tests {
         );
     }
 
-    // [spec:ars:def:images.versions.directory+1/test]
-    #[test]
-    fn each_configured_ref_gets_its_own_directory() {
-        let config = Config::parse(
-            "[pools.a]\nimage = \"x\"\ncount = 1\nmemory = \"1G\"\n",
-            Path::new("c.toml"),
-            2,
-        )
-        .unwrap();
-        assert_eq!(
-            image_dir(
-                &config,
-                "ghcr.io/divvun/divvun-actions:ubuntu-latest@sha256:00"
+    const DA: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const DB: &str = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    fn config_in(state: &Path) -> Config {
+        Config::parse(
+            &format!(
+                "state_dir = '{}'\n[pools.a]\nimage = \"x\"\ncount = 0\nmemory = \"1G\"\n",
+                state.display()
             ),
-            config
-                .state_dir
-                .join("images")
-                .join("ghcr.io_divvun_divvun-actions_ubuntu-latest")
+            Path::new("config.toml"),
+            8,
+        )
+        .unwrap()
+    }
+
+    fn plant(dir: &Path, name: &str, meta: &Meta) {
+        fs::create_dir_all(dir.join(name)).unwrap();
+        fs::write(dir.join(name).join(META), serde_json::to_vec(meta).unwrap()).unwrap();
+        set_current(dir, name).unwrap();
+    }
+
+    fn pulled(image: &str, reference: Option<&str>) -> Meta {
+        Meta {
+            image: image.into(),
+            reference: reference.map(Into::into),
+            ..Default::default()
+        }
+    }
+
+    // [spec:ars:def:images.versions.directory+2/test]
+    // [spec:ars:req:images.versions.identity/test]
+    #[test]
+    fn each_canonical_reference_gets_its_own_directory() {
+        let config = config_in(Path::new("/state"));
+        let dir = |image: &str| image_dir(&config, image);
+        for spelling in [
+            "ubuntu:latest",
+            "library/ubuntu",
+            "docker.io/library/ubuntu:latest",
+            "index.docker.io/library/ubuntu",
+        ] {
+            assert_eq!(dir(spelling), dir("ubuntu"), "{spelling}");
+        }
+        // Including pairs the sanitized names of earlier versions merged.
+        let distinct = [
+            "ubuntu".to_string(),
+            "ubuntu:22.04".into(),
+            format!("ubuntu@{DA}"),
+            format!("ubuntu@{DB}"),
+            format!("ubuntu:22.04@{DA}"),
+            "a/b:c".into(),
+            "a_b:c".into(),
+            "a/b:c_d".into(),
+            "a/b_c:d".into(),
+            "ghcr.io/a/b".into(),
+            "local/xcode".into(),
+            "local/xcode:latest".into(),
+            "docker.io/local/xcode".into(),
+            "Not A Reference".into(),
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for image in &distinct {
+            assert!(seen.insert(dir(image)), "{image} shares a directory");
+            if let Ok(canonical) = canonical_reference(image) {
+                assert_eq!(canonical_reference(&canonical).unwrap(), canonical);
+            }
+        }
+        assert_eq!(
+            canonical_reference("ubuntu").unwrap(),
+            "docker.io/library/ubuntu:latest"
         );
-        assert_ne!(
-            image_dir(&config, "ghcr.io/divvun/divvun-actions:alpine-latest"),
-            image_dir(&config, "ghcr.io/divvun/divvun-actions:ubuntu-latest")
+        assert_eq!(
+            canonical_reference(&format!("ubuntu@{DA}")).unwrap(),
+            format!("docker.io/library/ubuntu@{DA}")
         );
+        assert_eq!(
+            canonical_reference("local/xcode:16").unwrap(),
+            "local/xcode:16"
+        );
+        assert!(canonical_reference("local/Xcode").is_err());
+
+        let pinned = format!("ghcr.io/divvun/divvun-actions:ubuntu-latest@{DA}");
+        assert_eq!(
+            dir(&pinned),
+            config.state_dir.join("images").join(format!(
+                "ghcr.io_divvun_divvun-actions_ubuntu-latest+{}",
+                crate::registry::sha256_hex(pinned.as_bytes())
+            ))
+        );
+        let long = dir(&format!("ghcr.io/{}:{}", "a".repeat(200), "T".repeat(128)));
+        let long = long.file_name().unwrap().to_str().unwrap();
+        assert!(is_ref_key(long));
+        assert_eq!(long.len(), KEY_HINT_LEN + 1 + 64);
+        for earlier in [
+            "ghcr.io_divvun_divvun-actions_ubuntu-latest",
+            "local_xcode_16",
+        ] {
+            assert!(!is_ref_key(earlier), "{earlier}");
+        }
+
         let parsed: Meta = serde_json::from_str(
             r#"{"image":"x@sha256:1","entrypoint":["/bin/app"],"cmd":["--once"],"user":"node","working_dir":"/work"}"#,
         )
         .unwrap();
+        assert_eq!(parsed.reference, None);
         assert_eq!(parsed.entrypoint, ["/bin/app"]);
         assert_eq!(parsed.cmd, ["--once"]);
         assert_eq!(parsed.user.as_deref(), Some("node"));
         assert_eq!(parsed.working_dir.as_deref(), Some("/work"));
+    }
+
+    // [spec:ars:req:images.versions.identity/test]
+    #[test]
+    fn only_conversions_of_the_requested_reference_are_accepted() {
+        let ubuntu = pulled(
+            &format!("docker.io/library/ubuntu@{DA}"),
+            Some("docker.io/library/ubuntu:latest"),
+        );
+        verify(&ubuntu, "ubuntu").unwrap();
+        verify(&ubuntu, "docker.io/library/ubuntu:latest").unwrap();
+        for other in [
+            "ubuntu:22.04".to_string(),
+            "debian".into(),
+            format!("ubuntu@{DA}"),
+            "local/ubuntu".into(),
+            "Not A Reference".into(),
+        ] {
+            assert!(verify(&ubuntu, &other).is_err(), "{other}");
+        }
+
+        // Recorded before references were: the pinned reference alone.
+        let unrecorded = pulled(&format!("docker.io/library/ubuntu@{DA}"), None);
+        verify(&unrecorded, "ubuntu:22.04").unwrap();
+        verify(&unrecorded, &format!("ubuntu@{DA}")).unwrap();
+        for other in [
+            "debian".to_string(),
+            "ghcr.io/library/ubuntu".into(),
+            format!("ubuntu@{DB}"),
+        ] {
+            assert!(verify(&unrecorded, &other).is_err(), "{other}");
+        }
+
+        // A pinned index selects a manifest with another digest.
+        let index = pulled(
+            &format!("docker.io/library/ubuntu@{DB}"),
+            Some(&format!("docker.io/library/ubuntu@{DA}")),
+        );
+        verify(&index, &format!("ubuntu@{DA}")).unwrap();
+        assert!(verify(&index, &format!("ubuntu@{DB}")).is_err());
+        let index = pulled(&format!("docker.io/library/ubuntu@{DB}"), None);
+        assert!(verify(&index, &format!("ubuntu@{DA}")).is_err());
+
+        let import = Meta {
+            image: format!("local/xcode:16@import:{}", "a".repeat(64)),
+            reference: Some("local/xcode:16".into()),
+            local: Some(Local {
+                source: "/vm".into(),
+                imported_at: 0,
+            }),
+            ..Default::default()
+        };
+        verify(&import, "local/xcode:16").unwrap();
+        for other in [
+            "local/xcode",
+            "local/xcode:1",
+            "docker.io/local/xcode:16",
+            "xcode:16",
+        ] {
+            assert!(verify(&import, other).is_err(), "{other}");
+        }
+        let unmarked = Meta {
+            local: None,
+            ..import.clone()
+        };
+        assert!(verify(&unmarked, "local/xcode:16").is_err());
+        let marked = Meta {
+            local: import.local.clone(),
+            ..pulled(
+                &format!("docker.io/local/xcode@{DA}"),
+                Some("docker.io/local/xcode:16"),
+            )
+        };
+        assert!(verify(&marked, "docker.io/local/xcode:16").is_err());
+    }
+
+    // [spec:ars:req:images.versions.identity/test]
+    #[test]
+    fn mismatched_generations_fail_closed() {
+        let root =
+            std::env::temp_dir().join(format!("arsonist-img-identity-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let config = config_in(&root);
+        let hex = &DA["sha256:".len()..];
+        let agent = "ghcr.io/example/agent:1";
+        let dir = image_dir(&config, agent);
+        assert!(current_image(&config, agent).unwrap().is_none());
+
+        // As if another reference's key collided with this one's.
+        for meta in [
+            pulled(
+                &format!("ghcr.io/example/agent@{DA}"),
+                Some("ghcr.io/example/agent:2"),
+            ),
+            pulled(
+                &format!("ghcr.io/example/other@{DA}"),
+                Some("ghcr.io/example/agent:1"),
+            ),
+            pulled(&format!("ghcr.io/example/agent@{DA}"), None),
+        ] {
+            plant(&dir, hex, &meta);
+            assert!(current_image(&config, agent).is_err(), "{meta:?}");
+            assert!(current_version(&dir).is_err(), "{meta:?}");
+            assert!(list_installed(&config).is_err(), "{meta:?}");
+        }
+        let meta = pulled(
+            &format!("ghcr.io/example/agent@{DA}"),
+            Some("ghcr.io/example/agent:1"),
+        );
+        plant(&dir, hex, &meta);
+        assert_eq!(current_image(&config, agent).unwrap().unwrap().meta, meta);
+        assert!(
+            current_image(&config, &format!("ghcr.io/example/agent@{DB}"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(current_image(&config, "Not A Reference").is_err());
+
+        // The kernel's directory is not named for a reference.
+        let kernel = kernel_dir(&config);
+        let name = Reference::parse(&config.kernel.image).unwrap().name();
+        let pinned = format!("{name}@{DA}");
+        let reference = canonical_reference(&config.kernel.image).unwrap();
+        plant(
+            &kernel,
+            hex,
+            &pulled(&format!("ghcr.io/example/kernel@{DA}"), None),
+        );
+        assert!(current_kernel(&config).is_err());
+        plant(
+            &kernel,
+            hex,
+            &pulled(&pinned, Some("ghcr.io/example/kernel:latest")),
+        );
+        assert!(current_kernel(&config).is_err());
+        plant(&kernel, hex, &pulled(&pinned, None));
+        current_kernel(&config).unwrap().unwrap();
+
+        // Publishing the same manifest records the reference without a
+        // conversion; a generation recorded for another image is rebuilt.
+        let mut builds = 0;
+        let mut build = |_: &Path| -> Result<Meta> {
+            builds += 1;
+            Ok(pulled(&pinned, None))
+        };
+        assert!(!publish(&kernel, hex, &pinned, &reference, &mut build).unwrap());
+        plant(
+            &kernel,
+            hex,
+            &pulled(&format!("ghcr.io/example/kernel@{DA}"), None),
+        );
+        assert!(publish(&kernel, hex, &pinned, &reference, &mut build).unwrap());
+        assert_eq!(builds, 1);
+        assert_eq!(
+            current_kernel(&config).unwrap().unwrap().meta,
+            pulled(&pinned, Some(&reference))
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     // [spec:ars:sem:images.local.reference/test]
@@ -790,6 +1201,7 @@ mod tests {
         fs::create_dir_all(&version).unwrap();
         let meta = Meta {
             image: format!("local/xcode@import:{}", "a".repeat(64)),
+            reference: Some("local/xcode".into()),
             local: Some(Local {
                 source: "/vm".into(),
                 imported_at: 0,
@@ -860,17 +1272,38 @@ mod tests {
         .unwrap();
         assert!(list_installed(&config).unwrap().is_empty());
         let img = image_dir(&config, "ghcr.io/example/agent:latest");
-        let ver = img.join("abc123");
-        fs::create_dir_all(&ver).unwrap();
-        let meta = Meta {
-            image: "ghcr.io/example/agent@sha256:abc123".into(),
-            ..Default::default()
-        };
-        fs::write(ver.join(META), serde_json::to_vec(&meta).unwrap()).unwrap();
-        set_current(&img, "abc123").unwrap();
+        let meta = pulled(
+            "ghcr.io/example/agent@sha256:abc123",
+            Some("ghcr.io/example/agent:latest"),
+        );
+        plant(&img, "abc123", &meta);
         let found = list_installed(&config).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].1.image, "ghcr.io/example/agent@sha256:abc123");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // [spec:ars:req:images.versions.identity/test]
+    #[test]
+    fn directories_named_before_keys_were_hashed_are_ignored() {
+        let dir = std::env::temp_dir().join(format!("arsonist-img-legacy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let config = config_in(&dir);
+        let legacy = config
+            .state_dir
+            .join("images")
+            .join("ghcr.io_example_agent_latest");
+        plant(
+            &legacy,
+            "abc123",
+            &pulled("ghcr.io/example/agent@sha256:abc123", None),
+        );
+        assert!(list_installed(&config).unwrap().is_empty());
+        assert!(
+            current_image(&config, "ghcr.io/example/agent:latest")
+                .unwrap()
+                .is_none()
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 }
