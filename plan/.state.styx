@@ -151,14 +151,23 @@ rule_versions (
     {id runtime.slots.retry, version 0}
     {id runtime.slots.stop, version 0}
     {id sandbox.bridges, version 0}
+    {id sandbox.client, version 0}
     {id sandbox.daemon, version 0}
     {id sandbox.daemon.admission, version 0}
+    {id sandbox.daemon.api-version, version 0}
+    {id sandbox.daemon.images, version 0}
     {id sandbox.daemon.pipe-identity, version 0}
+    {id sandbox.daemon.readiness, version 0}
     {id sandbox.daemon.server-identity, version 0}
     {id sandbox.daemon.trust-domain, version 0}
     {id sandbox.jails, version 0}
     {id sandbox.network, version 0}
     {id sandbox.run, version 0}
+    {id sandbox.run.detach, version 0}
+    {id sandbox.run.labels, version 0}
+    {id sandbox.run.scratch, version 0}
+    {id sandbox.run.secrets-at-rest, version 0}
+    {id sandbox.run.ssh-agent-grant, version 0}
     {id sandbox.run.unreported-exit, version 0}
     {id sandbox.stdio, version 0}
     {id sandbox.volumes, version 0}
@@ -256,6 +265,11 @@ derived_priorities (
     {id crabapple.spec, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
     {id crabapple.start-failure-reason, priority 0, derived_at 2026-12-10T12:57:47.937449665Z}
     {id crabapple.worker, priority 3, derived_at 2026-12-02T23:44:38.88504Z}
+    {id daemon-api.client, priority 3, derived_at 2026-12-10T17:06:16.748620824Z}
+    {id daemon-api.detach, priority 7, derived_at 2026-12-10T17:06:16.748620824Z}
+    {id daemon-api.health, priority 4, derived_at 2026-12-10T17:06:16.748620824Z}
+    {id daemon-api.images, priority 6, derived_at 2026-12-10T17:06:16.748620824Z}
+    {id daemon-api.runs, priority 5, derived_at 2026-12-10T17:06:16.748620824Z}
     {id guest-init.binary, priority 1, derived_at 2026-12-10T16:45:04.082126956Z}
     {id guest-init.host, priority 2, derived_at 2026-12-10T16:45:04.082126956Z}
     {id guest-init.protocol, priority 0, derived_at 2026-12-10T16:45:04.082126956Z}

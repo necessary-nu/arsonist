@@ -114,3 +114,58 @@ describes the wire protocols and backend mechanics.
 > refuse to send otherwise. On Windows the pipe's server process MUST run
 > as LocalSystem or as an elevated administrator; on Unix the socket's
 > peer MUST be root or the user the daemon is configured to run as.
+
+## Daemon API for unprivileged clients
+
+> [spec:ars:req:sandbox.daemon.api-version]
+> `GET /v1/health` MUST report the daemon's API version, an integer raised
+> on every incompatible change, and the oldest client API version it still
+> serves. The client library MUST refuse a daemon whose API version it does
+> not support, before sending anything else.
+
+> [spec:ars:req:sandbox.daemon.readiness]
+> `GET /v1/health` MUST report whether the backend can boot a run now, and
+> name each problem that prevents it: the backend's host check, the kernel
+> and guest init it would use with their generation and protocol version,
+> the run limit and the runs active, and the per-run vCPU, memory and
+> scratch limits.
+
+> [spec:ars:req:sandbox.daemon.images]
+> `POST /v1/images/pull` MUST pull and convert an image reference with the
+> host's registry credentials and return the pinned reference it converted,
+> and `GET /v1/images` MUST list installed images. When `[sandbox] images`
+> lists reference patterns, pulls and runs of any other reference MUST be
+> refused. A run's `started` event MUST carry the pinned image and kernel
+> references the run booted.
+
+> [spec:ars:req:sandbox.run.labels]
+> A run request MAY carry `labels`, a bounded map of short strings that the
+> daemon returns unchanged in the `started` event and in run listings, so
+> that a client can match runs to its own records.
+
+> [spec:ars:req:sandbox.run.scratch]
+> A run request MAY set `scratch_mib`, which MUST NOT exceed the sandbox
+> configuration's scratch size.
+
+> [spec:ars:req:sandbox.run.secrets-at-rest]
+> No daemon call or log line MAY reveal a run's environment or inline files.
+> The host copy of a Linux run's initramfs MUST be readable only by root and
+> the run's UID, and MUST be removed once Firecracker reports the instance
+> running.
+
+> [spec:ars:req:sandbox.run.ssh-agent-grant]
+> A run MUST receive the host's SSH signing agent only when its peer is
+> listed in `[sandbox] ssh_agent_peers` or is a system principal, so that
+> other peers of a shared daemon cannot sign with the host's key.
+
+> [spec:ars:req:sandbox.run.detach]
+> A run request MAY set `detach`. A detached run MUST survive its client
+> disconnecting, keep its events in a bounded buffer, and let its owner
+> re-attach with `GET /v1/runs/<id>/events?from=<n>` from event number `n`.
+> A run without `detach` is cancelled when its client disconnects.
+
+> [spec:ars:def:sandbox.client]
+> The `arsonist-client` crate holds the daemon's wire types and a client
+> for its Unix socket and Windows named pipe that checks the server's
+> identity and API version before sending a request. It does not depend on
+> the arsonist crate.

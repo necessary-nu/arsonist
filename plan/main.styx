@@ -3796,4 +3796,61 @@ children (
             }
         )
     }
+
+    {
+        id daemon-api
+        title "Serve unprivileged clients such as cicada's provisioner from the sandbox daemon"
+        kind @feat
+        children (
+            {
+                id daemon-api.client
+                title "Move daemon wire types and the client into an arsonist-client crate"
+                implements {
+                    main ([spec:ars:def:sandbox.client])
+                }
+                deps (guest-init.host)
+            }
+
+            {
+                id daemon-api.health
+                title "Report API version, readiness and capacity from the daemon"
+                implements {
+                    main ([spec:ars:req:sandbox.daemon.api-version] [spec:ars:req:sandbox.daemon.readiness])
+                }
+                deps (daemon-api.client)
+            }
+
+            {
+                id daemon-api.runs
+                title "Add run labels and scratch, keep run secrets unreadable, grant the SSH agent per peer"
+                implements {
+                    main (
+                        [spec:ars:req:sandbox.run.labels]
+                        [spec:ars:req:sandbox.run.scratch]
+                        [spec:ars:req:sandbox.run.secrets-at-rest]
+                        [spec:ars:req:sandbox.run.ssh-agent-grant]
+                    )
+                }
+                deps (daemon-api.health)
+            }
+
+            {
+                id daemon-api.images
+                title "Pull images through the daemon and report the generation each run booted"
+                implements {
+                    main ([spec:ars:req:sandbox.daemon.images])
+                }
+                deps (daemon-api.runs)
+            }
+
+            {
+                id daemon-api.detach
+                title "Let detached runs survive a client restart and be re-attached"
+                implements {
+                    main ([spec:ars:req:sandbox.run.detach])
+                }
+                deps (daemon-api.images)
+            }
+        )
+    }
 )
