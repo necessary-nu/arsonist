@@ -2807,6 +2807,13 @@ children (
                     }
                 )
             }
+
+            {
+                id stacks.store-name
+                title "Name the stack image store so no stack can share its directory"
+                kind @fix
+                deps (stacks.images)
+            }
         )
     }
 

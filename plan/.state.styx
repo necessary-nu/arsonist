@@ -281,6 +281,7 @@ derived_priorities (
     {id stacks.lock-release, priority 3, derived_at 2026-12-10T09:13:38.48583557Z}
     {id stacks.network, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.spec, priority 0, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.store-name, priority 3, derived_at 2026-12-10T09:55:02.043264712Z}
     {id stacks.supervisor, priority 4, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.systemd, priority 5, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.volumes, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
