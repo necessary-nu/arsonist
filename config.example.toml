@@ -7,7 +7,9 @@
 # links into their jails.
 # state_dir = "/var/lib/arsonist"
 
-# Slot n (counting across pools, in file order) runs as uid/gid uid_base + n.
+# Slot n (counting across pools, in file order) runs as uid/gid uid_base + n,
+# and sandbox runs take the uids after the slots'. None may be 0 or, on Linux,
+# belong to a host account.
 # uid_base = 900000
 
 [runner]

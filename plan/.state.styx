@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T09:08:02.273492101Z
+last_sync_at 2026-12-10T09:12:22.820787047Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -640,6 +640,13 @@ impl_evidence (
         {impl_name main, rule host.network.source-check}
     ), rule_versions_seen (
         {id host.network.source-check, version 0}
+    )}
+    {id host.uid-accounts, covered_rules (
+        host.config.uid-accounts
+    ), covered_claims (
+        {impl_name main, rule host.config.uid-accounts}
+    ), rule_versions_seen (
+        {id host.config.uid-accounts, version 0}
     )}
     {id images.layers, covered_rules (
         images.layers

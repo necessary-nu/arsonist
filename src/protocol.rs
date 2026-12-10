@@ -152,12 +152,24 @@ impl std::str::FromStr for FileOwner {
     fn from_str(s: &str) -> Result<Self> {
         let parsed = s
             .split_once(':')
-            .and_then(|(uid, gid)| Some((uid.parse().ok()?, gid.parse().ok()?)));
+            .and_then(|(uid, gid)| Some((owner_id(uid)?, owner_id(gid)?)));
         match parsed {
             Some((uid, gid)) => Ok(FileOwner { uid, gid }),
-            None => bail!("owner {s:?} is not UID:GID"),
+            None => bail!(
+                "owner {s:?} is not UID:GID, each decimal and below {}",
+                u32::MAX
+            ),
         }
     }
+}
+
+/// u32's parser also takes a leading `+`, and chown reads u32::MAX, its -1,
+/// as "leave this one unchanged".
+fn owner_id(id: &str) -> Option<u32> {
+    if !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    id.parse().ok().filter(|id| *id != u32::MAX)
 }
 
 impl TryFrom<String> for FileOwner {
@@ -430,7 +442,25 @@ staff:x:50:node
             }
         );
         assert_eq!(FileOwner::default().to_string(), "0:0");
-        for bad in ["", "10001", "root:root", "1:", ":1", "1:2:3", "-1:0"] {
+        assert_eq!(
+            "4294967294:0".parse::<FileOwner>().unwrap().uid,
+            u32::MAX - 1
+        );
+        for bad in [
+            "",
+            "10001",
+            "root:root",
+            "1:",
+            ":1",
+            "1:2:3",
+            "-1:0",
+            "+1:0",
+            "1:+0",
+            " 1:0",
+            "4294967295:0",
+            "0:4294967295",
+            "4294967296:0",
+        ] {
             assert!(bad.parse::<FileOwner>().is_err(), "{bad}");
         }
     }

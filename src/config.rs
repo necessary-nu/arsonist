@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::backend::{Arrowslit, Backend, WindowsKvm};
 use crate::net::Subnet;
 
+mod uids;
+
 #[cfg(unix)]
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/arsonist/config.toml";
 #[cfg(windows)]
@@ -575,6 +577,7 @@ impl Config {
         Ok(config)
     }
 
+    // [spec:ars:req:host.config.uid-accounts]
     pub fn load(path: &Path) -> Result<Config> {
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
@@ -587,6 +590,10 @@ impl Config {
         let cpus = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
         let mut config = Config::parse(&text, path, cpus)?;
         config.path = std::path::absolute(path)?;
+        #[cfg(target_os = "linux")]
+        config
+            .refuse_account_uids(&uids::host_accounts()?)
+            .with_context(|| format!("{}", path.display()))?;
         config.backend.check_host()?;
         Ok(config)
     }
@@ -735,7 +742,7 @@ impl Config {
                 first..first + u64::from(total_slots),
             )?;
         }
-        Ok(())
+        self.refuse_root_uid()
     }
 
     // [spec:ars:req:stack.host]

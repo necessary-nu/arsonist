@@ -209,6 +209,14 @@ children (
                 implements {
                     main ([spec:ars:req:host.config.uid-accounts])
                 }
+                log (
+                    {
+                        at 2026-12-10T09:04:09.028436402Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
         )
     }
