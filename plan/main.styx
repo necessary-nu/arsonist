@@ -2418,6 +2418,29 @@ children (
                 title "Fail Windows sandbox runs whose process never reports an exit"
                 kind @fix
                 deps (sandbox.server-identity)
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T13:29:49.384897016Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T13:47:15.357590898Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "This applies [spec:ars:req:sandbox.run.unreported-exit] to Windows. Guest (windows-hyperv and windows-kvm): a job that fails before its process starts now ends with Stderr \"arsonist windows-guest: <why>\" and Exit over stdio, then Exited over control. The status is 127 for a command not found, 126 for one that could not start (a missing working directory is checked first), and 1 for any other failure before the start. The job object is created before the spawn, and a failed assign kills the child. Before, the session returned an error without sending Exited. Hyper-V host: once arrowslit exits, the host waits up to 2 s for a report still on the control stream. A run with no report fails with \"the VM stopped (arrowslit exited with ...) before the guest reported an exit status\" unless it was stopped (143, or 137 once forced). Before, it fell back to arrowslit's 0. windows-kvm host: the same decision, reading what the control reader left once it ends, in place of \"124 if timed out, else 1\". windows-container: arrowslit exits 127 (HRESULT 0x80070002/0x80070003) or 126 when HcsCreateProcess fails, with the reason on stderr. Before, it exited 1. Windows 11 26200 host, binaries built in a private target dir, nanoserver ltsc2025 through the windows-container backend: main (e19e618) gave exit 1 for nonexistent-command.exe (stdio and no stdio) and for C:\\no\\such\\dir\\tool.exe, and exit 3 for cmd /c exit 3. Patched gave 127 for all three missing commands, with the HcsCreateProcess reason on stderr, and exit 3 for the control. Windows native: fmt, clippy -D warnings (with and without windows-vm-tests) and the windows::, hcs:: and pipe:: tests pass (45, 1, 11). They include the guest session test, which runs a real CreateProcess failure (127, Stderr and Exit frames, then Exited) and a non-PE file (126). Not verified live: windows-hyperv (no Gen 2 arsonist guest image on the host) and windows-kvm (needs Linux KVM and a Windows guest image). Their host decision and the guest path are covered only by unit tests."
+                    }
+
+                    {
+                        at 2026-12-10T13:47:15.746250631Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

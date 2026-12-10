@@ -94,6 +94,17 @@ The VM then resets without the 60 s delay a slot waits. A run that ends
 with no `Exit` frame fails with an error unless it was cancelled or timed
 out (143, or 137 once forced off), whatever Firecracker's own exit status.
 
+On Windows the same statuses hold. The `windows-hyperv` and `windows-kvm`
+guest reports a job it could not start with the reason on `Stderr` and
+`Exit` over the stdio stream, then `Exited` over control: 127 for a
+command not found, 126 for one that could not be started, 1 for any other
+failure before the start. `arrowslit` exits 127 or 126 the same way when
+`HcsCreateProcess` cannot start a `windows-container` process, with the
+reason on its standard error. A `windows-hyperv` or `windows-kvm` run
+whose guest never reported fails as on Linux, whatever `arrowslit`'s or
+QEMU's own exit status, once the host has waited a moment for a report
+still on its way.
+
 ## Named per-tenant volumes
 
 Volumes live under `<state_dir>/volumes/`:

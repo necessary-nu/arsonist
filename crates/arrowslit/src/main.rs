@@ -9,7 +9,7 @@ fn run() -> anyhow::Result<i32> {
 
     use anyhow::{Context, bail};
     use arrowslit::confinement::apply_boot_dacl;
-    use arrowslit::hcs::{HcsApi, verify_host_ready};
+    use arrowslit::hcs::{HcsApi, ProcessNotStarted, verify_host_ready};
     use arrowslit::{Config, Mode};
     use windows_sys::Win32::System::Console::{
         CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_SHUTDOWN_EVENT,
@@ -59,7 +59,17 @@ fn run() -> anyhow::Result<i32> {
     if cfg.mode == Mode::WindowsContainer
         && let Some(proc_params) = &cfg.container_process
     {
-        let code = system.run_process_with_stdio(&proc_params.to_string(), &STOP)?;
+        // A process that never started exits as a shell reports one.
+        let code = match system.run_process_with_stdio(&proc_params.to_string(), &STOP) {
+            Ok(code) => code,
+            Err(err) => match err.downcast_ref::<ProcessNotStarted>() {
+                Some(unstarted) => {
+                    eprintln!("arrowslit: {err:#}");
+                    unstarted.status()
+                }
+                None => return Err(err),
+            },
+        };
         let _ = system.shutdown();
         if !system.wait_exit(15_000)? {
             let _ = system.terminate();

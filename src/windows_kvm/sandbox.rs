@@ -35,6 +35,8 @@ use crate::windows::protocol::{Job, fresh_entropy_seed};
 #[cfg(target_os = "linux")]
 use crate::windows::runtime::HostEvent;
 use crate::windows::runtime::pack_files_tar;
+#[cfg(target_os = "linux")]
+use crate::windows::sandbox::run_exit_code;
 use crate::windows_kvm::{
     runtime::{NetworkPlan, copy_ovmf_vars, now_utc_unix_secs},
     snapshot::{self, PreparedRestore, SnapshotKeyInput},
@@ -360,7 +362,8 @@ fn run_planned_sandbox(
         Instant::now() + validated.timeout,
         crate::windows::runtime::DISPOSE_GRACE,
     );
-    let mut exit_code: Option<i32> = None;
+    let mut reported: Option<i32> = None;
+    let mut ended = "the guest closed its control stream";
 
     loop {
         match stop_ctrl.step(Instant::now(), cancel) {
@@ -378,13 +381,14 @@ fn run_planned_sandbox(
 
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(HostEvent::Started) => {}
-            Ok(HostEvent::Exited { success, code }) => {
-                exit_code = Some(code.unwrap_or(if success { 0 } else { 1 }));
+            Ok(event @ HostEvent::Exited { .. }) => {
+                reported = event.exit_code();
                 break;
             }
             Ok(HostEvent::Disconnected(_)) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if instance.try_wait()?.is_some() {
+                    ended = "QEMU exited";
                     break;
                 }
             }
@@ -396,15 +400,15 @@ fn run_planned_sandbox(
     let _ = qmp.quit();
     instance.kill();
     let _ = ctrl_reader.join();
+    // The reader has ended, so whatever the guest reported is in.
+    reported = reported.or_else(|| rx.try_iter().find_map(|event| event.exit_code()));
     for handle in relay_threads {
         let _ = handle.join();
     }
     let stdio_exit = stdio_thread.and_then(|h| h.join().ok().flatten());
 
     Ok(RunOutcome {
-        exit_code: exit_code
-            .or(stdio_exit)
-            .unwrap_or(if stop_ctrl.timed_out() { 124 } else { 1 }),
+        exit_code: run_exit_code(reported.or(stdio_exit), &stop_ctrl, ended)?,
         timed_out: stop_ctrl.timed_out(),
         cancelled: stop_ctrl.cancelled(),
     })

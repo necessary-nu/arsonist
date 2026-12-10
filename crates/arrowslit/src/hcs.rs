@@ -383,10 +383,11 @@ impl ComputeSystem<'_> {
             if !proc_handle.is_null() {
                 unsafe { (self.api.close_process)(proc_handle) };
             }
-            bail!(
-                "HcsCreateProcess failed (HRESULT 0x{:08x}): {detail}",
-                wait_hr as u32
-            );
+            return Err(ProcessNotStarted {
+                hresult: wait_hr as u32,
+                detail,
+            }
+            .into());
         }
 
         struct OwnedProcess<'a> {
@@ -605,4 +606,60 @@ pub fn create_dynamic_vhdx(path: &Path, size_bytes: u64) -> Result<()> {
 pub fn verify_host_ready() -> Result<()> {
     let _api = HcsApi::load().context("verifying Windows Hyper-V HCS availability")?;
     Ok(())
+}
+
+/// HcsCreateProcess failed, so the container's process never started.
+#[derive(Debug)]
+pub struct ProcessNotStarted {
+    hresult: u32,
+    detail: String,
+}
+
+impl ProcessNotStarted {
+    /// The status a shell gives a command it could not run: 127 for one
+    /// not found, 126 for one that could not be started.
+    // [spec:ars:req:sandbox.run.unreported-exit]
+    pub fn status(&self) -> i32 {
+        const FILE_NOT_FOUND: u32 = 0x8007_0002;
+        const PATH_NOT_FOUND: u32 = 0x8007_0003;
+        match self.hresult {
+            FILE_NOT_FOUND | PATH_NOT_FOUND => 127,
+            _ => 126,
+        }
+    }
+}
+
+impl std::fmt::Display for ProcessNotStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "HcsCreateProcess failed (HRESULT 0x{:08x}): {}",
+            self.hresult, self.detail
+        )
+    }
+}
+
+impl std::error::Error for ProcessNotStarted {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // [spec:ars:req:sandbox.run.unreported-exit/test]
+    #[test]
+    fn unstarted_processes_take_a_shells_status() {
+        let failed = |hresult| ProcessNotStarted {
+            hresult,
+            detail: String::new(),
+        };
+        assert_eq!(failed(0x8007_0002).status(), 127);
+        assert_eq!(failed(0x8007_0003).status(), 127);
+        assert_eq!(failed(0x8007_0005).status(), 126);
+        assert_eq!(failed(0x8037_0118).status(), 126);
+        let err = anyhow::Error::new(failed(0x8007_0002)).context("running the container");
+        assert_eq!(
+            err.downcast_ref::<ProcessNotStarted>().unwrap().status(),
+            127
+        );
+    }
 }

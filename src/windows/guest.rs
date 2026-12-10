@@ -30,6 +30,10 @@ use crate::{
     windows::protocol::{CACHE_LABEL, Cache, Job, SSH_AGENT_PIPE, ToGuest, ToHost},
 };
 
+use unstarted::{report_unstarted, start, unstarted_status};
+
+mod unstarted;
+
 type DuplexStream = (Box<dyn Read + Send>, Box<dyn Write + Send>);
 
 /// Transport and storage hooks for a guest control session. Windows production
@@ -304,10 +308,12 @@ pub fn run_control_session<R: Read + Send + 'static, W: Write + Send + 'static>(
 
 /// Spawn the workload configured by `job`, wire framed stdio, SSH agent pipe,
 /// scoped TCP bridges, and concurrent `ToGuest::Drain` handling, and emit
-/// `ToHost::Started` / `ToHost::Exited`.
+/// `ToHost::Started` / `ToHost::Exited`. A job whose process never starts
+/// still ends with `ToHost::Exited`, its status saying why.
 // [spec:ars:req:arrowslit.guest.job]
 // [spec:ars:req:arrowslit.guest.protocol]
 // [spec:ars:req:arrowslit.isolation.signing]
+// [spec:ars:req:sandbox.run.unreported-exit]
 pub fn run_control_session_with_hooks<R: Read + Send + 'static, W: Write + Send + 'static>(
     reader: R,
     writer: W,
@@ -326,55 +332,68 @@ pub fn run_control_session_with_hooks<R: Read + Send + 'static, W: Write + Send 
         }
         ToGuest::Drain => Ok(SessionOutcome::DrainedBeforeJob),
         ToGuest::Job(job) => {
-            ensure!(!job.command.is_empty(), "job command must be nonempty");
-            if let Some(utc_secs) = job.utc_unix_secs {
-                let _ = hooks.sync_clock_utc(utc_secs);
-            }
-            hooks.prepare_storage(&job)?;
-            unpack_job_files(&mut buf, job.files, file_root)?;
-            if let Some(info) = &job.info {
-                write_vm_info(info, vm_info_path)?;
-            }
-
             let writer = Arc::new(Mutex::new(writer));
             let done = Arc::new(AtomicBool::new(false));
             let mut helpers: Vec<thread::JoinHandle<()>> = Vec::new();
 
-            for (index, endpoint) in job.bridges.iter().enumerate() {
-                helpers.push(spawn_bridge_listener(
-                    index,
-                    endpoint,
-                    writer.clone(),
-                    hooks.clone(),
-                    done.clone(),
-                )?);
-            }
+            let started = (|| {
+                ensure!(!job.command.is_empty(), "job command must be nonempty");
+                if let Some(utc_secs) = job.utc_unix_secs {
+                    let _ = hooks.sync_clock_utc(utc_secs);
+                }
+                hooks.prepare_storage(&job)?;
+                unpack_job_files(&mut buf, job.files, file_root)?;
+                if let Some(info) = &job.info {
+                    write_vm_info(info, vm_info_path)?;
+                }
 
-            #[cfg(windows)]
-            if job.ssh_agent {
-                helpers.push(spawn_ssh_agent_pipe(
-                    writer.clone(),
-                    hooks.clone(),
-                    done.clone(),
-                ));
-            }
+                for (index, endpoint) in job.bridges.iter().enumerate() {
+                    helpers.push(spawn_bridge_listener(
+                        index,
+                        endpoint,
+                        writer.clone(),
+                        hooks.clone(),
+                        done.clone(),
+                    )?);
+                }
 
-            let env = resolve_guest_env(&job, vm_info_path);
-            let mut cmd = Command::new(&job.command[0]);
-            cmd.args(&job.command[1..]).env_clear().envs(&env);
-            if job.stdio {
-                cmd.stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped());
-            } else {
-                cmd.stdin(Stdio::null())
-                    .stdout(Stdio::inherit())
-                    .stderr(Stdio::inherit());
-            }
-            if let Some(wd) = &job.working_dir {
-                cmd.current_dir(wd);
-            }
-            let (mut child, handle) = spawn_confined(cmd)?;
+                #[cfg(windows)]
+                if job.ssh_agent {
+                    helpers.push(spawn_ssh_agent_pipe(
+                        writer.clone(),
+                        hooks.clone(),
+                        done.clone(),
+                    ));
+                }
+
+                let env = resolve_guest_env(&job, vm_info_path);
+                let mut cmd = Command::new(&job.command[0]);
+                cmd.args(&job.command[1..]).env_clear().envs(&env);
+                if job.stdio {
+                    cmd.stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped());
+                } else {
+                    cmd.stdin(Stdio::null())
+                        .stdout(Stdio::inherit())
+                        .stderr(Stdio::inherit());
+                }
+                if let Some(wd) = &job.working_dir {
+                    cmd.current_dir(wd);
+                }
+                spawn_confined(cmd)
+            })();
+            let (mut child, handle) = match started {
+                Ok(started) => started,
+                Err(e) => {
+                    // The helpers wind down on their own; one may be
+                    // waiting on a client that never comes.
+                    done.store(true, Ordering::Release);
+                    let status = unstarted_status(&e);
+                    report_unstarted(&*hooks, job.stdio, &writer, &format!("{e:#}"), status)?;
+                    return Ok(SessionOutcome::Completed { exit_code: status });
+                }
+            };
             let child_pid = child.id();
 
             write_shared_control(&writer, &ToHost::Started)?;
@@ -514,6 +533,9 @@ type ConfinedHandle = Arc<Mutex<Option<arrowslit::job::JobObject>>>;
 #[cfg(not(windows))]
 type ConfinedHandle = Arc<()>;
 
+/// Starts the workload in a job object that kills it once the guest lets
+/// go. The job object comes first, so that failing to make one leaves no
+/// process running unconfined.
 fn spawn_confined(mut cmd: Command) -> Result<(Child, ConfinedHandle)> {
     #[cfg(windows)]
     {
@@ -521,14 +543,18 @@ fn spawn_confined(mut cmd: Command) -> Result<(Child, ConfinedHandle)> {
         // CREATE_NEW_PROCESS_GROUP lets CTRL_BREAK_EVENT target the workload cleanly.
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
-        let child = cmd.spawn().context("spawning guest workload")?;
         let job = arrowslit::job::JobObject::create_kill_on_close()?;
-        job.assign(&child)?;
+        let mut child = start(&mut cmd)?;
+        if let Err(e) = job.assign(&child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e.context("confining the guest workload"));
+        }
         Ok((child, Arc::new(Mutex::new(Some(job)))))
     }
     #[cfg(not(windows))]
     {
-        let child = cmd.spawn().context("spawning guest workload")?;
+        let child = start(&mut cmd)?;
         Ok((child, Arc::new(())))
     }
 }

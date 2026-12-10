@@ -666,22 +666,19 @@ fn run_hyperv_sandbox(
         Option<std::sync::mpsc::Receiver<crate::windows::runtime::HostEvent>>,
     ) = (None, None);
 
-    let mut guest_exit_code: Option<i32> = None;
-    let exit_code = loop {
+    let mut reported: Option<i32> = None;
+    let executor = loop {
         if let Some(rx) = &events_rx {
             while let Ok(ev) = rx.try_recv() {
-                if let crate::windows::runtime::HostEvent::Exited { code, success } = ev {
-                    guest_exit_code = Some(code.unwrap_or(if success { 0 } else { 1 }));
-                }
+                reported = reported.or(ev.exit_code());
             }
         }
         if let Some(status) = child.try_wait()? {
-            break guest_exit_code.unwrap_or_else(|| crate::sandbox::io::status_code(status));
+            break status;
         }
-        if let Some(code) = guest_exit_code {
+        if reported.is_some() {
             let _ = child.kill();
-            let _ = child.wait();
-            break code;
+            break child.wait()?;
         }
         match stop_ctrl.step(Instant::now(), cancel) {
             StopAction::Drain => {
@@ -699,6 +696,17 @@ fn run_hyperv_sandbox(
         thread::sleep(Duration::from_millis(25));
     };
 
+    // The guest's report may still be on its way when the VM is gone.
+    if let Some(rx) = &events_rx {
+        let until = Instant::now() + REPORT_GRACE;
+        while reported.is_none()
+            && let Some(left) = until.checked_duration_since(Instant::now())
+            && let Ok(ev) = rx.recv_timeout(left)
+        {
+            reported = ev.exit_code();
+        }
+    }
+
     done.store(true, Ordering::Release);
     #[cfg(windows)]
     {
@@ -709,11 +717,34 @@ fn run_hyperv_sandbox(
             let _ = t.join();
         }
     }
+    let ended = format!("the VM stopped (arrowslit exited with {executor})");
     Ok(RunOutcome {
-        exit_code,
+        exit_code: run_exit_code(reported, &stop_ctrl, &ended)?,
         timed_out: stop_ctrl.timed_out(),
         cancelled: stop_ctrl.cancelled(),
     })
+}
+
+/// How long the host waits, once the VM is gone, for the guest's report
+/// still on its way over the control stream.
+const REPORT_GRACE: Duration = Duration::from_secs(2);
+
+/// The process's exit code as the guest reported it, or else what stopping
+/// the run stands for. A run that `ended` unreported with nothing stopping
+/// it is an error: its process may never have run, so the VM's own clean
+/// end is no success.
+// [spec:ars:req:sandbox.run.unreported-exit]
+pub(crate) fn run_exit_code(
+    reported: Option<i32>,
+    stop: &StopController,
+    ended: &str,
+) -> Result<i32> {
+    match reported {
+        Some(code) => Ok(code),
+        None if stop.forced() => Ok(137),
+        None if stop.cancelled() || stop.timed_out() => Ok(143),
+        None => bail!("{ended} before the guest reported an exit status"),
+    }
 }
 
 pub fn volume_disk_extension() -> &'static str {
@@ -817,6 +848,52 @@ mod tests {
         assert_eq!(bindings.len(), 1);
         assert_eq!(bindings[0].port, BRIDGE_PORT_BASE);
         assert!(is_windows_volume_file(&vols[0].0));
+    }
+
+    // [spec:ars:req:sandbox.run.unreported-exit/test]
+    #[test]
+    fn unreported_exits_fail_unless_the_run_was_stopped() {
+        use crate::sandbox::runtime::CancelToken;
+
+        let ended = "the VM stopped (arrowslit exited with exit code: 0)";
+        let running = StopController::new(Instant::now() + Duration::from_secs(60), DISPOSE_GRACE);
+        assert_eq!(run_exit_code(Some(3), &running, ended).unwrap(), 3);
+        assert_eq!(run_exit_code(Some(0), &running, ended).unwrap(), 0);
+        let err = run_exit_code(None, &running, ended).unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "the VM stopped (arrowslit exited with exit code: 0) before the guest reported an exit status"
+        );
+
+        let mut timed_out = StopController::new(Instant::now(), DISPOSE_GRACE);
+        let token = CancelToken::default();
+        timed_out.step(Instant::now(), &token);
+        assert!(timed_out.timed_out());
+        assert_eq!(run_exit_code(None, &timed_out, ended).unwrap(), 143);
+        token.cancel(true);
+        timed_out.step(Instant::now(), &token);
+        assert_eq!(run_exit_code(None, &timed_out, ended).unwrap(), 137);
+
+        let mut cancelled =
+            StopController::new(Instant::now() + Duration::from_secs(60), DISPOSE_GRACE);
+        let token = CancelToken::default();
+        token.cancel(false);
+        cancelled.step(Instant::now(), &token);
+        assert!(cancelled.cancelled() && !cancelled.timed_out());
+        assert_eq!(run_exit_code(None, &cancelled, ended).unwrap(), 143);
+        assert_eq!(run_exit_code(Some(0), &cancelled, ended).unwrap(), 0);
+    }
+
+    #[test]
+    fn exited_events_carry_the_status() {
+        use crate::windows::runtime::HostEvent;
+
+        let exited = |success, code| HostEvent::Exited { success, code };
+        assert_eq!(exited(false, Some(127)).exit_code(), Some(127));
+        assert_eq!(exited(true, None).exit_code(), Some(0));
+        assert_eq!(exited(false, None).exit_code(), Some(1));
+        assert_eq!(HostEvent::Started.exit_code(), None);
+        assert_eq!(HostEvent::Disconnected("gone".into()).exit_code(), None);
     }
 
     #[test]

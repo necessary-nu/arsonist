@@ -146,6 +146,17 @@ pub enum HostEvent {
     Disconnected(String),
 }
 
+impl HostEvent {
+    /// The status an `Exited` event reports: its code, or else 0 or 1 as
+    /// it succeeded.
+    pub fn exit_code(&self) -> Option<i32> {
+        match self {
+            Self::Exited { code, success } => Some(code.unwrap_or(if *success { 0 } else { 1 })),
+            _ => None,
+        }
+    }
+}
+
 /// Shared control-channel writer allowing the supervisor or sandbox runner to
 /// deliver `ToGuest::Drain` asynchronously while the guest job executes.
 pub struct ControlHandle {
