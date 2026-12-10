@@ -12,6 +12,7 @@ use serde::{Deserialize, Deserializer};
 use crate::cmd::Cmd;
 use crate::info;
 use crate::sandbox::network::Ipv4Cidr;
+use crate::stack::address::TAP_PREFIX as STACK_TAP_PREFIX;
 
 /// Every slot's tap is this plus the slot index; the firewall matches on it.
 pub const TAP_PREFIX: &str = "arsonist";
@@ -136,6 +137,7 @@ pub fn nft_ruleset(subnet: Subnet, uplink: &str, uplink_networks: &[Ipv4Cidr]) -
     let source_check = source_check_rules();
     let mark_reset = allowed_mark_reset();
     let destinations = destination_rules(subnet, uplink_networks);
+    let stack_taps = stack_tap_rules();
     format!(
         r#"table ip {NFT_TABLE}
 delete table ip {NFT_TABLE}
@@ -145,7 +147,7 @@ table ip {NFT_TABLE} {{
 {source_check}{mark_reset}  }}
   chain forward {{
     type filter hook forward priority filter; policy accept;
-    iifname "{TAP_PREFIX}*" oifname != "{uplink}" drop
+{stack_taps}    iifname "{TAP_PREFIX}*" oifname != "{uplink}" drop
     oifname "{TAP_PREFIX}*" iifname != "{uplink}" drop
     oifname "{TAP_PREFIX}*" ct state established,related accept
     oifname "{TAP_PREFIX}*" drop
@@ -176,6 +178,24 @@ fn source_check_rules() -> String {
     format!(
         r#"    iifname "{TAP_PREFIX}*" fib saddr . iif oif missing drop
     iifname "{TAP_PREFIX}*" ip saddr & 0.0.0.3 != 0.0.0.2 drop
+"#
+    )
+}
+
+/// The stack table publishes a unit's ports on the host's own addresses,
+/// and a guest reaches them as an outside client would: the stack table
+/// translates the destination to the unit's guest address. These accepts
+/// must come before the forward chain's drops, which would refuse that
+/// traffic, because an accept in the stack table cannot overrule a drop in
+/// this one. Only translated connections a guest opened, and replies to
+/// them, pass, so a guest dialing a unit's guest address directly is still
+/// dropped, whether or not the stack table exists. Spoofed sources never
+/// get this far: prerouting has dropped them.
+// [spec:ars:req:host.network.stack-taps+1]
+fn stack_tap_rules() -> String {
+    format!(
+        r#"    iifname "{TAP_PREFIX}*" oifname "{STACK_TAP_PREFIX}*" ct status dnat ct direction original accept
+    iifname "{STACK_TAP_PREFIX}*" oifname "{TAP_PREFIX}*" ct status dnat ct direction reply accept
 "#
     )
 }
@@ -661,6 +681,29 @@ mod tests {
         ] {
             assert!(!is_denied(ip), "{ip}");
         }
+    }
+
+    // [spec:ars:req:host.network.stack-taps+1/test]
+    #[test]
+    fn guests_reach_stack_units_only_through_translation() {
+        let rules = nft_ruleset("172.30.0.0/16".parse().unwrap(), "vmbr0", &[]);
+        let forward: Vec<&str> = chain(&rules, "forward")
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.contains("arsonist") || line.contains("arsvc"))
+            .collect();
+        assert_eq!(
+            forward[..2],
+            [
+                r#"iifname "arsonist*" oifname "arsvc*" ct status dnat ct direction original accept"#,
+                r#"iifname "arsvc*" oifname "arsonist*" ct status dnat ct direction reply accept"#,
+            ]
+        );
+        assert!(forward[2..].iter().all(|line| !line.contains("arsvc")));
+        assert!(forward.contains(&r#"iifname "arsonist*" oifname != "vmbr0" drop"#));
+        assert!(forward.contains(&r#"oifname "arsonist*" iifname != "vmbr0" drop"#));
+        assert!(!chain(&rules, "input").contains("arsvc"));
+        assert!(chain(&rules, "prerouting").contains("fib saddr . iif oif missing drop"));
     }
 
     // [spec:ars:req:host.network.destination-isolation/test]

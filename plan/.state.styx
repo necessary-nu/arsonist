@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T08:50:37.685438754Z
+last_sync_at 2026-12-10T08:55:20.672966385Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -626,6 +626,13 @@ impl_evidence (
         {id host.operations.registry-login, version 0}
         {id host.operations.setup, version 0}
         {id host.operations.slot-unit, version 0}
+    )}
+    {id host.stack-taps, covered_rules (
+        host.network.stack-taps
+    ), covered_claims (
+        {impl_name main, rule host.network.stack-taps}
+    ), rule_versions_seen (
+        {id host.network.stack-taps, version 1}
     )}
     {id host.tap-source-check, covered_rules (
         host.network.source-check

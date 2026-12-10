@@ -184,6 +184,13 @@ children (
                         kind @note
                         text "cicada pins the arsonist revision its provisioner embeds. That revision must include this node, and host.tap-source-check before it, before builders on ci-vmhost can reach the control-plane stack through its published ports. Tell the cicada session the commit when it lands."
                     }
+
+                    {
+                        at 2026-12-10T08:48:43.029564184Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
                 )
             }
 
