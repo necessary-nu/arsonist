@@ -18,6 +18,7 @@ registration  state_dir/stacks/<stack>/stack.json   (resolved, absolute paths)
                            arsonist-stack@<stack>:<unit>.service + drop-in
                              └─ arsonist stack run <stack>:<unit>
                                   ├─ waits for the pinned generation
+                                  │  and for the units in its `after` list
                                   ├─ locks the unit's volumes
                                   ├─ jail, scratch, initramfs, tap arsvc<block>
                                   ├─ Firecracker via the jailer, as the unit's UID
@@ -324,6 +325,19 @@ dependent keeps running while its dependency restarts. A job runs again
 at every boot of the host, before the units that require it, so jobs must
 be idempotent, as `garage layout apply --version 1` is.
 
+`After=` orders start jobs and no more: when a wanted service's start
+fails, as one stopped for not being ready in time does, systemd runs the
+dependent's start job anyway, and a start with
+`--job-mode=ignore-dependencies` skips the ordering altogether. So the
+supervisor gates the boot itself (step 1 below): it asks systemd for the
+state of every unit in the `after` list and boots only once each service
+is `active/running`, which a notify service is only after `READY=1`, and
+each job is `active/exited` with result `success`. Until then the
+dependent stays `activating`, asks again every second, and logs what it
+waits for when the wait begins and whenever that changes. A stop request
+ends the wait. The ordering still does the work on the usual path, where
+the supervisor finds its dependencies ready at the first look.
+
 systemd orders the stops of one transaction in reverse `After=` order,
 but `systemctl stop a b` queues one transaction per unit, and the first
 may begin before the next is queued. So `stack down`, `stack stop` and
@@ -380,9 +394,11 @@ pins.
 
 `stack run <stack>:<unit>` reads the registration, never the stack file:
 
-1. Check that the stack table exists and no process runs under the unit's
-   UID. Wait, interruptibly, for the generations the unit's image digest
-   and the kernel pin name in the stacks' own store.
+1. Wait, interruptibly, for the generations the unit's image digest and
+   the kernel pin name in the stacks' own store, then until every service
+   in its `after` list is ready and every job in it has completed
+   successfully, as systemd reports them. Check that the stack table
+   exists and no process runs under the unit's UID.
 2. Lock each volume, creating a missing one at its size.
 3. Build a jail under `state_dir/stacks/<stack>/jail/` with the kernel,
    rootfs and volumes hard-linked in and a fresh scratch disk; write the

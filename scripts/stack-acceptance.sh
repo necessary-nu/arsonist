@@ -1273,11 +1273,17 @@ test_exit_69() {
         detail=$(tail -1 "$work/up-notready.log")
         check "stack up --wait fails when a service is not ready" grep -q 'notready' <<<"$detail"
     fi
-    wait_log accx waiter "$since" 'accx:waiter: booting' 60 || true
+    wait_log accx waiter "$since" 'accx:waiter: booting' 30 || true
     local ready_at booted_at
     ready_at=$(jlog accx notready "$since" | g -c 'accx:notready: ready')
     booted_at=$(jlog accx waiter "$since" | g -c 'accx:waiter: booting')
-    finding "after on a service that fails to become ready: notready ready ${ready_at}x, waiter (after = [notready]) booted ${booted_at}x"
+    detail="notready ready ${ready_at}x, waiter (after = [notready]) booted ${booted_at}x"
+    check "after gate: waiter does not boot while notready fails to become ready" \
+        test "$ready_at" -eq 0 -a "$booted_at" -eq 0
+    out=$(jlog accx waiter "$since")
+    detail=$(tail -3 <<<"$out" | tr '\n' ';')
+    check "after gate: waiter logs that it waits for notready" \
+        grep -q 'accx:waiter: waiting to boot until accx:notready to be ready' <<<"$out"
     ars stack start accx exit69
     wait_log accx notready "$since" 'accx:notready: exiting' 90 || true
     wait_log accx exit69 "$since" 'accx:exit69: exiting' 90 || true
@@ -1298,6 +1304,31 @@ test_exit_69() {
     check "decision (b): notready logs 'not ready in time' before exiting 69" test -n "$detail"
     ars stack stop accx waiter notready exit69 || true
     systemctl reset-failed "$(inst accx notready)" "$(inst accx exit69)" "$(inst accx waiter)" 2>/dev/null || true
+}
+
+# The after gate holds a unit whose after list names a service that is not
+# ready even when its start skips systemd's ordering, and a stop request
+# ends the wait.
+test_after_gate() {
+    log "after gate: a start that ignores dependencies still waits for them"
+    local since out booted
+    since=$(now)
+    systemctl start --no-block --job-mode=ignore-dependencies "$(inst accx waiter)"
+    wait_log accx waiter "$since" 'accx:waiter: waiting to boot\|accx:waiter: booting' 60 || true
+    sleep 3
+    out=$(jlog accx waiter "$since")
+    detail=$(g -m1 'waiting to boot\|booting' <<<"$out")
+    check "after gate: started ignoring dependencies, waiter waits for notready" \
+        grep -q 'accx:waiter: waiting to boot until accx:notready to be ready' <<<"$out"
+    booted=$(g -c 'accx:waiter: booting' <<<"$out")
+    detail="waiter booted ${booted}x"
+    check "after gate: waiter does not boot while notready is inactive" test "$booted" -eq 0
+    ars stack stop accx waiter || true
+    out=$(jlog accx waiter "$since")
+    detail=$(tail -3 <<<"$out" | tr '\n' ';')
+    check "after gate: a stop request ends the wait" \
+        grep -q 'accx:waiter: stopped before it booted' <<<"$out"
+    systemctl reset-failed "$(inst accx waiter)" 2>/dev/null || true
 }
 
 test_down() {
@@ -1328,7 +1359,7 @@ test_down() {
     check "stack down acc --volumes removed its volumes" test ! -e "$state/stacks/acc/volumes/server-state.img"
 }
 
-ACC_TESTS=${ACC_TESTS:-versions test_up test_logs_and_guest test_jails test_outside test_builder_and_units test_volumes test_stops test_supervisor_kill test_exit_69 test_down}
+ACC_TESTS=${ACC_TESTS:-versions test_up test_logs_and_guest test_jails test_outside test_builder_and_units test_volumes test_stops test_supervisor_kill test_exit_69 test_after_gate test_down}
 
 # Each test runs in a subshell under errexit, so one that stops short is a
 # failure and the rest still run; the tally comes from the results file.

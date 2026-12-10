@@ -7,6 +7,7 @@
 //! the stack firewall until the unit's tap is up, so that neither
 //! `stack network down` nor a prune of the image store can come between.
 
+mod after;
 mod boot;
 mod notify;
 mod output;
@@ -26,11 +27,13 @@ use anyhow::{Context, Result, bail};
 
 pub use record::{RUNNING_FILE, RunningRecord, definition_hash, unit_dir};
 
+use self::after::Blocker;
 use self::boot::{Boot, JailSpec, build_jail, ensure_linked};
 use self::ready::{Check, Readiness, ReadyEvent};
 use self::record::UnitLock;
 use self::stop::{StopAction, StopController};
 use super::guest::{UnitBoot, guest_config, read_env_files, resolve_unit_files, unit_resolvers};
+use super::ops::{HostSystemctl, Systemctl};
 use super::{
     Assignments, AttachedVolume, StackVolumes, StacksLock, Unit, UnitAddress, UnitKind, network,
     registration, stack_kernel, stacks_dir, unit_address, unit_image,
@@ -53,6 +56,10 @@ pub const EXIT_NOT_READY: u8 = 69;
 /// this long after it is asked to stop.
 pub const DEFAULT_STOP_TIMEOUT_SECS: u64 = 30;
 const WAIT_FOR_IMAGES: Duration = Duration::from_secs(30);
+/// How often a unit held back by its `after` list asks systemd again.
+/// systemd's ordering holds it back on the usual path, so this paces only
+/// a dependency that failed or restarted.
+const WAIT_FOR_AFTER: Duration = Duration::from_secs(1);
 const TICK: Duration = Duration::from_millis(100);
 
 /// `<stack>:<unit>`, each a valid name, so neither can reach outside the
@@ -125,19 +132,64 @@ fn stopped_within(signals: &Signals, wait: Duration) -> Result<bool> {
     }
 }
 
+/// What a unit waits for before it boots.
+enum Hold {
+    /// The image or kernel reference that has no converted generation.
+    Images(String),
+    /// The units of its `after` list not ready or complete.
+    After(Vec<Blocker>),
+}
+
+impl Hold {
+    /// Logged when the wait begins and again only when it waits for
+    /// something else, so that a long wait does not fill the journal.
+    fn announcement(&self, stack: &str, unit: &str) -> (String, String) {
+        match self {
+            Hold::Images(missing) => (
+                missing.clone(),
+                format!(
+                    "{stack}:{unit}: waiting for {missing} to be converted; `stack pull` converts it"
+                ),
+            ),
+            Hold::After(blocking) => {
+                let names: Vec<&str> = blocking.iter().map(|b| b.name.as_str()).collect();
+                (
+                    names.join(" "),
+                    format!(
+                        "{stack}:{unit}: waiting to boot until {}",
+                        after::describe(stack, blocking)
+                    ),
+                )
+            }
+        }
+    }
+
+    fn poll(&self) -> Duration {
+        match self {
+            Hold::Images(_) => WAIT_FOR_IMAGES,
+            Hold::After(_) => WAIT_FOR_AFTER,
+        }
+    }
+}
+
 /// Reads the registration under the stacks lock until the generations
-/// the unit's image and the kernel pin name are converted, waiting
-/// between reads without the lock. None if stopped meanwhile.
+/// the unit's image and the kernel pin name are converted and every unit
+/// in its `after` list is ready or complete, waiting between reads
+/// without the lock. The `after` list is checked last, under the lock the
+/// boot keeps, so that the boot follows it as closely as it can. None if
+/// stopped meanwhile.
 // [spec:ars:req:stack.lifecycle]
 // [spec:ars:req:stack.images]
-fn wait_for_images(
+// [spec:ars:req:stack.after-gate]
+fn wait_to_boot(
     config: &Config,
     signals: &Signals,
+    sd: &mut dyn Systemctl,
     stack: &str,
     unit: &str,
 ) -> Result<Option<Pinned>> {
     let mut run_lock = None;
-    let mut announced = false;
+    let mut announced = None;
     loop {
         let lock = StacksLock::acquire(&config.state_dir)?;
         let registered = registration::load(&lock, stack)?
@@ -151,31 +203,33 @@ fn wait_for_images(
         }
         let image = unit_image(config, &definition)?;
         let kernel = stack_kernel(config)?;
-        if let (Some(image), Some(kernel)) = (&image, &kernel) {
-            return Ok(Some(Pinned {
-                lock,
-                run_lock: run_lock.take().expect("taken above"),
-                stack: registered,
-                unit_name: unit.to_string(),
-                kind,
-                unit: definition,
-                image: image.clone(),
-                kernel: kernel.clone(),
-            }));
-        }
+        let hold = match (image, kernel) {
+            (Some(image), Some(kernel)) => {
+                let blocking = after::blocking(sd, &registered, &definition)?;
+                if blocking.is_empty() {
+                    return Ok(Some(Pinned {
+                        lock,
+                        run_lock: run_lock.take().expect("taken above"),
+                        stack: registered,
+                        unit_name: unit.to_string(),
+                        kind,
+                        unit: definition,
+                        image,
+                        kernel,
+                    }));
+                }
+                Hold::After(blocking)
+            }
+            (None, _) => Hold::Images(definition.image.clone()),
+            (Some(_), None) => Hold::Images(config.stacks()?.kernel.clone()),
+        };
         drop(lock);
-        if !announced {
-            let missing = if image.is_none() {
-                &definition.image
-            } else {
-                &config.stacks()?.kernel
-            };
-            info!(
-                "{stack}:{unit}: waiting for {missing} to be converted; `stack pull` converts it"
-            );
-            announced = true;
+        let (key, message) = hold.announcement(stack, unit);
+        if announced.as_ref() != Some(&key) {
+            info!("{message}");
+            announced = Some(key);
         }
-        if stopped_within(signals, WAIT_FOR_IMAGES)? {
+        if stopped_within(signals, hold.poll())? {
             return Ok(None);
         }
     }
@@ -521,7 +575,7 @@ pub fn run(config_path: &Path, target: &str) -> Result<u8> {
     // Before any thread starts, so that every thread leaves these to it.
     let signals = Signals::listen(true)?;
     let init = guest_init(&config)?;
-    let Some(pinned) = wait_for_images(&config, &signals, &stack, &unit)? else {
+    let Some(pinned) = wait_to_boot(&config, &signals, &mut HostSystemctl, &stack, &unit)? else {
         info!("{target}: stopped before it booted");
         return Ok(0);
     };

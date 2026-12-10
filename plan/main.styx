@@ -3037,6 +3037,14 @@ children (
                 implements {
                     main ([spec:ars:req:stack.after-gate])
                 }
+                log (
+                    {
+                        at 2026-12-10T12:22:27.968779203Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {
