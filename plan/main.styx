@@ -3414,6 +3414,29 @@ children (
                 id stacks.down-unloaded
                 title "Let stack down clean up a stack whose units were never written"
                 kind @fix
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T17:55:10.447984735Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T18:05:00.368402637Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "stack up now writes the unit files and reloads systemd right after registering, before converting images, and enables the units only once conversion succeeds (install_units takes the conversion as a callback between the two). Chosen over rolling the registration back on a failed pull because a rollback cannot run when the pull is interrupted, would have to restore this stack's addresses without clobbering assignments another stack up made during the pull (register's restore saves the whole Assignments file), and would bring back removed units whose files stack up had already deleted. With the reorder, a failed or interrupted first stack up leaves what a failed later one leaves: the registration plus unit files systemd has, so stack start/ps/down work, and the supervisor waits for unconverted images as designed. Leaving the units disabled keeps a stack whose first up failed from starting at the next boot. stack down (and stack up's removed-units path) still tolerate units systemd has no file for, which covers the short window between registering and writing, and hosts left in that state by the old ordering."
+                    }
+
+                    {
+                        at 2026-12-10T18:05:00.553495672Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

@@ -101,8 +101,54 @@ pub fn stop_units(sd: &mut dyn Systemctl, stack: &Stack, units: &[String]) -> Re
     Ok(())
 }
 
-/// Writes the stack's unit files and enables its units and the network
-/// unit, so that they start at boot.
+/// systemd has no unit file for the unit, as before the first `stack up`
+/// on the host writes the template, and refuses to disable it or reset its
+/// failure.
+fn file_missing(state: &UnitState) -> bool {
+    state.load == "not-found"
+}
+
+/// systemd refuses to stop a unit it has no unit file for unless something
+/// still runs from a file since removed.
+fn stoppable(state: &UnitState) -> bool {
+    !file_missing(state) || !matches!(state.active.as_str(), "inactive" | "failed")
+}
+
+/// A unit systemd did not report on counts as one it has no unit file for.
+fn units_where(
+    states: &BTreeMap<String, UnitState>,
+    stack: &str,
+    units: &[String],
+    keep: impl Fn(&UnitState) -> bool,
+) -> Vec<String> {
+    let unreported = UnitState::default();
+    units
+        .iter()
+        .filter(|u| keep(states.get(&instance(stack, u)).unwrap_or(&unreported)))
+        .cloned()
+        .collect()
+}
+
+/// [`stop_units`], passing over the units systemd has nothing of: a
+/// `stack up` that stopped before writing the units leaves a registration
+/// naming units systemd never had.
+// [spec:ars:req:stack.cli.down]
+fn stop_present(sd: &mut dyn Systemctl, stack: &Stack, units: &[String]) -> Result<()> {
+    let states = unit_states(sd, &stack.name, units)?;
+    stop_units(
+        sd,
+        stack,
+        &units_where(&states, &stack.name, units, stoppable),
+    )
+}
+
+/// Writes the stack's unit files and reloads systemd, has `convert` convert
+/// the stack's images, and only then enables its units and the network
+/// unit, so that they start at boot. Written before the slow conversion,
+/// the units are there for `stack start`, `stack ps` and `stack down` if a
+/// first `stack up` fails or is interrupted during it, as they are when a
+/// later one is. Enabled only after it, the units of a stack whose first
+/// `stack up` failed do not start at the next boot.
 // [spec:ars:def:stack.units]
 // [spec:ars:req:stack.cli.up]
 pub fn install_units(
@@ -111,9 +157,11 @@ pub fn install_units(
     exe: &Path,
     config: &Path,
     stack: &Stack,
+    convert: &mut dyn FnMut() -> Result<()>,
 ) -> Result<()> {
     files.write(exe, config, stack)?;
     sd.run(&["daemon-reload"])?;
+    convert()?;
     on_units(
         sd,
         &["enable", STACK_NETWORK_UNIT],
@@ -133,17 +181,15 @@ pub fn uninstall_units(
         return Ok(());
     }
     let states = unit_states(sd, stack, units)?;
-    let failed: Vec<String> = units
-        .iter()
-        .filter(|u| {
-            states
-                .get(&instance(stack, u))
-                .is_some_and(|s| s.active == "failed")
-        })
-        .cloned()
-        .collect();
+    let found = |s: &UnitState| !file_missing(s);
+    let failed = units_where(&states, stack, units, |s| found(s) && s.active == "failed");
     on_units(sd, &["reset-failed"], stack, &failed)?;
-    on_units(sd, &["disable"], stack, units)?;
+    on_units(
+        sd,
+        &["disable"],
+        stack,
+        &units_where(&states, stack, units, found),
+    )?;
     files.remove(stack, units)?;
     sd.run(&["daemon-reload"]).map(drop)
 }
@@ -318,14 +364,15 @@ pub fn up(config_path: &Path, file: &Path, wait: bool, units: &[String]) -> Resu
     let installed = files.installed(&stack.name)?;
     let removed = plan::removed_units(&stack, &installed, previous.as_ref());
     if !removed.is_empty() {
-        stop_units(sd, previous.as_ref().unwrap_or(&stack), &removed)?;
+        stop_present(sd, previous.as_ref().unwrap_or(&stack), &removed)?;
         uninstall_units(sd, &files, &stack.name, &removed)?;
     }
-    pull_stack(&config, &stack)?;
-    prune(&config, &StacksLock::acquire(&config.state_dir)?)?;
     let exe = std::env::current_exe()?;
     let config_file = fs::canonicalize(&config.path)?;
-    install_units(sd, &files, &exe, &config_file, &stack)?;
+    install_units(sd, &files, &exe, &config_file, &stack, &mut || {
+        pull_stack(&config, &stack)?;
+        prune(&config, &StacksLock::acquire(&config.state_dir)?)
+    })?;
     let plan = observe(sd, &config, &stack, units)?;
     report(&stack.name, &plan);
     execute_up(sd, &stack, &plan)?;
@@ -407,9 +454,32 @@ pub fn down(config_path: &Path, name: &str, volumes: bool) -> Result<()> {
     check_stack_name(name)?;
     let config = Config::load(config_path)?;
     config.stacks()?;
-    let (sd, files) = (&mut HostSystemctl, UnitFiles::host());
-    let (stack, units) = registered_or_installed(&config, &files, name)?;
-    stop_units(sd, &stack, &units)?;
+    let mut firewall = |lock: &StacksLock| network::apply(lock, &config);
+    take_down(
+        &mut HostSystemctl,
+        &UnitFiles::host(),
+        &config,
+        name,
+        volumes,
+        &mut firewall,
+    )?;
+    info!("stack {name}: down");
+    Ok(())
+}
+
+/// `stack down` on a host already checked. `firewall` reloads the firewall
+/// for the stacks still registered.
+// [spec:ars:req:stack.cli.down]
+fn take_down(
+    sd: &mut dyn Systemctl,
+    files: &UnitFiles,
+    config: &Config,
+    name: &str,
+    volumes: bool,
+    firewall: &mut dyn FnMut(&StacksLock) -> Result<()>,
+) -> Result<()> {
+    let (stack, units) = registered_or_installed(config, files, name)?;
+    stop_present(sd, &stack, &units)?;
     let lock = StacksLock::acquire(&config.state_dir)?;
     let running: Vec<&String> = units
         .iter()
@@ -423,16 +493,14 @@ pub fn down(config_path: &Path, name: &str, volumes: bool) -> Result<()> {
     if let Some(unit) = running.first() {
         bail!("{name}:{unit} still runs after stopping; stack {name} stays registered");
     }
-    uninstall_units(sd, &files, name, &units)?;
-    forget(&lock, &config, name)?;
-    network::apply(&lock, &config)?;
-    prune(&config, &lock)?;
+    uninstall_units(sd, files, name, &units)?;
+    forget(&lock, config, name)?;
+    firewall(&lock)?;
+    prune(config, &lock)?;
     if volumes {
-        remove_volumes(&config, name)?;
+        remove_volumes(config, name)?;
     }
-    remove_if_empty(&lock.dir().join(name))?;
-    info!("stack {name}: down");
-    Ok(())
+    remove_if_empty(&lock.dir().join(name))
 }
 
 fn load_registered(config: &Config, name: &str) -> Result<Stack> {
@@ -560,293 +628,4 @@ pub fn pull(config_path: &Path, file: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::VecDeque;
-
-    use super::*;
-    use crate::stack::testing::{cicada, temp_dir};
-
-    /// Records each call and answers `show` from a queue.
-    #[derive(Default)]
-    struct Fake {
-        calls: Vec<String>,
-        shows: VecDeque<String>,
-    }
-
-    impl Systemctl for Fake {
-        fn run(&mut self, args: &[&str]) -> Result<String> {
-            let call = args
-                .join(" ")
-                .replace("arsonist-stack@cicada:", "@")
-                .replace(".service", "");
-            self.calls.push(call);
-            Ok(match args[0] {
-                "show" => self.shows.pop_front().unwrap_or_default(),
-                _ => String::new(),
-            })
-        }
-    }
-
-    fn stack() -> Stack {
-        Stack::parse(&cicada(), Path::new("/srv/cicada/stack.toml")).unwrap()
-    }
-
-    fn names(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
-    }
-
-    fn show(units: &[(&str, &str, &str)]) -> String {
-        units
-            .iter()
-            .map(|(unit, active, sub)| {
-                format!(
-                    "Id={}\nLoadState=loaded\nActiveState={active}\nSubState={sub}\nResult=success\nJob=\n",
-                    instance("cicada", unit)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    // [spec:ars:req:stack.cli.up/test]
-    #[test]
-    fn up_stops_restarts_in_order_then_starts() {
-        let mut sd = Fake::default();
-        let plan = UpPlan {
-            start: names(&["ui"]),
-            restart: names(&["fdb", "server"]),
-            leave: names(&["garage"]),
-        };
-        execute_up(&mut sd, &stack(), &plan).unwrap();
-        assert_eq!(
-            sd.calls,
-            [
-                "stop @server",
-                "stop @fdb",
-                "start --no-block @ui @fdb @server"
-            ]
-        );
-        let mut idle = Fake::default();
-        execute_up(&mut idle, &stack(), &UpPlan::default()).unwrap();
-        assert!(idle.calls.is_empty());
-    }
-
-    // [spec:ars:req:stack.cli.ops/test]
-    #[test]
-    fn start_stop_restart_go_through_systemd() {
-        let stack = stack();
-        let run = |units: &[&str], act: Act| {
-            let mut sd = Fake::default();
-            act_on(&mut sd, &stack, &names(units), act).unwrap();
-            sd.calls
-        };
-        assert_eq!(
-            run(&[], Act::Start),
-            ["start --no-block @fdb @garage @server @ui @garage-layout"]
-        );
-        assert_eq!(
-            run(&[], Act::Stop),
-            [
-                "stop @ui",
-                "stop @server",
-                "stop @fdb @garage-layout",
-                "stop @garage"
-            ]
-        );
-        assert_eq!(
-            run(&["garage-layout"], Act::Restart),
-            [
-                "stop @server",
-                "stop @garage-layout",
-                "start --no-block @server @garage-layout"
-            ]
-        );
-        assert_eq!(run(&["ui"], Act::Stop), ["stop @ui"]);
-        assert!(act_on(&mut Fake::default(), &stack, &names(&["x"]), Act::Start).is_err());
-    }
-
-    // [spec:ars:def:stack.units/test]
-    // [spec:ars:req:stack.cli.up/test]
-    // [spec:ars:req:stack.cli.down/test]
-    #[test]
-    fn units_install_enabled_and_uninstall() {
-        let root = temp_dir("ops-units");
-        let files = UnitFiles {
-            dir: root.join("system"),
-            wants: root.join("system/multi-user.target.wants"),
-        };
-        fs::create_dir_all(&files.wants).unwrap();
-        let stack = stack();
-        let mut sd = Fake::default();
-        let exe = Path::new("/usr/local/bin/arsonist");
-        install_units(&mut sd, &files, exe, Path::new("/etc/a.toml"), &stack).unwrap();
-        assert_eq!(
-            sd.calls,
-            [
-                "daemon-reload",
-                "enable arsonist-stack-network @fdb @garage @server @ui @garage-layout"
-            ]
-        );
-        assert_eq!(files.installed("cicada").unwrap().len(), 5);
-
-        let mut sd = Fake::default();
-        sd.shows.push_back(show(&[
-            ("fdb", "inactive", "dead"),
-            ("ui", "failed", "failed"),
-        ]));
-        uninstall_units(&mut sd, &files, "cicada", &names(&["fdb", "ui"])).unwrap();
-        assert_eq!(
-            sd.calls,
-            [
-                "show -p Id,LoadState,ActiveState,SubState,Result,Job @fdb @ui",
-                "reset-failed @ui",
-                "disable @fdb @ui",
-                "daemon-reload"
-            ]
-        );
-        assert_eq!(
-            files.installed("cicada").unwrap(),
-            ["garage", "garage-layout", "server"]
-        );
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    // [spec:ars:req:stack.cli.up/test]
-    #[test]
-    fn up_wait_polls_until_ready_or_failed() {
-        let stack = stack();
-        let units = names(&["fdb", "garage-layout"]);
-        let mut sd = Fake::default();
-        sd.shows.extend([
-            show(&[
-                ("fdb", "activating", "start"),
-                ("garage-layout", "inactive", "dead"),
-            ])
-            .replace("Job=\n", "Job=7\n"),
-            show(&[
-                ("fdb", "active", "running"),
-                ("garage-layout", "activating", "start"),
-            ]),
-            show(&[
-                ("fdb", "active", "running"),
-                ("garage-layout", "active", "exited"),
-            ]),
-        ]);
-        wait_until_up(&mut sd, &stack, &units, Duration::ZERO).unwrap();
-        assert_eq!(sd.calls.len(), 3);
-
-        let mut sd = Fake::default();
-        sd.shows.extend([
-            show(&[
-                ("fdb", "activating", "start"),
-                ("garage-layout", "activating", "start"),
-            ]),
-            show(&[
-                ("fdb", "activating", "auto-restart"),
-                ("garage-layout", "active", "exited"),
-            ]),
-        ]);
-        let e = wait_until_up(&mut sd, &stack, &units, Duration::ZERO).unwrap_err();
-        assert!(e.to_string().contains("cicada:fdb exited"), "{e}");
-        assert!(e.to_string().contains("stack logs cicada"), "{e}");
-    }
-
-    // [spec:ars:req:stack.cli.ops/test]
-    #[test]
-    fn logs_read_one_unit_or_the_whole_stack() {
-        assert_eq!(
-            logs_args("cicada", Some("server"), true, Some("-1h")).unwrap(),
-            [
-                "--unit",
-                "arsonist-stack@cicada:server.service",
-                "--follow",
-                "--since",
-                "-1h"
-            ]
-        );
-        assert_eq!(
-            logs_args("cicada", None, false, None).unwrap(),
-            [
-                "--unit",
-                "arsonist-stack@cicada:*.service",
-                "--output",
-                "with-unit"
-            ]
-        );
-        assert!(logs_args("cicada", Some("*"), false, None).is_err());
-        assert!(logs_args("../x", None, false, None).is_err());
-    }
-
-    // [spec:ars:req:stack.cli.up/test]
-    #[test]
-    fn a_failed_up_restores_the_registration() {
-        let state = temp_dir("ops-restore");
-        let lock = StacksLock::acquire(&state).unwrap();
-        let stack = stack();
-        let subnet = "172.31.0.0/24".parse().unwrap();
-        let mut before = Assignments::default();
-        before.register(&stack, subnet).unwrap();
-        let mut edited = stack.clone();
-        edited.services["ui"]
-            .env
-            .insert("LOG".into(), "debug".into());
-        let mut after = before.clone();
-        after.register(&edited, subnet).unwrap();
-        registration::save(&lock, &edited).unwrap();
-        after.save(&lock).unwrap();
-
-        restore(&lock, "cicada", Some(&stack), &before).unwrap();
-        assert_eq!(registration::load(&lock, "cicada").unwrap(), Some(stack));
-        assert_eq!(Assignments::load(&lock).unwrap(), before);
-        restore(&lock, "cicada", None, &Assignments::default()).unwrap();
-        assert_eq!(registration::load(&lock, "cicada").unwrap(), None);
-        drop(lock);
-        fs::remove_dir_all(&state).unwrap();
-    }
-
-    // [spec:ars:req:stack.cli.down/test]
-    #[test]
-    fn forgetting_a_stack_keeps_its_volumes() {
-        let state = temp_dir("ops-forget");
-        let config = Config::parse(
-            &format!(
-                "state_dir = \"{}\"\n[stacks]\nkernel = \"k@{}\"\n",
-                state.display(),
-                crate::stack::testing::DIGEST
-            ),
-            Path::new("c.toml"),
-            16,
-        )
-        .unwrap();
-        let lock = StacksLock::acquire(&state).unwrap();
-        let stack = stack();
-        let mut other = stack.clone();
-        other.name = "other".into();
-        other.services["fdb"].address = None;
-        let mut assignments = Assignments::default();
-        for s in [&stack, &other] {
-            registration::save(&lock, s).unwrap();
-            assignments
-                .register(s, config.stacks().unwrap().subnet)
-                .unwrap();
-        }
-        assignments.save(&lock).unwrap();
-        let dir = lock.dir().join("cicada");
-        for sub in ["units/server", "jail/firecracker", "volumes"] {
-            fs::create_dir_all(dir.join(sub)).unwrap();
-        }
-        fs::write(dir.join("volumes/fdb-data.img"), "").unwrap();
-
-        forget(&lock, &config, "cicada").unwrap();
-        assert_eq!(registration::list(&lock).unwrap(), ["other"]);
-        let assignments = Assignments::load(&lock).unwrap();
-        assert!(assignments.stack("cicada").is_none());
-        assert!(assignments.stack("other").is_some());
-        assert!(!dir.join("units").exists() && !dir.join("jail").exists());
-        assert!(dir.join("volumes/fdb-data.img").exists());
-        remove_if_empty(&dir).unwrap();
-        assert!(dir.exists(), "it still holds the volumes");
-        drop(lock);
-        fs::remove_dir_all(&state).unwrap();
-    }
-}
+mod tests;

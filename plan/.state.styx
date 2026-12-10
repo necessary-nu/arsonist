@@ -441,6 +441,7 @@ assertions (
     {id snapshot.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-05T02:35:14.738121Z}
     {id stacks.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-10T12:19:17.001886426Z}
     {id stacks.acceptance-rerun, kind @complete, author "brendan@necessary.nu", at 2026-12-10T14:04:53.573798191Z}
+    {id stacks.down-unloaded, kind @complete, author "brendan@necessary.nu", at 2026-12-10T18:05:00.553495672Z}
     {id stacks.lock-release, kind @complete, author "brendan@necessary.nu", at 2026-12-10T09:16:00.593121927Z}
     {id stacks.netns-test-cleanup, kind @complete, author "brendan@necessary.nu", at 2026-12-10T12:56:04.412003596Z}
     {id stacks.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-10T08:00:53.162743817Z}
