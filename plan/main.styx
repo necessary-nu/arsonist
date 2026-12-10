@@ -3142,6 +3142,14 @@ children (
                     main ([spec:ars:req:stack.volumes.lock-lifetime])
                 }
                 deps (stacks.after-gate)
+                log (
+                    {
+                        at 2026-12-10T12:29:11.432923694Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {

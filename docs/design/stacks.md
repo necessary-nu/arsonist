@@ -397,15 +397,17 @@ pins.
 1. Wait, interruptibly, for the generations the unit's image digest and
    the kernel pin name in the stacks' own store, then until every service
    in its `after` list is ready and every job in it has completed
-   successfully, as systemd reports them. Check that the stack table
+   successfully, as systemd reports them.
+2. Lock each volume, creating a missing one at its size, and wait while
+   the VM of an earlier boot may still write one (see
+   [Volumes and backup](#volumes-and-backup)). Check that the stack table
    exists and no process runs under the unit's UID.
-2. Lock each volume, creating a missing one at its size.
 3. Build a jail under `state_dir/stacks/<stack>/jail/` with the kernel,
    rootfs and volumes hard-linked in and a fresh scratch disk; write the
    initramfs, owned by the unit's UID, mode 0400.
-4. Bring up `arsvc<block>`, start the jailer as the unit's UID, and once
-   the Firecracker API reports the instance running, unlink the
-   initramfs.
+4. Bring up `arsvc<block>`, start the jailer as the unit's UID with the
+   unit's run lock as its standard input, and once the Firecracker API
+   reports the instance running, unlink the initramfs.
 5. Accept the guest's stdio connection on vsock and copy stdout and stderr
    to the supervisor's own, which is the unit's journal. Write
    `state_dir/stacks/<stack>/units/<unit>/running.json` with the pinned
@@ -424,9 +426,18 @@ every job among them, is forced off after 30 seconds.
 
 Each unit has one supervisor: `stack run` holds
 `state_dir/stacks/<stack>/units/<unit>/run.lock` throughout, taking it
-under the stacks lock without waiting. `running.json` counts only while
-that lock is held, so a record a killed supervisor left behind is never
-read as a running VM:
+under the stacks lock without waiting, and writes a fresh id for the boot
+to `boot.id` beside it. The jailer closes every inherited descriptor but
+standard input, output and error, and passes them on to Firecracker, so
+the supervisor hands the jailer another descriptor of the run lock as its
+standard input. A `flock` belongs to the open file description, so the
+lock stays held until the supervisor and its Firecracker have both
+exited, however the supervisor ended. The file stays empty, since
+Firecracker reads its standard input as the serial console's: like
+`/dev/null`, an empty regular file is neither polled nor gives the guest
+anything but end of file. `running.json` counts only while the run lock is
+held, so a record a killed supervisor left behind is never read as a
+running VM once its Firecracker is gone too:
 
 ```json
 {
@@ -489,6 +500,24 @@ generation is removed.
 Stack volumes live in `state_dir/stacks/<stack>/volumes/<name>.img`, with a
 lock file beside each, both mode 0600, under directories only root can
 traverse. The sandbox daemon's volume API cannot name them.
+
+A boot holds each volume's lock until it has disposed of its VM. A
+supervisor killed outright, by SIGKILL or the OOM killer, cannot: its
+locks go with it at once, while its Firecracker runs on until systemd
+stops what is left of the unit, which acceptance measured at up to 60
+milliseconds. Two units that share a volume would then have the next one
+attach it while the earlier VM can still write it. So each boot, once it
+holds every one of its volumes' locks, writes its unit and boot id into
+each lock file, and a boot or volume command that takes a volume's lock
+also asks whether the boot the file names may still run its VM: whether
+that unit's run lock is held, under that boot's id. A boot waits,
+checking every 200 milliseconds, and logs once what it waits for;
+`stack volume export`, `import` and `rm` refuse; `stack volume ls` shows
+the volume in use. A record left behind with no process, after a crash or
+a reboot, holds nothing, since no one holds the run lock; nor does one
+whose unit has booted again since, since the run lock then carries
+another id. No VM can attach the volume while its lock is held, so a VM
+found gone stays gone until the boot that found it is done.
 
 A cold backup:
 

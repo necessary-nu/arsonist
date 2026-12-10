@@ -2,7 +2,7 @@
 //! locks it holds, all given up together when it is disposed of or
 //! dropped, on every path out of `stack run`.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown};
 use std::os::unix::net::UnixListener;
@@ -215,11 +215,15 @@ impl Boot {
         record.write(&self.record)
     }
 
-    /// Starts the jailer, its output, the VM's console, going to ours.
+    /// Starts the jailer, its output, the VM's console, going to ours. Its
+    /// standard input is `stdin`, the unit's run lock, which the jailer
+    /// passes on to Firecracker.
+    // [spec:ars:req:stack.volumes.lock-lifetime]
     pub(super) fn start(
         &mut self,
         jailer: &Path,
         args: &[String],
+        stdin: File,
         prefix: &'static [u8],
         out: Sink,
         err: Sink,
@@ -227,7 +231,7 @@ impl Boot {
         let mut child = signals::unblocked(&mut Command::new(jailer))
             .args(args)
             .env_remove(super::notify::NOTIFY_SOCKET)
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()

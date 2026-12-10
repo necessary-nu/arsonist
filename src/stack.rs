@@ -3,6 +3,8 @@
 
 pub mod address;
 #[cfg(unix)]
+pub mod boots;
+#[cfg(unix)]
 pub mod cli;
 pub mod config;
 pub mod file;
@@ -40,7 +42,7 @@ pub use host::check_subnet_unused;
 pub use images::{StoreLock, check_pinned, prune_store, pull_stack, stack_kernel, unit_image};
 pub use port::{PortProto, Protocol, Publish};
 #[cfg(unix)]
-pub use volumes::{AttachedVolume, Endpoint, StackVolumes};
+pub use volumes::{AttachedVolume, Endpoint, StackVolumes, StillWritten};
 
 /// Where stacks keep everything, apart from what slots and sandbox runs
 /// keep in the same state directory.

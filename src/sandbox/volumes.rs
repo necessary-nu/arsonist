@@ -117,6 +117,30 @@ impl VolumeLease {
     }
 }
 
+#[cfg(unix)]
+impl VolumeLease {
+    /// The note a lease left in the lock file, empty when none did.
+    pub fn note(&self) -> Result<String> {
+        use std::os::unix::fs::FileExt;
+        let mut note = vec![0; 256];
+        let n = self
+            ._lock
+            .read_at(&mut note, 0)
+            .with_context(|| format!("reading {}", self.lock_path.display()))?;
+        note.truncate(n);
+        Ok(String::from_utf8_lossy(&note).into_owned())
+    }
+
+    /// Replaces the lock file's note; it lasts after the lease ends.
+    pub fn set_note(&self, note: &str) -> Result<()> {
+        use std::os::unix::fs::FileExt;
+        self._lock
+            .set_len(0)
+            .and_then(|()| self._lock.write_all_at(note.as_bytes(), 0))
+            .with_context(|| format!("writing {}", self.lock_path.display()))
+    }
+}
+
 impl Drop for VolumeLease {
     fn drop(&mut self) {
         #[cfg(unix)]
@@ -261,6 +285,19 @@ impl VolumeStore {
             lock_path,
             _lock: lock,
         })
+    }
+
+    /// The note in a volume's lock file, read without taking the lock:
+    /// empty when there is none.
+    #[cfg(unix)]
+    pub fn note(&self, name: &str) -> Result<String> {
+        validate_name(name)?;
+        let path = self.lock_path(name);
+        match fs::read(&path) {
+            Ok(note) => Ok(String::from_utf8_lossy(&note).into_owned()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
     }
 
     pub fn list(&self) -> Result<Vec<VolumeInfo>> {

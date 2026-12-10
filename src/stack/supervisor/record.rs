@@ -2,25 +2,30 @@
 //! `state_dir/stacks/<stack>/units/<unit>/running.json` for as long as its
 //! VM runs, so that `stack up` can tell which services to restart and
 //! `stack ps` which image each runs. Beside it, `run.lock` is held by the
-//! one supervisor a unit may have.
+//! one supervisor a unit may have and by the Firecracker it starts, as
+//! [`crate::stack::boots`] describes.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::registry::sha256_hex;
+pub use crate::stack::boots::unit_dir;
+use crate::stack::boots::{BOOT_ID, BootRef, RUN_LOCK};
 use crate::stack::{HeldLock, StacksLock, Unit, UnitKind, create_private_dir, write_private_file};
 
 pub const RUNNING_FILE: &str = "running.json";
-const RUN_LOCK: &str = "run.lock";
-
-pub fn unit_dir(stacks_dir: &Path, stack: &str, unit: &str) -> PathBuf {
-    stacks_dir.join(stack).join("units").join(unit)
-}
+/// How often, and how far apart, a run lock is tried before it counts as
+/// another's. A volume command probes it from outside the stacks lock,
+/// holding it shared for a moment.
+const ACQUIRE_TRIES: u32 = 5;
+const ACQUIRE_PAUSE: Duration = Duration::from_millis(10);
 
 // [spec:ars:req:stack.lifecycle]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,9 +49,11 @@ pub fn definition_hash(kind: UnitKind, unit: &Unit) -> Result<String> {
 }
 
 impl RunningRecord {
-    /// The record of the unit's running VM, or None when no supervisor
-    /// holds the unit, so that a record a killed supervisor left behind
-    /// never counts. The stacks lock keeps a boot from starting meanwhile.
+    /// The record of the unit's running VM, or None when neither a
+    /// supervisor nor the Firecracker of one holds the unit's run lock, so
+    /// that a record a killed supervisor left behind counts only while its
+    /// VM may still run. The stacks lock keeps a boot from starting
+    /// meanwhile.
     pub fn load_live(lock: &StacksLock, stack: &str, unit: &str) -> Result<Option<RunningRecord>> {
         let dir = unit_dir(lock.dir(), stack, unit);
         let file = match fs::File::open(dir.join(RUN_LOCK)) {
@@ -73,16 +80,29 @@ impl RunningRecord {
 }
 
 /// The unit's run lock, held for the whole of `stack run`, so that two
-/// supervisors never share a unit's jail, tap and record.
+/// supervisors never share a unit's jail, tap and record, and handed to
+/// the unit's Firecracker, so that a boot counts as running until its VM
+/// has exited too.
 pub(super) struct UnitLock {
-    _lock: HeldLock,
+    lock: HeldLock,
     dir: PathBuf,
+    boot: BootRef,
+}
+
+/// A fresh id for each boot, from the kernel's random UUIDs.
+fn new_boot_id() -> Result<String> {
+    let path = "/proc/sys/kernel/random/uuid";
+    let id = fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
+    Ok(id.trim().to_string())
 }
 
 impl UnitLock {
-    /// Taken under the stacks lock, without waiting: whoever else takes it
-    /// does so under that lock too.
+    /// Taken under the stacks lock, which every other supervisor takes it
+    /// under too, so a lock still held after a few tries is another
+    /// supervisor's or an earlier boot's Firecracker's. The boot's id is
+    /// written beside it at once.
     // [spec:ars:req:stack.lifecycle]
+    // [spec:ars:req:stack.volumes.lock-lifetime]
     pub(super) fn try_acquire(lock: &StacksLock, stack: &str, unit: &str) -> Result<UnitLock> {
         let dir = unit_dir(lock.dir(), stack, unit);
         let stack_dir = lock.dir().join(stack);
@@ -98,17 +118,49 @@ impl UnitLock {
             .mode(0o600)
             .open(&path)
             .with_context(|| format!("opening {}", path.display()))?;
-        if file.try_lock().is_err() {
-            bail!("another `stack run {stack}:{unit}` supervises this unit");
+        let mut tries = 0;
+        while file.try_lock().is_err() {
+            tries += 1;
+            if tries == ACQUIRE_TRIES {
+                bail!(
+                    "another `stack run {stack}:{unit}` supervises this unit, or the VM of an earlier one still runs"
+                );
+            }
+            sleep(ACQUIRE_PAUSE);
         }
-        Ok(UnitLock {
-            _lock: HeldLock(file),
-            dir,
-        })
+        let lock = HeldLock(file);
+        let boot = BootRef {
+            unit: unit.to_string(),
+            id: new_boot_id()?,
+        };
+        write_private_file(&dir.join(BOOT_ID), format!("{}\n", boot.id).as_bytes())?;
+        Ok(UnitLock { lock, dir, boot })
     }
 
     pub(super) fn record_path(&self) -> PathBuf {
         self.dir.join(RUNNING_FILE)
+    }
+
+    pub(super) fn boot(&self) -> &BootRef {
+        &self.boot
+    }
+
+    /// Standard input for the jailer, and so for Firecracker: another
+    /// descriptor of the lock, which keeps it held while either has it
+    /// open.
+    // [spec:ars:req:stack.volumes.lock-lifetime]
+    pub(super) fn vm_stdin(&self) -> Result<File> {
+        self.lock.0.try_clone().context("sharing the run lock")
+    }
+
+    /// Closes the supervisor's descriptor without unlocking, as the
+    /// supervisor's death does.
+    #[cfg(test)]
+    pub(super) fn close_as_if_killed(self) {
+        let held = std::mem::ManuallyDrop::new(self.lock);
+        // SAFETY: `held` is never dropped or used again, so the file is
+        // moved out of it once and closed once.
+        drop(unsafe { std::ptr::read(&held.0) });
     }
 }
 

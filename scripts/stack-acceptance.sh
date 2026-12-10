@@ -1143,8 +1143,10 @@ firecracker_of() {
     done
 }
 
-# measure_lock_window LOCK PID UNIT: SIGKILLs UNIT's supervisor, then times
-# when the volume lock frees and when Firecracker PID is gone.
+# measure_lock_window RUNLOCK PID UNIT: SIGKILLs UNIT's supervisor, then
+# times when its run lock frees and when Firecracker PID is gone. The
+# supervisor hands the run lock to Firecracker, so it should free only
+# once Firecracker is gone.
 measure_lock_window() {
     python3 -I - "$@" <<'EOF'
 import fcntl, os, subprocess, sys, time
@@ -1157,8 +1159,8 @@ def alive():
         return False
 fd = os.open(lock_path, os.O_RDONLY)
 try:
-    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    print("A-UNEXPECTED the volume lock was free before the kill")
+    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    print("A-UNEXPECTED the run lock was free before the kill")
     sys.exit(0)
 except BlockingIOError:
     pass
@@ -1170,7 +1172,7 @@ alive_at_lock = None
 while time.monotonic() - t0 < 60 and (lock_free is None or fc_gone is None):
     if lock_free is None:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
             lock_free = time.monotonic() - t0
             alive_at_lock = alive()
             fcntl.flock(fd, fcntl.LOCK_UN)
@@ -1180,36 +1182,31 @@ while time.monotonic() - t0 < 60 and (lock_free is None or fc_gone is None):
         fc_gone = time.monotonic() - t0
     time.sleep(0.0002)
 fmt = lambda t: "never" if t is None else f"{t * 1000:.1f}ms"
-print(f"A lock free after {fmt(lock_free)}, firecracker gone after {fmt(fc_gone)}, "
-      f"firecracker alive when the lock freed: {alive_at_lock}")
-if lock_free is not None and fc_gone is not None:
-    print(f"A window {max(0.0, fc_gone - lock_free) * 1000:.1f}ms")
+print(f"A run lock free after {fmt(lock_free)}, firecracker gone after {fmt(fc_gone)}, "
+      f"firecracker alive when the run lock freed: {alive_at_lock}")
 EOF
 }
 
-# measure_taker LOCK PID HOLDER TAKER: SIGKILLs HOLDER's supervisor and
-# starts TAKER at once; /proc/locks shows when TAKER takes the lock
-# without taking it from it.
+# measure_taker IMAGE PID HOLDER TAKER JAIL: SIGKILLs HOLDER's supervisor
+# and starts TAKER at once, then times when HOLDER's Firecracker PID is
+# gone and when TAKER attaches the volume IMAGE: when TAKER's jail JAIL
+# holds a link to it.
 measure_taker() {
     python3 -I - "$@" <<'EOF'
 import os, subprocess, sys, time
-lock_path, fc, holder, taker = sys.argv[1:5]
-ino = str(os.stat(lock_path).st_ino)
+image, fc, holder, taker, jail = sys.argv[1:6]
+ino = os.stat(image).st_ino
 def alive():
     try:
         with open(f"/proc/{fc}/stat") as f:
             return f.read().rsplit(")", 1)[1].split()[0] != "Z"
     except OSError:
         return False
-def holders():
-    pids = set()
-    with open("/proc/locks") as f:
-        for line in f:
-            parts = line.split()
-            if "->" not in parts and parts[1] == "FLOCK" and parts[5].split(":")[2] == ino:
-                pids.add(parts[4])
-    return pids
-before = holders()
+def attached():
+    try:
+        return os.stat(os.path.join(jail, "vol-00.img")).st_ino == ino
+    except OSError:
+        return False
 t0 = time.monotonic()
 subprocess.run(["systemctl", "kill", "--kill-whom=main", "--signal=SIGKILL", holder], check=True)
 subprocess.run(["systemctl", "start", "--no-block", taker], check=True)
@@ -1217,24 +1214,25 @@ fc_gone = taken = None
 while time.monotonic() - t0 < 60 and (fc_gone is None or taken is None):
     if fc_gone is None and not alive():
         fc_gone = time.monotonic() - t0
-    if taken is None and holders() - before:
+    if taken is None and attached():
         taken = time.monotonic() - t0
     time.sleep(0.0005)
 fmt = lambda t: "never" if t is None else f"{t * 1000:.1f}ms"
 print(f"B with taker started at the kill: holder's firecracker gone after {fmt(fc_gone)}, "
-      f"taker locked the volume after {fmt(taken)}")
-print("B taker locked the volume while holder's Firecracker ran:",
-      taken is not None and fc_gone is not None and taken < fc_gone)
+      f"taker attached the volume after {fmt(taken)}")
+print("B taker attached the volume while holder's Firecracker ran:",
+      taken is not None and (fc_gone is None or taken < fc_gone))
 EOF
 }
 
 # Decision (a): a supervisor killed outright leaves its Firecracker to
-# systemd. Measures when the volume lock frees and when that Firecracker
-# is gone, then whether another unit can boot on the volume meanwhile.
+# systemd. Its run lock must outlive that Firecracker, and another unit
+# must not attach the volume they share until the Firecracker is gone.
 test_supervisor_kill() {
     log "decision (a): SIGKILL a supervisor that holds a shared volume"
-    local fc lock out run since
-    lock=$state/stacks/accx/volumes/shared.lock
+    local fc out run since runlock image
+    runlock=$state/stacks/accx/units/holder/run.lock
+    image=$state/stacks/accx/volumes/shared.img
     : >"$work/decision-a.txt"
     for run in 1 2 3 4; do
         # A manual start each time: systemd's own restart delay grows.
@@ -1244,12 +1242,13 @@ test_supervisor_kill() {
         sleep 3
         fc=$(firecracker_of accx holder)
         if [ "$run" -lt 4 ]; then
-            measure_lock_window "$lock" "$fc" "$(inst accx holder)" | tee -a "$work/decision-a.txt"
+            measure_lock_window "$runlock" "$fc" "$(inst accx holder)" | tee -a "$work/decision-a.txt"
             wait_state accx holder 30 activating failed inactive || true
             continue
         fi
         since=$(now)
-        measure_taker "$lock" "$fc" "$(inst accx holder)" "$(inst accx taker)" | tee -a "$work/decision-a.txt"
+        measure_taker "$image" "$fc" "$(inst accx holder)" "$(inst accx taker)" \
+            "$state/stacks/accx/jail/firecracker/taker/root" | tee -a "$work/decision-a.txt"
     done
     wait_log accx taker "$since" 'ACC taker attached\|accx:taker: exiting' 60 || true
     out=$(jlog accx taker "$since")
@@ -1257,6 +1256,16 @@ test_supervisor_kill() {
     detail=$(g -m1 'ACC taker attached' <<<"$out")
     check "taker booted on the volume once holder's supervisor was killed" test -n "$detail"
     while read -r line; do finding "decision (a): ${line#[AB] }"; done < <(grep '^[AB] ' "$work/decision-a.txt")
+    detail=$(g 'run lock free after' "$work/decision-a.txt" | tr '\n' ';')
+    check "lock lifetime: the killed supervisor's run lock freed only once its Firecracker was gone, every run" \
+        test "$(g -c 'firecracker alive when the run lock freed: False' "$work/decision-a.txt")" -eq 3
+    detail=$(g '^B ' "$work/decision-a.txt" | tr '\n' ';')
+    check "lock lifetime: taker attached the shared volume only once holder's Firecracker was gone" \
+        grep -q "taker attached the volume while holder's Firecracker ran: False" "$work/decision-a.txt"
+    detail=$(g -m1 'waiting for the VM of an earlier boot' <<<"$out")
+    [ -n "$detail" ] || detail="no: the VM of holder was gone before taker looked"
+    finding "lock lifetime: taker waited for the VM of holder: $detail"
+    detail=
     ars stack stop accx taker holder || true
     systemctl reset-failed "$(inst accx taker)" "$(inst accx holder)" 2>/dev/null || true
 }

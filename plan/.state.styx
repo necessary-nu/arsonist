@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T12:46:05.847225222Z
+last_sync_at 2026-12-10T12:48:18.374093586Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -1167,6 +1167,13 @@ impl_evidence (
         {id stack.cli.ops, version 0}
         {id stack.cli.up, version 0}
         {id stack.units, version 0}
+    )}
+    {id stacks.volume-lock-lifetime, covered_rules (
+        stack.volumes.lock-lifetime
+    ), covered_claims (
+        {impl_name main, rule stack.volumes.lock-lifetime}
+    ), rule_versions_seen (
+        {id stack.volumes.lock-lifetime, version 0}
     )}
     {id stacks.volumes, covered_rules (
         stack.volumes

@@ -6,6 +6,7 @@
 //! mounts, checks or reads the filesystem a guest wrote, which only the next
 //! guest kernel parses.
 
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -18,6 +19,7 @@ use crate::config::{MAX_POOL_NAME, valid_pool_name};
 use crate::protocol::{VolumeOwner, VolumeRoot};
 use crate::sandbox::volumes::{GuestVolume, VolumeInfo, VolumeLease, VolumeStore, volume_label};
 
+use super::boots::{self, BootRef};
 use super::file::check_volume_size;
 use super::{Unit, Volume, create_private_dir, stacks_dir};
 
@@ -32,6 +34,29 @@ pub struct AttachedVolume {
     /// What the guest's init needs to mount it and set up its root.
     pub guest: GuestVolume,
 }
+
+/// A volume that the VM of an earlier boot may still write, though no
+/// supervisor holds its lock: that boot's supervisor ended without
+/// disposing of the VM. It lasts until the VM exits.
+// [spec:ars:req:stack.volumes.lock-lifetime]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StillWritten {
+    pub volume: String,
+    /// `<stack>:<unit>` of the earlier boot.
+    pub unit: String,
+}
+
+impl fmt::Display for StillWritten {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "volume {:?} is still in use by the VM of an earlier boot of {}",
+            self.volume, self.unit
+        )
+    }
+}
+
+impl std::error::Error for StillWritten {}
 
 /// Where a volume's raw image goes, or comes from: a path, or a stream
 /// such as standard output or input.
@@ -69,24 +94,56 @@ impl StackVolumes {
     }
 
     /// Locks every volume `unit` names, making a missing one at its size,
-    /// for the whole of a boot; refuses if anything holds one already.
+    /// for the whole of `boot`; refuses if anything holds one already, and
+    /// with [`StillWritten`] if the VM of an earlier boot may still write
+    /// one. Only once it has all of them does it record `boot` in each
+    /// volume's lock file, where the next boot to attach the volume finds
+    /// it.
     // [spec:ars:req:stack.volumes]
-    pub fn attach(&self, unit: &Unit) -> Result<Vec<AttachedVolume>> {
-        self.attach_with(unit, crate::slot::make_ext4)
+    // [spec:ars:req:stack.volumes.lock-lifetime]
+    pub fn attach(&self, unit: &Unit, boot: &BootRef) -> Result<Vec<AttachedVolume>> {
+        self.attach_with(unit, boot, crate::slot::make_ext4)
     }
 
     fn attach_with(
         &self,
         unit: &Unit,
+        boot: &BootRef,
         make: impl Fn(&Path, u64, &str) -> Result<()>,
     ) -> Result<Vec<AttachedVolume>> {
         if !unit.volumes.is_empty() {
             self.create_dirs()?;
         }
-        unit.volumes
+        let attached = unit
+            .volumes
             .iter()
             .map(|volume| self.attach_one(volume, &make))
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        for volume in &attached {
+            self.refuse_if_written(&volume.lease, Some(boot))?;
+        }
+        for volume in &attached {
+            volume.lease.set_note(&boot.record())?;
+        }
+        Ok(attached)
+    }
+
+    /// Refuses a volume whose lock `lease` holds if the boot its lock file
+    /// records, other than `me`, may still run its VM. Nothing can attach
+    /// the volume while the lease is held, so a VM found gone stays gone.
+    // [spec:ars:req:stack.volumes.lock-lifetime]
+    fn refuse_if_written(&self, lease: &VolumeLease, me: Option<&BootRef>) -> Result<()> {
+        let Some(earlier) = BootRef::parse(&lease.note()?) else {
+            return Ok(());
+        };
+        if Some(&earlier) == me || !boots::running(&self.stacks_dir, &self.stack, &earlier)? {
+            return Ok(());
+        }
+        Err(StillWritten {
+            volume: lease.name.clone(),
+            unit: format!("{}:{}", self.stack, earlier.unit),
+        }
+        .into())
     }
 
     fn attach_one(
@@ -116,8 +173,18 @@ impl StackVolumes {
         Ok(AttachedVolume { lease, guest })
     }
 
+    /// The stack's volumes, each `locked` while a boot holds it or the VM
+    /// of an earlier boot may still write it.
+    // [spec:ars:req:stack.cli.ops]
+    // [spec:ars:req:stack.volumes.lock-lifetime]
     pub fn list(&self) -> Result<Vec<VolumeInfo>> {
-        self.store.list()
+        let mut volumes = self.store.list()?;
+        for volume in volumes.iter_mut().filter(|v| !v.locked) {
+            if let Some(earlier) = BootRef::parse(&self.store.note(&volume.name)?) {
+                volume.locked = boots::running(&self.stacks_dir, &self.stack, &earlier)?;
+            }
+        }
+        Ok(volumes)
     }
 
     /// Writes a volume's raw image to `to`: sparse to a regular file, every
@@ -141,6 +208,7 @@ impl StackVolumes {
         check_volume_name(name)?;
         self.create_dirs()?;
         let lease = self.store.lock(name)?;
+        self.refuse_if_written(&lease, None)?;
         let temp = temp_path(&lease.path);
         let len = match write_whole(&temp, from) {
             Ok(len) => len,
@@ -167,6 +235,7 @@ impl StackVolumes {
             return Ok(false);
         }
         let lease = self.store.lock(name)?;
+        self.refuse_if_written(&lease, None)?;
         remove_if_present(&temp_path(&lease.path))?;
         lease.delete()
     }
@@ -176,7 +245,9 @@ impl StackVolumes {
         if !exists(&self.store.image_path(name))? {
             bail!("stack {} has no volume {name}", self.stack);
         }
-        self.store.lock(name)
+        let lease = self.store.lock(name)?;
+        self.refuse_if_written(&lease, None)?;
+        Ok(lease)
     }
 
     /// The stacks directory, the stack's and its volumes', which only root
@@ -441,6 +512,13 @@ mod tests {
         stack.services["a"].clone()
     }
 
+    fn boot(unit: &str, id: &str) -> BootRef {
+        BootRef {
+            unit: unit.into(),
+            id: id.into(),
+        }
+    }
+
     /// Stands in for mkfs.ext4, which is on root's PATH only.
     fn fake_ext4(path: &Path, bytes: u64, label: &str) -> Result<()> {
         let file = File::create(path)?;
@@ -471,7 +549,9 @@ mod tests {
                { name = "state", guest = "/var/lib/app", owner = "10001:10002", mode = 0o750 }"#,
         );
         let volumes = StackVolumes::new(&state, "cicada").unwrap();
-        let attached = volumes.attach_with(&unit, fake_ext4).unwrap();
+        let attached = volumes
+            .attach_with(&unit, &boot("a", "1"), fake_ext4)
+            .unwrap();
         let dir = state.join("stacks/cicada/volumes");
         assert_eq!(volumes.dir(), dir);
         for private in [
@@ -514,7 +594,7 @@ mod tests {
             })
         );
 
-        assert!(refusal(volumes.attach_with(&unit, fake_ext4)).contains("in use"));
+        assert!(refusal(volumes.attach_with(&unit, &boot("a", "1"), fake_ext4)).contains("in use"));
         let mut sink = Vec::new();
         assert!(refusal(volumes.export("data", Endpoint::Stream(&mut sink))).contains("in use"));
         let mut image = &[1u8; 512][..];
@@ -522,7 +602,9 @@ mod tests {
         assert!(refusal(volumes.remove("data")).contains("in use"));
 
         let other = StackVolumes::new(&state, "other").unwrap();
-        let theirs = other.attach_with(&unit, fake_ext4).unwrap();
+        let theirs = other
+            .attach_with(&unit, &boot("a", "1"), fake_ext4)
+            .unwrap();
         assert_eq!(
             theirs[0].lease.path,
             state.join("stacks/other/volumes/data.img")
@@ -546,12 +628,129 @@ mod tests {
         drop(attached);
         assert!(listed(&volumes).iter().all(|(_, _, locked)| !locked));
         let again = volumes
-            .attach_with(&unit, |_, _, _| panic!("an existing volume is made again"))
+            .attach_with(&unit, &boot("a", "2"), |_, _, _| {
+                panic!("an existing volume is made again")
+            })
             .unwrap();
         assert_eq!(
             fs::read(&again[0].lease.path).unwrap(),
             b"written by a guest"
         );
+        fs::remove_dir_all(&state).unwrap();
+    }
+
+    /// Stands in for a boot whose supervisor has died while its
+    /// Firecracker runs: the Firecracker holds the unit's run lock, and
+    /// `boot.id` names the boot.
+    fn vm_of(state: &Path, unit: &str, id: &str) -> File {
+        let dir = boots::unit_dir(&stacks_dir(state), "accx", unit);
+        fs::create_dir_all(&dir).unwrap();
+        let lock = File::create(dir.join(boots::RUN_LOCK)).unwrap();
+        lock.try_lock().unwrap();
+        fs::write(dir.join(boots::BOOT_ID), format!("{id}\n")).unwrap();
+        lock
+    }
+
+    fn still_written<T>(result: Result<T>) -> StillWritten {
+        let e = result.err().expect("refused");
+        e.downcast_ref::<StillWritten>()
+            .unwrap_or_else(|| panic!("{e:#}"))
+            .clone()
+    }
+
+    // [spec:ars:req:stack.volumes.lock-lifetime/test]
+    #[test]
+    fn volumes_stay_held_while_an_earlier_vm_runs() {
+        let state = temp_dir("volumes-lifetime");
+        let volumes = StackVolumes::new(&state, "accx").unwrap();
+        let shared = unit(r#"{ name = "shared", guest = "/data" }"#);
+        let note = || volumes.store.note("shared").unwrap();
+        let holder = boot("holder", "1111");
+        let first = volumes.attach_with(&shared, &holder, fake_ext4).unwrap();
+        assert_eq!(note(), "holder 1111\n", "the boot that attached it");
+
+        // The holder's supervisor is killed: its volume locks go with it,
+        // while its Firecracker still holds the run lock.
+        let vm = vm_of(&state, "holder", "1111");
+        drop(first);
+        let written = StillWritten {
+            volume: "shared".into(),
+            unit: "accx:holder".into(),
+        };
+        let taker = boot("taker", "2222");
+        assert_eq!(
+            still_written(volumes.attach_with(&shared, &taker, fake_ext4)),
+            written
+        );
+        assert_eq!(note(), "holder 1111\n", "a refusal records nothing");
+        assert_eq!(
+            refusal(volumes.attach_with(&shared, &taker, fake_ext4)),
+            "volume \"shared\" is still in use by the VM of an earlier boot of accx:holder"
+        );
+        let mut sink = Vec::new();
+        assert_eq!(
+            still_written(volumes.export("shared", Endpoint::Stream(&mut sink))),
+            written
+        );
+        let mut image = &[1u8; 512][..];
+        assert_eq!(
+            still_written(volumes.import("shared", Endpoint::Stream(&mut image))),
+            written
+        );
+        assert_eq!(still_written(volumes.remove("shared")), written);
+        assert!(volumes.list().unwrap()[0].locked, "ls shows it in use");
+
+        // The VM exits; the lock goes with its last descriptor.
+        drop(vm);
+        assert!(!volumes.list().unwrap()[0].locked);
+        let second = volumes.attach_with(&shared, &taker, fake_ext4).unwrap();
+        assert_eq!(note(), "taker 2222\n");
+        drop(second);
+
+        // A later boot of the taker holds its run lock under another id:
+        // the boot the record names has exited.
+        let later = vm_of(&state, "taker", "3333");
+        let third = volumes.attach_with(&shared, &holder, fake_ext4).unwrap();
+        drop((third, later));
+
+        // A crash left the record behind and no process: nothing waits.
+        assert_eq!(note(), "holder 1111\n");
+        let fourth = volumes.attach_with(&shared, &taker, fake_ext4).unwrap();
+        drop(fourth);
+        fs::remove_dir_all(&state).unwrap();
+    }
+
+    // [spec:ars:req:stack.volumes.lock-lifetime/test]
+    #[test]
+    fn boots_record_themselves_only_with_every_volume() {
+        let state = temp_dir("volumes-all-or-none");
+        let volumes = StackVolumes::new(&state, "accx").unwrap();
+        let first = unit(r#"{ name = "free", guest = "/a" }"#);
+        let second = unit(r#"{ name = "written", guest = "/b" }"#);
+        let both = unit(r#"{ name = "free", guest = "/a" }, { name = "written", guest = "/b" }"#);
+        drop(
+            volumes
+                .attach_with(&first, &boot("old", "1"), fake_ext4)
+                .unwrap(),
+        );
+        drop(
+            volumes
+                .attach_with(&second, &boot("holder", "2"), fake_ext4)
+                .unwrap(),
+        );
+        let vm = vm_of(&state, "holder", "2");
+        let e = still_written(volumes.attach_with(&both, &boot("taker", "3"), fake_ext4));
+        assert_eq!(e.volume, "written");
+        assert_eq!(volumes.store.note("free").unwrap(), "old 1\n");
+        drop(vm);
+        drop(
+            volumes
+                .attach_with(&both, &boot("taker", "3"), fake_ext4)
+                .unwrap(),
+        );
+        for name in ["free", "written"] {
+            assert_eq!(volumes.store.note(name).unwrap(), "taker 3\n");
+        }
         fs::remove_dir_all(&state).unwrap();
     }
 
@@ -561,7 +760,7 @@ mod tests {
         let state = temp_dir("volumes-make");
         let unit = unit(r#"{ name = "data", guest = "/data" }"#);
         let volumes = StackVolumes::new(&state, "s").unwrap();
-        let failed = volumes.attach_with(&unit, |path, bytes, label| {
+        let failed = volumes.attach_with(&unit, &boot("a", "1"), |path, bytes, label| {
             fake_ext4(path, bytes, label)?;
             bail!("mkfs.ext4 was killed")
         });

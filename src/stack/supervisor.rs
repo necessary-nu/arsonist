@@ -32,11 +32,12 @@ use self::boot::{Boot, JailSpec, build_jail, ensure_linked};
 use self::ready::{Check, Readiness, ReadyEvent};
 use self::record::UnitLock;
 use self::stop::{StopAction, StopController};
+use super::boots::BootRef;
 use super::guest::{UnitBoot, guest_config, read_env_files, resolve_unit_files, unit_resolvers};
 use super::ops::{HostSystemctl, Systemctl};
 use super::{
-    Assignments, AttachedVolume, StackVolumes, StacksLock, Unit, UnitAddress, UnitKind, network,
-    registration, stack_kernel, stacks_dir, unit_address, unit_image,
+    Assignments, AttachedVolume, StackVolumes, StacksLock, StillWritten, Unit, UnitAddress,
+    UnitKind, network, registration, stack_kernel, stacks_dir, unit_address, unit_image,
 };
 use crate::backend::Backend;
 use crate::config::{Config, valid_pool_name};
@@ -60,6 +61,10 @@ const WAIT_FOR_IMAGES: Duration = Duration::from_secs(30);
 /// systemd's ordering holds it back on the usual path, so this paces only
 /// a dependency that failed or restarted.
 const WAIT_FOR_AFTER: Duration = Duration::from_secs(1);
+/// How often a unit asks again whether the VM of an earlier boot still
+/// writes one of its volumes. systemd stops such a VM within milliseconds
+/// of its supervisor's death.
+const WAIT_FOR_VM: Duration = Duration::from_millis(200);
 const TICK: Duration = Duration::from_millis(100);
 
 /// `<stack>:<unit>`, each a valid name, so neither can reach outside the
@@ -116,6 +121,7 @@ struct Pinned {
     unit: Unit,
     image: Version,
     kernel: Version,
+    volumes: Vec<AttachedVolume>,
 }
 
 /// Whether a stop signal arrived within `wait`.
@@ -138,6 +144,8 @@ enum Hold {
     Images(String),
     /// The units of its `after` list not ready or complete.
     After(Vec<Blocker>),
+    /// A volume the VM of an earlier boot may still write.
+    Volume(StillWritten),
 }
 
 impl Hold {
@@ -161,6 +169,13 @@ impl Hold {
                     ),
                 )
             }
+            Hold::Volume(written) => (
+                format!("{} {}", written.volume, written.unit),
+                format!(
+                    "{stack}:{unit}: waiting for the VM of an earlier boot of {} to stop writing volume {}",
+                    written.unit, written.volume
+                ),
+            ),
         }
     }
 
@@ -168,19 +183,37 @@ impl Hold {
         match self {
             Hold::Images(_) => WAIT_FOR_IMAGES,
             Hold::After(_) => WAIT_FOR_AFTER,
+            Hold::Volume(_) => WAIT_FOR_VM,
         }
     }
 }
 
+/// Locks the unit's volumes for `boot`, or names one that the VM of an
+/// earlier boot may still write.
+// [spec:ars:req:stack.volumes.lock-lifetime]
+fn attach_volumes(
+    config: &Config,
+    stack: &str,
+    unit: &Unit,
+    boot: &BootRef,
+) -> Result<Result<Vec<AttachedVolume>, StillWritten>> {
+    match StackVolumes::new(&config.state_dir, stack)?.attach(unit, boot) {
+        Ok(volumes) => Ok(Ok(volumes)),
+        Err(e) => e.downcast::<StillWritten>().map(Err),
+    }
+}
+
 /// Reads the registration under the stacks lock until the generations
-/// the unit's image and the kernel pin name are converted and every unit
-/// in its `after` list is ready or complete, waiting between reads
-/// without the lock. The `after` list is checked last, under the lock the
-/// boot keeps, so that the boot follows it as closely as it can. None if
-/// stopped meanwhile.
+/// the unit's image and the kernel pin name are converted, every unit in
+/// its `after` list is ready or complete, and it can lock its volumes, no
+/// VM of an earlier boot still writing one, waiting between reads without
+/// the lock. The `after` list and the volumes come last, under the lock
+/// the boot keeps, so that the boot follows them as closely as it can.
+/// None if stopped meanwhile.
 // [spec:ars:req:stack.lifecycle]
 // [spec:ars:req:stack.images]
 // [spec:ars:req:stack.after-gate]
+// [spec:ars:req:stack.volumes.lock-lifetime]
 fn wait_to_boot(
     config: &Config,
     signals: &Signals,
@@ -206,19 +239,27 @@ fn wait_to_boot(
         let hold = match (image, kernel) {
             (Some(image), Some(kernel)) => {
                 let blocking = after::blocking(sd, &registered, &definition)?;
-                if blocking.is_empty() {
-                    return Ok(Some(Pinned {
-                        lock,
-                        run_lock: run_lock.take().expect("taken above"),
-                        stack: registered,
-                        unit_name: unit.to_string(),
-                        kind,
-                        unit: definition,
-                        image,
-                        kernel,
-                    }));
+                if !blocking.is_empty() {
+                    Hold::After(blocking)
+                } else {
+                    let boot = run_lock.as_ref().expect("taken above").boot();
+                    match attach_volumes(config, stack, &definition, boot)? {
+                        Err(written) => Hold::Volume(written),
+                        Ok(volumes) => {
+                            return Ok(Some(Pinned {
+                                lock,
+                                run_lock: run_lock.take().expect("taken above"),
+                                stack: registered,
+                                unit_name: unit.to_string(),
+                                kind,
+                                unit: definition,
+                                image,
+                                kernel,
+                                volumes,
+                            }));
+                        }
+                    }
                 }
-                Hold::After(blocking)
             }
             (None, _) => Hold::Images(definition.image.clone()),
             (Some(_), None) => Hold::Images(config.stacks()?.kernel.clone()),
@@ -250,7 +291,7 @@ fn guest_init(config: &Config) -> Result<Vec<u8>> {
 /// A booted unit, its tap up and the stacks lock released.
 struct Prepared {
     boot: Boot,
-    _run_lock: UnitLock,
+    run_lock: UnitLock,
     kind: UnitKind,
     unit: Unit,
     guest: std::net::Ipv4Addr,
@@ -258,23 +299,22 @@ struct Prepared {
     jailer_args: Vec<String>,
 }
 
-/// The unit's files, environment and locked volumes for this boot, and
-/// init's config, which carries them.
+/// The unit's files and environment for this boot, and init's config,
+/// which carries them and the volumes.
 // [spec:ars:req:stack.file.command]
 // [spec:ars:req:stack.grants]
 fn unit_guest(
     config: &Config,
     pinned: &Pinned,
     assignments: &Assignments,
-) -> Result<(GuestConfig, ResolvedFiles, Vec<AttachedVolume>)> {
+) -> Result<(GuestConfig, ResolvedFiles)> {
     let (stack, unit) = (&pinned.stack, &pinned.unit);
     let name = format!("{}:{}", stack.name, pinned.unit_name);
     let grant = config.stacks()?.grant(&stack.name)?;
     let files = resolve_unit_files(grant, unit).with_context(|| name.clone())?;
     let env_files = read_env_files(grant, unit).with_context(|| name.clone())?;
     let resolvers = unit_resolvers(config, unit)?;
-    let volumes = StackVolumes::new(&config.state_dir, &stack.name)?.attach(unit)?;
-    let guest_volumes: Vec<_> = volumes.iter().map(|v| v.guest.clone()).collect();
+    let guest_volumes: Vec<_> = pinned.volumes.iter().map(|v| v.guest.clone()).collect();
     let boot = UnitBoot {
         stack,
         unit: &pinned.unit_name,
@@ -287,7 +327,7 @@ fn unit_guest(
         resolvers: &resolvers,
         host: &slot::host_name(),
     };
-    Ok((guest_config(config, &boot)?, files, volumes))
+    Ok((guest_config(config, &boot)?, files))
 }
 
 /// Lays out the boot's jail, then checks that it holds the generations
@@ -364,7 +404,7 @@ fn open_channels(boot: &mut Boot, unit: &Unit, uid: u32) -> Result<Option<UnixLi
 /// tap is up.
 // [spec:ars:req:stack.lifecycle]
 // [spec:ars:req:stack.network.rules]
-fn prepare(config: &Config, pinned: Pinned, init: &[u8]) -> Result<Prepared> {
+fn prepare(config: &Config, mut pinned: Pinned, init: &[u8]) -> Result<Prepared> {
     let name = format!("{}:{}", pinned.stack.name, pinned.unit_name);
     if !network::table_present()? {
         bail!("{name}: the stack firewall is not loaded; `stack network up` loads it");
@@ -376,7 +416,8 @@ fn prepare(config: &Config, pinned: Pinned, init: &[u8]) -> Result<Prepared> {
         .with_context(|| format!("{name} has no address; stack up assigns one"))?;
     let addr = unit_address(stacks, block)?;
     procs::refuse_if_in_use(addr.uid)?;
-    let (guest, files, volumes) = unit_guest(config, &pinned, &assignments)?;
+    let (guest, files) = unit_guest(config, &pinned, &assignments)?;
+    let volumes = std::mem::take(&mut pinned.volumes);
     let base = jail_base(&config.state_dir, &pinned.stack.name);
     let jail = slot::jail_paths_under(base, config, &pinned.unit_name);
     let jailer_args = slot::jailer_args(config, &pinned.unit_name, addr.uid, &jail);
@@ -405,7 +446,7 @@ fn prepare(config: &Config, pinned: Pinned, init: &[u8]) -> Result<Prepared> {
     );
     Ok(Prepared {
         boot,
-        _run_lock: run_lock,
+        run_lock,
         kind,
         unit,
         guest: addr.link.guest_ip,
@@ -521,11 +562,13 @@ fn supervise(prepared: &mut Prepared, signals: &Signals, jailer: &Path) -> Resul
         running: false,
         not_ready: false,
     };
+    let stdin = prepared.run_lock.vm_stdin()?;
     let boot = &mut prepared.boot;
     let prefix = output::line_prefix();
     boot.start(
         jailer,
         &prepared.jailer_args,
+        stdin,
         prefix,
         output::stdout_sink(),
         output::stderr_sink(),
@@ -621,6 +664,116 @@ mod tests {
             jail_base(Path::new("/var/lib/arsonist"), "cicada"),
             Path::new("/var/lib/arsonist/stacks/cicada/jail")
         );
+    }
+
+    fn unit_config() -> Config {
+        Config::parse(
+            &format!(
+                "state_dir = \"/var/lib/arsonist\"\n[stacks]\nkernel = \"k@{}\"\n",
+                crate::stack::testing::DIGEST
+            ),
+            Path::new("c.toml"),
+            16,
+        )
+        .unwrap()
+    }
+
+    /// Until `attach` stops refusing, which it may for a moment after the
+    /// VM has gone: a child another test forks meanwhile holds a copy of
+    /// every descriptor until it execs.
+    fn attach_eventually(
+        volumes: &StackVolumes,
+        unit: &Unit,
+        boot: &BootRef,
+    ) -> Vec<AttachedVolume> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match volumes.attach(unit, boot) {
+                Ok(attached) => return attached,
+                Err(e) if Instant::now() < deadline => {
+                    assert!(e.downcast_ref::<StillWritten>().is_some(), "{e:#}");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("{e:#}"),
+            }
+        }
+    }
+
+    /// The acceptance run's race, without root: a supervisor that dies
+    /// while its Firecracker runs. A process stands in for Firecracker,
+    /// started as the supervisor starts the jailer.
+    // [spec:ars:req:stack.volumes.lock-lifetime/test]
+    #[test]
+    fn a_vm_outliving_its_supervisor_keeps_its_volumes() {
+        let state = crate::stack::testing::temp_dir("outliving-vm");
+        let stack = Stack::parse(
+            &format!(
+                "name = \"accx\"\n\
+                 [services.holder]\nimage = \"x@{d}\"\nvolumes = [{{ name = \"shared\", guest = \"/data\" }}]\n\
+                 [services.taker]\nimage = \"x@{d}\"\nvolumes = [{{ name = \"shared\", guest = \"/data\" }}]\n",
+                d = crate::stack::testing::DIGEST
+            ),
+            Path::new("/stack.toml"),
+        )
+        .unwrap();
+        let (holder, taker) = (&stack.services["holder"], &stack.services["taker"]);
+        let volumes = StackVolumes::new(&state, "accx").unwrap();
+        // Made already, so that attaching needs no mkfs.ext4.
+        fs::create_dir_all(volumes.dir()).unwrap();
+        fs::write(volumes.dir().join("shared.img"), [0; 4096]).unwrap();
+
+        let lock = StacksLock::acquire(&state).unwrap();
+        let run_lock = UnitLock::try_acquire(&lock, "accx", "holder").unwrap();
+        let first = volumes.attach(holder, run_lock.boot()).unwrap();
+        let config = unit_config();
+        let jail = slot::jail_paths_under(jail_base(&state, "accx"), &config, "holder");
+        let link = unit_address(config.stacks().unwrap(), 1).unwrap().link;
+        let record = run_lock.record_path();
+        let mut boot = Boot::new("accx:holder".into(), jail, link, record, vec![]);
+        let sink = || -> crate::console::Sink { Box::new(std::io::sink()) };
+        boot.start(
+            Path::new("sleep"),
+            &["60".into()],
+            run_lock.vm_stdin().unwrap(),
+            b"",
+            sink(),
+            sink(),
+        )
+        .unwrap();
+
+        // SIGKILL: every descriptor the supervisor had closes, and nothing
+        // is disposed of.
+        run_lock.close_as_if_killed();
+        drop((first, lock));
+
+        let lock = StacksLock::acquire(&state).unwrap();
+        let taker_lock = UnitLock::try_acquire(&lock, "accx", "taker").unwrap();
+        let e = volumes.attach(taker, taker_lock.boot()).err().unwrap();
+        assert_eq!(
+            e.downcast_ref::<StillWritten>(),
+            Some(&StillWritten {
+                volume: "shared".into(),
+                unit: "accx:holder".into(),
+            }),
+            "{e:#}"
+        );
+        let again = UnitLock::try_acquire(&lock, "accx", "holder")
+            .err()
+            .unwrap();
+        assert!(
+            format!("{again:#}").contains("the VM of an earlier one still runs"),
+            "{again:#}"
+        );
+
+        // systemd stops what was left of the unit.
+        boot.kill();
+        while boot.try_wait().unwrap().is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let attached = attach_eventually(&volumes, taker, taker_lock.boot());
+        assert_eq!(attached.len(), 1);
+        drop((attached, boot, taker_lock, lock));
+        fs::remove_dir_all(&state).unwrap();
     }
 
     // [spec:ars:req:stack.lifecycle/test]
