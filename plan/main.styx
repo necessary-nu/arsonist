@@ -399,6 +399,22 @@ children (
                 title "Stop guest init writing priority prefixes the host replaces"
                 kind @fix
                 deps (runtime.wind-down-early)
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T12:28:15.851142722Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T12:30:13.122800215Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

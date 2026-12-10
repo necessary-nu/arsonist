@@ -49,7 +49,7 @@ use crate::sandbox::{
     volumes::GuestVolume,
 };
 use crate::signals::{self, Signals};
-use crate::{error, info, log, warn};
+use crate::{error, info, warn};
 
 mod unit;
 
@@ -72,7 +72,6 @@ const KILL_WAIT: Duration = Duration::from_secs(5);
 // [spec:ars:sem:runtime.guest.reset]
 // [spec:ars:req:stack.guest]
 pub fn main() -> ! {
-    log::init_guest();
     // Until the config says otherwise: a failure to read it delays too.
     let mut delay = FAIL_DELAY;
     match std::panic::catch_unwind(AssertUnwindSafe(|| run(&mut delay))) {
