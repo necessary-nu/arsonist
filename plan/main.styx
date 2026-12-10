@@ -3736,6 +3736,29 @@ children (
                 title "Boot real VMs with the separate arsonist-init"
                 kind @test
                 deps (guest-init.release)
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T17:31:47.44896722Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T17:53:57.695511602Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Real-Firecracker acceptance with the separate arsonist-init, as root confined to the harness's network namespaces (2026-12-10, host 6.12.121+deb13-amd64, Firecracker/jailer v1.17.0 pinned sha verified). Built from 5d764d5: arsonist x86_64-unknown-linux-gnu release carrying the init (ARSONIST_INIT, sha 94a7a530), arsonist-init x86_64-unknown-linux-musl release (static-pie, 'arsonist-init 0.1.0 (boot protocol 1)', sha c8d82035); the script installs both in /var/tmp/arsonist-acc/bin and units boot the default init beside arsonist.\n\n1. scripts/stack-acceptance.sh unchanged (sha 58e473f8): 200 passed, 0 failed, 0 skipped, the same 200 checks as the last run. Sandbox runs (true 0, exit 3, not on PATH 127 in 0.51s with init's reason, not executable 126), the cicada-shaped stack (fdb and garage upstream images, readiness and after order, files/env/volumes, probes), builder, volumes and lock lifetime (taker never attached while holder's Firecracker ran, 3 runs; held-lock copy), stops (137 after forcing), after gate, ready attempts (killed at 3/6/9/12 s, none left), wind-down (quick 0.21s, lingering 2.10s; sandbox 0.71 vs 2.71s), init lines in the journal, stack down volumes, no leftover processes.\n\n2. Version check with real binaries (sandbox `arsonist run` through a jailer wrapper that logs each start): good init boots (1 jailer start); a protocol-2 build from a scratch copy is refused in 0.06s with 'guest init /var/tmp/arsonist-acc/bin/arsonist-init: it speaks boot protocol 2 and this arsonist 1; use the arsonist-init built with this arsonist', 0 jailer starts; a gnu (dynamic) arsonist-init: 'it is dynamically linked, so it cannot be a guest's init; use a static build (x86_64-unknown-linux-musl), as the releases are', 0 starts; missing: 'no guest init at ...: install the arsonist-init released with this arsonist there, or set [firecracker] init to its path', 0 starts; static Firecracker as init: 'it names no boot protocol, so it is not an arsonist-init', 0 starts. [firecracker] init pointing at a protocol-2 init, a missing path and a good copy: refused naming the configured path, missing, boots. Stack units with the protocol-2 init: job and service fail with exit 1, the same message in the journal, 0 jailer starts, the service restarting; `stack up --wait` exits 1 'accx:vjob failed (exit-code)'. With the good init the same stack is ready/done with 2 jailer starts. `arsonist status` prints 'init    PATH, boot protocol 1', or 'PATH, unusable: <reason>', or 'PATH, missing' in each case.\n\n3. `arsonist setup` in a private mount namespace (tmpfs over /usr/local/bin with the scratch Firecracker, apt-get bound to a logging stub), so only the scratch init beside the scratch arsonist changed: --init protocol 2, dynamic or a missing file exit 1 with the reason and leave the installed init untouched; --init of the same init 'kept'; into an empty dir 'installed', mode 755; the carried init replaces a protocol-2 one, then 'kept'. A build without ARSONIST_INIT warns (missing / protocol 2, 'pass one with arsonist setup --init PATH') and exits 0, installs with --init, and reports a good init.\n\n4. scripts/qemu-boot.sh itself not run: it needs Docker with networking (apt-get in a rust:1 container, docker build from alpine:3.20), unpinned images and docker volumes outside the scratch area. Its inner half replayed without Docker, as root inside the harness's namespace (QEMU TCG, user networking, vhost-vsock), on the pinned kernel and the pinned python:3.13-alpine rootfs plus the fake agent and a Python ssh-add -l stand-in: first boot ran the job and reset; second, Ctrl-Alt-Del gave 'asked to stop; the agent finishes its job first', SIGTERM, job finished, reset; the cache marker persisted, the cache disk is clean, the guest reached the host's ssh agent.\n\nFound, not fixed (stacks, not the init): when the first `stack up` on a host stops after registering, e.g. a failed or interrupted image pull, before any unit file exists, `stack down` fails: `systemctl stop` exits 5 'Unit arsonist-stack@accx:vsvc.service not loaded' (and `disable` would exit 1). The stack stays registered with its addresses and firewall until a later `stack up` succeeds.\n\nHost before/after (nft ruleset, ip arsonist table absent, ip_forward, routes, links, addrs, netns, /etc/systemd/system tree/sums/links, units, cgroups, processes, /var/tmp, /usr/local/bin, modules, docker): identical. vsock_diag, which a diagnostic `ss -A vsock` loaded, was unloaded; wireguard left loaded."
+                    }
+
+                    {
+                        at 2026-12-10T17:54:00.334085623Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }
