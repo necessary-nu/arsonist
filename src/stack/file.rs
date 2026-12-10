@@ -17,6 +17,7 @@ use crate::config::{
 use crate::protocol::FileOwner;
 
 use super::images::check_pinned;
+use super::members::Membership;
 use super::port::{PortProto, Publish};
 
 pub const DEFAULT_STACK_FILE: &str = "stack.toml";
@@ -80,6 +81,9 @@ pub struct Unit {
     /// Keyed by services of the same stack.
     #[serde(default)]
     pub links: IndexMap<String, Link>,
+    /// Keyed by the host's `[networks.<name>]`.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub networks: IndexMap<String, Membership>,
     /// Units of the same stack this one starts after.
     #[serde(default)]
     pub after: Vec<String>,
@@ -503,6 +507,9 @@ impl Stack {
             if let Some(bad) = link.names.iter().find(|n| !valid_host_name(n)) {
                 bail!("{at}.names: {bad:?} is not a host name");
             }
+        }
+        for (network, membership) in &unit.networks {
+            membership.validate(network, &format!("{field}.networks.{network}"))?;
         }
         for (i, after) in unit.after.iter().enumerate() {
             if after == name {

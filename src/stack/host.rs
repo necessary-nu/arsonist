@@ -112,27 +112,53 @@ pub(crate) fn is_stack_tap(dev: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// What the host has, outside stack taps, that shares addresses with
-/// `subnet`. Default routes cover every address and so are no sign that
-/// anything else uses the subnet.
+/// What the host has on devices other than its own that shares addresses
+/// with `subnet`. Default routes cover every address and so are no sign
+/// that anything else uses the subnet.
 // [spec:ars:req:stack.host]
-pub fn conflicts(subnet: Subnet, addresses: &[HostAddress], routes: &[HostRoute]) -> Vec<String> {
+fn conflicts_outside(
+    subnet: Subnet,
+    addresses: &[HostAddress],
+    routes: &[HostRoute],
+    own: impl Fn(&str) -> bool,
+) -> Vec<String> {
     let addresses = addresses
         .iter()
-        .filter(|a| !is_stack_tap(&a.dev) && subnet.contains(a.address))
+        .filter(|a| !own(&a.dev) && subnet.contains(a.address))
         .map(|a| format!("address {} on {}", a.address, a.dev));
     let routes = routes
         .iter()
-        .filter(|r| r.prefix > 0 && !r.dev.as_deref().is_some_and(is_stack_tap))
+        .filter(|r| r.prefix > 0 && !r.dev.as_deref().is_some_and(&own))
         .filter(|r| subnet.overlaps_prefix(r.base, r.prefix))
         .map(|r| format!("route {:?}", r.line));
     addresses.chain(routes).collect()
 }
 
-/// Refuses a stacks subnet that overlaps an IPv4 address or route the host
-/// has outside stack taps.
+/// What the host has, outside stack taps, that shares addresses with
+/// `subnet`.
 // [spec:ars:req:stack.host]
-pub fn check_subnet_unused(subnet: Subnet) -> Result<()> {
+pub fn conflicts(subnet: Subnet, addresses: &[HostAddress], routes: &[HostRoute]) -> Vec<String> {
+    conflicts_outside(subnet, addresses, routes, is_stack_tap)
+}
+
+/// The mesh's TUN device. Routes to other hosts' blocks go through it, as
+/// routes to this host's members go to their stack taps.
+pub const MESH_DEVICE: &str = "arsmesh0";
+
+/// What the host has, outside stack taps and the mesh's device, that
+/// shares addresses with a network's `subnet`.
+// [spec:ars:syn:network.definition]
+pub fn network_conflicts(
+    subnet: Subnet,
+    addresses: &[HostAddress],
+    routes: &[HostRoute],
+) -> Vec<String> {
+    conflicts_outside(subnet, addresses, routes, |dev| {
+        is_stack_tap(dev) || dev == MESH_DEVICE
+    })
+}
+
+fn host_addresses_and_routes() -> Result<(Vec<HostAddress>, Vec<HostRoute>)> {
     let addresses = Cmd::new("ip")
         .args(["-4", "-o", "addr", "show"])
         .run()?
@@ -141,7 +167,37 @@ pub fn check_subnet_unused(subnet: Subnet) -> Result<()> {
         .args(["-4", "route", "show", "table", "all"])
         .run()?
         .stdout;
-    let found = conflicts(subnet, &parse_addresses(&addresses), &parse_routes(&routes));
+    Ok((parse_addresses(&addresses), parse_routes(&routes)))
+}
+
+/// Refuses each network subnet, given with its field, that overlaps an
+/// IPv4 address or route the host has outside stack taps and the mesh's
+/// device. `stack up` checks the networks a stack joins; the mesh checks
+/// every network it carries when it starts.
+// [spec:ars:syn:network.definition]
+pub fn check_networks_unused(subnets: &[(String, Subnet)]) -> Result<()> {
+    if subnets.is_empty() {
+        return Ok(());
+    }
+    let (addresses, routes) = host_addresses_and_routes()?;
+    for (field, subnet) in subnets {
+        let found = network_conflicts(*subnet, &addresses, &routes);
+        if !found.is_empty() {
+            bail!(
+                "{field} {subnet} overlaps what the host already has outside stack taps and {MESH_DEVICE}: {}",
+                found.join("; ")
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a stacks subnet that overlaps an IPv4 address or route the host
+/// has outside stack taps.
+// [spec:ars:req:stack.host]
+pub fn check_subnet_unused(subnet: Subnet) -> Result<()> {
+    let (addresses, routes) = host_addresses_and_routes()?;
+    let found = conflicts(subnet, &addresses, &routes);
     if !found.is_empty() {
         bail!(
             "stacks.subnet {subnet} overlaps what the host already has outside stack taps: {}",
@@ -299,6 +355,47 @@ garbage line here
             conflicts(subnet("172.31.0.0/24"), &not_a_stack_tap, &[]).len(),
             1
         );
+    }
+
+    // [spec:ars:syn:network.definition/test]
+    #[test]
+    fn network_subnet_used_outside_the_mesh_is_refused() {
+        let mut addresses = parse_addresses(ADDRESSES);
+        addresses.extend(parse_addresses(
+            "13: arsmesh0    inet 10.77.0.254/32 scope global arsmesh0\n",
+        ));
+        let mut routes = parse_routes(ROUTES);
+        routes.extend(parse_routes(
+            "10.77.0.16/28 dev arsmesh0 scope link\n10.77.0.1 dev arsvc3 scope link\n",
+        ));
+        // The network's own routes: to other hosts' blocks through the mesh,
+        // and to this host's members through their taps.
+        assert_eq!(
+            network_conflicts(subnet("10.77.0.0/24"), &addresses, &routes),
+            Vec::<String>::new()
+        );
+        let found = conflicts(subnet("10.77.0.0/24"), &addresses, &routes);
+        assert_eq!(found.len(), 2, "{found:?}");
+        let cases = [
+            ("10.99.0.0/24", "route \"unreachable 10.99.0.0/16"),
+            ("100.100.0.0/16", "route \"100.64.0.0/10 dev tailscale0"),
+            ("10.8.0.0/24", "address 10.8.0.2 on wg0"),
+            ("172.17.0.0/24", "address 172.17.0.1 on docker0"),
+            ("172.30.0.0/24", "route \"172.30.0.0/30 dev arsonist0"),
+        ];
+        for (text, expected) in cases {
+            let found = network_conflicts(subnet(text), &addresses, &routes);
+            assert!(
+                found.iter().any(|f| f.starts_with(expected)),
+                "{text}: {expected} in {found:?}"
+            );
+        }
+        let lookalike = parse_routes("10.77.0.32/28 dev arsmesh01 scope link\n");
+        assert_eq!(
+            network_conflicts(subnet("10.77.0.0/24"), &[], &lookalike).len(),
+            1
+        );
+        assert!(check_networks_unused(&[]).is_ok());
     }
 
     // [spec:ars:req:stack.host/test]

@@ -3724,6 +3724,14 @@ children (
                     )
                 }
                 deps (networks.spec)
+                log (
+                    {
+                        at 2026-12-10T16:45:43.072686222Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {

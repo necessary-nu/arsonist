@@ -11,7 +11,7 @@ use serde::Deserialize;
 use super::images::check_pinned;
 use super::port::PortProto;
 use crate::backend::Backend;
-use crate::config::{MAX_POOL_NAME, Size, valid_pool_name};
+use crate::config::{MAX_POOL_NAME, NetworkDefinition, Size, valid_pool_name};
 use crate::net::Subnet;
 
 /// Long-lived service VMs from stack files.
@@ -60,6 +60,10 @@ pub struct StackGrant {
     /// Unset: no volumes.
     #[serde(default)]
     pub volumes: Option<Size>,
+    /// The `[networks.<name>]` its units may join.
+    // [spec:ars:req:network.grant]
+    #[serde(default)]
+    pub networks: Vec<String>,
 }
 
 impl Stacks {
@@ -79,11 +83,13 @@ impl Stacks {
     // [spec:ars:req:stack.host]
     // [spec:ars:req:stack.grants]
     // [spec:ars:req:stack.images]
+    // [spec:ars:req:network.grant]
     pub(crate) fn validate(
         &self,
         backend: Backend,
         network: Subnet,
         slot_uids: Range<u64>,
+        networks: &IndexMap<String, NetworkDefinition>,
     ) -> Result<()> {
         if backend != Backend::Firecracker {
             bail!("stacks: stacks need the firecracker backend, not {backend:?}");
@@ -124,6 +130,9 @@ impl Stacks {
                     "stacks.grants.{name}.paths: {} must be absolute",
                     path.display()
                 );
+            }
+            if let Some(net) = grant.networks.iter().find(|n| !networks.contains_key(*n)) {
+                bail!("stacks.grants.{name}.networks: the host has no [networks.{net}]");
             }
         }
         Ok(())

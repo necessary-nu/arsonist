@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 use crate::backend::{Arrowslit, Backend, WindowsKvm};
 use crate::net::Subnet;
 
+pub mod mesh;
 mod uids;
+
+pub use mesh::{EndpointId, Mesh, NetworkDefinition, RelayUrl, Transport};
 
 #[cfg(unix)]
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/arsonist/config.toml";
@@ -63,6 +66,11 @@ pub struct Config {
     pub sandbox: Option<Sandbox>,
     #[serde(default)]
     pub stacks: Option<crate::stack::Stacks>,
+    /// Unset: the host is on no mesh and carries no stack networks.
+    #[serde(default)]
+    pub mesh: Option<Mesh>,
+    #[serde(default)]
+    pub networks: IndexMap<String, NetworkDefinition>,
     #[serde(default)]
     pub pools: IndexMap<String, Pool>,
     #[serde(skip)]
@@ -750,14 +758,18 @@ impl Config {
                 .checked_add(last_index)
                 .context("uid_base leaves no room for the slots")?;
         }
+        let mut taken = vec![("network.subnet", self.network.subnet)];
         if let Some(stacks) = &self.stacks {
             let first = u64::from(self.uid_base);
             stacks.validate(
                 self.backend,
                 self.network.subnet,
                 first..first + u64::from(total_slots),
+                &self.networks,
             )?;
+            taken.push(("stacks.subnet", stacks.subnet));
         }
+        mesh::validate(self.mesh.as_ref(), &self.networks, &taken)?;
         self.refuse_root_uid()
     }
 

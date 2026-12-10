@@ -11,12 +11,15 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 
+use super::host::check_networks_unused;
+use super::members::joined_subnets;
 use super::plan::{self, Progress, UnitState, UpPlan};
 use super::supervisor::{RunningRecord, jail_base};
 use super::units::{UnitFiles, instance, stop_waves, with_dependents};
 use super::{
-    Assignments, Stack, StackVolumes, StacksLock, check_grant, check_subnet_unused, network,
-    prune_store, pull_stack, registration, unit_address,
+    Assignments, Stack, StackVolumes, StacksLock, check_grant, check_member_names,
+    check_network_grant, check_subnet_unused, network, prune_store, pull_stack, registration,
+    unit_address,
 };
 use crate::backend::Backend;
 use crate::cmd::Cmd;
@@ -205,20 +208,26 @@ pub fn act_on(sd: &mut dyn Systemctl, stack: &Stack, units: &[String], act: Act)
 }
 
 /// Validates `stack` against the host and records it, under the stacks
-/// lock: its addresses, its registration and the firewall. Returns the
-/// registration it replaced.
+/// lock: its addresses, its members' network addresses, its registration
+/// and the firewall. Returns the registration it replaced.
 // [spec:ars:req:stack.cli.up]
+// [spec:ars:req:network.grant]
+// [spec:ars:req:network.addressing]
 fn register(config: &Config, stack: &Stack) -> Result<Option<Stack>> {
     let host = config.stacks()?;
     check_grant(stack, host)?;
+    check_network_grant(stack, config)?;
     let lock = StacksLock::acquire(&config.state_dir)?;
     check_subnet_unused(host.subnet)?;
+    check_networks_unused(&joined_subnets(stack, config))?;
     let registered = registration::load_all(&lock)?;
     network::check_published(stack, &registered)?;
+    check_member_names(stack, &registered)?;
     let previous = registered.into_iter().find(|s| s.name == stack.name);
     let before = Assignments::load(&lock)?;
     let mut assignments = before.clone();
     assignments.register(stack, host.subnet)?;
+    assignments.register_members(stack, &config.network_blocks())?;
     registration::save(&lock, stack)?;
     assignments.save(&lock)?;
     if let Err(e) = network::apply(&lock, config) {

@@ -13,6 +13,8 @@ pub mod grants;
 pub mod guest;
 pub mod host;
 pub mod images;
+pub mod member_address;
+pub mod members;
 pub mod network;
 #[cfg(target_os = "linux")]
 pub mod ops;
@@ -40,6 +42,8 @@ pub use file::{Link, NetworkMode, Ready, ReadyCheck, Stack, Unit, UnitFile, Unit
 pub use grants::{check_grant, granted_path};
 pub use host::check_subnet_unused;
 pub use images::{StoreLock, check_pinned, prune_store, pull_stack, stack_kernel, unit_image};
+pub use member_address::{HeldAddress, MemberAddresses};
+pub use members::{Joined, MemberName, Membership, check_member_names, check_network_grant};
 pub use port::{PortProto, Protocol, Publish};
 #[cfg(unix)]
 pub use volumes::{AttachedVolume, Endpoint, StackVolumes, StillWritten};
@@ -229,6 +233,37 @@ links = { garage = ["3901/tcp"] }
 after = ["garage"]
 "#
         .replace("DIGEST", DIGEST)
+    }
+
+    /// arson-1, on a mesh with arson-2 and arson-3, carrying the design's
+    /// network fdb, a network spare, and a network far that lists only
+    /// arson-2; then `rest`, which starts with a table header.
+    pub fn network_host(rest: &str) -> crate::config::Config {
+        let text = format!(
+            r#"[stacks]
+kernel = "k@{DIGEST}"
+[mesh]
+name = "arson-1"
+[mesh.hosts]
+arson-2 = "{}"
+arson-3 = "{}"
+[networks.fdb]
+subnet = "10.77.0.0/24"
+transport = "direct"
+hosts = {{ arson-1 = "10.77.0.0/28", arson-2 = "10.77.0.16/28", arson-3 = "10.77.0.32/28" }}
+[networks.spare]
+subnet = "10.79.0.0/24"
+transport = "any"
+hosts = {{ arson-1 = "10.79.0.0/29", arson-3 = "10.79.0.8/29" }}
+[networks.far]
+subnet = "10.78.0.0/24"
+transport = "any"
+hosts = {{ arson-2 = "10.78.0.0/25" }}
+{rest}"#,
+            "b2".repeat(32),
+            "c4".repeat(32)
+        );
+        crate::config::Config::parse(&text, std::path::Path::new("c.toml"), 16).unwrap()
     }
 
     #[cfg(unix)]

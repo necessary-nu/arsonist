@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::StacksLock;
 use super::config::Stacks;
 use super::file::Stack;
+use super::member_address::MemberAddresses;
 use crate::net::{SlotAddress, Subnet};
 
 /// Every unit's tap is this plus its block; the stack firewall matches on it.
@@ -62,6 +63,8 @@ pub fn guest_block(subnet: Subnet, address: Ipv4Addr) -> Result<u32> {
 #[serde(deny_unknown_fields)]
 pub struct Assignments {
     stacks: BTreeMap<String, BTreeMap<String, u32>>,
+    #[serde(default, skip_serializing_if = "MemberAddresses::is_empty")]
+    members: MemberAddresses,
 }
 
 impl Assignments {
@@ -161,10 +164,27 @@ impl Assignments {
         Ok(())
     }
 
-    /// Frees every block the stack's units hold; false if it held none.
+    /// Frees every block the stack's units hold, and every network address
+    /// its members hold; false if it held none.
     // [spec:ars:req:stack.address]
+    // [spec:ars:req:network.addressing]
     pub fn release(&mut self, stack: &str) -> bool {
-        self.stacks.remove(stack).is_some()
+        let members = self.members.release(stack);
+        self.stacks.remove(stack).is_some() || members
+    }
+
+    pub fn members(&self) -> &MemberAddresses {
+        &self.members
+    }
+
+    /// [`MemberAddresses::register`], for this host's `blocks` by network.
+    // [spec:ars:req:network.addressing]
+    pub fn register_members(
+        &mut self,
+        stack: &Stack,
+        blocks: &BTreeMap<String, Subnet>,
+    ) -> Result<()> {
+        self.members.register(stack, blocks)
     }
 }
 

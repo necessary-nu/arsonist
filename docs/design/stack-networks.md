@@ -37,16 +37,16 @@ address, published ports and stack links work as before.
 
 ```text
 eth0  172.31.0.10/30          stack address (unchanged)
-      10.77.0.3/32            network "fdb", as server.arson-1
-route 10.77.0.0/24 via 172.31.0.9 src 10.77.0.3 mtu 1420
-/etc/hosts  10.77.0.3 server.arson-1
-            10.77.0.2 fdb.arson-1
-            10.77.0.18 fdb-3.arson-3
+      10.77.0.2/32            network "fdb", as server.arson-1
+route 10.77.0.0/24 via 172.31.0.9 src 10.77.0.2 mtu 1420
+/etc/hosts  10.77.0.2 server.arson-1
+            10.77.0.1 fdb.arson-1
+            10.77.0.33 fdb-3.arson-3
 ```
 
 A unit's own member name maps to its network address, and each link
 target's name to the target's. FoundationDB on `fdb.arson-1` binds and
-advertises `10.77.0.2:4500`; every client and every other FoundationDB
+advertises `10.77.0.1:4500`; every client and every other FoundationDB
 process reaches it there, from any host.
 
 ## Host configuration
@@ -59,8 +59,8 @@ port = 7843                           # UDP port for direct paths
 relays = ["https://relay.example.org"]   # self-hosted iroh-relay only; none means direct only
 
 [mesh.hosts]                          # the hosts this one talks to, by name and EndpointId
-arson-2 = "b21a...9d"
-arson-3 = "c4e1...02"
+arson-2 = "b21a…9d"                   # 64 lowercase hex digits, as `arsonist mesh id` prints
+arson-3 = "c4e1…02"
 
 [networks.fdb]
 subnet = "10.77.0.0/24"
@@ -73,19 +73,39 @@ networks = ["fdb"]          # the networks this stack may join on this host
 
 - A host's name is bound to its key by the other hosts' `[mesh.hosts]`. A
   host cannot claim another's name, because peers know which key each name
-  belongs to.
+  belongs to. Host and network names follow the pool name syntax; an
+  EndpointId is written as the 64 lowercase hex digits iroh displays (not
+  iroh's base32 form), and no two names may share one. `[mesh.hosts]`
+  lists only the other hosts, and every host a network lists must be this
+  host or one of them.
 - Every member host carries the same `subnet`, `transport` and `hosts` for a
-  network. Hosts compare a digest of the definition when they connect and
-  refuse a network whose definitions differ.
+  network; `transport` has no default. Hosts compare a digest of the
+  definition when they connect and refuse a network whose definitions
+  differ. The digest is SHA-256 over the subnet, transport and each host's
+  name and block, sorted by name, so the order hosts are listed in does
+  not matter.
+- Blocks are aligned, inside the subnet, /30 or wider, and do not overlap.
 - A host owns its block and assigns its members' addresses inside it, on
   first registration, keeping each for as long as the member stays
-  registered (as stack addresses are kept today). A member may pin one.
+  registered (as stack addresses are kept today), in the same
+  `addresses.json` as the units' blocks. It takes the lowest free address
+  and never the block's first or last, so a block reads as a subnet and
+  neither the network's first nor its last address is ever a member's. A
+  member may pin any other address in the block that is free; moving the
+  block moves its members.
 - `arsonist mesh id` prints the host's EndpointId to put in other hosts'
   configurations.
 - There are no public relays by default. Configure self-hosted iroh-relay
   servers, or every path is direct.
 - The network subnet must not overlap `network.subnet`, `stacks.subnet` or
-  any address or route the host has, as for `stacks.subnet` today.
+  another network, which loading the configuration checks, or any address
+  or route the host has outside stack taps and `arsmesh0`, which `stack
+  up` checks for the networks a stack joins, as for `stacks.subnet` today,
+  and the mesh for every network when it starts.
+- A grant that names a network the host does not define is a
+  configuration error. `stack up` refuses a unit that joins a network the
+  host does not define, one that does not list this host, or one the
+  stack's grant does not list.
 
 ## Stack file
 
@@ -101,7 +121,11 @@ networks.fdb = { links = { "fdb.arson-1" = ["4500/tcp"], "fdb-3.arson-3" = ["450
 ```
 
 - A member's name defaults to its unit name; `name` overrides it.
-  `address` pins its address inside the host's block.
+  `address` pins its address inside the host's block. `stack up` refuses
+  a member part another unit on the host already has on that network, in
+  any registered stack.
+- Link targets are written `<member>.<host>`, quoted in TOML since they
+  hold a dot, and their host must be one the network lists.
 - `serve` lists the ports a unit accepts from members of that network.
   Nothing else reaches it over the network.
 - `links` lists what a unit may open, by member name and port. Nothing else

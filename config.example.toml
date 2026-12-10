@@ -144,3 +144,20 @@ env = { BUILDKITE_AGENT_TAGS = "queue=linux" }
 # [sandbox.bridges.mcp]
 # kind = "tcp"
 # port = 4400
+
+# Optional stack networks: named IPv4 networks that units of any stack, on
+# any host a network lists, join by name (docs/design/stack-networks.md).
+# The host's mesh carries them between hosts over iroh.
+# [mesh]
+# name = "arson-1"                       # this host's name; other hosts list it
+# key_file = "/etc/arsonist/mesh.key"    # created by `arsonist mesh init`
+# port = 7843                            # UDP port for direct paths
+# relays = ["https://relay.example.org"] # self-hosted iroh-relay; none: direct only
+# [mesh.hosts]                           # each other host: its EndpointId, as `arsonist mesh id` prints it there
+# arson-2 = "b21a4c9e0f6d3a7b8c1e2d4f5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d69d"
+# [networks.fdb]                         # the same on every host it lists
+# subnet = "10.77.0.0/24"                # apart from network.subnet, stacks.subnet and the host's networks
+# transport = "direct"                   # or "any", to fall back to a relay path
+# hosts = { arson-1 = "10.77.0.0/28", arson-2 = "10.77.0.16/28" }   # each host's block
+# A stack's units join only the networks its grant lists, as
+# `networks = ["fdb"]` under [stacks.grants.<stack>].
