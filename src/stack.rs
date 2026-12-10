@@ -2,6 +2,8 @@
 //! ships in one file, each unit its own Firecracker VM.
 
 pub mod address;
+#[cfg(unix)]
+pub mod cli;
 pub mod config;
 pub mod file;
 pub mod grants;
@@ -10,10 +12,16 @@ pub mod guest;
 pub mod host;
 pub mod images;
 pub mod network;
+#[cfg(target_os = "linux")]
+pub mod ops;
+#[cfg(target_os = "linux")]
+pub mod plan;
 pub mod port;
 pub mod registration;
 #[cfg(target_os = "linux")]
 pub mod supervisor;
+#[cfg(target_os = "linux")]
+pub mod units;
 #[cfg(unix)]
 pub mod volumes;
 

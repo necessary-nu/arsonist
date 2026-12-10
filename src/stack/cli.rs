@@ -1,0 +1,361 @@
+//! The `stack` command group.
+
+use std::fs::File;
+use std::io;
+use std::os::fd::AsFd;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{Result, bail};
+use clap::Subcommand;
+
+use super::file::DEFAULT_STACK_FILE;
+use super::{Endpoint, Stack, StackVolumes, network};
+use crate::config::Config;
+
+#[derive(Debug, Subcommand)]
+pub enum StackCommand {
+    /// Register a stack file's stack, convert its images, write its systemd
+    /// units and start them: every unit that does not run, and every
+    /// service whose definition changed.
+    #[cfg(target_os = "linux")]
+    Up {
+        #[arg(short, long, default_value = DEFAULT_STACK_FILE)]
+        file: PathBuf,
+        /// Return once every service is ready and every job has completed,
+        /// and fail if one does not.
+        #[arg(long)]
+        wait: bool,
+        /// Start or restart only these units; the whole stack is still
+        /// registered.
+        units: Vec<String>,
+    },
+    /// Stop a stack's units and remove them, its addresses, firewall rules
+    /// and registration.
+    #[cfg(target_os = "linux")]
+    Down {
+        stack: String,
+        /// Delete the stack's volumes too.
+        #[arg(long)]
+        volumes: bool,
+    },
+    /// List the registered stacks.
+    #[cfg(target_os = "linux")]
+    Ls,
+    /// Each unit's kind, state, readiness, address, published ports and
+    /// image.
+    #[cfg(target_os = "linux")]
+    Ps { stack: Option<String> },
+    /// Show or follow a stack's logs, or one unit's.
+    #[cfg(target_os = "linux")]
+    Logs {
+        stack: String,
+        unit: Option<String>,
+        #[arg(short, long)]
+        follow: bool,
+        /// As journalctl takes it, e.g. "-1h" or "today".
+        #[arg(long, allow_hyphen_values = true)]
+        since: Option<String>,
+    },
+    /// Start a stack's units, or the units named.
+    #[cfg(target_os = "linux")]
+    Start { stack: String, units: Vec<String> },
+    /// Stop a stack's units, or the units named, each before the units it
+    /// starts after.
+    #[cfg(target_os = "linux")]
+    Stop { stack: String, units: Vec<String> },
+    /// Stop and start a stack's units, or the units named.
+    #[cfg(target_os = "linux")]
+    Restart { stack: String, units: Vec<String> },
+    /// Convert a stack file's images without registering it.
+    #[cfg(target_os = "linux")]
+    Pull {
+        #[arg(short, long, default_value = DEFAULT_STACK_FILE)]
+        file: PathBuf,
+    },
+    /// Print a stack file's resolved definition: what `stack up` would
+    /// register.
+    Config {
+        #[arg(short, long, default_value = DEFAULT_STACK_FILE)]
+        file: PathBuf,
+    },
+    /// The stack firewall, which every unit needs before it boots.
+    #[command(subcommand)]
+    Network(StackNetworkCommand),
+    /// List, export, import or remove a stack's volumes.
+    #[command(subcommand)]
+    Volume(StackVolumeCommand),
+    /// Boot one VM for a unit and supervise it until it exits: the start
+    /// command of the unit's systemd service.
+    #[cfg(target_os = "linux")]
+    Run {
+        /// <stack>:<unit>
+        unit: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StackNetworkCommand {
+    /// Load the stack firewall for every registered unit and enable
+    /// forwarding.
+    Up,
+    /// Remove the stack firewall; refused while any unit's tap exists.
+    Down,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StackVolumeCommand {
+    /// List a stack's volumes, their sizes and whether a boot holds them.
+    Ls { stack: String },
+    /// Write a volume's raw ext4 image: sparse to a file, every byte to
+    /// standard output. Refused while a boot holds the volume.
+    Export {
+        stack: String,
+        volume: String,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Replace a volume, or make it, from a raw ext4 image read from a file
+    /// or standard input, exported from a volume of the same name. Refused
+    /// while a boot holds the volume.
+    Import {
+        stack: String,
+        volume: String,
+        #[arg(short, long)]
+        input: Option<PathBuf>,
+    },
+    /// Delete a volume. Refused while a boot holds it.
+    Rm { stack: String, volume: String },
+}
+
+impl StackCommand {
+    /// Whether it prints a listing, which may be piped into `head`.
+    pub fn lists(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if matches!(self, StackCommand::Ls | StackCommand::Ps { .. }) {
+            return true;
+        }
+        matches!(
+            self,
+            StackCommand::Config { .. } | StackCommand::Volume(StackVolumeCommand::Ls { .. })
+        )
+    }
+}
+
+/// Runs a `stack` command, returning the exit status to leave with.
+pub fn run(config_path: &Path, command: StackCommand) -> Result<ExitCode> {
+    #[cfg(target_os = "linux")]
+    use super::ops::{self, Act};
+    #[cfg(target_os = "linux")]
+    let act = |stack: &str, units: &[String], act| ops::act(config_path, stack, units, act);
+    match command {
+        // [spec:ars:req:stack.cli.up]
+        #[cfg(target_os = "linux")]
+        StackCommand::Up { file, wait, units } => ops::up(config_path, &file, wait, &units),
+        // [spec:ars:req:stack.cli.down]
+        #[cfg(target_os = "linux")]
+        StackCommand::Down { stack, volumes } => ops::down(config_path, &stack, volumes),
+        // [spec:ars:req:stack.cli.ops]
+        #[cfg(target_os = "linux")]
+        StackCommand::Ls => ops::ls(config_path),
+        #[cfg(target_os = "linux")]
+        StackCommand::Ps { stack } => ops::ps(config_path, stack.as_deref()),
+        #[cfg(target_os = "linux")]
+        StackCommand::Logs {
+            stack,
+            unit,
+            follow,
+            since,
+        } => ops::logs(&stack, unit.as_deref(), follow, since.as_deref()),
+        #[cfg(target_os = "linux")]
+        StackCommand::Start { stack, units } => act(&stack, &units, Act::Start),
+        #[cfg(target_os = "linux")]
+        StackCommand::Stop { stack, units } => act(&stack, &units, Act::Stop),
+        #[cfg(target_os = "linux")]
+        StackCommand::Restart { stack, units } => act(&stack, &units, Act::Restart),
+        #[cfg(target_os = "linux")]
+        StackCommand::Pull { file } => ops::pull(config_path, &file),
+        StackCommand::Config { file } => {
+            print!("{}", toml::to_string(&Stack::load(&file)?)?);
+            Ok(())
+        }
+        StackCommand::Network(StackNetworkCommand::Up) => network::up(&Config::load(config_path)?),
+        StackCommand::Network(StackNetworkCommand::Down) => {
+            network::down(&Config::load(config_path)?)
+        }
+        StackCommand::Volume(command) => run_volume(config_path, command),
+        // [spec:ars:req:stack.lifecycle]
+        #[cfg(target_os = "linux")]
+        StackCommand::Run { unit } => {
+            let code = super::supervisor::run(config_path, &unit)?;
+            return Ok(ExitCode::from(code));
+        }
+    }
+    .map(|()| ExitCode::SUCCESS)
+}
+
+fn size(bytes: u64) -> String {
+    if bytes >= 1 << 30 {
+        format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
+    } else {
+        format!("{} MiB", bytes >> 20)
+    }
+}
+
+// [spec:ars:req:stack.volumes.transfer]
+fn run_volume(config_path: &Path, command: StackVolumeCommand) -> Result<()> {
+    let state_dir = Config::load(config_path)?.state_dir;
+    match command {
+        // [spec:ars:req:stack.cli.ops]
+        StackVolumeCommand::Ls { stack } => {
+            let volumes = StackVolumes::new(&state_dir, &stack)?.list()?;
+            println!("{:<32} {:>10}  IN USE", "NAME", "SIZE");
+            for v in volumes {
+                let in_use = if v.locked { "yes" } else { "no" };
+                println!("{:<32} {:>10}  {in_use}", v.name, size(v.bytes));
+            }
+            Ok(())
+        }
+        StackVolumeCommand::Export {
+            stack,
+            volume,
+            output,
+        } => {
+            let volumes = StackVolumes::new(&state_dir, &stack)?;
+            match output {
+                Some(path) => volumes.export(&volume, Endpoint::Path(&path)),
+                None => {
+                    // A plain file, so the image passes through no line buffering.
+                    let mut stdout = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+                    volumes.export(&volume, Endpoint::Stream(&mut stdout))
+                }
+            }?;
+            Ok(())
+        }
+        StackVolumeCommand::Import {
+            stack,
+            volume,
+            input,
+        } => {
+            let volumes = StackVolumes::new(&state_dir, &stack)?;
+            match input {
+                Some(path) => volumes.import(&volume, Endpoint::Path(&path)),
+                None => {
+                    let mut stdin = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+                    volumes.import(&volume, Endpoint::Stream(&mut stdin))
+                }
+            }?;
+            Ok(())
+        }
+        StackVolumeCommand::Rm { stack, volume } => {
+            if !StackVolumes::new(&state_dir, &stack)?.remove(&volume)? {
+                bail!("stack {stack} has no volume {volume}");
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        command: StackCommand,
+    }
+
+    fn parse(args: &[&str]) -> StackCommand {
+        Cli::try_parse_from(std::iter::once("stack").chain(args.iter().copied()))
+            .unwrap()
+            .command
+    }
+
+    // [spec:ars:req:stack.cli.up/test]
+    #[test]
+    fn up_reads_stack_toml_unless_given_a_file() {
+        let StackCommand::Up { file, wait, units } = parse(&["up"]) else {
+            panic!("up");
+        };
+        assert_eq!(file, Path::new("stack.toml"));
+        assert!(!wait && units.is_empty());
+        let StackCommand::Up { file, wait, units } = parse(&[
+            "up",
+            "-f",
+            "/srv/cicada/stack.toml",
+            "--wait",
+            "fdb",
+            "server",
+        ]) else {
+            panic!("up");
+        };
+        assert_eq!(file, Path::new("/srv/cicada/stack.toml"));
+        assert!(wait);
+        assert_eq!(units, ["fdb", "server"]);
+    }
+
+    // [spec:ars:req:stack.cli.down/test]
+    // [spec:ars:req:stack.cli.ops/test]
+    #[test]
+    fn stack_commands_parse_their_arguments() {
+        let StackCommand::Down { stack, volumes } = parse(&["down", "cicada", "--volumes"]) else {
+            panic!("down");
+        };
+        assert_eq!((stack.as_str(), volumes), ("cicada", true));
+        assert!(matches!(
+            parse(&["down", "cicada"]),
+            StackCommand::Down { volumes: false, .. }
+        ));
+        assert!(matches!(parse(&["ls"]), StackCommand::Ls));
+        assert!(matches!(parse(&["ps"]), StackCommand::Ps { stack: None }));
+        let StackCommand::Logs {
+            stack,
+            unit,
+            follow,
+            since,
+        } = parse(&["logs", "cicada", "server", "-f", "--since", "-1h"])
+        else {
+            panic!("logs");
+        };
+        assert_eq!(
+            (stack.as_str(), unit.as_deref(), follow, since.as_deref()),
+            ("cicada", Some("server"), true, Some("-1h"))
+        );
+        let StackCommand::Restart { stack, units } = parse(&["restart", "cicada", "server"]) else {
+            panic!("restart");
+        };
+        assert_eq!(
+            (stack.as_str(), units.as_slice()),
+            ("cicada", &["server".to_string()][..])
+        );
+        assert!(matches!(
+            parse(&["start", "cicada"]),
+            StackCommand::Start { .. }
+        ));
+        assert!(matches!(
+            parse(&["stop", "cicada"]),
+            StackCommand::Stop { .. }
+        ));
+        let StackCommand::Pull { file } = parse(&["pull", "-f", "x.toml"]) else {
+            panic!("pull");
+        };
+        assert_eq!(file, Path::new("x.toml"));
+        assert!(matches!(parse(&["config"]), StackCommand::Config { .. }));
+        assert!(matches!(
+            parse(&["volume", "ls", "cicada"]),
+            StackCommand::Volume(StackVolumeCommand::Ls { .. })
+        ));
+        assert!(parse(&["ps"]).lists() && parse(&["config"]).lists());
+        assert!(!parse(&["up"]).lists() && !parse(&["run", "cicada:fdb"]).lists());
+        assert!(Cli::try_parse_from(["stack", "down"]).is_err());
+    }
+
+    #[test]
+    fn volume_sizes_read_in_mib_or_gib() {
+        assert_eq!(size(512 << 20), "512 MiB");
+        assert_eq!(size(3 << 29), "1.5 GiB");
+    }
+}

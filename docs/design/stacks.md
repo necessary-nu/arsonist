@@ -268,7 +268,9 @@ under its UID.
 
 ## Systemd units
 
-`stack up` writes one template and a drop-in per unit:
+`stack up` writes one template, the network unit and a drop-in per unit,
+and enables every instance and the network unit in
+`multi-user.target.wants`, so that units come back after a reboot:
 
 ```ini
 # arsonist-stack@.service
@@ -287,6 +289,10 @@ RestartSteps=6
 RestartMaxDelaySec=300
 KillMode=mixed
 TimeoutStartSec=infinity
+SuccessExitStatus=143
+
+[Install]
+WantedBy=multi-user.target
 
 # arsonist-stack@cicada:server.service.d/stack.conf
 [Unit]
@@ -297,18 +303,78 @@ After=arsonist-stack@cicada:fdb.service arsonist-stack@cicada:garage.service
 TimeoutStopSec=90
 ```
 
+Stack and unit names are lowercase letters, digits and hyphens, all valid
+in a unit name, so instance names need no escaping. The template passes
+the instance on as `%i`, as written; `%I` would unescape each hyphen into
+a slash. (`systemd-analyze verify` reads a colon in a file argument as an
+alias, so verify an instance with `--instance=cicada:server` and the
+template's path.) `RestartSteps=` and `RestartMaxDelaySec=` need systemd
+254 or later; older versions ignore them and restart every five seconds.
+`SuccessExitStatus=143` makes a graceful stop a success, while a forced
+stop (137) and a service stopped for not being ready in time (69) stay
+failures.
+
 A job's drop-in sets `Type=oneshot`, `RemainAfterExit=yes` and
 `Restart=no`; units that list it in `after` get `Requires=` as well as
-`After=`, so they start only once it has succeeded. A service in `after`
-gets `Wants=` and `After=`: because services are `Type=notify` and the
-supervisor sends `READY=1` only when the service is ready, `After=` waits
-for readiness, and a dependent keeps running while its dependency
-restarts. systemd stops units in reverse `After=` order, so stopping a
-stack stops the server before the database.
+`After=`, so they start only once it has succeeded, and systemd stops and
+restarts them with it. A service in `after` gets `Wants=` and `After=`:
+because services are `Type=notify` and the supervisor sends `READY=1`
+only when the service is ready, `After=` waits for readiness, and a
+dependent keeps running while its dependency restarts. A job runs again
+at every boot of the host, before the units that require it, so jobs must
+be idempotent, as `garage layout apply --version 1` is.
+
+systemd orders the stops of one transaction in reverse `After=` order,
+but `systemctl stop a b` queues one transaction per unit, and the first
+may begin before the next is queued. So `stack down`, `stack stop` and
+every restart stop units in waves, each wave only once the one before has
+stopped: first the units no other unit starts after, so that the server
+stops before the database. Stopping or restarting a job stops or restarts
+the units that require it too, as systemd would.
 
 `TimeoutStopSec` is `stop_timeout_secs` plus 30 seconds: the supervisor
 forces the VM off at the unit's timeout and still has time to dispose of
 it before systemd's own SIGKILL.
+
+`arsonist install` reconciles only `arsonist@<slot>.service`, so it never
+disables or removes stack units.
+
+## Commands
+
+`stack up` takes the stacks lock to validate the file against its grant,
+the host's addresses and routes and other stacks' published ports, assign
+addresses, save the registration and reload the firewall; if the firewall
+does not load, it puts the previous registration and addresses back. It
+then stops and removes units the file no longer lists, converts the
+stack's images, prunes the store to what registered units pin, writes and
+enables the units, and reads each unit's running record under the lock
+and its state from systemd. It starts every unit that is not running,
+and restarts a service whose running record holds another definition
+hash, or that waits out its restart delay, since a start would wait for
+the delay. Units named on the command line limit what starts and
+restarts; the whole file is still registered. Starts are queued without
+blocking, so systemd orders them; `--wait` then polls systemd until every
+named service is active, which a notify service is only once ready, and
+every named job is active, which a oneshot that stays active is only
+after a successful exit. It fails as soon as a unit fails, exits and
+waits to restart, or lies inactive with nothing queued, as a unit whose
+required job failed does.
+
+`stack down` stops the units in waves, refuses to go on while any
+supervisor still holds a unit's run lock, disables the units and removes
+their drop-ins, then under the lock releases the addresses, removes the
+registration, running records and jails, reloads the firewall and prunes
+the store. Volumes stay unless `--volumes`.
+
+`stack ps` reads systemd's view of each unit, its address assignment and
+its running record: readiness is systemd's active state, and the image a
+unit runs shows when its record names another than the registration
+pins. `stack logs` reads the journal of one instance, or of
+`arsonist-stack@<stack>:*.service` with each line marked by its unit.
+`stack config` prints the resolved definition as TOML, host paths made
+absolute and defaults filled in; `stack pull` converts its images without
+registering it, though the next prune removes what no registered unit
+pins.
 
 ## Boot and lifecycle
 

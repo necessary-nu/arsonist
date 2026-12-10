@@ -9,8 +9,8 @@ use crate::cmd::Cmd;
 use crate::config::Config;
 use crate::info;
 
-const UNIT_DIR: &str = "/etc/systemd/system";
-const WANTS_DIR: &str = "/etc/systemd/system/multi-user.target.wants";
+pub const UNIT_DIR: &str = "/etc/systemd/system";
+pub const WANTS_DIR: &str = "/etc/systemd/system/multi-user.target.wants";
 const NETWORK_UNIT: &str = "arsonist-network.service";
 const IMAGES_UNIT: &str = "arsonist-images.service";
 const IMAGES_TIMER: &str = "arsonist-images.timer";
@@ -164,6 +164,13 @@ WantedBy=multi-user.target
     )
 }
 
+/// The slot an enabled unit's name runs. Stack units, also enabled in
+/// the wants directory, are not slots, so reconciling slots leaves them be.
+// [spec:ars:req:host.operations.reconcile]
+fn slot_of(unit: &str) -> Option<&str> {
+    unit.strip_prefix("arsonist@")?.strip_suffix(".service")
+}
+
 fn enabled_slots() -> Result<Vec<String>> {
     let mut slots = vec![];
     let entries = match fs::read_dir(WANTS_DIR) {
@@ -173,10 +180,7 @@ fn enabled_slots() -> Result<Vec<String>> {
     };
     for entry in entries {
         let name = entry?.file_name().to_string_lossy().into_owned();
-        if let Some(slot) = name
-            .strip_prefix("arsonist@")
-            .and_then(|n| n.strip_suffix(".service"))
-        {
+        if let Some(slot) = slot_of(&name) {
             slots.push(slot.to_string());
         }
     }
@@ -270,6 +274,20 @@ mod tests {
         );
         assert_eq!(with_serve.last().unwrap().0, SERVE_UNIT);
         assert!(with_serve.last().unwrap().1.contains(" serve\n"));
+    }
+
+    // [spec:ars:req:host.operations.reconcile/test]
+    #[test]
+    fn slot_reconcile_leaves_stack_units_enabled() {
+        assert_eq!(slot_of("arsonist@build-1.service"), Some("build-1"));
+        for stack_unit in [
+            "arsonist-stack@cicada:server.service",
+            "arsonist-stack@.service",
+            STACK_NETWORK_UNIT,
+            NETWORK_UNIT,
+        ] {
+            assert_eq!(slot_of(stack_unit), None, "{stack_unit}");
+        }
     }
 
     // [spec:ars:req:stack.network.rules/test]

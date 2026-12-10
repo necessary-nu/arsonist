@@ -30,6 +30,17 @@ pub fn save(lock: &StacksLock, stack: &Stack) -> Result<()> {
     write_private_file(&file, &serde_json::to_vec_pretty(stack)?)
 }
 
+/// Removes the stack's registration; false if it had none.
+// [spec:ars:req:stack.cli.down]
+pub fn remove(lock: &StacksLock, stack: &str) -> Result<bool> {
+    let file = path(lock, stack);
+    match fs::remove_file(&file) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("removing {}", file.display())),
+    }
+}
+
 /// The stack's registration, or nothing if it is not registered. A
 /// registration that does not parse, validate or carry its own name is an
 /// error rather than nothing, so that no command mistakes it for absent.
@@ -94,6 +105,7 @@ mod tests {
     }
 
     // [spec:ars:req:stack.network.rules/test]
+    // [spec:ars:req:stack.cli.down/test]
     #[test]
     fn registrations_round_trip_privately() {
         let state = temp_dir("registration");
@@ -141,6 +153,10 @@ mod tests {
         assert!(e.contains("has no service nobody"), "{e}");
         fs::write(&file, "{ not json").unwrap();
         assert!(load(&lock, "cicada").is_err());
+
+        assert!(remove(&lock, "cicada").unwrap());
+        assert!(!remove(&lock, "cicada").unwrap());
+        assert_eq!(load(&lock, "cicada").unwrap(), None);
         drop(lock);
         fs::remove_dir_all(&state).unwrap();
     }

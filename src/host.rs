@@ -474,6 +474,14 @@ pub fn status(config: &Config) -> Result<()> {
             state_mib as f64 / 1024.0
         );
     }
+    #[cfg(target_os = "linux")]
+    if config.stacks.is_some() {
+        println!();
+        match crate::stack::ops::status_lines(config) {
+            Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+            Err(e) => println!("stacks  unreadable: {e:#}"),
+        }
+    }
     Ok(())
 }
 

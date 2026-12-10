@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T10:21:35.691065379Z
+last_sync_at 2026-12-10T10:47:39.321676781Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -1088,6 +1088,22 @@ impl_evidence (
         {id stack.lifecycle, version 0}
         {id stack.logs, version 0}
         {id stack.ready, version 0}
+    )}
+    {id stacks.systemd, covered_rules (
+        stack.cli.down
+        stack.cli.ops
+        stack.cli.up
+        stack.units
+    ), covered_claims (
+        {impl_name main, rule stack.cli.down}
+        {impl_name main, rule stack.cli.ops}
+        {impl_name main, rule stack.cli.up}
+        {impl_name main, rule stack.units}
+    ), rule_versions_seen (
+        {id stack.cli.down, version 0}
+        {id stack.cli.ops, version 0}
+        {id stack.cli.up, version 0}
+        {id stack.units, version 0}
     )}
     {id stacks.volumes, covered_rules (
         stack.volumes

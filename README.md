@@ -58,6 +58,20 @@ Built for services that need one hardware-isolated VM per request without granti
   - `allowlist` — default-deny egress except explicitly listed IPv4 CIDRs and host-resolved hostnames.
 - **Local daemon (`arsonist serve`)**: mode `0660` Unix socket with `SO_PEERCRED` / `getpeereid` peer-UID access control on Linux/macOS, or an SDDL-protected overlapped full-duplex named pipe (`\\.\pipe\arsonist`) with `allowed_sids` on Windows, so unprivileged apps can launch VMs safely. It serves at most `max_requests` connections and `max_streams` streaming runs at once, turning the rest away before starting a thread for them, and gives each peer `request_timeout_secs` to send its whole request; a run whose caller hangs up is drained. Each peer UID or SID reaches only the runs it started and its own volumes, however many peers are allowed; `trust = "shared"` declares every allowed peer a mutually trusted administrator of every run and the shared volumes.
 
+### Service stacks (`[stacks]`)
+
+On Linux (`firecracker`), an application can ship its long-lived services and one-shot jobs in a stack file, in place of a docker compose file, and Arsonist runs each unit as its own microVM under systemd. Units reach each other only along declared `links`, publish host ports only as the host's `[stacks.grants.<stack>]` allows, keep named volumes across restarts and image changes, and start in `after` order: after a service once it is ready, after a job once it has succeeded.
+
+```sh
+sudo arsonist stack up -f /opt/cicada/stack.toml --wait   # register, pull, start; restart changed services
+sudo arsonist stack ps cicada                              # kind, state, readiness, address, ports, image
+arsonist stack logs cicada server -f
+sudo arsonist stack restart cicada server
+sudo arsonist stack down cicada                            # keeps volumes unless --volumes
+```
+
+`stack up` writes `arsonist-stack@<stack>:<unit>.service` instances of one template, with a drop-in per unit, and enables them so they come back after a reboot; services restart five seconds after an exit, backing off to five minutes. See the [stack spec](docs/spec/stacks.md) and [design](docs/design/stacks.md).
+
 ### OpenBao SSH signing (`[ssh_agent]`)
 
 With `[ssh_agent]` configured, guests get `SSH_AUTH_SOCK` (or `\\.\pipe\openssh-ssh-agent` on Windows) backed by an Ed25519 key in OpenBao's transit engine via [bao-ssh-agent](crates/bao-ssh-agent). The private key and AppRole credentials never enter any VM, and every signature is logged under the requesting slot.
@@ -217,7 +231,7 @@ sudo arsonist ssh-agent public-key   # register on your git host
 
 | Task | Command |
 | --- | --- |
-| Status (host, slots, daemon, snapshots) | `sudo arsonist status` |
+| Status (host, slots, daemon, snapshots, stacks) | `sudo arsonist status` |
 | Tail or query slot logs | `arsonist slot logs <slot> -f` / `--last 30m` |
 | Pull or sync images | `sudo arsonist images pull <ref>` / `images update` |
 | Publish a local macOS image | `sudo arsonist images prepare-macos --from-tart <vm dir> --guest-user <user> --out <dir>` / `images import local/<name> <dir>` |
@@ -225,6 +239,11 @@ sudo arsonist ssh-agent public-key   # register on your git host
 | Warm snapshots (macOS & Windows) | `arsonist snapshot list` / `warm [--image <ref>]` / `prune` |
 | Reset a slot's cache disk | `sudo arsonist slot reset-cache <slot>` |
 | Export flattened OCI rootfs | `arsonist images export <ref> -o rootfs.tar` |
+| Run an application's stack file | `sudo arsonist stack up [-f stack.toml] [--wait] [unit...]` / `stack down <stack> [--volumes]` |
+| Inspect stacks | `sudo arsonist stack ls` / `stack ps [<stack>]` / `stack logs <stack> [unit] [-f] [--since -1h]` |
+| Control stack units | `sudo arsonist stack start\|stop\|restart <stack> [unit...]` |
+| Stack images and definition | `sudo arsonist stack pull [-f stack.toml]` / `arsonist stack config [-f stack.toml]` |
+| Stack volumes (cold backup) | `sudo arsonist stack volume ls <stack>` / `export` / `import` / `rm` |
 
 ## Developing
 
@@ -267,7 +286,7 @@ crates/bao-ssh-agent/scripts/e2e.sh
 ## Specs & Design
 
 - Specifications: [`docs/spec/`](docs/spec) (tracked with `nplan` under namespace `ars`)
-- Design docs: [`docs/design/sandbox.md`](docs/design/sandbox.md), [`docs/design/crabapple.md`](docs/design/crabapple.md), [`docs/design/arrowslit.md`](docs/design/arrowslit.md), [`docs/design/windows-kvm.md`](docs/design/windows-kvm.md)
+- Design docs: [`docs/design/sandbox.md`](docs/design/sandbox.md), [`docs/design/stacks.md`](docs/design/stacks.md), [`docs/design/crabapple.md`](docs/design/crabapple.md), [`docs/design/arrowslit.md`](docs/design/arrowslit.md), [`docs/design/windows-kvm.md`](docs/design/windows-kvm.md)
 - Work breakdown: [`plan/main.styx`](plan/main.styx)
 
 ## Licence
