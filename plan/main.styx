@@ -3809,6 +3809,14 @@ children (
                     )
                 }
                 deps (networks.config networks.benchmark guest-init.host)
+                log (
+                    {
+                        at 2026-12-10T17:28:50.015183865Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "mesh.relays is now version 1: add `[mesh] relay_ca` (a PEM CA certificate from OpenBao's PKI engine) to the config that networks.config parses, and build the iroh endpoint with CaTlsConfig::custom_roots from it alone, so relays are trusted against that CA and no public or system roots."
+                    }
+                )
             }
 
             {
@@ -3843,6 +3851,14 @@ children (
                 title "Verify networks across simulated hosts, NATs and a relay"
                 kind @test
                 deps (networks.directory networks.cli networks.same-host-acceptance)
+                log (
+                    {
+                        at 2026-12-10T17:28:50.107178199Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "The relay's TLS certificate comes from a local OpenBao dev server with the PKI engine enabled (run the bao binary directly, no Docker), and the mesh trusts only that CA through relay_ca. Check that a relay with a certificate from another CA is refused."
+                    }
+                )
             }
 
             {

@@ -57,6 +57,7 @@ name = "arson-1"                      # this host's identity
 key_file = "/etc/arsonist/mesh.key"   # the default; created by `arsonist mesh init`, mode 0600
 port = 7843                           # UDP port for direct paths
 relays = ["https://relay.example.org"]   # self-hosted iroh-relay only; none means direct only
+relay_ca = "/etc/arsonist/relay-ca.pem" # OpenBao PKI CA; relays are trusted against it alone
 
 [mesh.hosts]                          # the hosts this one talks to, by name and EndpointId
 arson-2 = "b21a…9d"                   # 64 lowercase hex digits, as `arsonist mesh id` prints
@@ -97,6 +98,14 @@ networks = ["fdb"]          # the networks this stack may join on this host
   configurations.
 - There are no public relays by default. Configure self-hosted iroh-relay
   servers, or every path is direct.
+- Relay certificates come from OpenBao's PKI engine. `relay_ca` names its CA
+  certificate, and the mesh verifies relay TLS against that CA alone (iroh's
+  custom roots), so a relay with a certificate from any other CA, public or
+  private, is refused. The relay's operator renews its certificate from the
+  same PKI mount.
+- The mesh host key stays a root-only file rather than an OpenBao Transit
+  key, unlike the SSH signing key: iroh signs every QUIC handshake with the
+  raw key.
 - The network subnet must not overlap `network.subnet`, `stacks.subnet` or
   another network, which loading the configuration checks, or any address
   or route the host has outside stack taps and `arsmesh0`, which `stack

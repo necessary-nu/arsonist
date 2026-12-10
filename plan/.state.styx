@@ -105,7 +105,7 @@ rule_versions (
     {id mesh.key, version 0}
     {id mesh.membership, version 0}
     {id mesh.name, version 0}
-    {id mesh.relays, version 0}
+    {id mesh.relays, version 1}
     {id mesh.status, version 0}
     {id network.access, version 0}
     {id network.addressing, version 0}

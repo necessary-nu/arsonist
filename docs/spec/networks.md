@@ -24,9 +24,11 @@ and why.
 > EndpointIds its `[mesh.hosts]` lists, each under the one name it is
 > listed with.
 
-> [spec:ars:req:mesh.relays]
+> [spec:ars:req:mesh.relays+1]
 > The mesh MUST use only the relays `[mesh] relays` lists. With none, it
-> MUST use direct paths only.
+> MUST use direct paths only. With `[mesh] relay_ca` set, it MUST verify
+> relay TLS certificates against that CA alone, not against any public or
+> system roots.
 
 ## Networks
 
