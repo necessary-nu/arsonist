@@ -3178,6 +3178,22 @@ children (
                 id stacks.windows-clippy
                 title "Keep Unix-only stack test fixtures off Windows"
                 kind @fix
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T12:54:51.837626375Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T12:55:51.797902227Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

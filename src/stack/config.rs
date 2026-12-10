@@ -141,6 +141,7 @@ mod tests {
         Config::parse(text, Path::new("c.toml"), 16)
     }
 
+    #[cfg(unix)]
     const POOLS: &str = r#"
 [pools.linux]
 image = "ghcr.io/divvun/divvun-actions:ubuntu-latest"
@@ -153,6 +154,7 @@ count = 1
 memory = "32G"
 "#;
 
+    #[cfg(unix)]
     const STACKS: &str = r#"
 [stacks]
 kernel = "ghcr.io/necessary-nu/arsonist-kernel@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
