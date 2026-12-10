@@ -104,6 +104,12 @@ fi
 in_host() {
     if [ "$mode" = confined ]; then nsenter --net="/run/netns/$NS" -- "$@"; else "$@"; fi
 }
+# in_host for a background job, which it replaces: $! of a function run in
+# the background is a subshell, and killing that would leave the command
+# running.
+in_host_job() {
+    if [ "$mode" = confined ]; then exec nsenter --net="/run/netns/$NS" -- "$@"; else exec "$@"; fi
+}
 ars() { in_host "$bin" --config "$config" "$@"; }
 # Pulls reach the registries from the host's own namespace.
 ars_pull() { "$bin" --config "$config" "$@"; }
@@ -606,7 +612,7 @@ start_listeners() {
     ip netns exec "$INET_NS" python3 -I "$probe" serve inet tcp:7777 udp:12.0.0.1:7777 \
         udp:12.0.0.1:7778 tcp6:7000 >"$work/inet.log" 2>&1 &
     echo $! >"$work/inet.pid"
-    in_host python3 -I "$probe" serve host tcp:7000 tcp6:7000 >"$work/host.log" 2>&1 &
+    in_host_job python3 -I "$probe" serve host tcp:7000 tcp6:7000 >"$work/host.log" 2>&1 &
     echo $! >"$work/host.pid"
 }
 
@@ -937,7 +943,7 @@ test_builder_and_units() {
     write_builder_plan "$garage"
     write_probe_plan "$garage" "$tap_host"
     local g=$stackdir/guest
-    in_host "$bin" --config "$config" run --direct --image "$PY" --network egress --memory-mib 512 \
+    in_host_job "$bin" --config "$config" run --direct --image "$PY" --network egress --memory-mib 512 \
         --file "$g/unit.py:/acc/unit.py" --file "$g/netns-probe.py:/acc/netns-probe.py" \
         --file "$g/plan.builder:/acc/plan.builder" \
         -- python3 /acc/unit.py run builder /acc/plan.builder >"$work/builder.log" 2>&1 &
@@ -1453,6 +1459,11 @@ on_exit() {
     exit "$code"
 }
 trap on_exit EXIT
+# Without these the EXIT trap would see $? 0 after a signal, and skip the
+# cleanup.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 for phase in "${phases[@]}"; do
     case "$phase" in

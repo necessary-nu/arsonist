@@ -3172,6 +3172,22 @@ children (
                 title "Stop the network test harness leaving probe listeners behind"
                 kind @test
                 deps (sandbox.unreported-exit)
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T12:46:27.628397523Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T12:56:04.412003596Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

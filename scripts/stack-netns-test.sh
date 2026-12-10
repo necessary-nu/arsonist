@@ -6,6 +6,10 @@
 # traffic to check what the two tables let through. Needs no root: run it
 # as an ordinary user with unshare, nft, iproute2 and python3 installed.
 #
+# It runs as init of a PID namespace of its own, so that however it ends,
+# even killed outright, the kernel kills every process it started: the
+# listeners and the processes holding the namespaces open.
+#
 #   scripts/stack-netns-test.sh [path/to/arsonist]
 #
 # Topology, all addresses made up:
@@ -29,16 +33,17 @@ probe="$here/netns-probe.py"
 export PATH="/usr/sbin:/sbin:$PATH"
 
 if [ "${STACK_NETNS_INNER:-}" != 1 ]; then
-    exec env STACK_NETNS_INNER=1 unshare --user --map-root-user --net -- "$0" "$bin"
+    # --kill-child stops the script if unshare itself is killed.
+    exec env STACK_NETNS_INNER=1 unshare --user --map-root-user --net --pid --mount-proc \
+        --kill-child=TERM -- "$0" "$bin"
 fi
 
 work=$(mktemp -d)
-pids=()
-cleanup() {
-    for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
-    rm -rf "$work"
-}
-trap cleanup EXIT
+trap 'rm -rf "$work"' EXIT
+# As init, the shell would ignore any signal it does not trap.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # No reverse-path filtering by the kernel anywhere, so that the firewall
 # alone stops spoofed sources and every listener hears whatever arrives.
@@ -46,7 +51,6 @@ for c in all default; do echo 0 >"/proc/sys/net/ipv4/conf/$c/rp_filter"; done
 newns() {
     unshare --net sleep 1000000 </dev/null >/dev/null 2>&1 &
     local pid=$!
-    pids+=("$pid")
     while [ "$(readlink "/proc/$pid/ns/net")" = "$(readlink /proc/self/ns/net)" ]; do
         sleep 0.01
     done
@@ -163,7 +167,6 @@ serve() {
     local pid=$1 name=$2
     shift 2
     in_ns "$pid" python3 -I "$probe" serve "$name" "$@" >"$work/$name.log" 2>&1 &
-    pids+=("$!")
 }
 # A UDP listener answers from the address the datagram came to only when
 # bound to it.
