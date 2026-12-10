@@ -2,9 +2,9 @@
 //! locks it holds, all given up together when it is disposed of or
 //! dropped, on every path out of `stack run`.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufWriter, ErrorKind, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -67,30 +67,6 @@ fn link(from: &Path, to: &Path) -> Result<()> {
     })
 }
 
-/// The initramfs carries the unit's files and environment, so it is made
-/// unreadable to anyone but the unit's UID before anything is written.
-// [spec:ars:req:stack.files.at-rest]
-fn write_initrd(
-    path: &Path,
-    uid: u32,
-    write: impl FnOnce(&mut dyn Write) -> Result<()>,
-) -> Result<()> {
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o400)
-        .open(path)
-        .with_context(|| format!("creating {}", path.display()))?;
-    fchown(&file, Some(uid), Some(uid))?;
-    file.set_permissions(fs::Permissions::from_mode(0o400))?;
-    let mut out = BufWriter::new(file);
-    write(&mut out)?;
-    out.into_inner()
-        .map_err(|e| e.into_error())?
-        .sync_all()
-        .with_context(|| format!("writing {}", path.display()))
-}
-
 /// Lays out a fresh jail: the pinned kernel and image and the locked
 /// volumes hard-linked in, a new scratch disk, the initramfs and the
 /// machine config. Volumes and scratch belong to the unit's UID, since
@@ -113,7 +89,7 @@ pub(super) fn build_jail(
     let scratch = in_jail(jail::SCRATCH);
     make_scratch(&scratch, spec.scratch_bytes, SCRATCH_LABEL)?;
     chown(&scratch, Some(spec.uid), Some(spec.uid))?;
-    write_initrd(&in_jail(jail::INITRD), spec.uid, initrd)?;
+    crate::initramfs::write_private(&in_jail(jail::INITRD), spec.uid, initrd)?;
     fs::write(
         in_jail(jail::VM_CONFIG),
         serde_json::to_vec_pretty(spec.machine)?,

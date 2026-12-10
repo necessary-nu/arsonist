@@ -1,10 +1,14 @@
 //! What crosses the daemon's wire: run requests, the events and outcome of
 //! a run, and the daemon's health and listings.
 
+use std::{collections::BTreeMap, fmt};
+
 use anyhow::{Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+
+use crate::Labels;
 
 pub use arsonist_boot::GuestEndpoint;
 
@@ -13,8 +17,9 @@ const DEFAULT_VOLUME_MIB: u64 = 1024;
 
 /// One run of a command in a fresh microVM. Build one with [`RunRequest::new`]
 /// and struct update syntax, so that fields added later keep their defaults.
+/// Its `Debug` leaves out the environment's values and the files' contents.
 // [spec:ars:req:sandbox.run]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunRequest {
     pub image: String,
@@ -38,6 +43,36 @@ pub struct RunRequest {
     pub memory_mib: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// The size of the run's scratch disk; the sandbox's `scratch` unless
+    /// set, and never more.
+    // [spec:ars:req:sandbox.run.scratch]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scratch_mib: Option<u64>,
+    /// Returned unchanged in the run's `started` event and in listings.
+    // [spec:ars:req:sandbox.run.labels]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: Labels,
+}
+
+// [spec:ars:req:sandbox.run.secrets-at-rest]
+impl fmt::Debug for RunRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunRequest")
+            .field("image", &self.image)
+            .field("command", &self.command)
+            .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("files", &self.files)
+            .field("volumes", &self.volumes)
+            .field("bridges", &self.bridges)
+            .field("network", &self.network)
+            .field("stdio", &self.stdio)
+            .field("vcpus", &self.vcpus)
+            .field("memory_mib", &self.memory_mib)
+            .field("timeout_secs", &self.timeout_secs)
+            .field("scratch_mib", &self.scratch_mib)
+            .field("labels", &self.labels)
+            .finish()
+    }
 }
 
 fn default_stdio() -> bool {
@@ -60,14 +95,16 @@ impl RunRequest {
             vcpus: None,
             memory_mib: None,
             timeout_secs: None,
+            scratch_mib: None,
+            labels: Labels::new(),
         }
     }
 }
 
 /// A file written into the guest before its command starts, given as text
-/// or as base64.
+/// or as base64. Its `Debug` leaves out the contents.
 // [spec:ars:req:sandbox.run]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InlineFile {
     pub guest_path: String,
@@ -81,6 +118,16 @@ pub struct InlineFile {
 
 fn default_file_mode() -> u32 {
     0o644
+}
+
+// [spec:ars:req:sandbox.run.secrets-at-rest]
+impl fmt::Debug for InlineFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InlineFile")
+            .field("guest_path", &self.guest_path)
+            .field("mode", &format_args!("{:o}", self.mode))
+            .finish_non_exhaustive()
+    }
 }
 
 impl InlineFile {
@@ -98,8 +145,13 @@ impl InlineFile {
     pub fn data(&self) -> Result<Vec<u8>> {
         match (&self.content, &self.content_base64) {
             (Some(text), None) => Ok(text.as_bytes().to_vec()),
-            (None, Some(b64)) => STANDARD.decode(b64).map_err(|err| {
-                anyhow::anyhow!("decoding base64 content for {}: {err}", self.guest_path)
+            // The decoder's error quotes the content where it stopped.
+            // [spec:ars:req:sandbox.run.secrets-at-rest]
+            (None, Some(b64)) => STANDARD.decode(b64).map_err(|_| {
+                anyhow::anyhow!(
+                    "file {:?}: content_base64 is not valid base64",
+                    self.guest_path
+                )
             }),
             (Some(_), Some(_)) => bail!(
                 "file {:?}: set content or content_base64, not both",
@@ -193,9 +245,7 @@ pub enum NetworkMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RunEvent {
-    Started {
-        id: String,
-    },
+    Started(Started),
     Stdout {
         data: String,
     },
@@ -210,6 +260,16 @@ pub enum RunEvent {
     Error {
         message: String,
     },
+}
+
+/// A run that has started: its ID and the labels its request carried. A
+/// framed run's `101` answer carries it as JSON in `X-Arsonist-Started`.
+// [spec:ars:req:sandbox.run.labels]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Started {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: Labels,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +289,9 @@ pub struct ActiveRunInfo {
     /// trusted peer did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<Tenant>,
+    // [spec:ars:req:sandbox.run.labels]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: Labels,
 }
 
 /// A daemon peer that runs and volumes belong to, named by a path-safe key:

@@ -11,6 +11,9 @@ use serde::Deserialize;
 
 use crate::{API_VERSION, API_VERSION_HEADER};
 
+/// The header of a framed run's `101` answer that holds its [`crate::Started`].
+pub const STARTED_HEADER: &str = "X-Arsonist-Started";
+
 /// The most a JSON answer may hold; the daemon takes as much in a request.
 pub(crate) const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_HEAD_BYTES: usize = 64 * 1024;
@@ -22,6 +25,8 @@ pub(crate) const MAX_EVENT_BYTES: usize = 1024 * 1024;
 pub(crate) struct Head {
     pub(crate) status: u16,
     pub(crate) run_id: Option<String>,
+    /// A framed run's `X-Arsonist-Started`, as JSON.
+    pub(crate) started: Option<String>,
     pub(crate) content_length: Option<usize>,
 }
 
@@ -105,6 +110,7 @@ pub(crate) fn read_head(reader: &mut impl BufRead) -> Result<Head> {
     let mut head = Head {
         status,
         run_id: None,
+        started: None,
         content_length: None,
     };
     let mut total = line.len();
@@ -123,6 +129,8 @@ pub(crate) fn read_head(reader: &mut impl BufRead) -> Result<Head> {
         let (name, value) = (name.trim(), value.trim());
         if name.eq_ignore_ascii_case("x-arsonist-run-id") {
             head.run_id = Some(value.to_owned());
+        } else if name.eq_ignore_ascii_case(STARTED_HEADER) {
+            head.started = Some(value.to_owned());
         } else if name.eq_ignore_ascii_case("content-length") {
             let len: usize = value.parse().context("invalid response Content-Length")?;
             ensure!(len <= MAX_BODY_BYTES, "response body too large");

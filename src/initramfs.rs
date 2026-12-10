@@ -2,8 +2,9 @@
 //! config and shared files. The guest kernel needs no compression support
 //! for it, and nothing in the image has to know about arsonist.
 
-use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufWriter, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -14,6 +15,31 @@ const S_IFDIR: u32 = 0o040000;
 const S_IFREG: u32 = 0o100000;
 const S_IFLNK: u32 = 0o120000;
 const S_IFCHR: u32 = 0o020000;
+
+/// An initramfs carries a boot's files and environment, so it is made
+/// unreadable to anyone but the boot's UID before anything is written.
+// [spec:ars:req:stack.files.at-rest]
+// [spec:ars:req:sandbox.run.secrets-at-rest]
+pub fn write_private(
+    path: &Path,
+    uid: u32,
+    write: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<()> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o400)
+        .open(path)
+        .with_context(|| format!("creating {}", path.display()))?;
+    fchown(&file, Some(uid), Some(uid))?;
+    file.set_permissions(fs::Permissions::from_mode(0o400))?;
+    let mut out = BufWriter::new(file);
+    write(&mut out)?;
+    out.into_inner()
+        .map_err(|e| e.into_error())?
+        .sync_all()
+        .with_context(|| format!("writing {}", path.display()))
+}
 
 /// A `newc` cpio archive, the format the kernel unpacks an initramfs from.
 pub struct Cpio<W: Write> {
@@ -241,6 +267,24 @@ pub fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // [spec:ars:req:sandbox.run.secrets-at-rest/test]
+    #[test]
+    fn private_initramfs_is_the_boots_alone() {
+        let dir = std::env::temp_dir().join(format!("arsonist-initrd-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("initrd.cpio");
+        let uid = nix::unistd::geteuid().as_raw();
+        write_private(&path, uid, |out| Ok(out.write_all(b"env and files")?)).unwrap();
+        let meta = fs::metadata(&path).unwrap();
+        assert_eq!((meta.mode() & 0o7777, meta.uid()), (0o400, uid));
+        assert_eq!(fs::read(&path).unwrap(), b"env and files");
+        // A file already there, or a link planted in its place, is refused
+        // rather than written through.
+        assert!(write_private(&path, uid, |_| Ok(())).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[derive(Debug)]
     struct Entry {

@@ -114,9 +114,19 @@ impl ::log::Log for Bridge {
     fn flush(&self) {}
 }
 
+/// Every line written while tests run, for tests that check what a log
+/// line must never hold.
+#[cfg(test)]
+pub(crate) static WRITTEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 #[doc(hidden)]
 pub fn write(priority: u8, args: fmt::Arguments) {
     let message = args.to_string();
+    #[cfg(test)]
+    WRITTEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(message.clone());
     #[cfg(target_os = "macos")]
     macos::emit(priority <= 4, &message);
     #[cfg(windows)]

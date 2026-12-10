@@ -57,6 +57,8 @@ Built for services that need one hardware-isolated VM per request without granti
   - `egress` — internet uplink only; host, other slots, loopback, and broadcast denied (nftables on Linux, `smoltcp` uplink on macOS, HNS NAT + VFP ACLs on Windows).
   - `allowlist` — default-deny egress except explicitly listed IPv4 CIDRs and host-resolved hostnames.
 - **Local daemon (`arsonist serve`)**: mode `0660` Unix socket with `SO_PEERCRED` / `getpeereid` peer-UID access control on Linux/macOS, or an SDDL-protected overlapped full-duplex named pipe (`\\.\pipe\arsonist`) with `allowed_sids` on Windows, so unprivileged apps can launch VMs safely. It serves at most `max_requests` connections and `max_streams` streaming runs at once, turning the rest away before starting a thread for them, and gives each peer `request_timeout_secs` to send its whole request; a run whose caller hangs up is drained. Each peer UID or SID reaches only the runs it started and its own volumes, however many peers are allowed; `trust = "shared"` declares every allowed peer a mutually trusted administrator of every run and the shared volumes.
+- **SSH signing for sandbox runs**: a run gets the host's `[ssh_agent]` only when root or the daemon's own account asked for it, or its peer UID is in `[sandbox] ssh_agent_peers` (empty by default). An operator whose provisioner's runs must sign, cicada's for instance, lists the provisioner's account there; trusting a peer with `trust = "shared"` does not lend it the key.
+- **Secrets stay put**: a run's environment and inline files never appear in an answer, an error, a listing or a log line, and a Linux run's initramfs, which carries them, is readable only by the run's UID and deleted once Firecracker runs the VM.
 
 ### Service stacks (`[stacks]`)
 
@@ -175,6 +177,7 @@ Add a `[sandbox]` block to your config:
 socket = "/run/arsonist/daemon.sock"   # or \\.\pipe\arsonist with allowed_sids on Windows
 max_concurrent = 4
 allowed_uids = [1000]                  # each peer sees only its own runs and volumes
+ssh_agent_peers = [1000]               # peers whose runs get the host's [ssh_agent]; none unless listed
 memory = "2G"                          # a run's memory unless it asks for other
 max_memory = "8G"                      # the most a run may ask for (default: memory)
 max_vcpus = 8                          # likewise for vcpus
@@ -211,9 +214,9 @@ arsonist volume delete tenant_a
 | Endpoint | Behaviour |
 | --- | --- |
 | `GET /v1/health` | API version (`api_version`, `min_client_api_version`), whether a run can boot (`ready`, named `problems`: host, kernel, init, capacity), the kernel and init a run would boot, and capacity (`max_concurrent`, active runs, per-run `max_vcpus`, `max_memory_mib`, `max_scratch_mib`) |
-| `GET /v1/runs` | Active sandbox runs (`id`, `image`, `slot`, `started_at_unix`) |
-| `POST /v1/runs` | Streams NDJSON events (`started`, `stdout`, `stderr`, `exited`, `error`) |
-| `POST /v1/runs?stream=framed` | Upgrades (`101`) with `X-Arsonist-Run-Id` to full-duplex framed stdio |
+| `GET /v1/runs` | Active sandbox runs (`id`, `image`, `slot`, `started_at_unix`, `owner`, `labels`) |
+| `POST /v1/runs` | Streams NDJSON events (`started` with the run's `id` and `labels`, `stdout`, `stderr`, `exited`, `error`); the request may carry `labels` (at most 32, printable) and `scratch_mib` (at most `[sandbox] scratch`) |
+| `POST /v1/runs?stream=framed` | Upgrades (`101`) with `X-Arsonist-Run-Id` and `X-Arsonist-Started` (the `started` event as JSON) to full-duplex framed stdio |
 | `POST /v1/runs/{id}/cancel` | Graceful `SIGTERM` drain (`?force=1` powers off immediately) |
 | `GET /v1/volumes` | Named volumes, byte sizes, and lock state |
 | `DELETE /v1/volumes/{name}` | Removes an unlocked volume (`409` if in use, `404` if absent) |

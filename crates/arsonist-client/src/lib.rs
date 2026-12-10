@@ -13,6 +13,7 @@ mod client;
 mod health;
 mod http;
 mod io;
+mod labels;
 #[cfg(windows)]
 pub mod pipe;
 pub mod transport;
@@ -26,9 +27,10 @@ pub use health::{
     API_VERSION, API_VERSION_HEADER, BackendStatus, Capacity, HealthStatus, InitStatus,
     KernelStatus, MIN_CLIENT_API_VERSION, MIN_DAEMON_API_VERSION, Problem, UnsupportedDaemon,
 };
-pub use http::DaemonError;
+pub use http::{DaemonError, STARTED_HEADER};
 pub use io::{OutputSink, RunIo, StdinInput};
+pub use labels::{Labels, MAX_LABEL_KEY, MAX_LABEL_VALUE, MAX_LABELS, validate_labels};
 pub use wire::{
     ActiveRunInfo, BridgeSpec, GuestEndpoint, InlineFile, NetworkMode, RunEvent, RunOutcome,
-    RunRequest, Tenant, VolumeInfo, VolumeMount, validate_run_id, validate_volume_name,
+    RunRequest, Started, Tenant, VolumeInfo, VolumeMount, validate_run_id, validate_volume_name,
 };

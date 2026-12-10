@@ -362,22 +362,10 @@ fn run_once(
     .map_err(BootError::BeforeStart)?;
     let (uplink, dns) = build_uplink(config, &validated.network).map_err(BootError::BeforeStart)?;
 
-    let ssh_agent = {
-        let mut agents = ssh_agents.lock().unwrap_or_else(|e| e.into_inner());
-        match agents
-            .agent_for_name(config, &slot.name)
-            .map_err(BootError::BeforeStart)?
-        {
-            Some((background, agent)) => {
-                let socket = slot.ssh_agent_socket(config);
-                let listener = bind_agent_socket(&socket).map_err(BootError::BeforeStart)?;
-                let serving = background
-                    .serve(listener, agent)
-                    .map_err(BootError::BeforeStart)?;
-                Some((serving, socket))
-            }
-            None => None,
-        }
+    let ssh_agent = if validated.ssh_agent {
+        serve_ssh_agent(config, slot, ssh_agents).map_err(BootError::BeforeStart)?
+    } else {
+        None
     };
     let ssh_agent_socket = ssh_agent.as_ref().map(|(_, s)| s.clone());
     let ssh_agent_enabled = ssh_agent.is_some();
@@ -668,6 +656,23 @@ fn spawn_stdio_relay(
         done.store(true, Ordering::Release);
     }));
     Ok(())
+}
+
+/// The host's SSH agent on the run's socket, for a run whose peer may
+/// sign with it; none when the host has no `[ssh_agent]`.
+// [spec:ars:req:sandbox.run.ssh-agent-grant]
+fn serve_ssh_agent(
+    config: &Config,
+    slot: &SlotLease,
+    ssh_agents: &Mutex<crate::slot::SshAgents>,
+) -> Result<Option<(Serving, PathBuf)>> {
+    let mut agents = ssh_agents.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((background, agent)) = agents.agent_for_name(config, &slot.name)? else {
+        return Ok(None);
+    };
+    let socket = slot.ssh_agent_socket(config);
+    let listener = bind_agent_socket(&socket)?;
+    Ok(Some((background.serve(listener, agent)?, socket)))
 }
 
 #[allow(clippy::too_many_arguments)]

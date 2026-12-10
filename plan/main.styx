@@ -4021,6 +4021,14 @@ children (
                     )
                 }
                 deps (daemon-api.health)
+                log (
+                    {
+                        at 2026-12-10T18:03:16.069587623Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {

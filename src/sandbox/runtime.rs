@@ -3,9 +3,9 @@
 //! host-service bridges, per-run network policy, and graceful termination.
 
 #[cfg(unix)]
-use std::fs::{self, File};
+use std::fs;
 #[cfg(unix)]
-use std::io::{self, BufWriter};
+use std::io;
 #[cfg(unix)]
 use std::os::unix::{
     fs::{PermissionsExt, chown},
@@ -16,7 +16,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 #[cfg(unix)]
 use std::thread::{self, JoinHandle};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -25,7 +25,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+#[cfg(unix)]
+use anyhow::ensure;
+use anyhow::{Context, Result, bail};
 
 #[cfg(unix)]
 use crate::sandbox::io::{
@@ -39,21 +41,21 @@ use crate::sandbox::volumes::GuestVolume;
 use crate::sandbox::volumes::VolumeLease;
 use crate::{
     backend::Backend,
-    config::{Config, IoEngine, check_guest_path, validate_vm_memory_mib, validate_vm_vcpus},
+    config::Config,
     sandbox::{
-        io::{ResolvedBridge, resolve_bridges},
-        network::ResolvedNetwork,
-        trust::Scope,
-        volumes::{VolumeMount, VolumeStore, validate_name},
+        trust::{Peer, Scope},
+        volumes::VolumeStore,
     },
 };
 #[cfg(unix)]
 use crate::{
+    config::IoEngine,
     console, elf, firecracker,
     images::{self, KERNEL_FILE, ROOTFS_FILE},
     info, initramfs,
     net::{self, SlotAddress},
     protocol::{GuestConfig, GuestFile, SCRATCH_LABEL, SSH_AGENT_PORT, SSH_AUTH_SOCK, VmInfo},
+    sandbox::network::ResolvedNetwork,
     signals, slot,
     vm::{self, MachineSpec, jail},
 };
@@ -144,38 +146,10 @@ impl SlotLease {
     }
 }
 
+pub use super::request::{DecodeInlineFile, DecodedFile, ValidatedRun, validate_request};
 pub use arsonist_client::{
     ActiveRunInfo, InlineFile, OutputSink, RunIo, RunOutcome, RunRequest, StdinInput,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecodedFile {
-    pub guest_path: String,
-    pub data: Vec<u8>,
-    pub mode: u32,
-}
-
-/// An inline file's bytes, once its guest path is one the backend can
-/// write.
-// [spec:ars:req:sandbox.run]
-pub trait DecodeInlineFile {
-    fn decode(&self) -> Result<DecodedFile> {
-        self.decode_for(Backend::Firecracker)
-    }
-
-    fn decode_for(&self, backend: Backend) -> Result<DecodedFile>;
-}
-
-impl DecodeInlineFile for InlineFile {
-    fn decode_for(&self, backend: Backend) -> Result<DecodedFile> {
-        check_guest_path(backend, &self.guest_path, "files.guest_path")?;
-        Ok(DecodedFile {
-            guest_path: self.guest_path.clone(),
-            data: self.data()?,
-            mode: self.mode & 0o7777,
-        })
-    }
-}
 
 #[derive(Debug, Clone, Default)]
 pub struct CancelToken {
@@ -274,132 +248,6 @@ impl StopController {
     pub fn forced(&self) -> bool {
         self.forced
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct ValidatedRun {
-    pub image: String,
-    pub command: Option<Vec<String>>,
-    pub env: Vec<(String, String)>,
-    pub files: Vec<DecodedFile>,
-    pub volumes: Vec<VolumeMount>,
-    pub bridges: Vec<ResolvedBridge>,
-    pub network: ResolvedNetwork,
-    pub stdio: bool,
-    pub vcpus: u32,
-    pub memory_mib: u64,
-    pub timeout: Duration,
-    pub scratch_bytes: u64,
-    pub io_engine: IoEngine,
-}
-
-// [spec:ars:req:sandbox.run]
-pub fn validate_request(config: &Config, request: &RunRequest) -> Result<ValidatedRun> {
-    let sandbox = config
-        .sandbox
-        .as_ref()
-        .context("no [sandbox] table in config")?;
-    ensure!(!request.image.trim().is_empty(), "image must be nonempty");
-    if let Some(command) = &request.command {
-        ensure!(
-            !command.is_empty() && !command[0].is_empty(),
-            "command must be nonempty when set"
-        );
-    } else if matches!(
-        config.backend,
-        Backend::Crabapple | Backend::WindowsHyperv | Backend::WindowsKvm
-    ) && config.windows_kvm.uvm_image.is_none()
-    {
-        bail!(
-            "{:?} sandbox runs require an explicit command",
-            config.backend
-        );
-    }
-
-    let vcpus = match request.vcpus {
-        Some(v) => validate_vm_vcpus(config.backend, Some(v), v, "run")?,
-        None => sandbox.vcpus(),
-    };
-    // [spec:ars:req:sandbox.daemon.readiness]
-    ensure!(
-        vcpus <= sandbox.max_vcpus(),
-        "vcpus: {vcpus} is more than the {} a run may have",
-        sandbox.max_vcpus()
-    );
-    let memory_mib = match request.memory_mib {
-        Some(m) => {
-            validate_vm_memory_mib(config.backend, m, "run")?;
-            m
-        }
-        None => sandbox.memory_mib(),
-    };
-    ensure!(
-        memory_mib <= sandbox.max_memory_mib(),
-        "memory_mib: {memory_mib} is more than the {} a run may have",
-        sandbox.max_memory_mib()
-    );
-    let timeout_secs = request.timeout_secs.unwrap_or(sandbox.timeout_secs);
-    ensure!(timeout_secs >= 1, "timeout_secs must be at least 1");
-
-    let mut seen_files = HashSet::new();
-    let mut files = Vec::with_capacity(request.files.len());
-    for f in &request.files {
-        let decoded = f.decode_for(config.backend)?;
-        ensure!(
-            seen_files.insert(decoded.guest_path.clone()),
-            "duplicate inline file path {:?}",
-            decoded.guest_path
-        );
-        files.push(decoded);
-    }
-
-    let mut seen_vol_names = HashSet::new();
-    let mut seen_vol_paths = HashSet::new();
-    let mut volumes = request.volumes.clone();
-    for v in &volumes {
-        validate_name(&v.name)?;
-        check_guest_path(config.backend, &v.guest_path, "volumes.guest_path")?;
-        ensure!(
-            v.size_mib >= 16,
-            "volume {:?}: size_mib must be at least 16",
-            v.name
-        );
-        ensure!(
-            seen_vol_names.insert(v.name.clone()),
-            "duplicate volume name {:?}",
-            v.name
-        );
-        ensure!(
-            seen_vol_paths.insert(v.guest_path.clone()),
-            "duplicate volume mount path {:?}",
-            v.guest_path
-        );
-    }
-    // Acquire locks in canonical order so concurrent multi-volume runs cannot deadlock.
-    volumes.sort_by(|a, b| a.name.cmp(&b.name));
-
-    let bridges = resolve_bridges(&request.bridges, &sandbox.bridges)?;
-    let network = ResolvedNetwork::resolve(&request.network)?;
-
-    Ok(ValidatedRun {
-        image: request.image.clone(),
-        command: request.command.clone(),
-        env: request
-            .env
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-        files,
-        volumes,
-        bridges,
-        network,
-        stdio: request.stdio,
-        vcpus,
-        memory_mib,
-        timeout: Duration::from_secs(timeout_secs),
-        scratch_bytes: sandbox.scratch.0,
-        io_engine: sandbox.io_engine,
-    })
 }
 
 struct ActiveRun {
@@ -573,21 +421,25 @@ impl SandboxManager {
         io: RunIo,
         on_started: impl FnOnce(&str),
     ) -> Result<RunOutcome> {
-        self.run_ephemeral_in(&Scope::All, request, io, on_started)
+        self.run_as(&Peer::in_process(), request, io, on_started)
     }
 
-    /// Run on behalf of a scope: the run belongs to its tenant, if any, and
-    /// mounts that tenant's volumes.
+    /// Run on behalf of a peer: the run belongs to its tenant, if any,
+    /// mounts that tenant's volumes, and gets the host's SSH agent only if
+    /// the peer may sign with it.
     // [spec:ars:req:sandbox.run]
     // [spec:ars:req:sandbox.daemon.trust-domain]
-    pub fn run_ephemeral_in(
+    // [spec:ars:req:sandbox.run.ssh-agent-grant]
+    pub fn run_as(
         &self,
-        scope: &Scope,
+        peer: &Peer,
         request: &RunRequest,
         io: RunIo,
         on_started: impl FnOnce(&str),
     ) -> Result<RunOutcome> {
-        let validated = validate_request(&self.config, request)?;
+        let scope = &peer.scope;
+        let mut validated = validate_request(&self.config, request)?;
+        validated.ssh_agent = peer.ssh_agent;
         let slot_lease = self.slots.acquire()?;
 
         let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -611,6 +463,7 @@ impl SandboxManager {
                             slot: slot_lease.name.clone(),
                             started_at_unix,
                             owner: scope.tenant().cloned(),
+                            labels: validated.labels.clone(),
                         },
                     },
                 );
@@ -865,7 +718,8 @@ fn run_firecracker(
         }
     };
 
-    let ssh_agent_enabled = config.ssh_agent.is_some();
+    // [spec:ars:req:sandbox.run.ssh-agent-grant]
+    let ssh_agent_enabled = config.ssh_agent.is_some() && validated.ssh_agent;
     let mut env = image.meta.env.clone();
     env.extend(validated.env.iter().cloned());
     inject_ssh_agent_env(&mut env, ssh_agent_enabled);
@@ -915,13 +769,14 @@ fn run_firecracker(
         unit: None,
     };
 
+    // The initramfs holds the run's environment and files: the run's UID
+    // alone may read it, and it goes once Firecracker has loaded it.
+    // [spec:ars:req:sandbox.run.secrets-at-rest]
     let initrd = in_jail(jail::INITRD);
-    {
-        let out = BufWriter::new(File::create(&initrd)?);
-        initramfs::write(out, init, &guest, &file_sources)?;
-    }
-    chown(&initrd, Some(uid), Some(uid))?;
-    fs::set_permissions(&initrd, fs::Permissions::from_mode(0o400))?;
+    initramfs::write_private(&initrd, uid, |out| {
+        initramfs::write(out, init, &guest, &file_sources)
+    })?;
+    let mut initrd_left = true;
 
     let nic_addr = match &validated.network {
         ResolvedNetwork::None => None,
@@ -1071,6 +926,10 @@ fn run_firecracker(
         {
             break status;
         }
+        if initrd_left && firecracker::instance_state(&api_sock).as_deref() == Some("Running") {
+            fs::remove_file(&initrd).with_context(|| format!("removing {}", initrd.display()))?;
+            initrd_left = false;
+        }
         match stop_ctrl.step(Instant::now(), cancel) {
             StopAction::Drain => {
                 drain_pending = !firecracker::send_ctrl_alt_del(&api_sock);
@@ -1132,15 +991,8 @@ fn run_exit_code(
 mod tests {
     use std::path::Path;
 
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    use indexmap::IndexMap;
-
     use super::*;
-    use crate::sandbox::{
-        io::{BridgeSpec, GuestEndpoint},
-        network::NetworkMode,
-        trust::Tenant,
-    };
+    use crate::sandbox::trust::Tenant;
 
     fn sample_config() -> Config {
         Config::parse(
@@ -1247,73 +1099,6 @@ memory = "2G"
                 );
             }
         }
-    }
-
-    // [spec:ars:req:sandbox.run/test]
-    #[test]
-    fn request_validation_checks_sandbox_limits() {
-        let cfg = sample_config();
-        let valid = RunRequest {
-            command: Some(vec!["/bin/sh".into(), "-c".into(), "echo hi".into()]),
-            env: IndexMap::from([("A".into(), "1".into())]),
-            files: vec![
-                InlineFile {
-                    guest_path: "/tmp/a.txt".into(),
-                    content: Some("hello".into()),
-                    content_base64: None,
-                    mode: 0o600,
-                },
-                InlineFile {
-                    guest_path: "/tmp/b.bin".into(),
-                    content: None,
-                    content_base64: Some(STANDARD.encode(b"\x00\xff")),
-                    mode: 0o644,
-                },
-            ],
-            volumes: vec![
-                VolumeMount {
-                    name: "tenant_z".into(),
-                    guest_path: "/home/z".into(),
-                    size_mib: 64,
-                },
-                VolumeMount {
-                    name: "tenant_a".into(),
-                    guest_path: "/home/a".into(),
-                    size_mib: 64,
-                },
-            ],
-            bridges: vec![BridgeSpec {
-                name: "doop-mcp".into(),
-                guest: GuestEndpoint::Tcp { port: 4400 },
-            }],
-            network: NetworkMode::None,
-            vcpus: Some(2),
-            memory_mib: Some(512),
-            timeout_secs: Some(30),
-            ..RunRequest::new("ghcr.io/example/worker:latest")
-        };
-        let out = validate_request(&cfg, &valid).unwrap();
-        assert_eq!(out.files[0].data, b"hello");
-        assert_eq!(out.files[1].data, b"\x00\xff");
-        assert_eq!(out.volumes[0].name, "tenant_a");
-        assert_eq!(out.volumes[1].name, "tenant_z");
-        assert_eq!(out.network, ResolvedNetwork::None);
-
-        let mut bad_file = valid.clone();
-        bad_file.files[0].guest_path = "../escape".into();
-        assert!(validate_request(&cfg, &bad_file).is_err());
-
-        let mut bad_bridge = valid.clone();
-        bad_bridge.bridges[0].name = "disallowed".into();
-        assert!(validate_request(&cfg, &bad_bridge).is_err());
-
-        let mut bad_vcpus = valid.clone();
-        bad_vcpus.vcpus = Some(3);
-        assert!(validate_request(&cfg, &bad_vcpus).is_err());
-
-        let mut dup_vol = valid.clone();
-        dup_vol.volumes[1].name = "tenant_z".into();
-        assert!(validate_request(&cfg, &dup_vol).is_err());
     }
 
     // [spec:ars:req:sandbox.run/test]
@@ -1503,6 +1288,7 @@ memory = "1G"
                 slot: "sandbox-1".into(),
                 started_at_unix: 0,
                 owner: owner.cloned(),
+                labels: Default::default(),
             };
             manager
                 .active

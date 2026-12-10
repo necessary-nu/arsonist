@@ -34,6 +34,25 @@ impl Scope {
     }
 }
 
+/// Who asked for a run: the runs and volumes they reach, and whether the
+/// run may sign with the host's SSH agent.
+// [spec:ars:req:sandbox.run.ssh-agent-grant]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peer {
+    pub scope: Scope,
+    pub ssh_agent: bool,
+}
+
+impl Peer {
+    /// A caller in the daemon's own process, as privileged as the daemon.
+    pub fn in_process() -> Self {
+        Self {
+            scope: Scope::All,
+            ssh_agent: true,
+        }
+    }
+}
+
 /// Which peers the daemon admits, and what each reaches.
 // [spec:ars:req:sandbox.daemon.trust-domain]
 #[derive(Debug, Clone)]
@@ -45,6 +64,10 @@ pub struct Access {
     /// The daemon's own UID, a system principal like root.
     #[cfg(unix)]
     pub system_uid: u32,
+    /// Peer UIDs whose runs get the host's SSH signing agent besides
+    /// system principals'.
+    #[cfg(unix)]
+    pub ssh_agent_peers: Vec<u32>,
     /// Client SIDs or SDDL aliases the pipe admits besides SYSTEM and
     /// Administrators.
     #[cfg(not(unix))]
@@ -59,43 +82,56 @@ impl Access {
             allowed_uids: sandbox.allowed_uids.clone(),
             #[cfg(unix)]
             system_uid: nix::unistd::geteuid().as_raw(),
+            #[cfg(unix)]
+            ssh_agent_peers: sandbox.ssh_agent_peers.clone(),
             #[cfg(not(unix))]
             allowed_sids: sandbox.allowed_sids.clone(),
             trust: sandbox.trust,
         }
     }
 
-    /// The scope of a Unix peer, or `None` when the socket must not admit it.
+    /// What a Unix peer reaches and may use, or `None` when the socket must
+    /// not admit it.
     // [spec:ars:req:sandbox.daemon.trust-domain]
+    // [spec:ars:req:sandbox.run.ssh-agent-grant]
     #[cfg(unix)]
-    pub fn admit_uid(&self, peer: u32) -> Option<Scope> {
+    pub fn admit_uid(&self, peer: u32) -> Option<Peer> {
         if !super::daemon::uid_permitted(peer, &self.allowed_uids, self.system_uid) {
             return None;
         }
         let system = peer == 0 || peer == self.system_uid;
-        Some(if system || self.trust == DaemonTrust::Shared {
+        let scope = if system || self.trust == DaemonTrust::Shared {
             Scope::All
         } else {
             Scope::Tenant(Tenant::uid(peer))
+        };
+        Some(Peer {
+            scope,
+            ssh_agent: system || self.ssh_agent_peers.contains(&peer),
         })
     }
 
-    /// The scope of a pipe client the pipe's DACL admitted. `identify`
+    /// What a pipe client the pipe's DACL admitted reaches. `identify`
     /// reads its token: its user SID, and whether it is LocalSystem or an
-    /// elevated Administrator. Trusted peers need no identifying.
+    /// elevated Administrator. Trusted peers need no identifying. Windows
+    /// runs never get the SSH agent, so no client is granted it.
     // [spec:ars:req:sandbox.daemon.trust-domain]
     pub fn admit_pipe_client(
         &self,
         identify: impl FnOnce() -> Result<(String, bool)>,
-    ) -> Result<Scope> {
-        if self.trust == DaemonTrust::Shared {
-            return Ok(Scope::All);
-        }
-        let (sid, system) = identify()?;
-        if system {
-            return Ok(Scope::All);
-        }
-        Ok(Scope::Tenant(Tenant::try_from(sid)?))
+    ) -> Result<Peer> {
+        let scope = if self.trust == DaemonTrust::Shared {
+            Scope::All
+        } else {
+            match identify()? {
+                (_, true) => Scope::All,
+                (sid, false) => Scope::Tenant(Tenant::try_from(sid)?),
+            }
+        };
+        Ok(Peer {
+            scope,
+            ssh_agent: false,
+        })
     }
 }
 
@@ -124,30 +160,53 @@ mod tests {
         let mut access = Access {
             allowed_uids: vec![1000, 1001],
             system_uid: 0,
+            ssh_agent_peers: vec![],
             trust: DaemonTrust::PerPeer,
         };
-        assert_eq!(
-            access.admit_uid(1000),
-            Some(Scope::Tenant(Tenant::uid(1000)))
-        );
-        assert_eq!(
-            access.admit_uid(1001),
-            Some(Scope::Tenant(Tenant::uid(1001)))
-        );
-        assert_eq!(access.admit_uid(1002), None);
-        assert_eq!(access.admit_uid(0), Some(Scope::All));
+        let scope = |access: &Access, uid| access.admit_uid(uid).map(|peer| peer.scope);
+        assert_eq!(scope(&access, 1000), Some(Scope::Tenant(Tenant::uid(1000))));
+        assert_eq!(scope(&access, 1001), Some(Scope::Tenant(Tenant::uid(1001))));
+        assert_eq!(scope(&access, 1002), None);
+        assert_eq!(scope(&access, 0), Some(Scope::All));
 
         access.trust = DaemonTrust::Shared;
-        assert_eq!(access.admit_uid(1000), Some(Scope::All));
-        assert_eq!(access.admit_uid(1002), None);
+        assert_eq!(scope(&access, 1000), Some(Scope::All));
+        assert_eq!(scope(&access, 1002), None);
 
         let own = Access {
             allowed_uids: vec![],
             system_uid: 501,
+            ssh_agent_peers: vec![],
             trust: DaemonTrust::PerPeer,
         };
-        assert_eq!(own.admit_uid(501), Some(Scope::All), "the daemon's own UID");
-        assert_eq!(own.admit_uid(502), None);
+        assert_eq!(scope(&own, 501), Some(Scope::All), "the daemon's own UID");
+        assert_eq!(scope(&own, 502), None);
+    }
+
+    // [spec:ars:req:sandbox.run.ssh-agent-grant/test]
+    #[cfg(unix)]
+    #[test]
+    fn only_listed_peers_sign_with_the_agent() {
+        let mut access = Access {
+            allowed_uids: vec![501, 1000, 1001],
+            system_uid: 501,
+            ssh_agent_peers: vec![1001],
+            trust: DaemonTrust::PerPeer,
+        };
+        let agent = |access: &Access, uid| access.admit_uid(uid).map(|peer| peer.ssh_agent);
+        assert_eq!(agent(&access, 1000), Some(false));
+        assert_eq!(agent(&access, 1001), Some(true));
+        assert_eq!(agent(&access, 0), Some(true), "root is a system principal");
+        assert_eq!(agent(&access, 501), Some(true), "so is the daemon's UID");
+        access.trust = DaemonTrust::Shared;
+        assert_eq!(
+            agent(&access, 1000),
+            Some(false),
+            "trusting a peer with every run does not lend it the host's key"
+        );
+        assert!(Peer::in_process().ssh_agent);
+        let default = Access::from_config(&config::Sandbox::default());
+        assert!(default.ssh_agent_peers.is_empty());
     }
 
     // [spec:ars:req:sandbox.daemon.trust-domain/test]
@@ -158,6 +217,8 @@ mod tests {
             allowed_uids: vec![],
             #[cfg(unix)]
             system_uid: 0,
+            #[cfg(unix)]
+            ssh_agent_peers: vec![],
             #[cfg(not(unix))]
             allowed_sids: vec!["BU".into()],
             trust,
@@ -166,11 +227,11 @@ mod tests {
         let client = |system| move || Ok((sid.to_owned(), system));
         let per_peer = access(DaemonTrust::PerPeer);
         assert_eq!(
-            per_peer.admit_pipe_client(client(false)).unwrap(),
+            per_peer.admit_pipe_client(client(false)).unwrap().scope,
             Scope::Tenant(Tenant::try_from(sid.to_owned()).unwrap())
         );
         assert_eq!(
-            per_peer.admit_pipe_client(client(true)).unwrap(),
+            per_peer.admit_pipe_client(client(true)).unwrap().scope,
             Scope::All
         );
         assert!(
@@ -183,7 +244,8 @@ mod tests {
         assert_eq!(
             shared
                 .admit_pipe_client(|| unreachable!("trusted peers need no identifying"))
-                .unwrap(),
+                .unwrap()
+                .scope,
             Scope::All
         );
     }
@@ -217,12 +279,12 @@ mod tests {
         impl SandboxBackend for Scopes {
             fn run(
                 &self,
-                scope: &Scope,
+                peer: &Peer,
                 _: &RunRequest,
                 _: RunIo,
                 on_started: Box<dyn FnOnce(&str) + Send>,
             ) -> Result<RunOutcome> {
-                self.saw(scope);
+                self.saw(&peer.scope);
                 on_started("run-1");
                 Ok(RunOutcome {
                     exit_code: 0,
@@ -260,6 +322,7 @@ mod tests {
             let access = Access {
                 allowed_uids: vec![me],
                 system_uid: me.wrapping_add(1),
+                ssh_agent_peers: vec![],
                 trust,
             };
             let limits = Limits {

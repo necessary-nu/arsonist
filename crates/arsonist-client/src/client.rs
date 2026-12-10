@@ -15,11 +15,11 @@ use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 
 use crate::{
-    ActiveRunInfo, HealthStatus, RunEvent, RunIo, RunOutcome, RunRequest, StdinInput,
+    ActiveRunInfo, HealthStatus, RunEvent, RunIo, RunOutcome, RunRequest, Started, StdinInput,
     UnsupportedDaemon, VolumeInfo,
     http::{self, DaemonError, Head, MAX_EVENT_BYTES},
     transport::Deadline,
-    validate_run_id, validate_volume_name,
+    validate_labels, validate_run_id, validate_volume_name,
 };
 use arsonist_boot::{StdioFrame, read_frame, write_frame};
 
@@ -236,6 +236,7 @@ impl Client {
         request: &RunRequest,
         mut on_event: impl FnMut(RunEvent),
     ) -> Result<RunOutcome> {
+        validate_labels(&request.labels)?;
         let payload = serde_json::to_vec(request)?;
         self.require_supported()?;
         let (head, mut answer, _) = self.ask("POST", "/v1/runs", &payload, false)?;
@@ -286,9 +287,22 @@ impl Client {
     pub fn run_framed_with_id(
         &self,
         request: &RunRequest,
-        mut io: RunIo,
+        io: RunIo,
         on_id: impl FnOnce(&str),
     ) -> Result<(String, i32)> {
+        self.run_framed_started(request, io, |started| on_id(&started.id))
+    }
+
+    /// Run with stdio carried in frames, handing what the daemon says of
+    /// the run to `on_started` once it has started. Returns the run's ID and
+    /// the guest process's exit code.
+    pub fn run_framed_started(
+        &self,
+        request: &RunRequest,
+        mut io: RunIo,
+        on_started: impl FnOnce(&Started),
+    ) -> Result<(String, i32)> {
+        validate_labels(&request.labels)?;
         let payload = serde_json::to_vec(request)?;
         self.require_supported()?;
         let (head, mut answer, mut writer) =
@@ -300,8 +314,15 @@ impl Client {
         // and it takes its stdin when it is ready to.
         answer.get_mut().lift()?;
         unbound_writes(&mut writer)?;
-        let run_id = head.run_id.unwrap_or_default();
-        on_id(&run_id);
+        let started = match &head.started {
+            Some(json) => serde_json::from_str(json).context("parsing the started run")?,
+            None => Started {
+                id: head.run_id.clone().unwrap_or_default(),
+                ..Started::default()
+            },
+        };
+        on_started(&started);
+        let run_id = started.id;
 
         let stdin = io.stdin.take();
         thread::spawn(move || pump_stdin(stdin, &mut writer));

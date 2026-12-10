@@ -810,6 +810,8 @@ mod tests {
             timeout: Duration::from_secs(60),
             scratch_bytes: 16 << 30,
             io_engine: crate::config::IoEngine::Sync,
+            labels: Default::default(),
+            ssh_agent: false,
         };
         let clone = BootClone::Container {
             layers: vec![PathBuf::from(r"C:\layers\0")],

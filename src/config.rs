@@ -314,6 +314,10 @@ pub struct Sandbox {
     pub socket: PathBuf,
     pub max_concurrent: u32,
     pub allowed_uids: Vec<u32>,
+    /// Peer UIDs whose runs get the host's SSH signing agent, besides root
+    /// and the daemon's own UID. Empty: no other peer's.
+    // [spec:ars:req:sandbox.run.ssh-agent-grant]
+    pub ssh_agent_peers: Vec<u32>,
     /// Allowed client Windows SIDs (for example `S-1-5-21-...` or `BA`) on the
     /// named-pipe listener.
     pub allowed_sids: Vec<String>,
@@ -349,6 +353,7 @@ impl Default for Sandbox {
             socket,
             max_concurrent: 4,
             allowed_uids: Vec::new(),
+            ssh_agent_peers: Vec::new(),
             allowed_sids: Vec::new(),
             bridges: IndexMap::new(),
             vcpus: None,

@@ -65,6 +65,7 @@ elements (
             src/sandbox/daemon/routes.rs
             src/sandbox/health.rs
             src/sandbox/io.rs
+            src/sandbox/request.rs
             src/sandbox/network.rs
             src/sandbox/runtime.rs
             src/sandbox/volumes.rs

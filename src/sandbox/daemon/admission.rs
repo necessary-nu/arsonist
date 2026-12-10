@@ -259,7 +259,7 @@ mod tests {
     impl SandboxBackend for Recorder {
         fn run(
             &self,
-            _scope: &Scope,
+            _peer: &crate::sandbox::trust::Peer,
             _: &RunRequest,
             mut io: RunIo,
             on_started: Box<dyn FnOnce(&str) + Send>,
@@ -298,6 +298,7 @@ mod tests {
         crate::sandbox::trust::Access {
             allowed_uids: vec![],
             system_uid: nix::unistd::geteuid().as_raw(),
+            ssh_agent_peers: vec![],
             trust: config::DaemonTrust::PerPeer,
         }
     }

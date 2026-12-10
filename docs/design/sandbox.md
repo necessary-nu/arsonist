@@ -161,9 +161,12 @@ full-duplex named pipe on Windows (default `\\.\pipe\arsonist`, allowing
   (below).
 - `GET /v1/runs` — the active runs the caller may see.
 - `POST /v1/runs` — request JSON (`image`, `command`, `env`, `files`,
-  `volumes`, `bridges`, `network`, `timeout_secs`, `vcpus`, `memory_mib`);
-  streams NDJSON events (`started`, `stdout`, `stderr`, `exited`, `error`)
-  or upgrades to bidirectional framed stdio for interactive runs (like ACP).
+  `volumes`, `bridges`, `network`, `timeout_secs`, `vcpus`, `memory_mib`,
+  `scratch_mib`, `labels`); streams NDJSON events (`started` with the run's
+  `id` and `labels`, `stdout`, `stderr`, `exited`, `error`) or upgrades to
+  bidirectional framed stdio for interactive runs (like ACP), whose `101`
+  carries the `started` event as JSON in `X-Arsonist-Started` beside
+  `X-Arsonist-Run-Id`.
   Either answer begins only once the run has started: the `200` head goes
   with the `started` event, the `101` names the run, and a run refused
   before it starts is answered `503` (no slot or stream free), `409` (a
@@ -222,6 +225,52 @@ ask for at most `max_vcpus` and `max_memory_mib`, `[sandbox] max_vcpus` and
 `max_memory`, which default to the sandbox's `vcpus` and `memory`: a run
 asking for more is refused, so a peer cannot take more of the host than the
 operator chose. `max_scratch_mib` is `[sandbox] scratch`.
+
+### Labels, scratch, secrets and the SSH agent
+
+A run's `labels` are the client's own names for it, such as the job it
+runs for: at most 32, each named in 1 to 63 bytes of ASCII letters, digits,
+`-`, `_`, `.` and `/`, each value at most 255 bytes without control
+characters. The daemon returns them unchanged in the `started` event and in
+`GET /v1/runs`, and never acts on them; the bounds keep a listing small and
+the framed `X-Arsonist-Started` header inside the 64 KiB head.
+
+`scratch_mib` sizes the run's scratch disk, from 64 MiB up to `[sandbox]
+scratch`, which is also what a run gets without it.
+
+A run's environment and inline files are secrets the daemon only passes to
+the guest. Requests, validated runs and decoded files print without them
+(`Debug` lists environment names and file paths only); a request whose JSON
+does not parse is told where and of what kind the fault is, not the value
+serde would quote; a file whose base64 does not decode is named by its
+path, not the byte it stopped at; and listings and events carry no
+environment or files. No log line formats any of them. A test runs requests
+full of a marked secret through the daemon, its errors, listings, health
+and log lines, and finds it nowhere.
+
+A Linux run's initramfs carries its environment and files to the guest. The
+daemon creates it exclusively (`O_EXCL`, so nothing planted in its place is
+written through) with mode `0400`, gives it to the run's UID before writing
+a byte, and deletes it as soon as Firecracker's API reports the instance
+`Running`, by which time Firecracker has loaded it into guest memory; the
+jail's removal takes it with the rest if the VM never gets that far. The
+other backends keep no copy on disk but one: macOS hands the job to the
+guest over the Link's control connection, and `windows-hyperv` and
+`windows-kvm` over their control channels, all from memory, but a
+`windows-container` run's environment is in the HCS process parameters of
+the `arrowslit` config in its boot directory (`<state_dir>\sandbox\boots\
+<lease>`) for as long as the run lasts, readable by what can read the state
+directory.
+
+A run gets the host's SSH signing agent (`[ssh_agent]`) only when its peer
+may sign with it: root, the daemon's own UID, or a UID in `[sandbox]
+ssh_agent_peers`, which is empty unless the operator lists, say, a
+provisioner's account. `trust = "shared"` lets a peer reach every run but
+does not lend it the host's key, and a run asked for in the daemon's own
+process (`arsonist run --direct`) gets the agent as before. Windows
+sandbox runs never get one.
+
+### Identity, trust and admission
 
 Whoever creates a pipe name first serves it, and a server can act as any
 client that lets it. So the daemon creates its pipe as the first instance

@@ -12,7 +12,9 @@ use std::{
 use std::{net::Shutdown, os::unix::net::UnixStream};
 
 use anyhow::{Context, Result, ensure};
-use arsonist_client::{API_VERSION_HEADER, MIN_CLIENT_API_VERSION, RunEvent};
+use arsonist_client::{
+    API_VERSION_HEADER, MIN_CLIENT_API_VERSION, RunEvent, STARTED_HEADER, Started,
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Serialize;
 
@@ -25,7 +27,7 @@ use super::{
 use crate::sandbox::{
     io::{StdioFrame, write_frame},
     runtime::{RunIo, RunRequest, StdinInput},
-    trust::Scope,
+    trust::{Peer, Scope},
     volumes::validate_name,
 };
 
@@ -185,7 +187,7 @@ fn client_too_old(request: &Request, oldest: u32) -> bool {
 
 /// Serve one request over a duplex byte stream. `admitted` is the
 /// connection's place among the daemon's requests; a run exchanges it for
-/// one among its streams. `identify` names the caller's scope once its
+/// one among its streams. `identify` names the caller once its
 /// request is in.
 // [spec:ars:req:sandbox.daemon]
 // [spec:ars:req:arrowslit.sandbox.daemon]
@@ -197,7 +199,7 @@ pub(crate) fn handle_request<B, R, W>(
     backend: &B,
     admission: &Admission,
     admitted: &mut Permit,
-    identify: impl FnOnce() -> Result<Scope>,
+    identify: impl FnOnce() -> Result<Peer>,
 ) -> Result<()>
 where
     B: SandboxBackend,
@@ -223,8 +225,8 @@ where
     };
     reader.get_mut().lift()?;
     // A pipe client can only be impersonated once it has written to the pipe.
-    let scope = match identify() {
-        Ok(scope) => scope,
+    let peer = match identify() {
+        Ok(peer) => peer,
         Err(err) => {
             let _ = write_error(&mut writer, 403, "Forbidden", "the client is unidentified");
             return Err(err);
@@ -243,10 +245,10 @@ where
     }
     if (request.method.as_str(), request.path.as_str()) == ("POST", "/v1/runs") {
         return start_run(
-            reader, writer, backend, admission, admitted, &scope, &request,
+            reader, writer, backend, admission, admitted, &peer, &request,
         );
     }
-    answer(&mut writer, backend, &scope, &request)
+    answer(&mut writer, backend, &peer.scope, &request)
 }
 
 /// Answer a request that is not a run.
@@ -303,7 +305,7 @@ fn start_run<B, R, W>(
     backend: &B,
     admission: &Admission,
     admitted: &mut Permit,
-    scope: &Scope,
+    peer: &Peer,
     request: &Request,
 ) -> Result<()>
 where
@@ -314,7 +316,7 @@ where
     let run: RunRequest = match serde_json::from_slice(&request.body) {
         Ok(run) => run,
         Err(e) => {
-            let message = format!("invalid run request JSON: {e}");
+            let message = format!("invalid run request JSON: {}", json_error(&e));
             return write_error(&mut writer, 400, "Bad Request", &message);
         }
     };
@@ -329,19 +331,37 @@ where
     // A stream's output waits for its caller to read: backpressure.
     writer.set_write_timeout(None);
     if query_param(&request.query, "stream") == Some("framed") {
-        watch_caller(backend, scope, |caller| {
-            framed_run(reader, writer, backend, scope, &run, caller)
+        watch_caller(backend, &peer.scope, |caller| {
+            framed_run(reader, writer, backend, peer, &run, caller)
         })
     } else {
         drop(reader);
-        watch_caller(backend, scope, |caller| {
-            ndjson_run(writer, backend, scope, &run, caller)
+        watch_caller(backend, &peer.scope, |caller| {
+            ndjson_run(writer, backend, peer, &run, caller)
         })
     }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What is wrong with a run request's JSON, without the values serde
+/// quotes for a value of the wrong type, which could be a secret.
+// [spec:ars:req:sandbox.run.secrets-at-rest]
+fn json_error(err: &serde_json::Error) -> String {
+    let message = err.to_string();
+    let names_only = ["unknown field", "missing field", "duplicate field"];
+    if names_only.iter().any(|kind| message.starts_with(kind)) {
+        return message;
+    }
+    let kind = match err.classify() {
+        serde_json::error::Category::Io => "unreadable",
+        serde_json::error::Category::Syntax => "malformed",
+        serde_json::error::Category::Data => "a value of the wrong type or range",
+        serde_json::error::Category::Eof => "cut short",
+    };
+    format!("{kind} at line {} column {}", err.line(), err.column())
 }
 
 /// Answer a run that failed before it started as HTTP, not as a stream.
@@ -384,7 +404,7 @@ impl<W: Write> Events<W> {
 fn ndjson_run<B, W>(
     writer: W,
     backend: &B,
-    scope: &Scope,
+    peer: &Peer,
     request: &RunRequest,
     caller: Caller,
 ) -> Result<()>
@@ -418,14 +438,15 @@ where
             })
         }),
     };
-    let started_caller = caller.clone();
+    let (started_caller, labels) = (caller.clone(), request.labels.clone());
     let result = backend.run(
-        scope,
+        peer,
         request,
         io,
         Box::new(move |id| {
             started_caller.started(id);
-            started(RunEvent::Started { id: id.to_owned() });
+            let id = id.to_owned();
+            started(RunEvent::Started(Started { id, labels }));
         }),
     );
 
@@ -454,20 +475,26 @@ struct Frames<W> {
 }
 
 impl<W: Write> Frames<W> {
-    fn upgrade(&mut self, run_id: &str) -> io::Result<()> {
+    /// The `101` names the run, and carries what its `started` event
+    /// would as JSON, which escapes every control character a label could
+    /// hold.
+    // [spec:ars:req:sandbox.run.labels]
+    fn upgrade(&mut self, started: &Started) -> io::Result<()> {
         if self.upgraded {
             return Ok(());
         }
         self.upgraded = true;
+        let json = serde_json::to_string(started)?;
         write!(
             self.writer,
-            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: arsonist-stdio\r\nConnection: Upgrade\r\nX-Arsonist-Run-Id: {run_id}\r\n\r\n"
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: arsonist-stdio\r\nConnection: Upgrade\r\nX-Arsonist-Run-Id: {}\r\n{STARTED_HEADER}: {json}\r\n\r\n",
+            started.id
         )?;
         self.writer.flush()
     }
 
     fn send(&mut self, frame: &StdioFrame) -> io::Result<()> {
-        self.upgrade("")?;
+        self.upgrade(&Started::default())?;
         write_frame(&mut self.writer, frame)
     }
 }
@@ -478,7 +505,7 @@ fn framed_run<B, R, W>(
     reader: R,
     writer: W,
     backend: &B,
-    scope: &Scope,
+    peer: &Peer,
     request: &RunRequest,
     caller: Caller,
 ) -> Result<()>
@@ -508,9 +535,14 @@ where
     };
     let on_started = {
         let (frames, caller, pump) = (frames.clone(), caller.clone(), pump.clone());
+        let labels = request.labels.clone();
         move |id: &str| {
             caller.started(id);
-            if lock(&frames).upgrade(id).is_err() {
+            let started = Started {
+                id: id.to_owned(),
+                labels,
+            };
+            if lock(&frames).upgrade(&started).is_err() {
                 caller.gone();
             }
             let handle = thread::spawn(move || {
@@ -519,7 +551,7 @@ where
             *lock(&pump) = Some(handle);
         }
     };
-    let result = backend.run(scope, request, io, Box::new(on_started));
+    let result = backend.run(peer, request, io, Box::new(on_started));
 
     let answered = {
         let mut frames = lock(&frames);

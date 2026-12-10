@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T18:01:09.723361075Z
+last_sync_at 2026-12-10T18:14:41.945279638Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -701,6 +701,22 @@ impl_evidence (
         {id sandbox.daemon.api-version, version 0}
         {id sandbox.daemon.readiness, version 0}
     )}
+    {id daemon-api.runs, covered_rules (
+        sandbox.run.labels
+        sandbox.run.scratch
+        sandbox.run.secrets-at-rest
+        sandbox.run.ssh-agent-grant
+    ), covered_claims (
+        {impl_name main, rule sandbox.run.labels}
+        {impl_name main, rule sandbox.run.scratch}
+        {impl_name main, rule sandbox.run.secrets-at-rest}
+        {impl_name main, rule sandbox.run.ssh-agent-grant}
+    ), rule_versions_seen (
+        {id sandbox.run.labels, version 0}
+        {id sandbox.run.scratch, version 0}
+        {id sandbox.run.secrets-at-rest, version 0}
+        {id sandbox.run.ssh-agent-grant, version 0}
+    )}
     {id guest-init.binary, covered_rules (
         runtime.boot.init-scope
     ), covered_claims (
@@ -1268,21 +1284,15 @@ impl_evidence (
         {id stack.images, version 0}
     )}
     {id stacks.network, covered_rules (
-        stack.network.isolation
         stack.network.links
-        stack.network.modes
         stack.network.publish
         stack.network.rules
     ), covered_claims (
-        {impl_name main, rule stack.network.isolation}
         {impl_name main, rule stack.network.links}
-        {impl_name main, rule stack.network.modes}
         {impl_name main, rule stack.network.publish}
         {impl_name main, rule stack.network.rules}
     ), rule_versions_seen (
-        {id stack.network.isolation, version 0}
         {id stack.network.links, version 0}
-        {id stack.network.modes, version 1}
         {id stack.network.publish, version 0}
         {id stack.network.rules, version 0}
     )}

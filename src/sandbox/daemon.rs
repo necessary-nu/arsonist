@@ -38,7 +38,7 @@ use self::routes::{handle_request, write_error};
 use crate::sandbox::trust::Access;
 use crate::sandbox::{
     runtime::{ActiveRunInfo, RunIo, RunOutcome, RunRequest, SandboxManager},
-    trust::Scope,
+    trust::{Peer, Scope},
     volumes::VolumeInfo,
 };
 #[cfg(unix)]
@@ -51,9 +51,11 @@ pub use arsonist_client::{Client, DaemonError, HealthStatus, RunEvent};
 /// What the daemon serves, each operation within the caller's scope.
 // [spec:ars:req:sandbox.daemon.trust-domain]
 pub trait SandboxBackend: Send + Sync + 'static {
+    /// Start a run for `peer`, calling `on_started` with its ID before the
+    /// guest boots.
     fn run(
         &self,
-        scope: &Scope,
+        peer: &Peer,
         request: &RunRequest,
         io: RunIo,
         on_started: Box<dyn FnOnce(&str) + Send>,
@@ -75,12 +77,12 @@ pub trait SandboxBackend: Send + Sync + 'static {
 impl SandboxBackend for SandboxManager {
     fn run(
         &self,
-        scope: &Scope,
+        peer: &Peer,
         request: &RunRequest,
         io: RunIo,
         on_started: Box<dyn FnOnce(&str) + Send>,
     ) -> Result<RunOutcome> {
-        self.run_ephemeral_in(scope, request, io, on_started)
+        self.run_as(peer, request, io, on_started)
     }
 
     fn cancel(&self, scope: &Scope, id: &str, force: bool) -> bool {
@@ -204,6 +206,8 @@ pub fn serve_until<B: SandboxBackend>(
 
 mod admission;
 mod routes;
+#[cfg(all(test, unix))]
+mod secrets_tests;
 pub mod windows;
 #[cfg(not(unix))]
 pub use windows::serve_until;
@@ -264,13 +268,13 @@ fn handle_connection<B: SandboxBackend>(
     // A peer that never reads an answer must not hold its place forever.
     stream.set_write_timeout(Some(admission.request_timeout))?;
     let uid = peer_uid(&stream)?;
-    let Some(scope) = access.admit_uid(uid) else {
+    let Some(peer) = access.admit_uid(uid) else {
         let res = write_error(&mut stream, 403, "Forbidden", "peer uid not permitted");
         linger_close(&mut stream);
         return res;
     };
     let reader = stream.try_clone()?;
-    handle_request(reader, stream, backend, admission, admitted, || Ok(scope))
+    handle_request(reader, stream, backend, admission, admitted, || Ok(peer))
 }
 
 #[cfg(test)]
@@ -308,7 +312,7 @@ mod tests {
     impl SandboxBackend for MockBackend {
         fn run(
             &self,
-            _scope: &Scope,
+            _peer: &crate::sandbox::trust::Peer,
             request: &RunRequest,
             mut io: RunIo,
             on_started: Box<dyn FnOnce(&str) + Send>,
@@ -357,6 +361,7 @@ mod tests {
                 slot: "sandbox-1".into(),
                 started_at_unix: 1_700_000_000,
                 owner: None,
+                labels: Default::default(),
             }]
         }
 
@@ -422,6 +427,7 @@ mod tests {
             let access = Access {
                 allowed_uids: vec![],
                 system_uid: nix::unistd::geteuid().as_raw(),
+                ssh_agent_peers: vec![],
                 trust: crate::config::DaemonTrust::PerPeer,
             };
             serve_until(&sock_bg, backend_bg, access, LIMITS, shutdown_bg).unwrap();
@@ -445,7 +451,7 @@ mod tests {
             .run_ndjson(&sample_request(), |ev| events.push(ev))
             .unwrap();
         assert_eq!(outcome.exit_code, 42);
-        assert!(matches!(&events[0], RunEvent::Started { id } if id == "run-1-sandbox-1"));
+        assert!(matches!(&events[0], RunEvent::Started(s) if s.id == "run-1-sandbox-1"));
         assert!(events.iter().any(|e| matches!(e, RunEvent::Stdout { .. })));
         assert!(events.iter().any(|e| matches!(e, RunEvent::Stderr { .. })));
 
@@ -457,17 +463,25 @@ mod tests {
         tx.send(StdinInput::Data(b"{\"jsonrpc\":\"2.0\"}\n".to_vec()))
             .unwrap();
         tx.send(StdinInput::Eof).unwrap();
+        let labeled = RunRequest {
+            labels: [("cicada/job".to_string(), "7".to_string())].into(),
+            ..sample_request()
+        };
+        let mut started = None;
         let (run_id, code) = client
-            .run_framed(
-                &sample_request(),
+            .run_framed_started(
+                &labeled,
                 RunIo {
                     stdin: Some(rx),
                     on_stdout: Box::new(move |b| out_c.lock().unwrap().extend_from_slice(b)),
                     on_stderr: Box::new(move |b| err_c.lock().unwrap().extend_from_slice(b)),
                 },
+                |s| started = Some(s.clone()),
             )
             .unwrap();
         assert_eq!(run_id, "run-1-sandbox-1");
+        // [spec:ars:req:sandbox.run.labels/test]
+        assert_eq!(started.unwrap().labels, labeled.labels);
         assert_eq!(code, 42);
         assert_eq!(*stdout.lock().unwrap(), b"{\"jsonrpc\":\"2.0\"}\n");
         assert_eq!(*stderr.lock().unwrap(), b"diag");
@@ -524,6 +538,7 @@ mod tests {
             let access = Access {
                 allowed_uids: disallowed,
                 system_uid: nix::unistd::geteuid().as_raw(),
+                ssh_agent_peers: vec![],
                 trust: crate::config::DaemonTrust::PerPeer,
             };
             serve_until(&sock_bg, backend, access, LIMITS, shutdown_bg).unwrap();

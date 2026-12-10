@@ -96,7 +96,7 @@ fn sddl_named_pipe_daemon_round_trip() {
     impl SandboxBackend for EchoBackend {
         fn run(
             &self,
-            _scope: &Scope,
+            _peer: &crate::sandbox::trust::Peer,
             _request: &RunRequest,
             mut io: RunIo,
             on_started: Box<dyn FnOnce(&str) + Send>,

@@ -140,6 +140,10 @@ env = { BUILDKITE_AGENT_TAGS = "queue=linux" }
 # reach every run and the shared volumes. "shared" declares every allowed
 # peer a mutually trusted administrator of every run and the shared volumes.
 # trust = "per-peer"
+# Peer UIDs whose runs get the host's [ssh_agent], besides root's and the
+# daemon's own. Empty: no other peer's run can sign with the host's key, so
+# list a provisioner's account here if its runs must.
+# ssh_agent_peers = [1000]
 # memory = "2G"
 # The most a run may ask for; memory and vcpus (all the host's CPUs) unless set.
 # max_memory = "8G"

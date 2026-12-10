@@ -613,6 +613,8 @@ mod tests {
             stdio: true,
             scratch_bytes: 16 << 30,
             io_engine: crate::config::IoEngine::Sync,
+            labels: Default::default(),
+            ssh_agent: false,
         };
         let vols = vec![(
             PathBuf::from("/var/lib/arsonist/volumes/tenant_a.img"),

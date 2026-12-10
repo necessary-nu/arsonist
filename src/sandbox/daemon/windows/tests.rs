@@ -23,7 +23,7 @@ use crate::sandbox::io::{StdioFrame, read_frame, write_frame};
 use crate::sandbox::runtime::{RunIo, RunRequest, StdinInput};
 #[cfg(windows)]
 use crate::sandbox::trust::Access;
-use crate::sandbox::trust::Scope;
+use crate::sandbox::trust::{Peer, Scope};
 use crate::sandbox::{
     runtime::{ActiveRunInfo, RunOutcome},
     volumes::VolumeInfo,
@@ -34,7 +34,7 @@ struct StubBackend;
 impl SandboxBackend for StubBackend {
     fn run(
         &self,
-        _scope: &Scope,
+        _peer: &crate::sandbox::trust::Peer,
         _request: &RunRequest,
         mut io: RunIo,
         on_started: Box<dyn FnOnce(&str) + Send>,
@@ -62,6 +62,7 @@ impl SandboxBackend for StubBackend {
             slot: "sandbox-1".into(),
             started_at_unix: 1,
             owner: None,
+            labels: Default::default(),
         };
         scope.reaches(None).then_some(run).into_iter().collect()
     }
@@ -163,7 +164,7 @@ fn serve<R: Read + ReadTimeout + Send + 'static>(
         &StubBackend,
         admission,
         &mut admitted,
-        || Ok(Scope::All),
+        || Ok(Peer::in_process()),
     );
     (res, out)
 }
@@ -180,7 +181,7 @@ fn pipe_http_handler_serves_health_and_framed_runs() {
         &StubBackend,
         &admission,
         &mut admitted,
-        || Ok(Scope::All),
+        || Ok(Peer::in_process()),
     )
     .unwrap();
     drop(admitted);
@@ -206,7 +207,7 @@ fn pipe_http_handler_serves_health_and_framed_runs() {
         &StubBackend,
         &admission,
         &mut admitted,
-        || Ok(Scope::All),
+        || Ok(Peer::in_process()),
     )
     .unwrap();
     drop(admitted);
@@ -297,6 +298,10 @@ fn pipe_handler_binds_requests_to_the_client() {
     let sid = "S-1-5-21-100-200-300-1001".to_owned();
     let peer = Scope::Tenant(crate::sandbox::trust::Tenant::try_from(sid).unwrap());
     let ask = |request: &[u8], scope: Result<Scope>| {
+        let peer = scope.map(|scope| Peer {
+            scope,
+            ssh_agent: false,
+        });
         let out = SharedBuf::default();
         let mut admitted = admission.requests.try_acquire().unwrap();
         let res = handle_request(
@@ -305,7 +310,7 @@ fn pipe_handler_binds_requests_to_the_client() {
             &StubBackend,
             &admission,
             &mut admitted,
-            move || scope,
+            move || peer,
         );
         (res, out.text())
     };
