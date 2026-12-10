@@ -115,6 +115,38 @@ pub fn copy_console(
     })
 }
 
+/// How much of Firecracker's standard error a failed run quotes.
+const TAIL: usize = 4 << 10;
+
+/// Keeps the last [`TAIL`] bytes of Firecracker's standard error, which
+/// has the jailer's errors and Firecracker's own, for an error to quote
+/// once the stream ends. They come as one line: the error may reach a
+/// journal, which would read a `<N>` starting any line as its priority.
+pub fn tail(mut from: impl Read + Send + 'static) -> JoinHandle<String> {
+    thread::spawn(move || {
+        let mut tail = vec![];
+        let mut chunk = vec![0u8; 8192];
+        loop {
+            match from.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    tail.extend_from_slice(&chunk[..n]);
+                    tail.drain(..tail.len().saturating_sub(TAIL));
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        String::from_utf8_lossy(&tail)
+            .replace(|c: char| c.is_control() && c != '\n', " ")
+            .split('\n')
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -182,5 +214,24 @@ mod tests {
         drop(writer);
         copier.join().unwrap();
         assert_eq!(out.text(), "<6>[    0.1] Linux\n<6><0>spoof\n<6>partial\n");
+    }
+
+    #[test]
+    fn tails_keep_the_last_bytes_on_one_line() {
+        let (reader, mut writer) = io::pipe().unwrap();
+        let copier = tail(reader);
+        writer.write_all(&[b'x'; 3 * TAIL]).unwrap();
+        writer
+            .write_all(b"\n<0>Jailer error: no cgroup\r\n\0\x1b[1mbold\n")
+            .unwrap();
+        drop(writer);
+        let text = copier.join().unwrap();
+        assert!(text.len() <= TAIL, "{}", text.len());
+        assert!(text.starts_with("xxx"));
+        assert!(
+            text.ends_with("x; <0>Jailer error: no cgroup; [1mbold"),
+            "{text}"
+        );
+        assert!(!text.contains(char::is_control), "{text}");
     }
 }

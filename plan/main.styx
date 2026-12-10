@@ -1576,6 +1576,22 @@ children (
                 title "Report why a sandbox run's jailer failed"
                 kind @fix
                 deps (runtime.guest-log-prefix)
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T12:30:29.452573231Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T12:34:30.583275335Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

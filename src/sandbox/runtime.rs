@@ -12,7 +12,7 @@ use std::os::unix::{
     net::UnixListener,
 };
 #[cfg(unix)]
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 #[cfg(unix)]
 use std::thread::{self, JoinHandle};
 use std::{
@@ -53,7 +53,7 @@ use crate::{
 };
 #[cfg(unix)]
 use crate::{
-    elf, firecracker,
+    console, elf, firecracker,
     images::{self, KERNEL_FILE, ROOTFS_FILE},
     info, initramfs,
     net::{self, SlotAddress},
@@ -1129,25 +1129,26 @@ fn run_firecracker(
     });
 
     let args = slot::jailer_args(config, &slot.name, uid, &jail);
-    cleanup.child = Some(
-        signals::unblocked(&mut Command::new(&config.firecracker.jailer))
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .with_context(|| format!("starting {}", config.firecracker.jailer.display()))?,
-    );
+    // Standard output is the guest's console, which a run does not keep.
+    let mut child = signals::unblocked(&mut Command::new(&config.firecracker.jailer))
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("starting {}", config.firecracker.jailer.display()))?;
+    let stderr = child.stderr.take().map(console::tail);
+    cleanup.child = Some(child);
     info!("sandbox {}: booted {}", slot.name, image.meta.image);
 
     let api_sock = in_jail(jail::API_SOCKET);
     let mut stop_ctrl = StopController::new(Instant::now() + validated.timeout, DRAIN_GRACE);
     let mut drain_pending = false;
-    let vm_success = loop {
+    let vm_status = loop {
         if let Some(child) = cleanup.child.as_mut()
             && let Some(status) = child.try_wait()?
         {
-            break status.success();
+            break status;
         }
         match stop_ctrl.step(Instant::now(), cancel) {
             StopAction::Drain => {
@@ -1170,21 +1171,38 @@ fn run_firecracker(
     vm_done.store(true, Ordering::Release);
     cleanup.dispose()?;
     let _ = stdio_thread.join();
+    let stderr = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
 
-    let exit_code =
-        (*stdio_exit.lock().unwrap_or_else(|e| e.into_inner())).unwrap_or(if stop_ctrl.forced() {
-            137
-        } else if stop_ctrl.cancelled() || stop_ctrl.timed_out() {
-            143
-        } else if vm_success {
-            0
-        } else {
-            1
-        });
+    let reported = *stdio_exit.lock().unwrap_or_else(|e| e.into_inner());
     Ok(RunOutcome {
-        exit_code,
+        exit_code: run_exit_code(reported, &stop_ctrl, vm_status, &stderr)?,
         timed_out: stop_ctrl.timed_out(),
         cancelled: stop_ctrl.cancelled(),
+    })
+}
+
+/// The guest's exit code, as it reported it, or else what stopping the VM
+/// or its exit stands for. A VM that failed on its own is an error, which
+/// quotes Firecracker's standard error.
+// [spec:ars:req:sandbox.run]
+#[cfg(unix)]
+fn run_exit_code(
+    reported: Option<i32>,
+    stop: &StopController,
+    vm: ExitStatus,
+    stderr: &str,
+) -> Result<i32> {
+    Ok(match reported {
+        Some(code) => code,
+        None if stop.forced() => 137,
+        None if stop.cancelled() || stop.timed_out() => 143,
+        None if vm.success() => 0,
+        None if stderr.is_empty() => {
+            bail!("Firecracker exited with {vm} before the guest reported an exit status")
+        }
+        None => {
+            bail!("Firecracker exited with {vm} before the guest reported an exit status: {stderr}")
+        }
     })
 }
 
@@ -1419,6 +1437,37 @@ memory = "2G"
             on_cancel.step(start + Duration::from_secs(4), &token),
             StopAction::None
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_vms_quote_firecrackers_stderr() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let (failed, clean) = (ExitStatus::from_raw(1 << 8), ExitStatus::from_raw(0));
+        let running = StopController::new(Instant::now() + Duration::from_secs(60), DRAIN_GRACE);
+        let said = "Jailer error: no cgroup";
+        assert_eq!(run_exit_code(Some(3), &running, failed, said).unwrap(), 3);
+        assert_eq!(run_exit_code(None, &running, clean, said).unwrap(), 0);
+        let err = run_exit_code(None, &running, failed, said).unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "Firecracker exited with exit status: 1 before the guest reported an exit status: \
+             Jailer error: no cgroup"
+        );
+        let err = run_exit_code(None, &running, failed, "").unwrap_err();
+        assert!(
+            format!("{err:#}").ends_with("reported an exit status"),
+            "{err:#}"
+        );
+
+        let mut stopped = StopController::new(Instant::now(), DRAIN_GRACE);
+        let token = CancelToken::default();
+        stopped.step(Instant::now(), &token);
+        assert_eq!(run_exit_code(None, &stopped, failed, said).unwrap(), 143);
+        token.cancel(true);
+        stopped.step(Instant::now(), &token);
+        assert_eq!(run_exit_code(None, &stopped, failed, said).unwrap(), 137);
     }
 
     #[cfg(unix)]
