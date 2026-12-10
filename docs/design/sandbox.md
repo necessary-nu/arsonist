@@ -92,6 +92,12 @@ Volumes live under `<state_dir>/volumes/`:
 - `<name>.img` (ext4 on Linux, raw APFS on macOS) or `<name>.vhdx` (NTFS VHDX on Windows)
 - `<name>.lock` (advisory `flock(LOCK_EX | LOCK_NB)` on Unix, or `CreateFileW` with `dwShareMode = 0` on Windows, held for the run)
 
+Those are the shared volumes, which system principals, trusted peers and
+in-process callers mount. A daemon peer in its own trust domain keeps its
+volumes in `<state_dir>/volumes/peers/<tenant>/` (`uid-<n>`, or the user
+SID on Windows), the same layout one level down, so two peers can use the
+same volume name without either reaching the other's.
+
 On Linux, each requested volume is hard-linked into the Firecracker jail
 with label `arsonist-vol-<i:02>` and bind-mounted at the requested guest
 path. On macOS, Crabapple's `Config` accepts additional disk paths attached
@@ -139,6 +145,20 @@ full-duplex named pipe on Windows (default `\\.\pipe\arsonist`, allowing
 - `GET /v1/volumes` — lists named volumes and sizes.
 - `DELETE /v1/volumes/{name}` — removes an unlocked volume (`409 Conflict`
   if held by an active run).
+
+Authorization follows `[sandbox] trust`. With `per-peer` (the default),
+every run, volume and mutating operation is bound to the authenticated peer:
+the UID from `SO_PEERCRED` / `getpeereid`, or the user SID of the pipe
+client's token, read by impersonating it once its request has arrived. A
+peer lists, cancels and streams only runs it started (anyone else's is
+`404`), its health count covers only those, and its volume names resolve in
+its own directory. Root, the daemon's own UID, LocalSystem and elevated
+Administrators are system principals: they reach every run and the shared
+volumes. Allowing several UIDs, SIDs or groups only admits more peers, each
+in its own domain. `trust = "shared"` declares every allowed peer a mutually
+trusted administrator: all of them reach every run and the shared volumes.
+A peer's volumes already in the shared directory stay there; move them into
+`volumes/peers/<tenant>/`, or declare `shared`, for the peer to reach them.
 
 Admission is bounded by two gates. A connection takes a place among
 `max_requests` (32 by default) on the accepting thread, before any thread is

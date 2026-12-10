@@ -22,6 +22,7 @@ use crate::{
         daemon::{Client, Limits, SandboxBackend, serve_until},
         network::{NetworkMode, ResolvedNetwork},
         runtime::{ActiveRunInfo, RunIo, RunOutcome, RunRequest, StdinInput},
+        trust::{Access, Scope},
         volumes::VolumeInfo,
     },
     windows::{cache, network, runtime, snapshot},
@@ -95,6 +96,7 @@ fn sddl_named_pipe_daemon_round_trip() {
     impl SandboxBackend for EchoBackend {
         fn run(
             &self,
+            _scope: &Scope,
             _request: &RunRequest,
             mut io: RunIo,
             on_started: Box<dyn FnOnce(&str) + Send>,
@@ -111,17 +113,17 @@ fn sddl_named_pipe_daemon_round_trip() {
                 cancelled: false,
             })
         }
-        fn cancel(&self, _id: &str, _force: bool) -> bool {
+        fn cancel(&self, _scope: &Scope, _id: &str, _force: bool) -> bool {
             false
         }
         fn cancel_all(&self, _force: bool) {}
-        fn list_runs(&self) -> Vec<ActiveRunInfo> {
+        fn list_runs(&self, _scope: &Scope) -> Vec<ActiveRunInfo> {
             vec![]
         }
-        fn list_volumes(&self) -> anyhow::Result<Vec<VolumeInfo>> {
+        fn list_volumes(&self, _scope: &Scope) -> anyhow::Result<Vec<VolumeInfo>> {
             Ok(vec![])
         }
-        fn delete_volume(&self, _name: &str) -> anyhow::Result<bool> {
+        fn delete_volume(&self, _scope: &Scope, _name: &str) -> anyhow::Result<bool> {
             Ok(false)
         }
     }
@@ -136,7 +138,11 @@ fn sddl_named_pipe_daemon_round_trip() {
             streams: 8,
             request_timeout: Duration::from_secs(10),
         };
-        if let Err(err) = serve_until(&pipe_c, Arc::new(EchoBackend), vec![], limits, shutdown_c) {
+        let access = Access {
+            allowed_sids: vec![],
+            trust: crate::config::DaemonTrust::PerPeer,
+        };
+        if let Err(err) = serve_until(&pipe_c, Arc::new(EchoBackend), access, limits, shutdown_c) {
             eprintln!("serve_until error: {err:#}");
         }
     });

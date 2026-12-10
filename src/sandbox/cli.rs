@@ -24,6 +24,7 @@ use crate::{
         io::{BridgeSpec, GuestEndpoint, MAX_FRAME},
         network::NetworkMode,
         runtime::{InlineFile, RunIo, RunRequest, SandboxManager, StdinInput},
+        trust::Access,
         volumes::{VolumeMount, VolumeStore, validate_name},
     },
     signals::Signals,
@@ -183,6 +184,7 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
         .clone()
         .with_context(|| format!("no [sandbox] table in {}", config_path.display()))?;
     let limits = Limits::from_config(&sandbox);
+    let access = Access::from_config(&sandbox);
     let socket = socket_override
         .map(Path::to_path_buf)
         .unwrap_or(sandbox.socket);
@@ -196,14 +198,7 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
         shutdown_sig.store(true, Ordering::Release);
     });
 
-    #[cfg(unix)]
-    {
-        serve_until(&socket, manager, sandbox.allowed_uids, limits, shutdown)
-    }
-    #[cfg(not(unix))]
-    {
-        serve_until(&socket, manager, sandbox.allowed_sids, limits, shutdown)
-    }
+    serve_until(&socket, manager, access, limits, shutdown)
 }
 
 /// Coordinates `SIGINT`/`SIGTERM` cancellation with asynchronous run-ID
@@ -407,7 +402,8 @@ pub fn list_runs(config_path: &Path, socket: Option<&Path>, json: bool) -> Resul
         println!("no active runs");
     } else {
         for r in runs {
-            println!("{}\t{}\t{}", r.id, r.slot, r.image);
+            let owner = r.owner.as_ref().map_or("-", |o| o.as_str());
+            println!("{}\t{}\t{}\t{owner}", r.id, r.slot, r.image);
         }
     }
     Ok(())

@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::protocol::VolumeRoot;
+use crate::sandbox::trust::Tenant;
 
 const MAX_VOLUME_NAME: usize = 64;
 const DEFAULT_VOLUME_MIB: u64 = 1024;
@@ -141,6 +142,13 @@ impl VolumeStore {
     /// Volumes kept in `root`, apart from any other store's.
     pub fn at(root: PathBuf) -> Self {
         Self { root }
+    }
+
+    /// A tenant's own volumes, apart from the shared ones and every other
+    /// tenant's: a peer names only volumes in its own store.
+    // [spec:ars:req:sandbox.daemon.trust-domain]
+    pub fn for_tenant(&self, tenant: &Tenant) -> Self {
+        Self::at(self.root.join("peers").join(tenant.as_str()))
     }
 
     pub fn root(&self) -> &Path {

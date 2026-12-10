@@ -47,6 +47,7 @@ use crate::{
     sandbox::{
         io::{BridgeSpec, ResolvedBridge, resolve_bridges},
         network::{NetworkMode, ResolvedNetwork},
+        trust::{Scope, Tenant},
         volumes::{VolumeMount, VolumeStore, validate_name},
     },
 };
@@ -295,6 +296,10 @@ pub struct ActiveRunInfo {
     pub image: String,
     pub slot: String,
     pub started_at_unix: u64,
+    /// The daemon peer that started the run, unless a system principal or
+    /// trusted peer did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Tenant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -568,17 +573,34 @@ impl SandboxManager {
         &self.config
     }
 
+    /// The shared volumes, which runs started with `Scope::All` mount.
     pub fn volumes(&self) -> &VolumeStore {
         &self.volumes
     }
 
+    // [spec:ars:req:sandbox.daemon.trust-domain]
+    pub fn volumes_in(&self, scope: &Scope) -> VolumeStore {
+        match scope.tenant() {
+            Some(tenant) => self.volumes.for_tenant(tenant),
+            None => self.volumes.clone(),
+        }
+    }
+
     pub fn cancel(&self, id: &str, force: bool) -> bool {
+        self.cancel_in(&Scope::All, id, force)
+    }
+
+    /// Cancel a run the scope reaches; any other run is reported missing,
+    /// so a peer learns nothing of runs it does not own.
+    // [spec:ars:req:sandbox.daemon.trust-domain]
+    pub fn cancel_in(&self, scope: &Scope, id: &str, force: bool) -> bool {
         let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(run) = guard.get(id) {
-            run.cancel.cancel(force);
-            true
-        } else {
-            false
+        match guard.get(id) {
+            Some(run) if scope.reaches(run.info.owner.as_ref()) => {
+                run.cancel.cancel(force);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -590,8 +612,17 @@ impl SandboxManager {
     }
 
     pub fn list_runs(&self) -> Vec<ActiveRunInfo> {
+        self.list_runs_in(&Scope::All)
+    }
+
+    // [spec:ars:req:sandbox.daemon.trust-domain]
+    pub fn list_runs_in(&self, scope: &Scope) -> Vec<ActiveRunInfo> {
         let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        let mut runs: Vec<ActiveRunInfo> = guard.values().map(|r| r.info.clone()).collect();
+        let mut runs: Vec<ActiveRunInfo> = guard
+            .values()
+            .filter(|r| scope.reaches(r.info.owner.as_ref()))
+            .map(|r| r.info.clone())
+            .collect();
         runs.sort_by(|a, b| a.id.cmp(&b.id));
         runs
     }
@@ -621,6 +652,20 @@ impl SandboxManager {
         io: RunIo,
         on_started: impl FnOnce(&str),
     ) -> Result<RunOutcome> {
+        self.run_ephemeral_in(&Scope::All, request, io, on_started)
+    }
+
+    /// Run on behalf of a scope: the run belongs to its tenant, if any, and
+    /// mounts that tenant's volumes.
+    // [spec:ars:req:sandbox.run]
+    // [spec:ars:req:sandbox.daemon.trust-domain]
+    pub fn run_ephemeral_in(
+        &self,
+        scope: &Scope,
+        request: &RunRequest,
+        io: RunIo,
+        on_started: impl FnOnce(&str),
+    ) -> Result<RunOutcome> {
         let validated = validate_request(&self.config, request)?;
         let slot_lease = self.slots.acquire()?;
 
@@ -644,6 +689,7 @@ impl SandboxManager {
                             image: validated.image.clone(),
                             slot: slot_lease.name.clone(),
                             started_at_unix,
+                            owner: scope.tenant().cloned(),
                         },
                     },
                 );
@@ -653,16 +699,17 @@ impl SandboxManager {
             id: run_id.clone(),
         };
 
+        let volumes = self.volumes_in(scope);
         let mut volume_leases = Vec::with_capacity(validated.volumes.len());
         for mount in &validated.volumes {
             let lease = if self.config.backend == Backend::WindowsKvm {
-                self.volumes.acquire_ntfs(
+                volumes.acquire_ntfs(
                     &mount.name,
                     mount.size_mib,
                     &self.config.windows_kvm.mkfs_ntfs,
                 )?
             } else {
-                self.volumes.acquire(&mount.name, mount.size_mib)?
+                volumes.acquire(&mount.name, mount.size_mib)?
             };
             volume_leases.push((lease, mount.guest_path.clone()));
         }
@@ -1461,5 +1508,68 @@ memory = "1G"
                 ("SSH_AUTH_SOCK".into(), SSH_AUTH_SOCK.into()),
             ]
         );
+    }
+
+    // [spec:ars:req:sandbox.daemon.trust-domain/test]
+    #[test]
+    fn tenants_reach_only_their_own_runs_and_volumes() {
+        let dir = std::env::temp_dir().join(format!("arsonist-tenants-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = sample_config();
+        cfg.state_dir = dir.clone();
+        let manager = SandboxManager::new(Arc::new(cfg)).unwrap();
+        let (a, b) = (Tenant::uid(1000), Tenant::uid(1001));
+        let (as_a, as_b) = (Scope::Tenant(a.clone()), Scope::Tenant(b.clone()));
+
+        let mut tokens = HashMap::new();
+        for (id, owner) in [("run-a", Some(&a)), ("run-b", Some(&b)), ("run-root", None)] {
+            let cancel = CancelToken::default();
+            tokens.insert(id, cancel.clone());
+            let info = ActiveRunInfo {
+                id: id.into(),
+                image: "img".into(),
+                slot: "sandbox-1".into(),
+                started_at_unix: 0,
+                owner: owner.cloned(),
+            };
+            manager
+                .active
+                .lock()
+                .unwrap()
+                .insert(id.into(), ActiveRun { cancel, info });
+        }
+        let ids = |scope: &Scope| -> Vec<String> {
+            manager
+                .list_runs_in(scope)
+                .into_iter()
+                .map(|r| r.id)
+                .collect()
+        };
+        assert_eq!(ids(&as_a), ["run-a"]);
+        assert_eq!(ids(&Scope::All), ["run-a", "run-b", "run-root"]);
+        assert!(!manager.cancel_in(&as_b, "run-a", true));
+        assert!(!manager.cancel_in(&as_b, "run-root", true));
+        assert!(!tokens["run-a"].is_cancelled() && !tokens["run-root"].is_cancelled());
+        assert!(manager.cancel_in(&as_a, "run-a", false));
+        assert!(
+            manager.cancel("run-b", false),
+            "in-process callers reach every run"
+        );
+        assert!(tokens["run-a"].is_cancelled() && tokens["run-b"].is_cancelled());
+
+        let lease = manager
+            .volumes_in(&as_a)
+            .acquire_with("data", "av-test", |p| Ok(std::fs::write(p, b"a")?))
+            .unwrap();
+        drop(lease);
+        let names = |scope: &Scope| -> Vec<String> {
+            let volumes = manager.volumes_in(scope).list().unwrap();
+            volumes.into_iter().map(|v| v.name).collect()
+        };
+        assert_eq!(names(&as_a), ["data"]);
+        assert!(names(&as_b).is_empty() && names(&Scope::All).is_empty());
+        assert!(!manager.volumes_in(&as_b).delete("data").unwrap());
+        assert!(manager.volumes_in(&as_a).delete("data").unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

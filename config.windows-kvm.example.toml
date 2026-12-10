@@ -30,6 +30,11 @@ subnet = "172.30.0.0/16"
 socket = "/run/arsonist/daemon.sock"
 max_concurrent = 4
 allowed_uids = [1000]
+# Each allowed peer UID reaches only the runs it started and its own volumes
+# (under <state_dir>/volumes/peers/uid-<n>/); root and the daemon's own UID
+# reach every run and the shared volumes. "shared" declares every allowed
+# peer a mutually trusted administrator of every run and the shared volumes.
+trust = "per-peer"
 memory = "4G"
 timeout_secs = 1800
 # The daemon answers at most max_requests connections at once and streams at

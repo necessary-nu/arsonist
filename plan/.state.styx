@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T09:12:22.820787047Z
+last_sync_at 2026-12-10T09:22:02.864086843Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -903,6 +903,13 @@ impl_evidence (
         {impl_name main, rule sandbox.daemon.admission}
     ), rule_versions_seen (
         {id sandbox.daemon.admission, version 0}
+    )}
+    {id security-hardening.daemon-trust-domain, covered_rules (
+        sandbox.daemon.trust-domain
+    ), covered_claims (
+        {impl_name main, rule sandbox.daemon.trust-domain}
+    ), rule_versions_seen (
+        {id sandbox.daemon.trust-domain, version 0}
     )}
     {id security-hardening.dependencies, covered_rules (
         security.dependencies

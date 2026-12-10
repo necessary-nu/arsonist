@@ -7,4 +7,5 @@ pub mod daemon;
 pub mod io;
 pub mod network;
 pub mod runtime;
+pub mod trust;
 pub mod volumes;

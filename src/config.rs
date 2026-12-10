@@ -283,6 +283,20 @@ pub enum IoEngine {
     Async,
 }
 
+/// What a peer of `arsonist serve` reaches besides its own runs and volumes.
+// [spec:ars:req:sandbox.daemon.trust-domain]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DaemonTrust {
+    /// Nothing: each peer reaches only the runs it started and its own
+    /// volumes, however many peers are allowed.
+    #[default]
+    PerPeer,
+    /// Everything: the configuration declares every allowed peer a mutually
+    /// trusted administrator of every run and the shared volumes.
+    Shared,
+}
+
 /// On-demand ephemeral sandbox settings (`arsonist run` and `arsonist serve`).
 // [spec:ars:req:sandbox.run]
 #[derive(Debug, Clone, Deserialize)]
@@ -308,6 +322,7 @@ pub struct Sandbox {
     pub max_streams: Option<u32>,
     /// Seconds a peer has to send its request line, headers and body.
     pub request_timeout_secs: u64,
+    pub trust: DaemonTrust,
 }
 
 impl Default for Sandbox {
@@ -330,6 +345,7 @@ impl Default for Sandbox {
             max_requests: 32,
             max_streams: None,
             request_timeout_secs: 10,
+            trust: DaemonTrust::PerPeer,
         }
     }
 }

@@ -29,6 +29,9 @@ use super::{
 };
 #[cfg(any(not(unix), test))]
 use crate::sandbox::io::read_frame;
+#[cfg(not(unix))]
+use crate::sandbox::trust::Access;
+use crate::sandbox::trust::Scope;
 use crate::sandbox::{
     io::{StdioFrame, write_frame},
     runtime::{RunIo, RunRequest, StdinInput},
@@ -143,14 +146,17 @@ fn read_pipe_request<R: BufRead>(br: &mut R) -> Result<Option<PipeRequest>> {
 /// Serve one HTTP/1.1 request over a duplex byte stream (used by Windows named
 /// pipes and portable tests). `admitted` is the connection's place among the
 /// daemon's requests; a run exchanges it for one among its streams.
+/// `identify` names the caller's scope once its request is in.
 // [spec:ars:req:arrowslit.sandbox.daemon]
 // [spec:ars:req:sandbox.daemon.admission]
+// [spec:ars:req:sandbox.daemon.trust-domain]
 pub(crate) fn handle_stream_request<B, R, W>(
     reader: R,
     mut writer: W,
     backend: &B,
     admission: &Admission,
     admitted: &mut Permit,
+    identify: impl FnOnce() -> Result<Scope>,
 ) -> Result<()>
 where
     B: SandboxBackend,
@@ -172,13 +178,26 @@ where
         }
     };
     br.get_mut().lift()?;
+    // A pipe client can only be impersonated once it has written to the pipe.
+    let scope = match identify() {
+        Ok(scope) => scope,
+        Err(err) => {
+            let _ = write_err(
+                &mut writer,
+                403,
+                "Forbidden",
+                "the pipe client is unidentified",
+            );
+            return Err(err);
+        }
+    };
 
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/v1/health") => {
             let status = HealthStatus {
                 ok: true,
                 version: env!("CARGO_PKG_VERSION").into(),
-                active_runs: backend.list_runs().len(),
+                active_runs: backend.list_runs(&scope).len(),
             };
             write_http(
                 &mut writer,
@@ -188,7 +207,7 @@ where
             )
         }
         ("GET", "/v1/runs") => {
-            let runs = backend.list_runs();
+            let runs = backend.list_runs(&scope);
             write_http(
                 &mut writer,
                 200,
@@ -196,7 +215,7 @@ where
                 &serde_json::to_string(&runs)?.into_bytes(),
             )
         }
-        ("GET", "/v1/volumes") => match backend.list_volumes() {
+        ("GET", "/v1/volumes") => match backend.list_volumes(&scope) {
             Ok(vols) => write_http(
                 &mut writer,
                 200,
@@ -215,7 +234,7 @@ where
             if let Err(err) = validate_name(name) {
                 return write_err(&mut writer, 400, "Bad Request", &format!("{err:#}"));
             }
-            match backend.delete_volume(name) {
+            match backend.delete_volume(&scope, name) {
                 Ok(true) => write_http(&mut writer, 200, "OK", br#"{"deleted":true}"#),
                 Ok(false) => write_err(&mut writer, 404, "Not Found", "volume not found"),
                 Err(err) => write_err(&mut writer, 409, "Conflict", &format!("{err:#}")),
@@ -227,7 +246,7 @@ where
                 .query
                 .split('&')
                 .any(|kv| kv == "force=1" || kv == "force=true");
-            if backend.cancel(id, force) {
+            if backend.cancel(&scope, id, force) {
                 write_http(&mut writer, 200, "OK", br#"{"cancelled":true}"#)
             } else {
                 write_err(&mut writer, 404, "Not Found", "run not active")
@@ -248,11 +267,11 @@ where
             }
             let framed = req.query.split('&').any(|kv| kv == "stream=framed");
             if framed {
-                watch_caller(backend, |caller| {
-                    handle_framed_pipe(br, writer, backend, &request, caller)
+                watch_caller(backend, &scope, |caller| {
+                    handle_framed_pipe(br, writer, backend, &scope, &request, caller)
                 })
             } else {
-                handle_ndjson_pipe(&mut writer, backend, &request)
+                handle_ndjson_pipe(&mut writer, backend, &scope, &request)
             }
         }
         _ => write_err(&mut writer, 404, "Not Found", "unknown endpoint"),
@@ -262,10 +281,11 @@ where
 fn handle_ndjson_pipe<B: SandboxBackend, W: Write>(
     writer: &mut W,
     backend: &B,
+    scope: &Scope,
     request: &RunRequest,
 ) -> Result<()> {
     let mut events: Vec<RunEvent> = Vec::new();
-    let outcome = backend.run(request, RunIo::discard(), Box::new(|_| {}));
+    let outcome = backend.run(scope, request, RunIo::discard(), Box::new(|_| {}));
     write!(
         writer,
         "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n"
@@ -318,6 +338,7 @@ fn handle_framed_pipe<B, R, W>(
     reader: R,
     writer: W,
     backend: &B,
+    scope: &Scope,
     request: &RunRequest,
     caller: Caller,
 ) -> Result<()>
@@ -350,6 +371,7 @@ where
     let on_stderr = output(StdioFrame::Stderr);
     let (s_start, started_caller) = (state.clone(), caller.clone());
     let outcome = backend.run(
+        scope,
         request,
         RunIo {
             stdin: Some(rx),
@@ -472,18 +494,19 @@ fn parse_http_response<R: Read>(reader: R) -> Result<(u16, Option<String>, Vec<u
 }
 
 // [spec:ars:req:sandbox.daemon.admission]
+// [spec:ars:req:sandbox.daemon.trust-domain]
 #[cfg(windows)]
 fn serve_pipe_loop<B: SandboxBackend>(
     socket_path: &Path,
     backend: Arc<B>,
-    allowed_sids: &[String],
+    access: Access,
     limits: Limits,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
     use std::sync::atomic::Ordering;
 
     validate_pipe_path(socket_path)?;
-    let sddl = build_pipe_sddl(allowed_sids)?;
+    let sddl = build_pipe_sddl(&access.allowed_sids)?;
     let admission = Admission::new(limits);
 
     while !shutdown.load(Ordering::Acquire) {
@@ -501,17 +524,27 @@ fn serve_pipe_loop<B: SandboxBackend>(
         };
         let backend = backend.clone();
         let admission = admission.clone();
+        let access = access.clone();
         let spawned = thread::Builder::new()
             .name("arsonist-daemon".into())
             .spawn(move || {
                 let mut admitted = admitted;
                 let writer = pipe.clone();
+                let identify = || {
+                    access.admit_pipe_client(|| {
+                        let client = pipe
+                            .client_identity()
+                            .context("identifying the pipe client")?;
+                        Ok((client.sid, client.system))
+                    })
+                };
                 let _ = handle_stream_request(
                     pipe.clone(),
                     writer,
                     &*backend,
                     &admission,
                     &mut admitted,
+                    identify,
                 );
                 pipe.cancel_io();
                 // Dropping the last handle waits for the peer to read the
@@ -533,17 +566,17 @@ fn serve_pipe_loop<B: SandboxBackend>(
 pub fn serve_until<B: SandboxBackend>(
     socket_path: &Path,
     backend: Arc<B>,
-    allowed_sids: Vec<String>,
+    access: Access,
     limits: Limits,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
     #[cfg(windows)]
     {
-        serve_pipe_loop(socket_path, backend, &allowed_sids, limits, shutdown)
+        serve_pipe_loop(socket_path, backend, access, limits, shutdown)
     }
     #[cfg(not(windows))]
     {
-        let _ = (socket_path, backend, allowed_sids, limits, shutdown);
+        let _ = (socket_path, backend, access, limits, shutdown);
         bail!("Windows named-pipe daemon requires Windows")
     }
 }
@@ -724,6 +757,7 @@ mod tests {
     impl SandboxBackend for StubBackend {
         fn run(
             &self,
+            _scope: &Scope,
             _request: &RunRequest,
             mut io: RunIo,
             on_started: Box<dyn FnOnce(&str) + Send>,
@@ -740,22 +774,24 @@ mod tests {
                 cancelled: false,
             })
         }
-        fn cancel(&self, id: &str, _force: bool) -> bool {
-            id == "run-win-1"
+        fn cancel(&self, scope: &Scope, id: &str, _force: bool) -> bool {
+            id == "run-win-1" && scope.reaches(None)
         }
         fn cancel_all(&self, _force: bool) {}
-        fn list_runs(&self) -> Vec<ActiveRunInfo> {
-            vec![ActiveRunInfo {
+        fn list_runs(&self, scope: &Scope) -> Vec<ActiveRunInfo> {
+            let run = ActiveRunInfo {
                 id: "run-win-1".into(),
                 image: "mcr.microsoft.com/windows/servercore:ltsc2025".into(),
                 slot: "sandbox-1".into(),
                 started_at_unix: 1,
-            }]
+                owner: None,
+            };
+            scope.reaches(None).then_some(run).into_iter().collect()
         }
-        fn list_volumes(&self) -> Result<Vec<VolumeInfo>> {
+        fn list_volumes(&self, _scope: &Scope) -> Result<Vec<VolumeInfo>> {
             Ok(vec![])
         }
-        fn delete_volume(&self, _name: &str) -> Result<bool> {
+        fn delete_volume(&self, _scope: &Scope, _name: &str) -> Result<bool> {
             Ok(false)
         }
     }
@@ -846,8 +882,14 @@ mod tests {
     ) -> (Result<()>, SharedBuf) {
         let out = SharedBuf::default();
         let mut admitted = admission.requests.try_acquire().unwrap();
-        let res =
-            handle_stream_request(request, out.clone(), &StubBackend, admission, &mut admitted);
+        let res = handle_stream_request(
+            request,
+            out.clone(),
+            &StubBackend,
+            admission,
+            &mut admitted,
+            || Ok(Scope::All),
+        );
         (res, out)
     }
 
@@ -863,6 +905,7 @@ mod tests {
             &StubBackend,
             &admission,
             &mut admitted,
+            || Ok(Scope::All),
         )
         .unwrap();
         drop(admitted);
@@ -901,6 +944,7 @@ mod tests {
             &StubBackend,
             &admission,
             &mut admitted,
+            || Ok(Scope::All),
         )
         .unwrap();
         drop(admitted);
@@ -995,5 +1039,35 @@ mod tests {
             (admission.requests.held(), admission.streams.held()),
             (0, 0)
         );
+    }
+
+    // [spec:ars:req:sandbox.daemon.trust-domain/test]
+    #[test]
+    fn pipe_handler_binds_requests_to_the_client() {
+        let admission = admission(4, Duration::from_secs(5));
+        let sid = "S-1-5-21-100-200-300-1001".to_owned();
+        let peer = Scope::Tenant(crate::sandbox::trust::Tenant::try_from(sid).unwrap());
+        let ask = |request: &[u8], scope: Result<Scope>| {
+            let out = SharedBuf::default();
+            let mut admitted = admission.requests.try_acquire().unwrap();
+            let res = handle_stream_request(
+                Cursor::new(request.to_vec()),
+                out.clone(),
+                &StubBackend,
+                &admission,
+                &mut admitted,
+                move || scope,
+            );
+            (res, out.text())
+        };
+        let runs = b"GET /v1/runs HTTP/1.1\r\n\r\n";
+        assert!(ask(runs, Ok(Scope::All)).1.contains("run-win-1"));
+        let (_, own) = ask(runs, Ok(peer.clone()));
+        assert!(own.ends_with("[]"), "{own}");
+        let (_, cancel) = ask(b"POST /v1/runs/run-win-1/cancel HTTP/1.1\r\n\r\n", Ok(peer));
+        assert!(cancel.starts_with("HTTP/1.1 404 "), "{cancel}");
+        let (res, anonymous) = ask(runs, Err(anyhow::anyhow!("anonymous client")));
+        assert!(res.is_err());
+        assert!(anonymous.starts_with("HTTP/1.1 403 "), "{anonymous}");
     }
 }

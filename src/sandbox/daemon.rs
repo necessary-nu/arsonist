@@ -44,9 +44,12 @@ use crate::sandbox::io::{StdioFrame, read_frame, write_frame};
 #[cfg(unix)]
 use crate::sandbox::runtime::StdinInput;
 #[cfg(unix)]
+use crate::sandbox::trust::Access;
+#[cfg(unix)]
 use crate::sandbox::volumes::validate_name;
 use crate::sandbox::{
     runtime::{ActiveRunInfo, RunIo, RunOutcome, RunRequest, SandboxManager},
+    trust::Scope,
     volumes::VolumeInfo,
 };
 #[cfg(unix)]
@@ -87,48 +90,52 @@ pub struct HealthStatus {
     pub active_runs: usize,
 }
 
+/// What the daemon serves, each operation within the caller's scope.
+// [spec:ars:req:sandbox.daemon.trust-domain]
 pub trait SandboxBackend: Send + Sync + 'static {
     fn run(
         &self,
+        scope: &Scope,
         request: &RunRequest,
         io: RunIo,
         on_started: Box<dyn FnOnce(&str) + Send>,
     ) -> Result<RunOutcome>;
-    fn cancel(&self, id: &str, force: bool) -> bool;
+    fn cancel(&self, scope: &Scope, id: &str, force: bool) -> bool;
     fn cancel_all(&self, force: bool);
-    fn list_runs(&self) -> Vec<ActiveRunInfo>;
-    fn list_volumes(&self) -> Result<Vec<VolumeInfo>>;
-    fn delete_volume(&self, name: &str) -> Result<bool>;
+    fn list_runs(&self, scope: &Scope) -> Vec<ActiveRunInfo>;
+    fn list_volumes(&self, scope: &Scope) -> Result<Vec<VolumeInfo>>;
+    fn delete_volume(&self, scope: &Scope, name: &str) -> Result<bool>;
 }
 
 impl SandboxBackend for SandboxManager {
     fn run(
         &self,
+        scope: &Scope,
         request: &RunRequest,
         io: RunIo,
         on_started: Box<dyn FnOnce(&str) + Send>,
     ) -> Result<RunOutcome> {
-        self.run_ephemeral(request, io, on_started)
+        self.run_ephemeral_in(scope, request, io, on_started)
     }
 
-    fn cancel(&self, id: &str, force: bool) -> bool {
-        SandboxManager::cancel(self, id, force)
+    fn cancel(&self, scope: &Scope, id: &str, force: bool) -> bool {
+        self.cancel_in(scope, id, force)
     }
 
     fn cancel_all(&self, force: bool) {
         SandboxManager::cancel_all(self, force);
     }
 
-    fn list_runs(&self) -> Vec<ActiveRunInfo> {
-        SandboxManager::list_runs(self)
+    fn list_runs(&self, scope: &Scope) -> Vec<ActiveRunInfo> {
+        self.list_runs_in(scope)
     }
 
-    fn list_volumes(&self) -> Result<Vec<VolumeInfo>> {
-        self.volumes().list()
+    fn list_volumes(&self, scope: &Scope) -> Result<Vec<VolumeInfo>> {
+        self.volumes_in(scope).list()
     }
 
-    fn delete_volume(&self, name: &str) -> Result<bool> {
-        self.volumes().delete(name)
+    fn delete_volume(&self, scope: &Scope, name: &str) -> Result<bool> {
+        self.volumes_in(scope).delete(name)
     }
 }
 
@@ -205,12 +212,11 @@ pub fn bind_socket(path: &Path) -> Result<UnixListener> {
 pub fn serve_until<B: SandboxBackend>(
     socket_path: &Path,
     backend: Arc<B>,
-    allowed_uids: Vec<u32>,
+    access: Access,
     limits: Limits,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
     let listener = bind_socket(socket_path)?;
-    let server_uid = nix::unistd::geteuid().as_raw();
     let admission = Admission::new(limits);
     info!("sandbox daemon listening at {}", socket_path.display());
 
@@ -225,7 +231,7 @@ pub fn serve_until<B: SandboxBackend>(
                 };
                 let _ = stream.set_nonblocking(false);
                 let backend = backend.clone();
-                let allowed = allowed_uids.clone();
+                let access = access.clone();
                 let admission = admission.clone();
                 let spawned =
                     thread::Builder::new()
@@ -236,8 +242,7 @@ pub fn serve_until<B: SandboxBackend>(
                             if let Err(err) = handle_connection(
                                 stream,
                                 &*backend,
-                                &allowed,
-                                server_uid,
+                                &access,
                                 &admission,
                                 &mut admitted,
                             ) {
@@ -420,19 +425,18 @@ fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
 fn handle_connection<B: SandboxBackend>(
     mut stream: UnixStream,
     backend: &B,
-    allowed_uids: &[u32],
-    server_uid: u32,
+    access: &Access,
     admission: &Admission,
     admitted: &mut Permit,
 ) -> Result<()> {
     // A peer that never reads an answer must not hold its place forever.
     stream.set_write_timeout(Some(admission.request_timeout))?;
     let uid = peer_uid(&stream)?;
-    if !uid_permitted(uid, allowed_uids, server_uid) {
+    let Some(scope) = access.admit_uid(uid) else {
         let res = write_error(&mut stream, 403, "Forbidden", "peer uid not permitted");
         linger_close(&mut stream);
         return res;
-    }
+    };
 
     let mut reader = BufReader::new(Deadline::new(
         stream.try_clone()?,
@@ -458,12 +462,14 @@ fn handle_connection<B: SandboxBackend>(
             let status = HealthStatus {
                 ok: true,
                 version: env!("CARGO_PKG_VERSION").into(),
-                active_runs: backend.list_runs().len(),
+                active_runs: backend.list_runs(&scope).len(),
             };
             write_json_response(&mut stream, 200, "OK", &status)
         }
-        ("GET", "/v1/runs") => write_json_response(&mut stream, 200, "OK", &backend.list_runs()),
-        ("GET", "/v1/volumes") => match backend.list_volumes() {
+        ("GET", "/v1/runs") => {
+            write_json_response(&mut stream, 200, "OK", &backend.list_runs(&scope))
+        }
+        ("GET", "/v1/volumes") => match backend.list_volumes(&scope) {
             Ok(list) => write_json_response(&mut stream, 200, "OK", &list),
             Err(e) => write_error(&mut stream, 500, "Internal Server Error", &format!("{e:#}")),
         },
@@ -472,7 +478,7 @@ fn handle_connection<B: SandboxBackend>(
             if let Err(e) = validate_name(name) {
                 return write_error(&mut stream, 400, "Bad Request", &format!("{e:#}"));
             }
-            match backend.delete_volume(name) {
+            match backend.delete_volume(&scope, name) {
                 Ok(true) => write_json_response(
                     &mut stream,
                     200,
@@ -494,7 +500,7 @@ fn handle_connection<B: SandboxBackend>(
         ("POST", path) if path.starts_with("/v1/runs/") && path.ends_with("/cancel") => {
             let id = &path["/v1/runs/".len()..path.len() - "/cancel".len()];
             let force = matches!(query_param(&req.query, "force"), Some("1" | "true"));
-            if backend.cancel(id, force) {
+            if backend.cancel(&scope, id, force) {
                 write_json_response(
                     &mut stream,
                     200,
@@ -529,11 +535,11 @@ fn handle_connection<B: SandboxBackend>(
             }
             stream.set_write_timeout(None)?;
             let framed = query_param(&req.query, "stream") == Some("framed");
-            watch_caller(backend, |caller| {
+            watch_caller(backend, &scope, |caller| {
                 if framed {
-                    handle_framed_run(reader, stream, backend, &run_req, caller)
+                    handle_framed_run(reader, stream, backend, &scope, &run_req, caller)
                 } else {
-                    handle_ndjson_run(stream, backend, &run_req, caller)
+                    handle_ndjson_run(stream, backend, &scope, &run_req, caller)
                 }
             })
         }
@@ -556,6 +562,7 @@ fn write_ndjson_event(writer: &Mutex<UnixStream>, event: &RunEvent, caller: &Cal
 fn handle_ndjson_run<B: SandboxBackend>(
     mut stream: UnixStream,
     backend: &B,
+    scope: &Scope,
     request: &RunRequest,
     caller: Caller,
 ) -> Result<()> {
@@ -588,6 +595,7 @@ fn handle_ndjson_run<B: SandboxBackend>(
     };
 
     let result = backend.run(
+        scope,
         request,
         io,
         Box::new(move |id| {
@@ -615,6 +623,7 @@ fn handle_framed_run<B: SandboxBackend>(
     reader: RequestReader,
     stream: UnixStream,
     backend: &B,
+    scope: &Scope,
     request: &RunRequest,
     caller: Caller,
 ) -> Result<()> {
@@ -646,6 +655,7 @@ fn handle_framed_run<B: SandboxBackend>(
     };
 
     let result = backend.run(
+        scope,
         request,
         io,
         Box::new(move |id| {
@@ -1015,6 +1025,7 @@ mod tests {
     impl SandboxBackend for MockBackend {
         fn run(
             &self,
+            _scope: &Scope,
             request: &RunRequest,
             mut io: RunIo,
             on_started: Box<dyn FnOnce(&str) + Send>,
@@ -1043,7 +1054,7 @@ mod tests {
             })
         }
 
-        fn cancel(&self, id: &str, force: bool) -> bool {
+        fn cancel(&self, _scope: &Scope, id: &str, force: bool) -> bool {
             if id == "run-1-sandbox-1" {
                 self.cancelled.lock().unwrap().push((id.to_owned(), force));
                 true
@@ -1056,20 +1067,21 @@ mod tests {
             self.cancelled.lock().unwrap().push(("*".into(), force));
         }
 
-        fn list_runs(&self) -> Vec<ActiveRunInfo> {
+        fn list_runs(&self, _scope: &Scope) -> Vec<ActiveRunInfo> {
             vec![ActiveRunInfo {
                 id: "run-1-sandbox-1".into(),
                 image: "ghcr.io/example/acp:latest".into(),
                 slot: "sandbox-1".into(),
                 started_at_unix: 1_700_000_000,
+                owner: None,
             }]
         }
 
-        fn list_volumes(&self) -> Result<Vec<VolumeInfo>> {
+        fn list_volumes(&self, _scope: &Scope) -> Result<Vec<VolumeInfo>> {
             self.volumes.list()
         }
 
-        fn delete_volume(&self, name: &str) -> Result<bool> {
+        fn delete_volume(&self, _scope: &Scope, name: &str) -> Result<bool> {
             self.volumes.delete(name)
         }
     }
@@ -1133,7 +1145,12 @@ mod tests {
         let backend_bg = backend.clone();
         let shutdown_bg = shutdown.clone();
         let server = thread::spawn(move || {
-            serve_until(&sock_bg, backend_bg, vec![], LIMITS, shutdown_bg).unwrap();
+            let access = Access {
+                allowed_uids: vec![],
+                system_uid: nix::unistd::geteuid().as_raw(),
+                trust: crate::config::DaemonTrust::PerPeer,
+            };
+            serve_until(&sock_bg, backend_bg, access, LIMITS, shutdown_bg).unwrap();
         });
         wait_for_socket(&sock);
 
@@ -1224,7 +1241,12 @@ mod tests {
         let sock_bg = sock.clone();
         let shutdown_bg = shutdown.clone();
         let server = thread::spawn(move || {
-            serve_until(&sock_bg, backend, disallowed, LIMITS, shutdown_bg).unwrap();
+            let access = Access {
+                allowed_uids: disallowed,
+                system_uid: nix::unistd::geteuid().as_raw(),
+                trust: crate::config::DaemonTrust::PerPeer,
+            };
+            serve_until(&sock_bg, backend, access, LIMITS, shutdown_bg).unwrap();
         });
         wait_for_socket(&sock);
 

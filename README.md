@@ -56,7 +56,7 @@ Built for services that need one hardware-isolated VM per request without granti
   - `none` — no NIC on Linux or Windows, no uplink on macOS; all egress dropped while stdio and bridges keep working.
   - `egress` — internet uplink only; host, other slots, loopback, and broadcast denied (nftables on Linux, `smoltcp` uplink on macOS, HNS NAT + VFP ACLs on Windows).
   - `allowlist` — default-deny egress except explicitly listed IPv4 CIDRs and host-resolved hostnames.
-- **Local daemon (`arsonist serve`)**: mode `0660` Unix socket with `SO_PEERCRED` / `getpeereid` peer-UID access control on Linux/macOS, or an SDDL-protected overlapped full-duplex named pipe (`\\.\pipe\arsonist`) with `allowed_sids` on Windows, so unprivileged apps can launch VMs safely. It serves at most `max_requests` connections and `max_streams` streaming runs at once, turning the rest away before starting a thread for them, and gives each peer `request_timeout_secs` to send its whole request; a run whose caller hangs up is drained.
+- **Local daemon (`arsonist serve`)**: mode `0660` Unix socket with `SO_PEERCRED` / `getpeereid` peer-UID access control on Linux/macOS, or an SDDL-protected overlapped full-duplex named pipe (`\\.\pipe\arsonist`) with `allowed_sids` on Windows, so unprivileged apps can launch VMs safely. It serves at most `max_requests` connections and `max_streams` streaming runs at once, turning the rest away before starting a thread for them, and gives each peer `request_timeout_secs` to send its whole request; a run whose caller hangs up is drained. Each peer UID or SID reaches only the runs it started and its own volumes, however many peers are allowed; `trust = "shared"` declares every allowed peer a mutually trusted administrator of every run and the shared volumes.
 
 ### OpenBao SSH signing (`[ssh_agent]`)
 
@@ -158,7 +158,7 @@ Add a `[sandbox]` block to your config:
 [sandbox]
 socket = "/run/arsonist/daemon.sock"   # or \\.\pipe\arsonist with allowed_sids on Windows
 max_concurrent = 4
-allowed_uids = [1000]
+allowed_uids = [1000]                  # each peer sees only its own runs and volumes
 memory = "2G"
 timeout_secs = 1800
 

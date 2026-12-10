@@ -15,6 +15,7 @@ use std::{
 use super::SandboxBackend;
 use crate::{
     config,
+    sandbox::trust::Scope,
     sandbox::{
         io::{StdioFrame, read_frame},
         runtime::StdinInput,
@@ -243,6 +244,7 @@ impl Drop for Finish {
 // [spec:ars:req:sandbox.daemon.admission]
 pub(crate) fn watch_caller<B: SandboxBackend, T>(
     backend: &B,
+    caller_scope: &Scope,
     stream: impl FnOnce(Caller) -> T,
 ) -> T {
     let (tx, rx) = mpsc::channel();
@@ -257,7 +259,7 @@ pub(crate) fn watch_caller<B: SandboxBackend, T>(
                     Watch::Finished => return,
                 }
                 if gone && let Some(id) = id.take() {
-                    backend.cancel(&id, false);
+                    backend.cancel(caller_scope, &id, false);
                 }
             }
         });
@@ -327,6 +329,7 @@ mod tests {
     impl SandboxBackend for Recorder {
         fn run(
             &self,
+            _scope: &Scope,
             _: &RunRequest,
             mut io: RunIo,
             on_started: Box<dyn FnOnce(&str) + Send>,
@@ -343,19 +346,29 @@ mod tests {
                 cancelled: false,
             })
         }
-        fn cancel(&self, id: &str, force: bool) -> bool {
+        fn cancel(&self, _scope: &Scope, id: &str, force: bool) -> bool {
             self.cancelled.lock().unwrap().push((id.to_owned(), force));
             true
         }
         fn cancel_all(&self, _: bool) {}
-        fn list_runs(&self) -> Vec<ActiveRunInfo> {
+        fn list_runs(&self, _scope: &Scope) -> Vec<ActiveRunInfo> {
             vec![]
         }
-        fn list_volumes(&self) -> anyhow::Result<Vec<VolumeInfo>> {
+        fn list_volumes(&self, _scope: &Scope) -> anyhow::Result<Vec<VolumeInfo>> {
             Ok(vec![])
         }
-        fn delete_volume(&self, _: &str) -> anyhow::Result<bool> {
+        fn delete_volume(&self, _scope: &Scope, _: &str) -> anyhow::Result<bool> {
             Ok(false)
+        }
+    }
+
+    /// Admits only this process's UID, which is the daemon's own.
+    #[cfg(unix)]
+    fn own_access() -> crate::sandbox::trust::Access {
+        crate::sandbox::trust::Access {
+            allowed_uids: vec![],
+            system_uid: nix::unistd::geteuid().as_raw(),
+            trust: config::DaemonTrust::PerPeer,
         }
     }
 
@@ -404,7 +417,7 @@ mod tests {
             let server = {
                 let (sock, backend, shutdown) = (sock.clone(), backend.clone(), shutdown.clone());
                 thread::spawn(move || {
-                    serve_until(&sock, backend, vec![], limits, shutdown).unwrap()
+                    serve_until(&sock, backend, own_access(), limits, shutdown).unwrap()
                 })
             };
             eventually("the daemon listening", || sock.exists().then_some(()));
@@ -480,18 +493,18 @@ mod tests {
     #[test]
     fn abandoned_runs_drain_once_started() {
         let backend = Recorder::default();
-        watch_caller(&backend, |caller| {
+        watch_caller(&backend, &Scope::All, |caller| {
             caller.gone();
             caller.started("run-1");
             caller.gone();
         });
-        watch_caller(&backend, |caller| {
+        watch_caller(&backend, &Scope::All, |caller| {
             caller.started("run-2");
             caller.gone();
         });
-        watch_caller(&backend, |caller| caller.started("run-3"));
+        watch_caller(&backend, &Scope::All, |caller| caller.started("run-3"));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            watch_caller(&backend, |caller| {
+            watch_caller(&backend, &Scope::All, |caller| {
                 caller.started("run-4");
                 panic!("handler failed");
             })
