@@ -168,6 +168,7 @@ volumes = "400G"
 
     // [spec:ars:syn:host.config.pool-table+2/test]
     // [spec:ars:req:stack.host/test]
+    #[cfg(unix)]
     #[test]
     fn a_host_with_stacks_needs_no_pools() {
         let c = parse(STACKS).unwrap();

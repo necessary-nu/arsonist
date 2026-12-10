@@ -2976,6 +2976,22 @@ children (
                 id stacks.windows-tests
                 title "Keep Unix-path stack tests off Windows"
                 kind @fix
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T12:19:26.927661321Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T12:21:32.696799215Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

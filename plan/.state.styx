@@ -359,6 +359,7 @@ assertions (
     {id stacks.lock-release, kind @complete, author "brendan@necessary.nu", at 2026-12-10T09:16:00.593121927Z}
     {id stacks.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-10T08:00:53.162743817Z}
     {id stacks.store-name, kind @complete, author "brendan@necessary.nu", at 2026-12-10T09:58:42.888900708Z}
+    {id stacks.windows-tests, kind @complete, author "brendan@necessary.nu", at 2026-12-10T12:21:32.696799215Z}
     {id windows-kvm.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-08T19:10:01.703228254Z}
     {id windows-kvm.docs-update, kind @complete, author "brendan@necessary.nu", at 2026-12-08T23:18:36.871937121Z}
     {id windows-kvm.finalize-layers-command, kind @complete, author "brendan@necessary.nu", at 2026-12-10T11:24:42.959040538Z}

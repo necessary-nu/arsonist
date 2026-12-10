@@ -596,6 +596,7 @@ mod tests {
 
     // [spec:ars:def:stack.file/test]
     // [spec:ars:syn:stack.file.syntax/test]
+    #[cfg(unix)]
     #[test]
     fn the_design_stack_parses_field_by_field() {
         let s = parse(&cicada()).unwrap();
@@ -894,6 +895,7 @@ mod tests {
     }
 
     // [spec:ars:syn:stack.file.syntax/test]
+    #[cfg(unix)]
     #[test]
     fn relative_host_paths_resolve_against_stack_dir() {
         let fields = r#"files = [{ host = "conf/a.toml", guest = "/a" }, { host = "/etc/b", guest = "/b" }, { host = "../shared/c", guest = "/c" }]
@@ -925,6 +927,7 @@ env_files = { TOKEN = "secrets/token", ABS = "/run/token" }"#;
     }
 
     // [spec:ars:syn:stack.file.syntax/test]
+    #[cfg(unix)]
     #[test]
     fn values_are_literal() {
         let fields = r#"command = ["sh", "-c", "echo ${HOME} $(id)"]
