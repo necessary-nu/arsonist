@@ -16,11 +16,11 @@ use std::time::Duration;
 #[cfg(target_os = "linux")]
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use crate::config::Config;
 use crate::host::resolve_ovmf_pair;
-use crate::images::{self, Version, windows as win_images};
+use crate::images::{Version, windows as win_images};
 use crate::net::SlotAddress;
 use crate::protocol::VmInfo;
 use crate::sandbox::io::GuestEndpoint;
@@ -203,12 +203,7 @@ pub fn run(
     cancel: &CancelToken,
 ) -> Result<RunOutcome> {
     config.backend.check_host()?;
-    let image = images::current_image(config, &validated.image)?.with_context(|| {
-        format!(
-            "image {} is not installed; run `arsonist images pull {}`",
-            validated.image, validated.image
-        )
-    })?;
+    let image = validated.image_version()?.clone();
 
     let boot_dir = slot.boot_dir(config);
     let _ = fs::remove_dir_all(&boot_dir);
@@ -572,6 +567,7 @@ fn spawn_vsock_bridge_relay(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::images;
     use crate::sandbox::io::{HostEndpoint, ResolvedBridge};
     use crate::sandbox::runtime::SlotAllocator;
     use crate::sandbox::volumes::VolumeStore;
@@ -615,6 +611,8 @@ mod tests {
             io_engine: crate::config::IoEngine::Sync,
             labels: Default::default(),
             ssh_agent: false,
+            boot_image: None,
+            boot_kernel: None,
         };
         let vols = vec![(
             PathBuf::from("/var/lib/arsonist/volumes/tenant_a.img"),

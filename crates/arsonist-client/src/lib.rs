@@ -12,6 +12,7 @@
 mod client;
 mod health;
 mod http;
+mod images;
 mod io;
 mod labels;
 #[cfg(windows)]
@@ -28,6 +29,7 @@ pub use health::{
     KernelStatus, MIN_CLIENT_API_VERSION, MIN_DAEMON_API_VERSION, Problem, UnsupportedDaemon,
 };
 pub use http::{DaemonError, STARTED_HEADER};
+pub use images::{ImageInfo, PullRequest, PulledImage, validate_reference};
 pub use io::{OutputSink, RunIo, StdinInput};
 pub use labels::{Labels, MAX_LABEL_KEY, MAX_LABEL_VALUE, MAX_LABELS, validate_labels};
 pub use wire::{

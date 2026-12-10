@@ -33,6 +33,9 @@ allowed_sids = []
 # volumes. "shared" declares every allowed client a mutually trusted
 # administrator of every run and the shared volumes.
 trust = "per-peer"
+# The image references runs and pulls may name, `*` for any run of
+# characters; peers pull through the daemon only once this is set.
+# images = ["ghcr.io/example/*"]
 memory = "2G"
 # The most a run may ask for; memory and vcpus unless set.
 # max_memory = "8G"

@@ -37,9 +37,12 @@ impl SandboxBackend for StubBackend {
         _peer: &crate::sandbox::trust::Peer,
         _request: &RunRequest,
         mut io: RunIo,
-        on_started: Box<dyn FnOnce(&str) + Send>,
+        on_started: Box<dyn FnOnce(&arsonist_client::Started) + Send>,
     ) -> Result<RunOutcome> {
-        on_started("run-win-1");
+        on_started(&arsonist_client::Started {
+            id: "run-win-1".into(),
+            ..Default::default()
+        });
         if let Some(rx) = io.stdin.take()
             && let Ok(StdinInput::Data(b)) = rx.recv()
         {

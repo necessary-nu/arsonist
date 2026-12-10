@@ -377,8 +377,7 @@ pub fn run(
     cancel: &CancelToken,
 ) -> Result<RunOutcome> {
     config.backend.check_host()?;
-    let image = images::current_image(config, &validated.image)?
-        .with_context(|| format!("image {} is not installed", validated.image))?;
+    let image = validated.image_version()?.clone();
 
     let boot_dir = slot.boot_dir(config);
     reset_boot_dir(&boot_dir)?;
@@ -812,6 +811,8 @@ mod tests {
             io_engine: crate::config::IoEngine::Sync,
             labels: Default::default(),
             ssh_agent: false,
+            boot_image: None,
+            boot_kernel: None,
         };
         let clone = BootClone::Container {
             layers: vec![PathBuf::from(r"C:\layers\0")],

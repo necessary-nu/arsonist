@@ -197,8 +197,7 @@ pub(crate) fn run(
     mut io: RunIo,
     cancel: &CancelToken,
 ) -> Result<RunOutcome> {
-    let image = images::current_image(config, &validated.image)?
-        .with_context(|| format!("image {} is not installed", validated.image))?;
+    let image = validated.image_version()?.clone();
     let macos = image
         .meta
         .macos

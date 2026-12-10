@@ -262,14 +262,23 @@ pub enum RunEvent {
     },
 }
 
-/// A run that has started: its ID and the labels its request carried. A
-/// framed run's `101` answer carries it as JSON in `X-Arsonist-Started`.
+/// A run that has started, told before its guest runs anything: its ID,
+/// the labels its request carried, and the generations it boots. A framed
+/// run's `101` answer carries it as JSON in `X-Arsonist-Started`.
 // [spec:ars:req:sandbox.run.labels]
+// [spec:ars:req:sandbox.daemon.images]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Started {
     pub id: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: Labels,
+    /// The pinned image the run boots, `registry/repository@sha256:…`, or
+    /// a local image's generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// The pinned kernel a Linux run boots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kernel: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

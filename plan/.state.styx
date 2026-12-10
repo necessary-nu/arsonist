@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T18:14:41.945279638Z
+last_sync_at 2026-12-10T18:24:37.102784977Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -700,6 +700,13 @@ impl_evidence (
     ), rule_versions_seen (
         {id sandbox.daemon.api-version, version 0}
         {id sandbox.daemon.readiness, version 0}
+    )}
+    {id daemon-api.images, covered_rules (
+        sandbox.daemon.images
+    ), covered_claims (
+        {impl_name main, rule sandbox.daemon.images}
+    ), rule_versions_seen (
+        {id sandbox.daemon.images, version 0}
     )}
     {id daemon-api.runs, covered_rules (
         sandbox.run.labels

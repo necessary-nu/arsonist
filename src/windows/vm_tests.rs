@@ -99,9 +99,12 @@ fn sddl_named_pipe_daemon_round_trip() {
             _peer: &crate::sandbox::trust::Peer,
             _request: &RunRequest,
             mut io: RunIo,
-            on_started: Box<dyn FnOnce(&str) + Send>,
+            on_started: Box<dyn FnOnce(&arsonist_client::Started) + Send>,
         ) -> anyhow::Result<RunOutcome> {
-            on_started("e2e-win-run");
+            on_started(&arsonist_client::Started {
+                id: "e2e-win-run".into(),
+                ..Default::default()
+            });
             if let Some(rx) = io.stdin.take()
                 && let Ok(StdinInput::Data(b)) = rx.recv()
             {

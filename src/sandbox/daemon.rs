@@ -37,7 +37,7 @@ use self::routes::{handle_request, write_error};
 #[cfg(unix)]
 use crate::sandbox::trust::Access;
 use crate::sandbox::{
-    runtime::{ActiveRunInfo, RunIo, RunOutcome, RunRequest, SandboxManager},
+    runtime::{ActiveRunInfo, RunIo, RunOutcome, RunRequest, SandboxManager, Started},
     trust::{Peer, Scope},
     volumes::VolumeInfo,
 };
@@ -46,25 +46,39 @@ use crate::{info, warn};
 pub use arsonist_client::transport::ReadTimeout;
 #[cfg(unix)]
 pub use arsonist_client::unix::{peer_uid, server_uid_trusted};
-pub use arsonist_client::{Client, DaemonError, HealthStatus, RunEvent};
+pub use arsonist_client::{Client, DaemonError, HealthStatus, ImageInfo, PulledImage, RunEvent};
 
 /// What the daemon serves, each operation within the caller's scope.
 // [spec:ars:req:sandbox.daemon.trust-domain]
 pub trait SandboxBackend: Send + Sync + 'static {
-    /// Start a run for `peer`, calling `on_started` with its ID before the
-    /// guest boots.
+    /// Start a run for `peer`, telling `on_started` of it and the
+    /// generations it boots before its guest runs anything.
     fn run(
         &self,
         peer: &Peer,
         request: &RunRequest,
         io: RunIo,
-        on_started: Box<dyn FnOnce(&str) + Send>,
+        on_started: Box<dyn FnOnce(&Started) + Send>,
     ) -> Result<RunOutcome>;
     fn cancel(&self, scope: &Scope, id: &str, force: bool) -> bool;
     fn cancel_all(&self, force: bool);
     fn list_runs(&self, scope: &Scope) -> Vec<ActiveRunInfo>;
     fn list_volumes(&self, scope: &Scope) -> Result<Vec<VolumeInfo>>;
     fn delete_volume(&self, scope: &Scope, name: &str) -> Result<bool>;
+
+    /// Pull and convert an image for `peer`.
+    // [spec:ars:req:sandbox.daemon.images]
+    fn pull_image(&self, peer: &Peer, reference: &str) -> Result<PulledImage> {
+        let _ = (peer, reference);
+        anyhow::bail!("this backend pulls no images")
+    }
+
+    /// The installed images `scope` may see.
+    // [spec:ars:req:sandbox.daemon.images]
+    fn list_images(&self, scope: &Scope) -> Result<Vec<ImageInfo>> {
+        let _ = scope;
+        Ok(Vec::new())
+    }
 
     /// The daemon's health as `scope` may see it. A backend that cannot
     /// tell whether it could boot a run says it could not.
@@ -80,7 +94,7 @@ impl SandboxBackend for SandboxManager {
         peer: &Peer,
         request: &RunRequest,
         io: RunIo,
-        on_started: Box<dyn FnOnce(&str) + Send>,
+        on_started: Box<dyn FnOnce(&Started) + Send>,
     ) -> Result<RunOutcome> {
         self.run_as(peer, request, io, on_started)
     }
@@ -107,6 +121,14 @@ impl SandboxBackend for SandboxManager {
 
     fn health(&self, scope: &Scope) -> HealthStatus {
         self.health_in(scope)
+    }
+
+    fn pull_image(&self, peer: &Peer, reference: &str) -> Result<PulledImage> {
+        self.pull_image_as(peer, reference)
+    }
+
+    fn list_images(&self, scope: &Scope) -> Result<Vec<ImageInfo>> {
+        self.list_images_in(scope)
     }
 }
 
@@ -315,12 +337,16 @@ mod tests {
             _peer: &crate::sandbox::trust::Peer,
             request: &RunRequest,
             mut io: RunIo,
-            on_started: Box<dyn FnOnce(&str) + Send>,
+            on_started: Box<dyn FnOnce(&Started) + Send>,
         ) -> Result<RunOutcome> {
             if self.fail_before_start.load(Ordering::Acquire) {
                 bail!("all 4 sandbox slots are busy");
             }
-            on_started("run-1-sandbox-1");
+            on_started(&arsonist_client::Started {
+                id: "run-1-sandbox-1".into(),
+                labels: request.labels.clone(),
+                ..Default::default()
+            });
             if let Some(rx) = io.stdin.take() {
                 let mut got = Vec::new();
                 while let Ok(item) = rx.recv() {

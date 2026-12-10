@@ -48,6 +48,7 @@ fn secrets_never_leave_the_daemon() {
         dir.display().to_string()
     );
     let config = Config::parse(&text, Path::new("c.toml"), 8).unwrap();
+    crate::sandbox::images::plant_run(&config, "ghcr.io/example/ci:1");
     let manager = Arc::new(SandboxManager::new(config.into()).unwrap());
     let sock = dir.join("daemon.sock");
     let shutdown = Arc::new(AtomicBool::new(false));
@@ -77,7 +78,7 @@ fn secrets_never_leave_the_daemon() {
         env: IndexMap::from([("TOKEN".into(), SECRET.into())]),
         files: vec![InlineFile::new("/etc/key", SECRET.as_bytes(), 0o600)],
         labels: [("job".to_string(), "1".to_string())].into(),
-        ..RunRequest::new("ghcr.io/example/missing:1")
+        ..RunRequest::new("ghcr.io/example/ci:1")
     };
     // The run starts and then fails: this host has no guest init for it.
     let mut said = Vec::new();

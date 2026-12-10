@@ -318,6 +318,11 @@ pub struct Sandbox {
     /// and the daemon's own UID. Empty: no other peer's.
     // [spec:ars:req:sandbox.run.ssh-agent-grant]
     pub ssh_agent_peers: Vec<u32>,
+    /// Canonical references, `*` for any run of characters, that runs and
+    /// pulls are limited to; empty: runs of any installed image, and pulls
+    /// by system principals and trusted peers only.
+    // [spec:ars:req:sandbox.daemon.images]
+    pub images: Vec<String>,
     /// Allowed client Windows SIDs (for example `S-1-5-21-...` or `BA`) on the
     /// named-pipe listener.
     pub allowed_sids: Vec<String>,
@@ -354,6 +359,7 @@ impl Default for Sandbox {
             max_concurrent: 4,
             allowed_uids: Vec::new(),
             ssh_agent_peers: Vec::new(),
+            images: Vec::new(),
             allowed_sids: Vec::new(),
             bridges: IndexMap::new(),
             vcpus: None,
@@ -782,6 +788,7 @@ impl Config {
             for (name, endpoint) in &sandbox.bridges {
                 crate::sandbox::io::validate_host_endpoint(name, endpoint)?;
             }
+            crate::sandbox::images::validate_patterns(&sandbox.images)?;
         }
 
         let sandbox_slots = self.sandbox.as_ref().map_or(0, |s| s.max_concurrent);

@@ -144,6 +144,11 @@ env = { BUILDKITE_AGENT_TAGS = "queue=linux" }
 # daemon's own. Empty: no other peer's run can sign with the host's key, so
 # list a provisioner's account here if its runs must.
 # ssh_agent_peers = [1000]
+# The image references runs and pulls may name, as canonical references
+# with `*` for any run of characters. Unset: runs of any installed image,
+# and only root and the daemon's own UID may pull through the daemon, with
+# the host's registry credentials.
+# images = ["ghcr.io/example/*"]
 # memory = "2G"
 # The most a run may ask for; memory and vcpus (all the host's CPUs) unless set.
 # max_memory = "8G"

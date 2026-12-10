@@ -49,6 +49,8 @@ env = { BUILDKITE_AGENT_TAGS = "queue=macos" }
 # Peer UIDs whose runs get the host's [ssh_agent], besides root's and the
 # daemon's own. Empty: no other peer's run can sign with the host's key.
 # ssh_agent_peers = [501]
+# The image references runs and pulls may name; peers pull only once set.
+# images = ["registry.example/arsonist/*"]
 # memory = "4G"
 # The most a run may ask for; memory and vcpus unless set.
 # max_memory = "8G"

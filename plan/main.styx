@@ -4046,6 +4046,14 @@ children (
                     main ([spec:ars:req:sandbox.daemon.images])
                 }
                 deps (daemon-api.runs)
+                log (
+                    {
+                        at 2026-12-10T18:16:23.872646207Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {

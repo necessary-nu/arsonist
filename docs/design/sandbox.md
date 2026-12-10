@@ -163,7 +163,8 @@ full-duplex named pipe on Windows (default `\\.\pipe\arsonist`, allowing
 - `POST /v1/runs` — request JSON (`image`, `command`, `env`, `files`,
   `volumes`, `bridges`, `network`, `timeout_secs`, `vcpus`, `memory_mib`,
   `scratch_mib`, `labels`); streams NDJSON events (`started` with the run's
-  `id` and `labels`, `stdout`, `stderr`, `exited`, `error`) or upgrades to
+  `id`, `labels` and the pinned `image` and `kernel` it boots, `stdout`,
+  `stderr`, `exited`, `error`) or upgrades to
   bidirectional framed stdio for interactive runs (like ACP), whose `101`
   carries the `started` event as JSON in `X-Arsonist-Started` beside
   `X-Arsonist-Run-Id`.
@@ -172,6 +173,10 @@ full-duplex named pipe on Windows (default `\\.\pipe\arsonist`, allowing
   before it starts is answered `503` (no slot or stream free), `409` (a
   volume in use) or `400`.
 - `POST /v1/runs/{id}/cancel` — drains (SIGTERM) or forces (`?force=1`).
+- `POST /v1/images/pull` — `{"reference": "…"}`; pulls and converts it with
+  the host's registry credentials and answers `{"reference", "pinned",
+  "changed", "kernel"}` (below).
+- `GET /v1/images` — the installed images: `reference`, `pinned`, `local`.
 - `GET /v1/volumes` — lists named volumes and sizes.
 - `DELETE /v1/volumes/{name}` — removes an unlocked volume (`409 Conflict`
   if held by an active run).
@@ -225,6 +230,38 @@ ask for at most `max_vcpus` and `max_memory_mib`, `[sandbox] max_vcpus` and
 `max_memory`, which default to the sandbox's `vcpus` and `memory`: a run
 asking for more is refused, so a peer cannot take more of the host than the
 operator chose. `max_scratch_mib` is `[sandbox] scratch`.
+
+### Images
+
+A pull takes the host's images lock, as `arsonist images pull` does, so
+pulls from every peer and the updater convert one at a time; it holds one
+of the daemon's stream places rather than a request place while it runs,
+and the client gives it an hour to answer. It answers with the reference
+spelled out (`registry/repository:tag`), the generation now current for it
+(`registry/repository@sha256:…`), whether that moved, and on Linux the
+kernel generation, which a pull converts first when there is none. Since
+the generation current for a tag is the host's, one peer's pull that moves
+`ghcr.io/x/ci:main` moves it for every peer whose next run names that tag;
+a run that must boot exactly what a pull returned names the pinned
+reference.
+
+`[sandbox] images` lists the references runs and pulls are limited to, as
+canonical references in which `*` stands for any run of characters
+(`ghcr.io/necessary-nu/*`, `docker.io/library/alpine:*`); end a repository
+prefix with `/` so that `ghcr.io/org-evil/…` does not match `ghcr.io/org*`.
+Any other reference is refused (`403`) for pulls and runs alike, and a peer
+in its own trust domain lists only the images it admits. The registry
+credentials are the host's, so with no patterns only system principals and
+trusted peers may pull: a peer in its own trust domain needs the operator to
+list what it may pull, and runs whatever is installed.
+
+A run's generations are resolved once, before it starts: the image's
+current generation and on Linux the kernel's, which the `started` event
+names and the backend then boots, so a pull that moves `current` between
+the two cannot make the event name another generation than the one booted.
+The event goes out before the guest runs anything, so a client can record
+what a run booted even when it fails at once. A run of an image not
+installed, or not admitted, is refused before it starts.
 
 ### Labels, scratch, secrets and the SSH agent
 

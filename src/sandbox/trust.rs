@@ -282,10 +282,13 @@ mod tests {
                 peer: &Peer,
                 _: &RunRequest,
                 _: RunIo,
-                on_started: Box<dyn FnOnce(&str) + Send>,
+                on_started: Box<dyn FnOnce(&arsonist_client::Started) + Send>,
             ) -> Result<RunOutcome> {
                 self.saw(&peer.scope);
-                on_started("run-1");
+                on_started(&arsonist_client::Started {
+                    id: "run-1".into(),
+                    ..Default::default()
+                });
                 Ok(RunOutcome {
                     exit_code: 0,
                     timed_out: false,

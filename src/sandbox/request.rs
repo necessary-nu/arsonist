@@ -9,7 +9,9 @@ use arsonist_client::{InlineFile, Labels, RunRequest, validate_labels};
 use crate::{
     backend::Backend,
     config::{Config, IoEngine, check_guest_path, validate_vm_memory_mib, validate_vm_vcpus},
+    images::Version,
     sandbox::{
+        images::check_admitted,
         io::{ResolvedBridge, resolve_bridges},
         network::ResolvedNetwork,
         volumes::{VolumeMount, validate_name},
@@ -82,6 +84,19 @@ pub struct ValidatedRun {
     /// request, only from who asked for the run.
     // [spec:ars:req:sandbox.run.ssh-agent-grant]
     pub ssh_agent: bool,
+    /// The image and kernel generations the run boots, resolved before it
+    /// starts; a backend boots these and looks for no other.
+    // [spec:ars:req:sandbox.daemon.images]
+    pub boot_image: Option<Version>,
+    pub boot_kernel: Option<Version>,
+}
+
+impl ValidatedRun {
+    pub fn image_version(&self) -> Result<&Version> {
+        self.boot_image
+            .as_ref()
+            .with_context(|| format!("no generation of {} was resolved for the run", self.image))
+    }
 }
 
 // [spec:ars:req:sandbox.run.secrets-at-rest]
@@ -104,6 +119,14 @@ impl fmt::Debug for ValidatedRun {
             .field("io_engine", &self.io_engine)
             .field("labels", &self.labels)
             .field("ssh_agent", &self.ssh_agent)
+            .field(
+                "boot_image",
+                &self.boot_image.as_ref().map(|v| &v.meta.image),
+            )
+            .field(
+                "boot_kernel",
+                &self.boot_kernel.as_ref().map(|v| &v.meta.image),
+            )
             .finish()
     }
 }
@@ -115,6 +138,7 @@ pub fn validate_request(config: &Config, request: &RunRequest) -> Result<Validat
         .as_ref()
         .context("no [sandbox] table in config")?;
     ensure!(!request.image.trim().is_empty(), "image must be nonempty");
+    check_admitted(config, &request.image)?;
     if let Some(command) = &request.command {
         ensure!(
             !command.is_empty() && !command[0].is_empty(),
@@ -218,6 +242,8 @@ pub fn validate_request(config: &Config, request: &RunRequest) -> Result<Validat
         io_engine: sandbox.io_engine,
         labels: request.labels.clone(),
         ssh_agent: false,
+        boot_image: None,
+        boot_kernel: None,
     })
 }
 
@@ -389,12 +415,13 @@ memory = "2G"
             dir.display().to_string()
         );
         let config = Config::parse(&text, Path::new("c.toml"), 8).unwrap();
+        crate::sandbox::images::plant_run(&config, "ghcr.io/example/ci:1");
         let manager = SandboxManager::new(config.into()).unwrap();
         let labels: Labels = [("cicada/job".to_string(), "4711".to_string())].into();
         let request = RunRequest {
             command: Some(vec!["/bin/true".into()]),
             labels: labels.clone(),
-            ..RunRequest::new("img")
+            ..RunRequest::new("ghcr.io/example/ci:1")
         };
         let mut listed = Vec::new();
         // The run lists before its guest boots, which this host cannot do.

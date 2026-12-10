@@ -13,7 +13,7 @@ use std::{net::Shutdown, os::unix::net::UnixStream};
 
 use anyhow::{Context, Result, ensure};
 use arsonist_client::{
-    API_VERSION_HEADER, MIN_CLIENT_API_VERSION, RunEvent, STARTED_HEADER, Started,
+    API_VERSION_HEADER, MIN_CLIENT_API_VERSION, PullRequest, RunEvent, STARTED_HEADER, Started,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Serialize;
@@ -25,6 +25,7 @@ use super::{
     },
 };
 use crate::sandbox::{
+    images::Refused,
     io::{StdioFrame, write_frame},
     runtime::{RunIo, RunRequest, StdinInput},
     trust::{Peer, Scope},
@@ -243,6 +244,9 @@ where
             ),
         );
     }
+    if (request.method.as_str(), request.path.as_str()) == ("POST", "/v1/images/pull") {
+        return pull_image(writer, backend, admission, admitted, &peer, &request);
+    }
     if (request.method.as_str(), request.path.as_str()) == ("POST", "/v1/runs") {
         return start_run(
             reader, writer, backend, admission, admitted, &peer, &request,
@@ -261,6 +265,11 @@ fn answer<B: SandboxBackend>(
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/v1/health") => write_json(writer, 200, "OK", &backend.health(scope)),
         ("GET", "/v1/runs") => write_json(writer, 200, "OK", &backend.list_runs(scope)),
+        // [spec:ars:req:sandbox.daemon.images]
+        ("GET", "/v1/images") => match backend.list_images(scope) {
+            Ok(list) => write_json(writer, 200, "OK", &list),
+            Err(e) => write_error(writer, 500, "Internal Server Error", &format!("{e:#}")),
+        },
         ("GET", "/v1/volumes") => match backend.list_volumes(scope) {
             Ok(list) => write_json(writer, 200, "OK", &list),
             Err(e) => write_error(writer, 500, "Internal Server Error", &format!("{e:#}")),
@@ -294,6 +303,40 @@ fn answer<B: SandboxBackend>(
             }
         }
         _ => write_error(writer, 404, "Not Found", "unknown endpoint"),
+    }
+}
+
+/// Pull an image for `peer`. A pull may take minutes, so it holds one of
+/// the stream places rather than a request place, as a run does.
+// [spec:ars:req:sandbox.daemon.images]
+fn pull_image<B: SandboxBackend>(
+    mut writer: impl Write,
+    backend: &B,
+    admission: &Admission,
+    admitted: &mut Permit,
+    peer: &Peer,
+    request: &Request,
+) -> Result<()> {
+    let pull: PullRequest = match serde_json::from_slice(&request.body) {
+        Ok(pull) => pull,
+        Err(e) => {
+            let message = format!("invalid pull request JSON: {}", json_error(&e));
+            return write_error(&mut writer, 400, "Bad Request", &message);
+        }
+    };
+    if let Err(e) = crate::images::canonical_reference(&pull.reference) {
+        return write_error(&mut writer, 400, "Bad Request", &format!("{e:#}"));
+    }
+    if !admitted.exchange(&admission.streams) {
+        let busy = "the daemon is streaming as many runs and pulls as it admits";
+        return write_error(&mut writer, 503, "Service Unavailable", busy);
+    }
+    match backend.pull_image(peer, &pull.reference) {
+        Ok(pulled) => write_json(&mut writer, 200, "OK", &pulled),
+        Err(e) if e.downcast_ref::<Refused>().is_some() => {
+            write_error(&mut writer, 403, "Forbidden", &format!("{e:#}"))
+        }
+        Err(e) => write_error(&mut writer, 502, "Bad Gateway", &format!("{e:#}")),
     }
 }
 
@@ -367,7 +410,9 @@ fn json_error(err: &serde_json::Error) -> String {
 /// Answer a run that failed before it started as HTTP, not as a stream.
 fn refuse_run(writer: &mut impl Write, err: &anyhow::Error) -> Result<()> {
     let msg = format!("{err:#}");
-    let (code, reason) = if msg.contains("busy") {
+    let (code, reason) = if err.downcast_ref::<Refused>().is_some() {
+        (403, "Forbidden")
+    } else if msg.contains("busy") {
         (503, "Service Unavailable")
     } else if msg.contains("in use") {
         (409, "Conflict")
@@ -438,15 +483,14 @@ where
             })
         }),
     };
-    let (started_caller, labels) = (caller.clone(), request.labels.clone());
+    let started_caller = caller.clone();
     let result = backend.run(
         peer,
         request,
         io,
-        Box::new(move |id| {
-            started_caller.started(id);
-            let id = id.to_owned();
-            started(RunEvent::Started(Started { id, labels }));
+        Box::new(move |run: &Started| {
+            started_caller.started(&run.id);
+            started(RunEvent::Started(run.clone()));
         }),
     );
 
@@ -535,14 +579,9 @@ where
     };
     let on_started = {
         let (frames, caller, pump) = (frames.clone(), caller.clone(), pump.clone());
-        let labels = request.labels.clone();
-        move |id: &str| {
-            caller.started(id);
-            let started = Started {
-                id: id.to_owned(),
-                labels,
-            };
-            if lock(&frames).upgrade(&started).is_err() {
+        move |started: &Started| {
+            caller.started(&started.id);
+            if lock(&frames).upgrade(started).is_err() {
                 caller.gone();
             }
             let handle = thread::spawn(move || {

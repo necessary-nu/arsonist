@@ -262,9 +262,12 @@ mod tests {
             _peer: &crate::sandbox::trust::Peer,
             _: &RunRequest,
             mut io: RunIo,
-            on_started: Box<dyn FnOnce(&str) + Send>,
+            on_started: Box<dyn FnOnce(&arsonist_client::Started) + Send>,
         ) -> anyhow::Result<RunOutcome> {
-            on_started("run-1");
+            on_started(&arsonist_client::Started {
+                id: "run-1".into(),
+                ..Default::default()
+            });
             if let Some(stdin) = io.stdin.take() {
                 while let Ok(StdinInput::Data(data)) = stdin.recv() {
                     (io.on_stdout)(&data);

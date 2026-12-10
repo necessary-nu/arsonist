@@ -15,11 +15,11 @@ use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 
 use crate::{
-    ActiveRunInfo, HealthStatus, RunEvent, RunIo, RunOutcome, RunRequest, Started, StdinInput,
-    UnsupportedDaemon, VolumeInfo,
+    ActiveRunInfo, HealthStatus, ImageInfo, PullRequest, PulledImage, RunEvent, RunIo, RunOutcome,
+    RunRequest, Started, StdinInput, UnsupportedDaemon, VolumeInfo,
     http::{self, DaemonError, Head, MAX_EVENT_BYTES},
     transport::Deadline,
-    validate_labels, validate_run_id, validate_volume_name,
+    validate_labels, validate_reference, validate_run_id, validate_volume_name,
 };
 use arsonist_boot::{StdioFrame, read_frame, write_frame};
 
@@ -27,6 +27,8 @@ use arsonist_boot::{StdioFrame, read_frame, write_frame};
 /// run.
 const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 const LATE: &str = "the daemon did not answer before its deadline";
+/// How long a pull may take: converting a large image takes minutes.
+const PULL_WITHIN: Duration = Duration::from_secs(3600);
 
 #[cfg(unix)]
 type Conn = UnixStream;
@@ -151,10 +153,21 @@ impl Client {
         body: &[u8],
         upgrade: bool,
     ) -> Result<(Head, Answer, Conn)> {
+        self.ask_within(method, target, body, upgrade, self.answer_within)
+    }
+
+    fn ask_within(
+        &self,
+        method: &str,
+        target: &str,
+        body: &[u8],
+        upgrade: bool,
+        within: Duration,
+    ) -> Result<(Head, Answer, Conn)> {
         let mut conn = self.connect()?;
         let sent = http::write_request(&mut conn, method, target, body, upgrade);
         let writer = conn.try_clone()?;
-        let mut answer = BufReader::new(Deadline::new(conn, self.answer_within, LATE));
+        let mut answer = BufReader::new(Deadline::new(conn, within, LATE));
         match http::read_head(&mut answer) {
             Ok(head) => Ok((head, answer, writer)),
             // A daemon that refuses a connection may answer and close
@@ -208,6 +221,27 @@ impl Client {
     /// The active runs the caller may see.
     pub fn list_runs(&self) -> Result<Vec<ActiveRunInfo>> {
         self.get("/v1/runs", "active runs")
+    }
+
+    /// Pull and convert `reference` with the host's registry credentials,
+    /// waiting up to an hour for the conversion.
+    // [spec:ars:req:sandbox.daemon.images]
+    pub fn pull_image(&self, reference: &str) -> Result<PulledImage> {
+        validate_reference(reference)?;
+        let body = serde_json::to_vec(&PullRequest {
+            reference: reference.to_owned(),
+        })?;
+        self.require_supported()?;
+        let within = self.answer_within.max(PULL_WITHIN);
+        let (head, mut answer, _) =
+            self.ask_within("POST", "/v1/images/pull", &body, false, within)?;
+        let body = http::read_body(&mut answer, &head)?;
+        parse(head.status, &body, "pulled image")
+    }
+
+    // [spec:ars:req:sandbox.daemon.images]
+    pub fn list_images(&self) -> Result<Vec<ImageInfo>> {
+        self.get("/v1/images", "installed images")
     }
 
     /// The volumes of the caller's own trust domain; a system principal's

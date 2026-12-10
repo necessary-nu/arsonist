@@ -43,6 +43,7 @@ use crate::{
     backend::Backend,
     config::Config,
     sandbox::{
+        images as sandbox_images,
         trust::{Peer, Scope},
         volumes::VolumeStore,
     },
@@ -51,7 +52,7 @@ use crate::{
 use crate::{
     config::IoEngine,
     console, elf, firecracker,
-    images::{self, KERNEL_FILE, ROOTFS_FILE},
+    images::{KERNEL_FILE, ROOTFS_FILE},
     info, initramfs,
     net::{self, SlotAddress},
     protocol::{GuestConfig, GuestFile, SCRATCH_LABEL, SSH_AGENT_PORT, SSH_AUTH_SOCK, VmInfo},
@@ -148,7 +149,7 @@ impl SlotLease {
 
 pub use super::request::{DecodeInlineFile, DecodedFile, ValidatedRun, validate_request};
 pub use arsonist_client::{
-    ActiveRunInfo, InlineFile, OutputSink, RunIo, RunOutcome, RunRequest, StdinInput,
+    ActiveRunInfo, InlineFile, OutputSink, RunIo, RunOutcome, RunRequest, Started, StdinInput,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -421,25 +422,32 @@ impl SandboxManager {
         io: RunIo,
         on_started: impl FnOnce(&str),
     ) -> Result<RunOutcome> {
-        self.run_as(&Peer::in_process(), request, io, on_started)
+        self.run_as(&Peer::in_process(), request, io, |started| {
+            on_started(&started.id)
+        })
     }
 
     /// Run on behalf of a peer: the run belongs to its tenant, if any,
     /// mounts that tenant's volumes, and gets the host's SSH agent only if
-    /// the peer may sign with it.
+    /// the peer may sign with it. `on_started` hears of the run, and the
+    /// generations it boots, before its guest runs anything.
     // [spec:ars:req:sandbox.run]
     // [spec:ars:req:sandbox.daemon.trust-domain]
     // [spec:ars:req:sandbox.run.ssh-agent-grant]
+    // [spec:ars:req:sandbox.daemon.images]
     pub fn run_as(
         &self,
         peer: &Peer,
         request: &RunRequest,
         io: RunIo,
-        on_started: impl FnOnce(&str),
+        on_started: impl FnOnce(&Started),
     ) -> Result<RunOutcome> {
         let scope = &peer.scope;
         let mut validated = validate_request(&self.config, request)?;
         validated.ssh_agent = peer.ssh_agent;
+        let (image, kernel) = sandbox_images::resolve(&self.config, &validated.image)?;
+        validated.boot_image = Some(image);
+        validated.boot_kernel = kernel;
         let slot_lease = self.slots.acquire()?;
 
         let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -488,7 +496,12 @@ impl SandboxManager {
             volume_leases.push((lease, mount.guest_path.clone()));
         }
 
-        on_started(&run_id);
+        on_started(&Started {
+            id: run_id.clone(),
+            labels: validated.labels.clone(),
+            image: validated.boot_image.as_ref().map(|v| v.meta.image.clone()),
+            kernel: validated.boot_kernel.as_ref().map(|v| v.meta.image.clone()),
+        });
 
         let result = match self.config.backend {
             Backend::Crabapple => {
@@ -636,9 +649,11 @@ fn run_firecracker(
     mut io: RunIo,
     cancel: &CancelToken,
 ) -> Result<RunOutcome> {
-    let kernel = images::current_kernel(config)?.context("kernel image is not installed")?;
-    let image = images::current_image(config, &validated.image)?
-        .with_context(|| format!("image {} is not installed", validated.image))?;
+    let kernel = validated
+        .boot_kernel
+        .as_ref()
+        .context("no kernel generation was resolved for the run")?;
+    let image = validated.image_version()?;
 
     let command = match &validated.command {
         Some(cmd) => cmd.clone(),

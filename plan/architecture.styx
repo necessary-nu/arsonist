@@ -64,6 +64,7 @@ elements (
             src/sandbox/daemon.rs
             src/sandbox/daemon/routes.rs
             src/sandbox/health.rs
+            src/sandbox/images.rs
             src/sandbox/io.rs
             src/sandbox/request.rs
             src/sandbox/network.rs
@@ -80,6 +81,7 @@ elements (
             [spec:ars:req:sandbox.daemon.trust-domain]
             [spec:ars:req:sandbox.daemon.admission]
             [spec:ars:req:sandbox.daemon.readiness]
+            [spec:ars:req:sandbox.daemon.images]
         )
         depends_on ([arch:ars:images] [arch:ars:linux-runtime] [arch:ars:signing] [arch:ars:network] [arch:ars:client])
         decisions ([dec:ars:macos-backend])
