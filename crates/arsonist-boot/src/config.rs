@@ -58,6 +58,31 @@ pub struct UnitGuest {
     pub links: Vec<HostsEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready: Option<ReadyCommand>,
+    /// The networks it joins as a member.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub networks: Vec<NetworkGuest>,
+}
+
+/// One network a unit joins: a second address on `eth0`, a route for the
+/// network's subnet through the tap's gateway from that address, and the
+/// names it resolves on the network.
+// [spec:ars:req:network.guest]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkGuest {
+    /// The network's name, for messages.
+    pub network: String,
+    /// The member's address, added to `eth0` as a /32.
+    pub address: Ipv4Addr,
+    /// The network's subnet, `subnet/prefix`.
+    pub subnet: Ipv4Addr,
+    pub prefix: u8,
+    /// The host's address on the unit's tap, which `eth0`'s own address
+    /// reaches on its link.
+    pub gateway: Ipv4Addr,
+    pub mtu: u32,
+    /// The member's own name and each link target's, as `/etc/hosts` lines
+    /// written after the unit's own.
+    pub hosts: Vec<HostsEntry>,
 }
 
 /// What init runs, as the unit's user, every `interval_secs` until it
@@ -135,12 +160,48 @@ mod tests {
                     names: vec!["server".into(), "ci.example.org".into()],
                 }],
                 ready: None,
+                networks: vec![],
             }),
             ..slot
         };
         let json = serde_json::to_string(&unit).unwrap();
         assert!(json.contains(r#""unit":{"stack":"cicada","unit":"ui","address":"172.31.0.14","links":[{"address":"172.31.0.10","names":["server","ci.example.org"]}]}"#), "{json}");
         assert_eq!(serde_json::from_str::<GuestConfig>(&json).unwrap(), unit);
+    }
+
+    // [spec:ars:req:network.guest/test]
+    #[test]
+    fn a_member_carries_its_networks() {
+        let member = UnitGuest {
+            stack: "cicada".into(),
+            unit: "server".into(),
+            address: Ipv4Addr::new(172, 31, 0, 10),
+            links: vec![],
+            ready: None,
+            networks: vec![NetworkGuest {
+                network: "fdb".into(),
+                address: Ipv4Addr::new(10, 77, 0, 2),
+                subnet: Ipv4Addr::new(10, 77, 0, 0),
+                prefix: 24,
+                gateway: Ipv4Addr::new(172, 31, 0, 9),
+                mtu: 1414,
+                hosts: vec![HostsEntry {
+                    address: Ipv4Addr::new(10, 77, 0, 2),
+                    names: vec!["server.arson-1".into()],
+                }],
+            }],
+        };
+        let json = serde_json::to_string(&member).unwrap();
+        assert!(
+            json.ends_with(r#""networks":[{"network":"fdb","address":"10.77.0.2","subnet":"10.77.0.0","prefix":24,"gateway":"172.31.0.9","mtu":1414,"hosts":[{"address":"10.77.0.2","names":["server.arson-1"]}]}]}"#),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<UnitGuest>(&json).unwrap(), member);
+        let unit = r#"{"stack":"cicada","unit":"ui","address":"172.31.0.14","links":[]}"#;
+        assert_eq!(
+            serde_json::from_str::<UnitGuest>(unit).unwrap().networks,
+            []
+        );
     }
 
     // [spec:ars:req:stack.volumes/test]

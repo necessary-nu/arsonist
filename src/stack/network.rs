@@ -436,7 +436,7 @@ pub fn stack_ipv6_ruleset() -> String {
 /// The uplink's name goes into the rules as a string. Refuses one that a
 /// tap pattern would also match, the mesh's device, or one that holds
 /// anything but the characters interface names are made of.
-fn check_uplink(uplink: &str) -> Result<()> {
+pub(super) fn check_uplink(uplink: &str) -> Result<()> {
     let plain = !uplink.is_empty()
         && uplink.len() <= 15
         && uplink

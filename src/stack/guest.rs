@@ -19,7 +19,7 @@ use crate::config::{Config, IoEngine};
 use crate::images::{Meta, Version};
 use crate::initramfs::ResolvedFiles;
 use crate::net;
-use crate::protocol::{GuestConfig, HostsEntry, ReadyCommand, UnitGuest, VmInfo};
+use crate::protocol::{GuestConfig, HostsEntry, NetworkGuest, ReadyCommand, UnitGuest, VmInfo};
 use crate::sandbox::volumes::GuestVolume;
 
 /// The engine a unit's drives use. Init mounts scratch and volumes with
@@ -42,6 +42,8 @@ pub struct UnitBoot<'a> {
     pub resolvers: &'a [Ipv4Addr],
     /// This host's name, for the guest's vm.json.
     pub host: &'a str,
+    /// From [`super::member_guest::unit_networks`].
+    pub networks: &'a [NetworkGuest],
 }
 
 /// The unit's config for this boot. It never takes the host's `[runner]`,
@@ -95,6 +97,7 @@ pub fn guest_config(config: &Config, boot: &UnitBoot) -> Result<GuestConfig> {
             boot.stack,
             boot.unit,
             boot.assignments,
+            boot.networks,
         )?),
     })
 }
@@ -103,16 +106,19 @@ pub fn guest_config(config: &Config, boot: &UnitBoot) -> Result<GuestConfig> {
 /// environment string at exec anyway.
 const MAX_ENV_FILE: u64 = 128 << 10;
 
-/// The unit's own address and the names each link resolves. A name maps to
-/// the first address written for it, so a link's extra `names` never take
-/// `localhost`, the unit's own name or a linked service's name, and only
-/// the first link to give a name gets it.
+/// The unit's own address and the names each link resolves, and the
+/// `networks` it joins. A name maps to the first address written for it,
+/// so a link's extra `names` never take `localhost`, the unit's own name, a
+/// linked service's name or a name on one of its networks, and only the
+/// first link to give a name gets it.
 // [spec:ars:def:stack.identity]
+// [spec:ars:req:network.guest]
 pub fn unit_guest(
     stacks: &Stacks,
     stack: &Stack,
     unit: &str,
     assignments: &Assignments,
+    networks: &[NetworkGuest],
 ) -> Result<UnitGuest> {
     let (_, definition) = stack
         .unit(unit)
@@ -125,6 +131,11 @@ pub fn unit_guest(
     };
     let mut taken: HashSet<String> = ["localhost", unit].map(String::from).into();
     taken.extend(definition.links.keys().cloned());
+    let network_names = networks
+        .iter()
+        .flat_map(|n| &n.hosts)
+        .flat_map(|e| &e.names);
+    taken.extend(network_names.map(|name| name.to_ascii_lowercase()));
     let mut links = Vec::with_capacity(definition.links.len());
     for (service, link) in &definition.links {
         let mut names = vec![service.clone()];
@@ -155,6 +166,7 @@ pub fn unit_guest(
         address: address(unit)?,
         links,
         ready,
+        networks: networks.to_vec(),
     })
 }
 
@@ -372,6 +384,7 @@ mod tests {
                 env_files,
                 resolvers: RESOLVERS,
                 host: "ci-vmhost",
+                networks: &[],
             }
         }
     }
@@ -404,6 +417,7 @@ mod tests {
                     entry("172.31.0.6", &["garage"]),
                 ],
                 ready: None,
+                networks: vec![],
             })
         );
         assert_eq!(
@@ -532,6 +546,7 @@ key = "leaked-key"
     }
 
     // [spec:ars:def:stack.identity/test]
+    // [spec:ars:req:network.guest/test]
     #[test]
     fn link_names_never_shadow_earlier_names() {
         let text = format!(
@@ -553,11 +568,11 @@ image = "x@{DIGEST}"
         let mut assignments = Assignments::default();
         let e = format!(
             "{:#}",
-            unit_guest(stacks, &stack, "a", &assignments).unwrap_err()
+            unit_guest(stacks, &stack, "a", &assignments, &[]).unwrap_err()
         );
         assert!(e.contains("s:b has no address"), "{e}");
         assignments.register(&stack, stacks.subnet).unwrap();
-        let a = unit_guest(stacks, &stack, "a", &assignments).unwrap();
+        let a = unit_guest(stacks, &stack, "a", &assignments, &[]).unwrap();
         assert_eq!(a.address, Ipv4Addr::new(172, 31, 0, 2));
         assert_eq!(
             a.links,
@@ -566,7 +581,37 @@ image = "x@{DIGEST}"
                 entry("172.31.0.10", &["c", "c.example"]),
             ]
         );
-        assert!(unit_guest(stacks, &stack, "d", &assignments).is_err());
+        assert!(unit_guest(stacks, &stack, "d", &assignments, &[]).is_err());
+
+        let fdb = NetworkGuest {
+            network: "fdb".into(),
+            address: Ipv4Addr::new(10, 77, 0, 2),
+            subnet: Ipv4Addr::new(10, 77, 0, 0),
+            prefix: 24,
+            gateway: Ipv4Addr::new(172, 31, 0, 1),
+            mtu: 1414,
+            hosts: vec![
+                entry("10.77.0.2", &["a.arson-1"]),
+                entry("10.77.0.33", &["b.example"]),
+            ],
+        };
+        let member = unit_guest(
+            stacks,
+            &stack,
+            "a",
+            &assignments,
+            std::slice::from_ref(&fdb),
+        )
+        .unwrap();
+        assert_eq!(
+            member.links,
+            [
+                entry("172.31.0.6", &["b", "shared"]),
+                entry("172.31.0.10", &["c", "c.example"]),
+            ],
+            "a link's names never take a name on the unit's networks"
+        );
+        assert_eq!(member.networks, [fdb]);
         std::fs::remove_dir_all(&host.dir).unwrap();
     }
 
@@ -724,7 +769,7 @@ ready = {{ tcp = 5432 }}
         let mut assignments = Assignments::default();
         assignments.register(&stack, stacks.subnet).unwrap();
         let ready = |unit| {
-            unit_guest(stacks, &stack, unit, &assignments)
+            unit_guest(stacks, &stack, unit, &assignments, &[])
                 .unwrap()
                 .ready
         };

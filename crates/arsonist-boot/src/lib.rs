@@ -13,8 +13,8 @@ mod relay;
 mod stdio;
 
 pub use config::{
-    GuestConfig, GuestEndpoint, GuestVolume, HostsEntry, ReadyCommand, UnitGuest, VmInfo,
-    cache_subdir,
+    GuestConfig, GuestEndpoint, GuestVolume, HostsEntry, NetworkGuest, ReadyCommand, UnitGuest,
+    VmInfo, cache_subdir,
 };
 pub use note::{BootNote, NT_BOOT_PROTOCOL, boot_protocol_of};
 pub use owner::{FileOwner, GuestFile, OwnerError, VolumeOwner, VolumeRoot};
@@ -24,8 +24,10 @@ pub use stdio::{MAX_FRAME, StdioFrame, read_frame, write_frame};
 /// Host and init MUST agree on this before a boot; the init carries it as a
 /// [`BootNote`]. Bump it whenever either side would misread what the other
 /// writes: the guest configuration, the initramfs layout, the vsock ports
-/// or the stdio framing.
-pub const BOOT_PROTOCOL_VERSION: u32 = 1;
+/// or the stdio framing. An init that ignores a field the host writes
+/// misreads it too: one that ignored a unit's networks would boot the
+/// member without them.
+pub const BOOT_PROTOCOL_VERSION: u32 = 2;
 
 /// Where the initramfs holds the config and the shared files.
 pub const INITRAMFS_DIR: &str = "arsonist";

@@ -4,7 +4,7 @@
 
 pub use arsonist_boot::{
     BOOT_PROTOCOL_VERSION, CACHE_LABEL, FileOwner, GuestConfig, GuestFile, HostsEntry,
-    INITRAMFS_CONFIG, INITRAMFS_DIR, OwnerError, READY_MESSAGE, READY_VSOCK_PORT, ReadyCommand,
-    SCRATCH_LABEL, SSH_AGENT_PORT, SSH_AUTH_SOCK, UnitGuest, VM_INFO_PATH, VmInfo, VolumeOwner,
-    VolumeRoot, cache_subdir,
+    INITRAMFS_CONFIG, INITRAMFS_DIR, NetworkGuest, OwnerError, READY_MESSAGE, READY_VSOCK_PORT,
+    ReadyCommand, SCRATCH_LABEL, SSH_AGENT_PORT, SSH_AUTH_SOCK, UnitGuest, VM_INFO_PATH, VmInfo,
+    VolumeOwner, VolumeRoot, cache_subdir,
 };

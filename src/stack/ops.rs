@@ -12,7 +12,9 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 
 use super::host::check_networks_unused;
+use super::member_guest::waiting_links;
 use super::members::joined_subnets;
+use super::networks::{RemoteMembers, remote_members};
 use super::plan::{self, Progress, UnitState, UpPlan};
 use super::supervisor::{RunningRecord, jail_base};
 use super::units::{UnitFiles, instance, stop_waves, with_dependents};
@@ -547,6 +549,7 @@ pub fn status_lines(config: &Config) -> Result<Vec<String>> {
 }
 
 // [spec:ars:req:stack.cli.ops]
+// [spec:ars:req:network.guest]
 pub fn ps(config_path: &Path, name: Option<&str>) -> Result<()> {
     let config = Config::load(config_path)?;
     let host = config.stacks()?;
@@ -562,17 +565,32 @@ pub fn ps(config_path: &Path, name: Option<&str>) -> Result<()> {
         None => registration::load_all(&lock)?,
     };
     let assignments = Assignments::load(&lock)?;
+    let remote = remote_members(&lock).unwrap_or_else(|e| {
+        warn!("{e:#}; other hosts' members show as unresolved");
+        RemoteMembers::new()
+    });
     let mut rows = vec![];
     for stack in &stacks {
         let mut addresses = BTreeMap::new();
+        let mut unresolved = BTreeMap::new();
         for unit in unit_names(stack) {
             if let Some(block) = assignments.block(&stack.name, &unit) {
-                addresses.insert(unit, unit_address(host, block)?.link.guest_ip);
+                addresses.insert(unit.clone(), unit_address(host, block)?.link.guest_ip);
+            }
+            let waiting = waiting_links(&config, &assignments, &remote, stack, &unit);
+            if !waiting.is_empty() {
+                unresolved.insert(unit, waiting);
             }
         }
         let records = live_records(&lock, stack)?;
         let states = unit_states(&mut HostSystemctl, &stack.name, &unit_names(stack))?;
-        rows.extend(plan::ps_rows(stack, &addresses, &states, &records));
+        rows.extend(plan::ps_rows(
+            stack,
+            &addresses,
+            &states,
+            &records,
+            &unresolved,
+        ));
     }
     drop(lock);
     print!("{}", plan::format_ps(&rows));

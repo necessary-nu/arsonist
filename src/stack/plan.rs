@@ -9,6 +9,7 @@ use std::net::Ipv4Addr;
 use anyhow::{Result, bail};
 
 use super::file::{Stack, UnitKind};
+use super::member_guest::WaitingLink;
 use super::supervisor::{RunningRecord, definition_hash};
 use super::units::instance;
 
@@ -261,17 +262,22 @@ pub struct PsRow {
     pub image: String,
     /// The image the running VM boots, when not the pinned one.
     pub running: Option<String>,
+    /// The link targets an inactive unit waits for before it boots.
+    pub waits_for: Vec<WaitingLink>,
 }
 
 /// What `stack ps` shows for each unit of `stack`, given each unit's guest
-/// address and live record keyed by unit name, and its systemd state keyed
-/// by instance name.
+/// address, live record and unresolved link targets keyed by unit name,
+/// and its systemd state keyed by instance name. A unit systemd reports
+/// active has booted, so it waits for nothing.
 // [spec:ars:req:stack.cli.ops]
+// [spec:ars:req:network.guest]
 pub fn ps_rows(
     stack: &Stack,
     addresses: &BTreeMap<String, Ipv4Addr>,
     states: &BTreeMap<String, UnitState>,
     records: &BTreeMap<String, RunningRecord>,
+    unresolved: &BTreeMap<String, Vec<WaitingLink>>,
 ) -> Vec<PsRow> {
     let mut rows = vec![];
     for (name, kind, unit) in stack.units() {
@@ -300,6 +306,10 @@ pub fn ps_rows(
             },
             image: unit.image.clone(),
             running: running.cloned(),
+            waits_for: match unresolved.get(name) {
+                Some(links) if state.active != "active" => links.clone(),
+                _ => vec![],
+            },
         });
     }
     rows
@@ -336,6 +346,10 @@ pub fn format_ps(rows: &[PsRow]) -> String {
         out.push('\n');
         if let Some(running) = &row.running {
             out += &format!("{:unit$}  runs {running}\n", "");
+        }
+        if !row.waits_for.is_empty() {
+            let links: Vec<String> = row.waits_for.iter().map(|w| w.to_string()).collect();
+            out += &format!("{:unit$}  waits for {}\n", "", links.join(", "));
         }
     }
     out
@@ -624,7 +638,7 @@ mod tests {
         .into_iter()
         .map(|(u, r)| (u.to_string(), r))
         .collect();
-        let rows = ps_rows(&stack, &addresses, &observed, &records);
+        let rows = ps_rows(&stack, &addresses, &observed, &records, &BTreeMap::new());
         let row = |unit: &str| rows.iter().find(|r| r.unit == unit).unwrap();
         let fdb = row("cicada:fdb");
         assert_eq!(
@@ -657,6 +671,47 @@ mod tests {
         assert_eq!(lines.len(), 1 + rows.len() + 1, "{table}");
         let runs = lines.iter().position(|l| l.contains(" runs ")).unwrap();
         assert!(lines[runs - 1].starts_with("cicada:server "), "{table}");
+    }
+
+    // [spec:ars:req:network.guest/test]
+    #[test]
+    fn ps_shows_a_unit_waiting_on_link_targets() {
+        use crate::stack::member_guest::Unresolved;
+        let stack = stack();
+        let waiting = |target: &str| WaitingLink {
+            network: "fdb".into(),
+            target: target.parse().unwrap(),
+            why: Unresolved::Unknown,
+        };
+        let unresolved = BTreeMap::from([
+            (
+                "server".to_string(),
+                vec![waiting("fdb-3.arson-3"), waiting("fdb-4.arson-3")],
+            ),
+            ("fdb".to_string(), vec![waiting("fdb-9.arson-2")]),
+        ]);
+        let observed = states(&[
+            ("fdb", state("active", "running")),
+            ("server", state("activating", "start")),
+        ]);
+        let none = BTreeMap::new();
+        let rows = ps_rows(&stack, &none, &observed, &BTreeMap::new(), &unresolved);
+        let row = |unit: &str| rows.iter().find(|r| r.unit == unit).unwrap();
+        assert_eq!(row("cicada:server").waits_for.len(), 2);
+        assert_eq!(row("cicada:fdb").waits_for, [], "it has booted");
+
+        let table = format_ps(&rows);
+        let lines: Vec<&str> = table.lines().collect();
+        let at = lines
+            .iter()
+            .position(|l| l.trim_start().starts_with("waits for "))
+            .unwrap();
+        assert!(lines[at - 1].starts_with("cicada:server "), "{table}");
+        assert_eq!(
+            lines[at].trim(),
+            "waits for fdb-3.arson-3 on network fdb, fdb-4.arson-3 on network fdb"
+        );
+        assert_eq!(lines.len(), 1 + rows.len() + 1, "{table}");
     }
 
     // [spec:ars:req:stack.cli.ops/test]

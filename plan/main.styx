@@ -3935,6 +3935,14 @@ children (
                     main ([spec:ars:req:network.guest])
                 }
                 deps (networks.config networks.firewall guest-init.binary)
+                log (
+                    {
+                        at 2026-12-10T17:59:41.539514081Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {

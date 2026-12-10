@@ -38,7 +38,7 @@ address, published ports and stack links work as before.
 ```text
 eth0  172.31.0.10/30          stack address (unchanged)
       10.77.0.2/32            network "fdb", as server.arson-1
-route 10.77.0.0/24 via 172.31.0.9 src 10.77.0.2 mtu 1420
+route 10.77.0.0/24 via 172.31.0.9 src 10.77.0.2 mtu 1414
 /etc/hosts  10.77.0.2 server.arson-1
             10.77.0.1 fdb.arson-1
             10.77.0.33 fdb-3.arson-3
@@ -244,6 +244,16 @@ The MTU follows each path instead of being fixed at a floor:
   relay), the host answers an oversize packet with ICMP fragmentation-needed
   giving the current size, and the guest kernel's path MTU cache adjusts per
   destination. TCP segment sizes follow without further help.
+- The ceiling is the uplink's MTU less 86 bytes, 1414 on a 1500-byte
+  uplink: what one QUIC datagram carries on a path as wide as the uplink
+  (a UDP payload of the uplink's MTU less 48, where discovery stops),
+  counted as iroh's QUIC stack counts it when it reports the largest
+  datagram a path takes. The 86 bytes are an IPv6 header (40, the larger
+  outer header) and UDP (8); a short header with iroh's 8-byte connection
+  ID and up to 4 bytes of packet number (13); the AEAD tag (16); and the
+  DATAGRAM frame's type and length, bounded at 9. Every member of a host
+  sees the same value on every network, and an uplink too narrow for QUIC
+  gives what QUIC's smallest datagram carries, 1162.
 - A packet without DF that does not fit is fragmented; nothing is dropped
   for size without an answer.
 

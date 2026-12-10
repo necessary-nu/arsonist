@@ -9,6 +9,7 @@
 
 mod after;
 mod boot;
+mod links;
 mod notify;
 mod output;
 mod procs;
@@ -33,6 +34,9 @@ use self::record::UnitLock;
 use self::stop::{StopAction, StopController};
 use super::boots::BootRef;
 use super::guest::{UnitBoot, guest_config, read_env_files, resolve_unit_files, unit_resolvers};
+use super::member_guest::{self, WaitingLink};
+use super::mtu::host_network_mtu;
+use super::networks::RemoteMembers;
 use super::ops::{HostSystemctl, Systemctl};
 use super::{
     Assignments, AttachedVolume, StackVolumes, StacksLock, StillWritten, Unit, UnitAddress,
@@ -60,6 +64,10 @@ const WAIT_FOR_IMAGES: Duration = Duration::from_secs(30);
 /// systemd's ordering holds it back on the usual path, so this paces only
 /// a dependency that failed or restarted.
 const WAIT_FOR_AFTER: Duration = Duration::from_secs(1);
+/// How often a unit whose link targets do not all resolve reads the
+/// assignments and the directory again: a target resolves once its stack
+/// is up on this host, or once its host announces it.
+const WAIT_FOR_LINKS: Duration = Duration::from_secs(2);
 /// How often a unit asks again whether the VM of an earlier boot still
 /// writes one of its volumes. systemd stops such a VM within milliseconds
 /// of its supervisor's death.
@@ -121,6 +129,8 @@ struct Pinned {
     image: Version,
     kernel: Version,
     volumes: Vec<AttachedVolume>,
+    /// The directory as the links gate read it.
+    remote: RemoteMembers,
 }
 
 /// Whether a stop signal arrived within `wait`.
@@ -143,6 +153,8 @@ enum Hold {
     Images(String),
     /// The units of its `after` list not ready or complete.
     After(Vec<Blocker>),
+    /// The link targets on its networks that do not resolve.
+    Links(Vec<WaitingLink>),
     /// A volume the VM of an earlier boot may still write.
     Volume(StillWritten),
 }
@@ -168,6 +180,13 @@ impl Hold {
                     ),
                 )
             }
+            Hold::Links(waiting) => {
+                let what = member_guest::describe(waiting);
+                (
+                    what.clone(),
+                    format!("{stack}:{unit}: waiting to boot until {what}"),
+                )
+            }
             Hold::Volume(written) => (
                 format!("{} {}", written.volume, written.unit),
                 format!(
@@ -182,6 +201,7 @@ impl Hold {
         match self {
             Hold::Images(_) => WAIT_FOR_IMAGES,
             Hold::After(_) => WAIT_FOR_AFTER,
+            Hold::Links(_) => WAIT_FOR_LINKS,
             Hold::Volume(_) => WAIT_FOR_VM,
         }
     }
@@ -204,15 +224,17 @@ fn attach_volumes(
 
 /// Reads the registration under the stacks lock until the generations
 /// the unit's image and the kernel pin name are converted, every unit in
-/// its `after` list is ready or complete, and it can lock its volumes, no
-/// VM of an earlier boot still writing one, waiting between reads without
-/// the lock. The `after` list and the volumes come last, under the lock
-/// the boot keeps, so that the boot follows them as closely as it can.
-/// None if stopped meanwhile.
+/// its `after` list is ready or complete, every link target on its
+/// networks resolves, and it can lock its volumes, no VM of an earlier
+/// boot still writing one, waiting between reads without the lock. The
+/// `after` list, the links and the volumes come last, under the lock the
+/// boot keeps, so that the boot follows them as closely as it can. None
+/// if stopped meanwhile.
 // [spec:ars:req:stack.lifecycle]
 // [spec:ars:req:stack.images]
 // [spec:ars:req:stack.after-gate]
 // [spec:ars:req:stack.volumes.lock-lifetime]
+// [spec:ars:req:network.guest]
 fn wait_to_boot(
     config: &Config,
     signals: &Signals,
@@ -241,21 +263,27 @@ fn wait_to_boot(
                 if !blocking.is_empty() {
                     Hold::After(blocking)
                 } else {
-                    let boot = run_lock.as_ref().expect("taken above").boot();
-                    match attach_volumes(config, stack, &definition, boot)? {
-                        Err(written) => Hold::Volume(written),
-                        Ok(volumes) => {
-                            return Ok(Some(Pinned {
-                                lock,
-                                run_lock: run_lock.take().expect("taken above"),
-                                stack: registered,
-                                unit_name: unit.to_string(),
-                                kind,
-                                unit: definition,
-                                image,
-                                kernel,
-                                volumes,
-                            }));
+                    let links = links::check(config, &lock, &registered, unit)?;
+                    if !links.waiting.is_empty() {
+                        Hold::Links(links.waiting)
+                    } else {
+                        let boot = run_lock.as_ref().expect("taken above").boot();
+                        match attach_volumes(config, stack, &definition, boot)? {
+                            Err(written) => Hold::Volume(written),
+                            Ok(volumes) => {
+                                return Ok(Some(Pinned {
+                                    lock,
+                                    run_lock: run_lock.take().expect("taken above"),
+                                    stack: registered,
+                                    unit_name: unit.to_string(),
+                                    kind,
+                                    unit: definition,
+                                    image,
+                                    kernel,
+                                    volumes,
+                                    remote: links.remote,
+                                }));
+                            }
                         }
                     }
                 }
@@ -287,9 +315,10 @@ struct Prepared {
 }
 
 /// The unit's files and environment for this boot, and init's config,
-/// which carries them and the volumes.
+/// which carries them, the volumes and the networks it joins.
 // [spec:ars:req:stack.file.command]
 // [spec:ars:req:stack.grants]
+// [spec:ars:req:network.guest]
 fn unit_guest(
     config: &Config,
     pinned: &Pinned,
@@ -302,6 +331,14 @@ fn unit_guest(
     let env_files = read_env_files(grant, unit).with_context(|| name.clone())?;
     let resolvers = unit_resolvers(config, unit)?;
     let guest_volumes: Vec<_> = pinned.volumes.iter().map(|v| v.guest.clone()).collect();
+    let networks = if stack.memberships().any(|j| j.unit == pinned.unit_name) {
+        let mtu = host_network_mtu(config).with_context(|| name.clone())?;
+        let unit = &pinned.unit_name;
+        member_guest::unit_networks(config, assignments, &pinned.remote, stack, unit, mtu)
+            .with_context(|| name.clone())?
+    } else {
+        vec![]
+    };
     let boot = UnitBoot {
         stack,
         unit: &pinned.unit_name,
@@ -313,6 +350,7 @@ fn unit_guest(
         env_files: &env_files,
         resolvers: &resolvers,
         host: &slot::host_name(),
+        networks: &networks,
     };
     Ok((guest_config(config, &boot)?, files))
 }
@@ -770,6 +808,37 @@ mod tests {
         assert_eq!(attached.len(), 1);
         drop((attached, boot, taker_lock, lock));
         fs::remove_dir_all(&state).unwrap();
+    }
+
+    // [spec:ars:req:network.guest/test]
+    #[test]
+    fn a_wait_for_links_names_each_target() {
+        use crate::stack::member_guest::Unresolved;
+        let waiting = |target: &str, why| WaitingLink {
+            network: "fdb".into(),
+            target: target.parse().unwrap(),
+            why,
+        };
+        let hold = Hold::Links(vec![
+            waiting("fdb-3.arson-3", Unresolved::Unknown),
+            waiting(
+                "fdb.arson-2",
+                Unresolved::Outside(std::net::Ipv4Addr::new(10, 77, 0, 2)),
+            ),
+        ]);
+        let (key, message) = hold.announcement("cicada", "server");
+        assert_eq!(
+            message,
+            "cicada:server: waiting to boot until fdb-3.arson-3 on network fdb, \
+             fdb.arson-2 on network fdb (given 10.77.0.2, outside arson-2's block) to resolve"
+        );
+        let fewer = Hold::Links(vec![waiting("fdb-3.arson-3", Unresolved::Unknown)]);
+        assert_ne!(
+            fewer.announcement("cicada", "server").0,
+            key,
+            "announced again"
+        );
+        assert_eq!(hold.poll(), WAIT_FOR_LINKS);
     }
 
     // [spec:ars:req:stack.lifecycle/test]

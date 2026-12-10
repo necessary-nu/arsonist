@@ -14,7 +14,9 @@ pub mod guest;
 pub mod host;
 pub mod images;
 pub mod member_address;
+pub mod member_guest;
 pub mod members;
+pub mod mtu;
 pub mod network;
 pub mod networks;
 #[cfg(target_os = "linux")]

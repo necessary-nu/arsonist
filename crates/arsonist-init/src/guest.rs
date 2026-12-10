@@ -44,6 +44,7 @@ use crate::{info, warn};
 use unstarted::{OnFailure, program_to_run, start, unstarted_status};
 use vsock::{bridge_ssh_agent, connect_vsock, start_vsock_bridges};
 
+mod network;
 mod unit;
 mod unstarted;
 mod vsock;
@@ -391,9 +392,11 @@ fn identity_files(config: &GuestConfig) -> [(&'static str, String); 3] {
 /// A slot's hostname resolves to 127.0.1.1. A unit's resolves to its own
 /// guest address, as in a Docker container: `hostname -i` reports it, and
 /// FoundationDB's image advertises what that reports. Each link's names
-/// resolve to the linked service's address.
+/// resolve to the linked service's address, and then each network's
+/// names to members' network addresses.
 // [spec:ars:def:runtime.guest.identity]
 // [spec:ars:def:stack.identity]
+// [spec:ars:req:network.guest]
 fn etc_hosts(config: &GuestConfig) -> String {
     let mut hosts = String::from("127.0.0.1 localhost\n::1 localhost\n");
     let Some(unit) = &config.unit else {
@@ -401,8 +404,11 @@ fn etc_hosts(config: &GuestConfig) -> String {
         return hosts;
     };
     hosts += &format!("{} {}\n", unit.address, config.hostname);
-    for link in unit.links.iter().filter(|link| !link.names.is_empty()) {
-        hosts += &format!("{} {}\n", link.address, link.names.join(" "));
+    let networks = unit.networks.iter().flat_map(|n| &n.hosts);
+    for entry in unit.links.iter().chain(networks) {
+        if !entry.names.is_empty() {
+            hosts += &format!("{} {}\n", entry.address, entry.names.join(" "));
+        }
     }
     hosts
 }
@@ -813,6 +819,7 @@ fn wind_down(
 // [spec:ars:req:stack.guest]
 // [spec:ars:def:stack.identity]
 // [spec:ars:req:sandbox.run.unreported-exit]
+// [spec:ars:req:network.guest]
 fn run(on_failure: &mut OnFailure) -> Result<()> {
     // Without this Ctrl-Alt-Del resets the VM on the spot, killing the job,
     // instead of reaching PID 1 as SIGINT.
@@ -841,6 +848,9 @@ fn run(on_failure: &mut OnFailure) -> Result<()> {
     let drives = find_drives(expects_cache(&config), &config.volumes)?;
     enter_root(&config, &drives)?;
     set_up_system(&config)?;
+    if let Some(unit) = &config.unit {
+        network::join(network::DEVICE, &unit.networks)?;
+    }
     mount_cache(&config, &drives)?;
     let volume_mounts = mount_volumes(&config, &drives)?;
     bind_files(&config)?;
@@ -977,7 +987,7 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use super::*;
-    use arsonist_boot::{HostsEntry, UnitGuest, VmInfo};
+    use arsonist_boot::{HostsEntry, NetworkGuest, UnitGuest, VmInfo};
 
     fn scratch_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("arsonist-{name}-{}", std::process::id()));
@@ -1040,6 +1050,7 @@ mod tests {
                     link([172, 31, 0, 2], &[]),
                 ],
                 ready: None,
+                networks: vec![],
             }),
             ..slot_config()
         }
@@ -1066,6 +1077,45 @@ mod tests {
                 "/etc/hosts:127.0.0.1 localhost\n::1 localhost\n127.0.1.1 ci-linux-1\n",
                 "/etc/resolv.conf:nameserver 9.9.9.9\nnameserver 1.1.1.1\n",
             ]
+        );
+    }
+
+    // [spec:ars:req:network.guest/test]
+    #[test]
+    fn members_resolve_their_own_name_and_link_targets() {
+        let mut config = unit_config();
+        let unit = config.unit.as_mut().unwrap();
+        let entry = |address: [u8; 4], names: &[&str]| HostsEntry {
+            address: address.into(),
+            names: names.iter().map(|n| n.to_string()).collect(),
+        };
+        let network = |name: &str, address: [u8; 4], hosts| NetworkGuest {
+            network: name.into(),
+            address: address.into(),
+            subnet: Ipv4Addr::new(address[0], address[1], 0, 0),
+            prefix: 16,
+            gateway: Ipv4Addr::new(172, 31, 0, 13),
+            mtu: 1414,
+            hosts,
+        };
+        unit.networks = vec![
+            network(
+                "fdb",
+                [10, 77, 0, 2],
+                vec![
+                    entry([10, 77, 0, 2], &["ui.arson-1"]),
+                    entry([10, 77, 0, 1], &["fdb.arson-1"]),
+                    entry([10, 77, 0, 33], &["fdb-3.arson-3"]),
+                ],
+            ),
+            network("garage", [10, 78, 0, 5], vec![entry([10, 78, 0, 9], &[])]),
+        ];
+        let [_, (_, hosts), _] = identity_files(&config);
+        assert_eq!(
+            hosts,
+            "127.0.0.1 localhost\n::1 localhost\n172.31.0.14 ui\n\
+             172.31.0.10 server ci.example.org\n\
+             10.77.0.2 ui.arson-1\n10.77.0.1 fdb.arson-1\n10.77.0.33 fdb-3.arson-3\n"
         );
     }
 
