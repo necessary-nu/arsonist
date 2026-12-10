@@ -4,9 +4,11 @@
 # images, stand-ins for the server and ui, a one-shot job and a probe job)
 # beside one builder, a sandbox run in egress mode, plus a second stack for
 # stop behaviour, volume locks outliving a killed supervisor, readiness,
-# the after gate, commands that cannot start and init's wind-down. Run it
-# as root on a Linux host with /dev/kvm, from a checkout, with arsonist and
-# a static arsonist-init built:
+# the after gate, commands that cannot start and init's wind-down. Then
+# stack-acceptance-networks.sh's tests: networks between three stacks
+# shaped like cicada's split into fdb, garage and cicada. Run it as root on
+# a Linux host with /dev/kvm, from a checkout, with arsonist and a static
+# arsonist-init built:
 #
 #   cargo build --release --target x86_64-unknown-linux-musl -p arsonist -p arsonist-init
 #       (or -gnu with RUSTFLAGS="-C target-feature=+crt-static")
@@ -15,7 +17,8 @@
 # --init defaults to the arsonist-init beside the arsonist it uses.
 #
 # PHASE is setup, test or cleanup; all three by default, cleanup also when
-# a phase fails unless --keep is given.
+# a phase fails unless --keep is given. ACC_TESTS names the tests to run,
+# in order, or is "networks" for the network tests alone.
 #
 # Confined mode, the default, runs everything inside network namespaces it
 # creates: arsonist-acc is the host, with uplink vmbr0 11.0.0.1/24;
@@ -90,6 +93,9 @@ PY=docker.io/library/python:3.13-alpine@sha256:758d04216452bb905dc25d2c34792b88c
 # The server's image after the digest change.
 PY_NEXT=docker.io/library/python:3.12-alpine@sha256:f78d4aeebc7903c6a445e7480e2d765dc0f67e6d235564e66f1f556172e60612
 BUSYBOX=docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+
+# shellcheck source=stack-acceptance-networks.sh
+. "$here/stack-acceptance-networks.sh"
 
 # Fixed guest addresses; garage and the jobs take the lowest free blocks.
 FDB_ADDR=172.31.0.2
@@ -282,6 +288,7 @@ vcpus = 24
 memory = "4G"
 volumes = "1G"
 EOF
+    net_config >>"$config"
 }
 
 # acc_stack SERVER_IMAGE: the cicada-shaped stack.
@@ -664,6 +671,10 @@ setup_namespaces() {
     ip netns exec "$INET_NS" ip route add 172.30.0.0/16 via 11.0.0.1
     ip netns exec "$INET_NS" ip -6 route add fd00::/14 via fd0f::1
     ip netns exec "$INET_NS" sh -c 'echo 1 >/proc/sys/net/ipv4/ip_forward'
+    # Each connection out of arsonist-acc then fails at once, with no ICMP
+    # held back: a pull from inside it, which nothing out there answers,
+    # would otherwise wait out its retries.
+    ip netns exec "$INET_NS" sh -c 'echo 0 >/proc/sys/net/ipv4/icmp_ratelimit'
     ip netns exec "$INET_NS" ip link add eth1 type veth peer name eth0 netns "$CLIENT_NS"
     ip netns exec "$INET_NS" ip addr add 12.0.2.1/24 dev eth1
     ip netns exec "$INET_NS" ip link set eth1 up
@@ -1547,7 +1558,8 @@ test_down() {
     check "stack down acc --volumes removed its volumes" test ! -e "$state/stacks/acc/volumes/server-state.img"
 }
 
-ACC_TESTS=${ACC_TESTS:-versions test_up test_logs_and_guest test_jails test_outside test_builder_and_units test_volumes test_stops test_supervisor_kill test_exit_69 test_after_gate test_ready_attempts test_unreported_exits test_wind_down test_init_lines test_down test_leftovers}
+ACC_TESTS=${ACC_TESTS:-versions test_up test_logs_and_guest test_jails test_outside test_builder_and_units test_volumes test_stops test_supervisor_kill test_exit_69 test_after_gate test_ready_attempts test_unreported_exits test_wind_down test_init_lines test_down $NET_TESTS test_leftovers}
+[ "$ACC_TESTS" != networks ] || ACC_TESTS="versions $NET_TESTS test_leftovers"
 
 # The test running, if any. It runs in the background, since bash would
 # run a trap only once a command in the foreground has ended.
@@ -1586,7 +1598,7 @@ phase_cleanup() {
     # Kept for the check at the end, once the namespaces are gone.
     namespaces=$(netns_inodes)
     local stack
-    for stack in acc accx; do
+    for stack in acc accx cicada garage fdb; do
         if [ -x "$bin" ] && [ -f "$config" ]; then
             ars stack down "$stack" --volumes 2>/dev/null || true
         fi

@@ -3980,6 +3980,29 @@ children (
                 title "Verify networks between stacks on one host with real VMs"
                 kind @test
                 deps (networks.guest networks.firewall guest-init.release)
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T18:18:03.804062358Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T18:55:14.203554633Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Same-host acceptance with real Firecracker VMs, confined (namespaces arsonist-acc/-inet/-client, state under /var/tmp/arsonist-acc), on the worktree rebased onto main e802e7a. scripts/stack-acceptance.sh now sources scripts/stack-acceptance-networks.sh (ACC_TESTS=networks runs those alone). Full run setup+test: 323 passed, 0 failed, 0 skipped (200 existing stack-acceptance checks incl. leftovers, 123 network checks).\n\nVersions: arsonist 0.1.0 static (gnu+crt-static; musl needs musl-gcc for aws-lc), sha256 aab67c2e4745afd6; arsonist-init 0.1.0 static musl, boot protocol 2, 0c7c52ff80d0f7c0; Firecracker and jailer v1.17.0 (pinned SHA-256 verified); kernel ghcr.io/necessary-nu/arsonist-kernel@sha256:3222537150…; host 6.12.121+deb13-amd64, nftables 1.1.3, systemd 257. Images: foundationdb 7.4.11@sha256:92004d82…, garage v2.6.0@sha256:4b5a318f…, python 3.13-alpine@758d0421… / 3.12-alpine@f78d4aee…, busybox 1.37.0@a7dbc319…, alpine 3.21@bc214871… (unpulled repro).\n\nShape: host arson-1, [mesh] name only (key_file never read), networks fdb 10.77.0.0/24 direct and garage 10.78.0.0/24 any, each listing only arson-1 (/28 blocks), grants fdb/garage/cicada. Stacks: fdb (fdb.arson-1 serving 4500/tcp; peer stand-in serving 7100, linking server 9000,9001), garage (garage.arson-1 serving 3900,3901), cicada (server on both: serves 9000,9002, links fdb 4500,4501, peer 7100, garage 3900; ui on no network with a stack link to server 8433; fdb-client job of the FDB image linking fdb 4500).\n\n1 guest: server eth0 10.77.0.1/32 + 10.78.0.1/32 beside 172.31.0.2/30; routes 10.77.0.0/24 and 10.78.0.0/24 via 172.31.0.1 src each address; IP_MTU 1414 to members, 1500 elsewhere; /etc/hosts server.arson-1 at its fdb (first) address, fdb/peer/garage targets, no unlinked member. peer and fdb (route -n, perl IP_MTU 1414, /etc/hosts fdb.arson-1) and fdb-client likewise; ui has no network address/route/name. hostname -i in the FDB image gives the stack address 172.31.0.14 (hostname -I: 172.31.0.14 10.77.0.3), so fdb.bash container mode would advertise 172.31.0.14:4500; the test runs fdbserver with fdb.bash's arguments but --public-address <network address>:4500 and that address in its cluster file.\n2 FoundationDB across stacks: fdb-client in cicada with cluster file docker:docker@fdb.arson-1:4500 (member name) created the database, set/read a key; coordinator fdb.arson-1:4500 reachable, process 10.77.0.3:4500; fdb's own fdbcli available. Server reached fdb.arson-1:4500 by name; Garage S3 at garage.arson-1:3900 answered 403 AccessDenied (anonymous), seen from [::ffff:10.78.0.1]. Garage started with rpc_public_addr = \"garage.arson-1:3901\" without error.\n3 enforcement all dropped: linked-not-served (server→fdb 4501, peer→server 9001), served-not-linked (server→garage 3901, peer→server 9002, peer→fdb 4500 same stack), neither (server→peer 7101), stack address to a member, cross-network (server's fdb address→garage, peer→garage, peer→server's garage address), ui (no network) to every member address and spoofing server's address, builder sandbox run (egress) to every member address while its internet control passed, member addresses to builder/tap host/uplink; nothing reached builder, server 9001/9002 or host listeners. Links work only where declared: server→peer 7100 and peer→server 9000 pass.\n4 link gate: cicada up first; stack ps shows \"waits for fdb.arson-1 on network fdb, peer.arson-1 on network fdb, garage.arson-1 on network garage\", journal says the same; after fdb up only garage; server booted once garage registered; ui never held.\n5 stable: member and stack addresses unchanged across garage down/up (garage got the same lowest free address), stack restart and digest change (python 3.13→3.12, only server restarted, new digest booted).\n6 a peer→server connection held 90 s across garage down, pull, up --wait and an unchanged fdb up (table reloads) answered both messages; server probes and fdb-client (EXISTS, same key) worked afterwards.\n7 a first stack up of cicada with alpine unpulled failed (registration, 3 member addresses, 3 unit files left); stack down removed registration, stack and member addresses, unit files, state, and systemd units.\n8 all existing stack-acceptance checks passed.\n\nHarness fixes: ICMP rate limit off in the scratch internet namespace so pulls from inside fail at once; network stacks pulled right before their own stack up, since every stack up prunes the store to what registered units pin (documented) and would drop a pull made for an unregistered stack. Cleanup: all files, units, namespaces and /var/tmp/arsonist-acc removed; nft (stateless), forwarding, routes, links, netns, units, unit files, /usr/local/bin and modules identical before/after (wireguard loaded); only directory mtimes changed."
+                    }
+
+                    {
+                        at 2026-12-10T18:55:15.956844404Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

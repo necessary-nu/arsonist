@@ -11,6 +11,9 @@ back from the unit's journal or the builder's output.
 command. Plan directives:
 
   identity                 hostname, /etc/hosts and /run/arsonist/vm.json
+  addresses                eth0's IPv4 addresses and the IPv4 routes, as ip
+                           shows them, and the address the hostname resolves to
+  path HOST                the source address and path MTU of a datagram to HOST
   files PATH...            each file's owner, mode and whether it is read-only
   volume PATH              the volume root's owner and mode, then records
                            this boot in PATH/boots and prints every boot
@@ -22,11 +25,18 @@ command. Plan directives:
   probe LABEL WANT KIND ARGS...
                            KIND saw: netns-probe.py connect ARGS, whose
                            answer must be WANT: NAME@ADDR for "NAME saw
-                           ADDR", ADDR "self" for this guest's address;
-                           KIND conn: a TCP handshake to HOST PORT, giving
+                           ADDR", ADDR "self" for this guest's address and
+                           "src" for the address it sends to HOST from, and
+                           with --hold, two of them joined by "/"; KIND
+                           conn: a TCP handshake to HOST PORT, giving
                            CONNECTED, REFUSED or BLOCKED; KIND resolve: the
-                           address HOST resolves to, or UNRESOLVED. WANT
-                           NOREPLY takes BLOCKED or a send that fails.
+                           address HOST resolves to, or UNRESOLVED; KIND
+                           http: a GET of URL, giving "HTTP STATUS" or why
+                           none came. WANT NOREPLY takes BLOCKED or a send
+                           that fails; a WANT ending in "*" takes any answer
+                           that starts with the rest. --source takes "self"
+                           and names as well as addresses.
+  await HOST PORT SECONDS  waits until HOST:PORT accepts a TCP connection
   run CMD...               runs CMD, printing its exit status
   say TEXT                 prints TEXT
   sleep SECONDS
@@ -61,9 +71,19 @@ def load_probe():
 
 def own_address():
     """The address this guest's default route sends from."""
+    return source_to("12.0.0.1")
+
+
+def source_to(host):
+    """The address this guest sends a datagram to HOST from."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.connect(("12.0.0.1", 9))
+        s.connect((host, 9))
         return s.getsockname()[0]
+
+
+def address(text):
+    """An address given as one, as a name, or as "self"."""
+    return own_address() if text == "self" else socket.gethostbyname(text)
 
 
 def identity(_args):
@@ -77,6 +97,32 @@ def identity(_args):
             say("VMJSON", json.dumps(json.load(f), sort_keys=True))
     except OSError as e:
         say("VMJSON", f"unreadable: {e}")
+
+
+def addresses(_args):
+    for argv, what in (
+        (["ip", "-4", "-o", "addr", "show", "dev", "eth0"], "ADDR"),
+        (["ip", "-4", "route", "show"], "ROUTE"),
+    ):
+        out = subprocess.run(argv, capture_output=True, text=True)
+        for line in out.stdout.splitlines() or [out.stderr.strip()]:
+            say(what, " ".join(line.split()))
+    try:
+        say("HOSTNAME-ADDRESS", socket.gethostbyname(socket.gethostname()))
+    except OSError as e:
+        say("HOSTNAME-ADDRESS", f"unresolved: {e}")
+
+
+IP_MTU = 14
+
+
+def path(args):
+    """The source and route MTU the kernel picks for HOST, as a connected
+    datagram socket reports them."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect((address(args[0]), 9))
+        mtu = s.getsockopt(socket.IPPROTO_IP, IP_MTU)
+        say("PATH", args[0], f"src={s.getsockname()[0]}", f"mtu={mtu}")
 
 
 def read_only(path):
@@ -187,6 +233,10 @@ def handshake(host, port, source=None, timeout=1.5):
 
 
 def saw(args):
+    args = list(args)
+    if "--source" in args:
+        i = args.index("--source") + 1
+        args[i] = address(args[i])
     out = subprocess.run(
         [sys.executable, "-I", os.path.join(HERE, "netns-probe.py"), "connect", *args],
         capture_output=True,
@@ -202,25 +252,74 @@ def resolve(args):
         return "UNRESOLVED"
 
 
+def http(args):
+    import urllib.error
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(args[0], timeout=3) as r:
+            status, body = r.status, r.read(200)
+    except urllib.error.HTTPError as e:
+        status, body = e.code, e.read(200)
+    except (socket.timeout, TimeoutError):
+        return "BLOCKED"
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, (socket.timeout, TimeoutError)):
+            return "BLOCKED"
+        if isinstance(e.reason, ConnectionRefusedError):
+            return "REFUSED"
+        return f"ERROR {e.reason}"
+    say("HTTP", args[0], status, body.decode(errors="replace").replace("\n", " "))
+    return f"HTTP {status}"
+
+
+def seen(want, host):
+    """What netns-probe.py answers for a WANT of NAME@ADDR."""
+    name, addr = want.split("@", 1)
+    if addr == "self":
+        addr = own_address()
+    elif addr == "src":
+        addr = source_to(socket.gethostbyname(host))
+    return f"{name} saw {addr}"
+
+
 def probe(args):
     label, want, kind, rest = args[0], args[1], args[2], args[3:]
     if kind == "saw":
         got = saw(rest)
     elif kind == "conn":
-        source = rest[rest.index("--source") + 1] if "--source" in rest else None
+        source = address(rest[rest.index("--source") + 1]) if "--source" in rest else None
         got = handshake(rest[0], rest[1], source)
+    elif kind == "http":
+        got = http(rest)
     else:
         got = resolve(rest)
     if "@" in want:
-        name, addr = want.split("@", 1)
-        expected = f"{name} saw {own_address() if addr == 'self' else addr}"
+        expected = " / ".join(seen(w, rest[1]) for w in want.split("/"))
     else:
         expected = want
     if want == "NOREPLY":
         ok = got == "BLOCKED" or got.startswith("ERROR")
+    elif want.endswith("*"):
+        ok = got.startswith(want[:-1])
     else:
         ok = got == expected
     say("PROBE", label, "PASS" if ok else "FAIL", f"got={got!r}", f"want={expected!r}")
+
+
+def await_port(args):
+    host, port, seconds = args[0], args[1], float(args[2])
+    start = time.monotonic()
+    while True:
+        got = handshake(host, port, timeout=1)
+        waited = time.monotonic() - start
+        if got == "CONNECTED":
+            say("AWAITED", host, port, f"after {waited:.0f}s")
+            return
+        if waited > seconds:
+            say("AWAIT-TIMEOUT", host, port, got)
+            return
+        time.sleep(1)
 
 
 def run(args):
@@ -242,6 +341,12 @@ def main():
     for directive, *args in plan:
         if directive == "identity":
             identity(args)
+        elif directive == "addresses":
+            addresses(args)
+        elif directive == "path":
+            path(args)
+        elif directive == "await":
+            await_port(args)
         elif directive == "files":
             files(args)
         elif directive == "volume":
