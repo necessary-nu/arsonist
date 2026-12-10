@@ -1,0 +1,29 @@
+# A throughput prototype for the stack-network carriage, kept out of the
+# arsonist workspace: it has its own workspace and lock file, so building or
+# testing arsonist never builds it and it adds nothing to arsonist's
+# dependencies. See RESULTS.md.
+[package]
+name = "mesh-carriage"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "EUPL-1.2"
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+curve25519-dalek = "5"
+# The same build cicada links: aws-lc-rs as the only crypto provider, no ring.
+iroh = { version = "~1.6.0", default-features = false, features = ["tls-aws-lc-rs"] }
+libc = "0.2"
+noq-proto = { version = "~1.6.0", default-features = false }
+pprof = { version = "0.15", features = ["flamegraph"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[profile.release]
+debug = "line-tables-only"

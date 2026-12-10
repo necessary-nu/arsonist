@@ -1,0 +1,131 @@
+samples 2501
+
+== by thread
+ 88.44%  iroh-rt
+  7.84%  tun-tx
+  3.64%  tun-rx
+  0.08%  mesh-carriage
+
+== self
+ 23.71%  sendmsg
+  8.00%  _aesni_ctr32_ghash_6x
+  5.04%  copy_nonoverlapping<u8>
+  4.72%  syscall
+  3.56%  epoll_wait
+  3.40%  __write
+  2.12%  saturating_sub
+  1.92%  maybe_ack_non_eliciting
+  1.92%  sum
+  1.64%  __read
+  1.64%  core::core_arch::x86::sse2::_mm_pause
+  1.36%  recvmmsg
+  1.08%  aws_lc_0_47_0_gcm_gmult_clmul
+  1.04%  keys<noq_proto::connection::paths::PathId, noq_proto::connection::paths::PathState, alloc::collections::btree::node::marker::LeafOrInternal>
+  1.00%  aws_lc_0_47_0_aes_hw_encrypt
+  0.96%  find_key_index<alloc::collections::btree::node::marker::Immut, noq_proto::connection::paths::PathId, noq_proto::connection::paths::PathState, alloc::collections::btree::node::marker::LeafOrInternal, noq_proto::connection::paths::PathId>
+  0.96%  aws_lc_0_47_0_aesni_gcm_encrypt
+  0.76%  clock_gettime
+  0.76%  find_key_index<alloc::collections::btree::node::marker::Immut, noq_proto::connection::paths::PathId, noq_proto::connection::spaces::PacketNumberSpace, alloc::collections::btree::node::marker::LeafOrInternal, noq_proto::connection::paths::PathId>
+  0.76%  is_empty
+  0.72%  new
+  0.72%  poll_send
+  0.72%  finish
+  0.68%  aws_lc_0_47_0_CRYPTO_gcm128_finish
+  0.68%  _aesni_ctr32_6x
+  0.68%  finish_and_track
+  0.68%  as_ref<tracing::span::Inner>
+  0.64%  lowest_set_bit
+  0.64%  OPENSSL_memset
+  0.60%  deref<[core::ops::range::Range<u32>; 16]>
+  0.60%  aead_aes_gcm_seal_scatter_impl
+  0.56%  read<noq_proto::connection::spaces::SentPacket>
+  0.52%  iter<noq_proto::connection::paths::PathId, noq_proto::connection::spaces::PacketNumberSpace, alloc::alloc::Global>
+  0.52%  poll_transmit_path_space
+  0.48%  add<noq_proto::connection::spaces::SentPacket>
+  0.48%  write_frame_with_log_msg<noq_proto::frame::Datagram>
+  0.44%  aws_lc_0_47_0_aes_hw_ctr32_encrypt_blocks
+  0.44%  aws_lc_0_47_0_gcm_ghash_avx
+  0.44%  atomic_add<usize, usize>
+  0.44%  aws_lc_0_47_0_CRYPTO_gcm128_encrypt_ctr32
+  0.40%  encode<noq_proto::connection::transmit_buf::TransmitBuf>
+  0.40%  atomic_load<usize, false>
+  0.36%  window
+  0.36%  _aesni_encrypt8
+  0.36%  try_fold<alloc::collections::btree::map::Values<u64, noq_proto::connection::packet_map::Span<noq_proto::connection::spaces::SentPacket>>, core::option::Iter<noq_proto::connection::packet_map::Span<noq_proto::connection::spaces::SentPacket>>, (), core::iter::adapters::map::map_try_fold::{closure_env#0}<&noq_proto::connection::packet_map::Span<noq_proto::connection::spaces::SentPacket>, core::iter::adapters::chain::Chain<core::slice::iter::Iter<noq_proto::connection::spaces::SentPacket>, core::slice::iter::Iter<noq_proto::connection::spaces::SentPacket>>, (), core::ops::control_flow::ControlFlow<(), ()>, noq_proto::connection::packet_map::{impl#1}::values::{closure_env#0}<noq_proto::connection::spaces::SentPacket>, core::iter::adapters::flatten::{impl#18}::iter_try_fold::flatten::{closure_env#0}<core::iter::adapters::chain::Chain<core::slice::iter::Iter<noq_proto::connection::spaces::SentPacket>, core::slice::iter::Iter<noq_proto::connection::spaces::SentPacket>>, (), core::ops::control_flow::ControlFlow<(), ()>, core::iter::adapters::flatten::{impl#20}::try_fold::flatten::{closure_env#0}<core::iter::adapters::chain::Chain<core::slice::iter::Iter<noq_proto::connection::spaces::SentPacket>, core::slice::iter::Iter<noq_proto::connection::spaces::SentPacket>>, (), core::ops::control_flow::ControlFlow<(), ()>, core::iter::traits::iterator::Iterator::any::check::{closure_env#0}<&noq_proto::connection::spaces::SentPacket, noq_proto::connection::spaces::{impl#6}::has_in_flight::{closure_env#0}>>>>, core::ops::control_flow::ControlFlow<(), ()>>
+  0.36%  take
+  0.36%  write_control_frames
+  0.36%  {closure#0}
+  0.32%  aws_lc_0_47_0_CRYPTO_gcm128_setiv
+  0.32%  poll_inner<tokio_util::task::task_tracker::TrackedFuture<iroh::runtime::{impl#1}::spawn::{async_block_env#0}>, alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle, alloc::alloc::Global>>
+  0.32%  inner_on_ack_received
+  0.32%  malloc
+  0.32%  encode<bytes::buf::limit::Limit<&mut noq_proto::connection::transmit_buf::TransmitBuf>>
+  0.28%  poll_recv<noq::ConnectionEvent>
+  0.28%  log
+  0.28%  process_payload
+  0.28%  remaining_mut
+  0.24%  atomic_swap<usize>
+  0.24%  set_loss_detection_timer
+  0.24%  map_try_fold<&noq_proto::connection::packet_map::Span<noq_proto::connection::spaces::SentPacket>, core::iter::adapters::chain::Chain<core::slice::iter::Iter<noq_proto::connection::spaces::SentPacket>, core::slice::iter::Iter<noq_proto::connection::spaces::SentPacket>>, (), core::ops::control_flow::ControlFlow<(), ()>, noq_proto::connection::packet_map::{impl#1}::values::{closure_env#0}<noq_proto::connection::spaces::SentPacket>, core::iter::adapters::flatten::{impl#18}::iter_try_fold::flatten::{closure_env#0}<core::iter::adapters::chain::Chain<core::slice::iter::Iter<noq_proto::connection::spaces::SentPacket>, core::slice::iter::Iter<noq_proto::connection::spaces::SentPacket>>, (), core::ops::control_flow::ControlFlow<(), ()>, core::iter::adapters::flatten::{impl#20}::try_fold::flatten::{closure_env#0}<core::iter::adapters::chain::Chain<core::slice::iter::Iter<noq_proto::connection::spaces::SentPacket>, core::slice::iter::Iter<noq_proto::connection::spaces::SentPacket>>, (), core::ops::control_flow::ControlFlow<(), ()>, core::iter::traits::iterator::Iterator::any::check::{closure_env#0}<&noq_proto::connection::spaces::SentPacket, noq_proto::connection::spaces::{impl#6}::has_in_flight::{closure_env#0}>>>>
+
+== inclusive
+ 99.92%  <alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send> as core::ops::function::FnOnce<()>>::call_once
+ 99.92%  <std::sys::thread::unix::Thread>::new::thread_start
+ 90.56%  {closure#0}
+ 90.12%  poll
+ 88.52%  run
+ 88.44%  __rust_begin_short_backtrace<tokio::runtime::blocking::pool::{impl#7}::spawn_thread::{closure_env#0}, ()>
+ 88.44%  {closure#0}<tokio::runtime::blocking::pool::{impl#7}::spawn_thread::{closure_env#0}, ()>
+ 88.44%  catch_unwind<core::panic::unwind_safe::AssertUnwindSafe<tokio::runtime::task::harness::poll_future::{closure_env#0}<tokio::runtime::blocking::task::BlockingTask<tokio::runtime::scheduler::multi_thread::worker::{impl#0}::launch::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>, core::task::poll::Poll<()>>
+ 88.44%  {closure#0}<tokio::runtime::blocking::task::BlockingTask<tokio::runtime::scheduler::multi_thread::worker::maybe_move_runtime::{closure#0}::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>
+ 88.44%  with<tokio::runtime::context::Context, tokio::runtime::context::set_scheduler::{closure_env#0}<(), tokio::runtime::scheduler::multi_thread::worker::run::{closure#0}::{closure_env#0}>, ()>
+ 88.44%  catch_unwind<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<tokio::runtime::blocking::pool::{impl#7}::spawn_thread::{closure_env#0}, ()>>, ()>
+ 88.44%  run_worker
+ 88.44%  poll_future<tokio::runtime::blocking::task::BlockingTask<tokio::runtime::scheduler::multi_thread::worker::{impl#0}::launch::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>
+ 88.44%  poll<tokio::runtime::scheduler::multi_thread::worker::maybe_move_runtime::{closure#0}::{closure_env#0}, ()>
+ 88.44%  call_once<std::thread::lifecycle::spawn_unchecked::{closure_env#1}<tokio::runtime::blocking::pool::{impl#7}::spawn_thread::{closure_env#0}, ()>, ()>
+ 88.44%  try_with<tokio::runtime::context::Context, tokio::runtime::context::set_scheduler::{closure_env#0}<(), tokio::runtime::scheduler::multi_thread::worker::run::{closure#0}::{closure_env#0}>, ()>
+ 88.44%  do_call<core::panic::unwind_safe::AssertUnwindSafe<tokio::runtime::task::harness::poll_future::{closure_env#0}<tokio::runtime::blocking::task::BlockingTask<tokio::runtime::scheduler::multi_thread::worker::{impl#0}::launch::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>, core::task::poll::Poll<()>>
+ 88.44%  call_once<(), std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<tokio::runtime::blocking::pool::{impl#7}::spawn_thread::{closure_env#0}, ()>>
+ 88.44%  run<tokio::runtime::blocking::schedule::BlockingSchedule>
+ 88.44%  poll<tokio::runtime::blocking::task::BlockingTask<tokio::runtime::scheduler::multi_thread::worker::maybe_move_runtime::{closure#0}::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>
+ 88.44%  {closure#0}<(), tokio::runtime::scheduler::multi_thread::worker::run::{closure#0}::{closure_env#0}>
+ 88.44%  poll_inner<tokio::runtime::blocking::task::BlockingTask<tokio::runtime::scheduler::multi_thread::worker::{impl#0}::launch::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>
+ 88.44%  catch_unwind<(), core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<tokio::runtime::blocking::pool::{impl#7}::spawn_thread::{closure_env#0}, ()>>>
+ 88.44%  call_once<core::task::poll::Poll<()>, tokio::runtime::task::harness::poll_future::{closure_env#0}<tokio::runtime::blocking::task::BlockingTask<tokio::runtime::scheduler::multi_thread::worker::{impl#0}::launch::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>
+ 88.44%  {closure#1}<tokio::runtime::blocking::pool::{impl#7}::spawn_thread::{closure_env#0}, ()>
+ 88.44%  {closure#0}<tokio::runtime::blocking::task::BlockingTask<tokio::runtime::scheduler::multi_thread::worker::{impl#0}::launch::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>
+ 88.44%  set<tokio::runtime::scheduler::Context, tokio::runtime::scheduler::multi_thread::worker::run::{closure#0}::{closure_env#0}, ()>
+ 88.44%  catch_unwind<core::task::poll::Poll<()>, core::panic::unwind_safe::AssertUnwindSafe<tokio::runtime::task::harness::poll_future::{closure_env#0}<tokio::runtime::blocking::task::BlockingTask<tokio::runtime::scheduler::multi_thread::worker::{impl#0}::launch::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>>
+ 88.44%  poll<tokio::runtime::blocking::task::BlockingTask<tokio::runtime::scheduler::multi_thread::worker::{impl#0}::launch::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>
+ 88.44%  do_call<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<tokio::runtime::blocking::pool::{impl#7}::spawn_thread::{closure_env#0}, ()>>, ()>
+ 88.44%  with_mut<tokio::runtime::task::core::Stage<tokio::runtime::blocking::task::BlockingTask<tokio::runtime::scheduler::multi_thread::worker::maybe_move_runtime::{closure#0}::{closure_env#0}>>, core::task::poll::Poll<()>, tokio::runtime::task::core::{impl#6}::poll::{closure_env#0}<tokio::runtime::blocking::task::BlockingTask<tokio::runtime::scheduler::multi_thread::worker::maybe_move_runtime::{closure#0}::{closure_env#0}>, tokio::runtime::blocking::schedule::BlockingSchedule>>
+ 88.44%  enter_runtime<tokio::runtime::scheduler::multi_thread::worker::run::{closure_env#0}, ()>
+ 88.44%  set_scheduler<(), tokio::runtime::scheduler::multi_thread::worker::run::{closure#0}::{closure_env#0}>
+ 83.05%  run_task
+ 83.01%  with_budget<core::ops::control_flow::ControlFlow<(), alloc::boxed::Box<tokio::runtime::scheduler::multi_thread::worker::Core, alloc::alloc::Global>>, tokio::runtime::scheduler::multi_thread::worker::{impl#1}::run_task::{closure_env#0}>
+ 83.01%  budget<core::ops::control_flow::ControlFlow<(), alloc::boxed::Box<tokio::runtime::scheduler::multi_thread::worker::Core, alloc::alloc::Global>>, tokio::runtime::scheduler::multi_thread::worker::{impl#1}::run_task::{closure_env#0}>
+ 82.89%  run<alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle, alloc::alloc::Global>>
+ 82.89%  poll<tokio_util::task::task_tracker::TrackedFuture<iroh::runtime::{impl#1}::spawn::{async_block_env#0}>, alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle, alloc::alloc::Global>>
+ 81.01%  poll_inner<tokio_util::task::task_tracker::TrackedFuture<iroh::runtime::{impl#1}::spawn::{async_block_env#0}>, alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle, alloc::alloc::Global>>
+ 80.57%  {closure#0}<tokio_util::task::task_tracker::TrackedFuture<iroh::runtime::{impl#1}::spawn::{async_block_env#0}>, alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle, alloc::alloc::Global>>
+ 80.57%  catch_unwind<core::task::poll::Poll<()>, core::panic::unwind_safe::AssertUnwindSafe<tokio::runtime::task::harness::poll_future::{closure_env#0}<tokio_util::task::task_tracker::TrackedFuture<iroh::runtime::{impl#1}::spawn::{async_block_env#0}>, alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle, alloc::alloc::Global>>>>
+ 80.57%  with_mut<tokio::runtime::task::core::Stage<tokio_util::task::task_tracker::TrackedFuture<iroh::runtime::{impl#1}::spawn::{async_block_env#0}>>, core::task::poll::Poll<()>, tokio::runtime::task::core::{impl#6}::poll::{closure_env#0}<tokio_util::task::task_tracker::TrackedFuture<iroh::runtime::{impl#1}::spawn::{async_block_env#0}>, alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle, alloc::alloc::Global>>>
+ 80.57%  poll_future<tokio_util::task::task_tracker::TrackedFuture<iroh::runtime::{impl#1}::spawn::{async_block_env#0}>, alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle, alloc::alloc::Global>>
+ 80.57%  poll<tokio_util::task::task_tracker::TrackedFuture<iroh::runtime::{impl#1}::spawn::{async_block_env#0}>, alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle, alloc::alloc::Global>>
+ 80.57%  catch_unwind<core::panic::unwind_safe::AssertUnwindSafe<tokio::runtime::task::harness::poll_future::{closure_env#0}<tokio_util::task::task_tracker::TrackedFuture<iroh::runtime::{impl#1}::spawn::{async_block_env#0}>, alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle, alloc::alloc::Global>>>, core::task::poll::Poll<()>>
+ 80.57%  call_once<core::task::poll::Poll<()>, tokio::runtime::task::harness::poll_future::{closure_env#0}<tokio_util::task::task_tracker::TrackedFuture<iroh::runtime::{impl#1}::spawn::{async_block_env#0}>, alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle, alloc::alloc::Global>>>
+ 80.57%  do_call<core::panic::unwind_safe::AssertUnwindSafe<tokio::runtime::task::harness::poll_future::{closure_env#0}<tokio_util::task::task_tracker::TrackedFuture<iroh::runtime::{impl#1}::spawn::{async_block_env#0}>, alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle, alloc::alloc::Global>>>, core::task::poll::Poll<()>>
+ 80.57%  {closure#0}<tokio_util::task::task_tracker::TrackedFuture<iroh::runtime::{impl#1}::spawn::{async_block_env#0}>, alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle, alloc::alloc::Global>>
+ 80.45%  {async_fn#0}<tracing::instrument::Instrumented<core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output=()> + core::marker::Send), alloc::alloc::Global>>>>
+ 80.45%  poll<iroh::runtime::{impl#1}::spawn::{async_block_env#0}>
+ 80.45%  poll<tracing::instrument::Instrumented<core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output=()> + core::marker::Send), alloc::alloc::Global>>>>
+ 80.45%  {async_block#0}
+ 80.37%  poll<core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output=()> + core::marker::Send), alloc::alloc::Global>>>
+ 80.33%  poll<alloc::boxed::Box<(dyn core::future::future::Future<Output=()> + core::marker::Send), alloc::alloc::Global>>
+ 77.41%  poll<noq::connection::{impl#0}::new::{async_block_env#0}>
+ 68.13%  drive_transmit
+ 42.38%  poll_transmit
+ 41.06%  poll_transmit_on_path
+ 40.86%  poll_transmit_path_space
+ 25.43%  poll_send

@@ -1,0 +1,41 @@
+# The same prototype built against copies of noq and noq-proto 1.6.0 that
+# differ from the registry's in three constants, to measure what each limit
+# costs: up to 64 datagrams per GSO send and 128 per driver poll (1.6.0: 10
+# and 20); at most 65507 bytes of UDP payload per GSO send, the kernel's
+# limit (1.6.0 has no cap); and an endpoint maximum UDP payload of 8972
+# bytes (1.6.0: 1472, which iroh 1.6 neither changes nor exposes, so MTU
+# discovery never passes 1472 even on a 9000-byte link). prepare-patched.sh
+# makes the copies in ../target from the registry source; they are not
+# committed.
+[package]
+name = "mesh-carriage-patched"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "EUPL-1.2"
+
+[[bin]]
+name = "mesh-carriage-patched"
+path = "../src/main.rs"
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+curve25519-dalek = "5"
+iroh = { version = "~1.6.0", default-features = false, features = ["tls-aws-lc-rs"] }
+libc = "0.2"
+noq-proto = { version = "~1.6.0", default-features = false }
+pprof = { version = "0.15", features = ["flamegraph"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[patch.crates-io]
+noq = { path = "../target/noq-patched" }
+noq-proto = { path = "../target/noq-proto-patched" }
+
+[profile.release]
+debug = "line-tables-only"

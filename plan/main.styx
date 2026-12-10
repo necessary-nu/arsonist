@@ -3901,6 +3901,29 @@ children (
                 title "Benchmark the offloaded iroh carriage against kernel WireGuard"
                 kind @test
                 deps (networks.spec)
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T16:45:43.465130769Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T19:17:46.114549493Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Benchmark run 2026-12-10 (bench/mesh-carriage, RESULTS.md; raw results in results/20261210T174343Z), 5 interleaved reps, iroh 1.6.0 + aws-lc-rs, kernel WireGuard (module loaded by operator), userspace WAN emulator (sch_netem not loaded). iroh-permissive vs kernel WireGuard, 1/4 TCP streams: LAN MTU 1500 129%/145% (4.4/4.5 vs 3.4/3.1 Gbit/s, 0.74 vs 1.60 cores/Gbit); LAN MTU 9000 31%/28% (iroh 1.6 fixes max UDP payload at 1472, WG uses 8940-byte packets); with noq patched (64 KiB GSO sends, 8972-byte payload) 71%/59%; WAN 50 ms/0.5% loss: CUBIC units loss-bound for all (96%/105%), BBR units 103%/139%. iroh default CUBIC underneath: 0-1% of WG with BBR units, starves under UDP; permissive controller required. Limit: one noq connection driver per host pair saturates one core (profile: 77%/62% of samples). noq black-hole detection dropped path MTU to 1200 in 6/20 lossy-path UDP runs. Verdict: userspace carriage meets the target on 1500-byte paths; needs iroh/noq changes (expose max_udp_payload_size, larger GSO sends, black-hole tuning); jumbo-frame LANs above ~10 Gbit/s per host pair need the kernel WireGuard fallback. Host was a busy KVM guest; a bare-metal rerun would settle the margins."
+                    }
+
+                    {
+                        at 2026-12-10T19:17:48.132472211Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

@@ -1,0 +1,4 @@
+/target
+/patched/target
+/results/*/logs/
+/results/*/*.svg
