@@ -1107,6 +1107,7 @@ mod tests {
             &[GuestVolume {
                 label: "av-0001".into(),
                 guest_path: r"C:\tenant".into(),
+                root: None,
             }],
         );
         assert!(script.contains(CACHE_LABEL));

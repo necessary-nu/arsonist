@@ -179,6 +179,17 @@ fn default_volume_mode() -> u32 {
     0o700
 }
 
+/// The smallest volume Arsonist makes; mkfs.ext4 needs room for a journal.
+pub const MIN_VOLUME_BYTES: u64 = 16 << 20;
+
+// [spec:ars:req:stack.volumes]
+pub fn check_volume_size(bytes: u64) -> Result<()> {
+    if bytes < MIN_VOLUME_BYTES {
+        bail!("a volume takes at least {} MiB", MIN_VOLUME_BYTES >> 20);
+    }
+    Ok(())
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NetworkMode {
@@ -438,6 +449,7 @@ impl Stack {
                 bail!("{at}: volume {} is attached twice", volume.name);
             }
             check_guest_path(Backend::Firecracker, &volume.guest, &format!("{at}.guest"))?;
+            check_volume_size(volume.size.0).with_context(|| format!("{at}.size"))?;
             if let Some(owner) = volume.owner {
                 check_owner(owner, &format!("{at}.owner"))?;
             }
@@ -1013,6 +1025,13 @@ files = [{ host = "${DIR}/x", guest = "/x" }, { host = "~/y", guest = "/y" }]"#;
                     "",
                 ),
                 "not a file mode",
+            ),
+            (
+                two(
+                    "volumes = [{ name = \"v\", guest = \"/v\", size = \"8M\" }]",
+                    "",
+                ),
+                "volumes[0].size: a volume takes at least 16 MiB",
             ),
             (two("address = \"172.31.0\"", ""), "address"),
             (two("publish = [\"80\"]", ""), "80"),

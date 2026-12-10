@@ -882,6 +882,7 @@ fn run_firecracker(
         guest_volumes.push(GuestVolume {
             label: lease.label.clone(),
             guest_path: guest_path.clone(),
+            root: None,
         });
     }
 

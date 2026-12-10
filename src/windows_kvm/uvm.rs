@@ -176,10 +176,12 @@ pub fn build_uvm_container_job(
         GuestVolume {
             label: LAYERS_DISK_LABEL.into(),
             guest_path: LAYERS_MOUNT_PATH.into(),
+            root: None,
         },
         GuestVolume {
             label: SANDBOX_DISK_LABEL.into(),
             guest_path: SANDBOX_MOUNT_PATH.into(),
+            root: None,
         },
     ];
     volumes.extend(inner_job.volumes.iter().cloned());
@@ -230,6 +232,7 @@ pub fn build_uvm_prep_job(layer_count: usize, tar_bytes: u64) -> Result<Job> {
         volumes: vec![GuestVolume {
             label: LAYERS_DISK_LABEL.into(),
             guest_path: LAYERS_MOUNT_PATH.into(),
+            root: None,
         }],
         info: None,
         entropy_seed: Some(fresh_entropy_seed()?),

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, lchown, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, lchown, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -38,6 +38,8 @@ use crate::protocol::{
     CACHE_LABEL, FileOwner, GuestConfig, GuestFile, GuestIdentity, INITRAMFS_CONFIG, INITRAMFS_DIR,
     SCRATCH_LABEL, SSH_AGENT_PORT, SSH_AUTH_SOCK, VM_INFO_PATH, cache_subdir, resolve_user,
 };
+#[cfg(test)]
+use crate::protocol::{VolumeOwner, VolumeRoot};
 use crate::sandbox::{
     io::{
         BRIDGE_VSOCK_BASE, GuestEndpoint, STDIO_VSOCK_PORT, relay_child_stdio, serve_guest_endpoint,
@@ -384,6 +386,7 @@ fn mount_cache(config: &GuestConfig, drives: &Drives) -> Result<()> {
 }
 
 // [spec:ars:req:sandbox.volumes]
+// [spec:ars:req:stack.volumes]
 fn mount_volumes(config: &GuestConfig, drives: &Drives) -> Result<Vec<PathBuf>> {
     let discard = if config.discard { "discard" } else { "" };
     let mut mounted = Vec::with_capacity(config.volumes.len());
@@ -401,13 +404,44 @@ fn mount_volumes(config: &GuestConfig, drives: &Drives) -> Result<Vec<PathBuf>> 
             MsFlags::empty(),
             discard,
         )?;
-        // Allow non-root OCI users to write to newly formatted persistent volumes.
-        let _ = fs::set_permissions(&mount_point, fs::Permissions::from_mode(0o1777));
+        // Allow non-root OCI users to write to newly formatted persistent
+        // volumes. Stack volumes get their own owner and mode once the
+        // image's user is known, in set_volume_roots.
+        if volume.root.is_none() {
+            let _ = fs::set_permissions(&mount_point, fs::Permissions::from_mode(0o1777));
+        }
         mkdir(&volume.guest_path)?;
         bind(&mount_point, Path::new(&volume.guest_path))?;
         mounted.push(mount_point);
     }
     Ok(mounted)
+}
+
+/// `mounts` are where [`mount_volumes`] mounted `volumes`, in order; `user`
+/// is the image's resolved OCI user.
+// [spec:ars:req:stack.volumes]
+fn set_volume_roots(
+    volumes: &[GuestVolume],
+    mounts: &[PathBuf],
+    user: Option<&GuestIdentity>,
+) -> Result<()> {
+    for (volume, mount) in volumes.iter().zip(mounts) {
+        let Some(root) = volume.root else { continue };
+        if root.mode > 0o7777 {
+            bail!(
+                "volume {}: {:#o} is not a mode",
+                volume.guest_path,
+                root.mode
+            );
+        }
+        let owner = root.owner.ids(user)?;
+        chown(mount, Some(owner.uid), Some(owner.gid))
+            .with_context(|| format!("giving volume {} to {owner}", volume.guest_path))?;
+        // After the chown, which may clear set-group-ID.
+        fs::set_permissions(mount, fs::Permissions::from_mode(root.mode))
+            .with_context(|| format!("setting the mode of volume {}", volume.guest_path))?;
+    }
+    Ok(())
 }
 
 // [spec:ars:sem:runtime.guest.bindings]
@@ -777,6 +811,7 @@ fn run() -> Result<()> {
             resolve_user(spec, &passwd, &group)
         })
         .transpose()?;
+    set_volume_roots(&config.volumes, &volume_mounts, identity.as_ref())?;
     let env = environment(&config, identity.as_ref());
     let mut children = Children::default();
     let mut stopping = false;
@@ -970,6 +1005,71 @@ mod tests {
 
         fs::set_permissions(from.join("1/private"), fs::Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(to.join("1/private"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// As above, the owners are the test's own ids, which need no root.
+    // [spec:ars:req:stack.volumes/test]
+    #[test]
+    fn stack_volume_roots_take_their_owner_and_mode() {
+        let dir = scratch_dir("guest-volumes");
+        let me = fs::metadata(&dir).unwrap();
+        let owner = FileOwner {
+            uid: me.uid(),
+            gid: me.gid(),
+        };
+        let user = GuestIdentity {
+            uid: owner.uid,
+            gid: owner.gid,
+            groups: vec![owner.gid],
+            home: None,
+        };
+        let volume = |n: u8, root| GuestVolume {
+            label: format!("av-{n}"),
+            guest_path: format!("/v{n}"),
+            root,
+        };
+        let volumes = [
+            volume(0, None),
+            volume(
+                1,
+                Some(VolumeRoot {
+                    owner: VolumeOwner::Id(owner),
+                    mode: 0o750,
+                }),
+            ),
+            volume(
+                2,
+                Some(VolumeRoot {
+                    owner: VolumeOwner::ImageUser,
+                    mode: 0o2700,
+                }),
+            ),
+        ];
+        let mounts: Vec<PathBuf> = (0..3).map(|i| dir.join(i.to_string())).collect();
+        for mount in &mounts {
+            fs::create_dir(mount).unwrap();
+            fs::set_permissions(mount, fs::Permissions::from_mode(0o1777)).unwrap();
+        }
+        set_volume_roots(&volumes, &mounts, Some(&user)).unwrap();
+        let (uid, gid) = (owner.uid, owner.gid);
+        assert_eq!(owner_and_mode(&mounts[0]), (uid, gid, 0o1777));
+        assert_eq!(owner_and_mode(&mounts[1]), (uid, gid, 0o750));
+        assert_eq!(owner_and_mode(&mounts[2]), (uid, gid, 0o2700));
+
+        let bad_mode = [volume(
+            3,
+            Some(VolumeRoot {
+                owner: VolumeOwner::Id(owner),
+                mode: 0o10000,
+            }),
+        )];
+        assert!(set_volume_roots(&bad_mode, &mounts[..1], Some(&user)).is_err());
+        let unchanged = GuestIdentity {
+            uid: u32::MAX,
+            ..user
+        };
+        assert!(set_volume_roots(&volumes[2..], &mounts[2..], Some(&unchanged)).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

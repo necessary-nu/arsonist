@@ -192,6 +192,73 @@ impl std::fmt::Display for FileOwner {
     }
 }
 
+/// How init leaves a stack volume's root directory at every boot.
+// [spec:ars:req:stack.volumes]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VolumeRoot {
+    pub owner: VolumeOwner,
+    pub mode: u32,
+}
+
+/// Written `image` for the image's OCI user and group, or `UID:GID`.
+// [spec:ars:req:stack.volumes]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum VolumeOwner {
+    ImageUser,
+    Id(FileOwner),
+}
+
+impl VolumeOwner {
+    /// The ids to chown the root to; `user` is the image's resolved OCI
+    /// user, None when the image names none and so runs as root.
+    // [spec:ars:req:stack.volumes]
+    pub fn ids(self, user: Option<&GuestIdentity>) -> Result<FileOwner> {
+        let owner = match self {
+            VolumeOwner::Id(owner) => owner,
+            VolumeOwner::ImageUser => user.map_or(FileOwner::default(), |u| FileOwner {
+                uid: u.uid,
+                gid: u.gid,
+            }),
+        };
+        // chown(2) reads an id of u32::MAX as "leave unchanged".
+        if owner.uid == u32::MAX || owner.gid == u32::MAX {
+            bail!("{owner} cannot own a volume; ids go up to {}", u32::MAX - 1);
+        }
+        Ok(owner)
+    }
+}
+
+impl std::str::FromStr for VolumeOwner {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        if s == "image" {
+            return Ok(VolumeOwner::ImageUser);
+        }
+        let owner = VolumeOwner::Id(s.parse()?);
+        owner.ids(None)?;
+        Ok(owner)
+    }
+}
+
+impl TryFrom<String> for VolumeOwner {
+    type Error = anyhow::Error;
+
+    fn try_from(s: String) -> Result<Self> {
+        s.parse()
+    }
+}
+
+impl From<VolumeOwner> for String {
+    fn from(owner: VolumeOwner) -> Self {
+        match owner {
+            VolumeOwner::ImageUser => "image".into(),
+            VolumeOwner::Id(owner) => owner.to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuestIdentity {
     pub uid: u32,
@@ -462,6 +529,63 @@ staff:x:50:node
             "4294967296:0",
         ] {
             assert!(bad.parse::<FileOwner>().is_err(), "{bad}");
+        }
+    }
+
+    // [spec:ars:req:stack.volumes/test]
+    #[test]
+    fn volume_roots_default_to_the_image_user() {
+        let node = resolve_user("node", PASSWD, GROUP).unwrap();
+        let app = FileOwner {
+            uid: 10001,
+            gid: 10002,
+        };
+        let node_ids = FileOwner {
+            uid: 1000,
+            gid: 1000,
+        };
+        assert_eq!(VolumeOwner::ImageUser.ids(Some(&node)).unwrap(), node_ids);
+        assert_eq!(
+            VolumeOwner::ImageUser.ids(None).unwrap(),
+            FileOwner::default()
+        );
+        assert_eq!(VolumeOwner::Id(app).ids(Some(&node)).unwrap(), app);
+        let max = GuestIdentity {
+            uid: u32::MAX,
+            ..node
+        };
+        assert!(VolumeOwner::ImageUser.ids(Some(&max)).is_err());
+        for bad in ["4294967295:0", "0:4294967295", "root", "images"] {
+            assert!(bad.parse::<VolumeOwner>().is_err(), "{bad}");
+        }
+    }
+
+    // [spec:ars:req:stack.volumes/test]
+    #[test]
+    fn sandbox_volumes_serialize_without_a_root() {
+        let volume = GuestVolume {
+            label: "av-0123456789abc".into(),
+            guest_path: "/var/lib/cicada".into(),
+            root: None,
+        };
+        let json = serde_json::to_string(&volume).unwrap();
+        assert_eq!(
+            json,
+            r#"{"label":"av-0123456789abc","guest_path":"/var/lib/cicada"}"#
+        );
+        assert_eq!(serde_json::from_str::<GuestVolume>(&json).unwrap(), volume);
+        let app = VolumeOwner::Id(FileOwner {
+            uid: 10001,
+            gid: 10002,
+        });
+        for (owner, text) in [(VolumeOwner::ImageUser, "image"), (app, "10001:10002")] {
+            let volume = GuestVolume {
+                root: Some(VolumeRoot { owner, mode: 0o700 }),
+                ..volume.clone()
+            };
+            let json = serde_json::to_string(&volume).unwrap();
+            assert!(json.ends_with(&format!(r#""root":{{"owner":"{text}","mode":448}}}}"#)));
+            assert_eq!(serde_json::from_str::<GuestVolume>(&json).unwrap(), volume);
         }
     }
 }

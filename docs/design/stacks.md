@@ -354,9 +354,18 @@ arsonist stack start cicada
 
 Export writes the raw ext4 image: sparse when written to a file, every
 byte when written to a pipe. Import reads one back into a temporary file
-and renames it into place. Neither mounts or checks the filesystem, so the
-host kernel and host tools never parse what a guest wrote; only the next
-guest kernel does.
+and renames it into place, leaving blocks of zeros as holes:
+
+```sh
+age -d -i "$KEY" fdb-data.img.age | arsonist stack volume import cicada fdb-data
+```
+
+Neither mounts or checks the filesystem, so the host kernel and host tools
+never parse what a guest wrote; only the next guest kernel does. Import
+refuses only input that cannot be a disk image at all, empty or not whole
+512-byte sectors. Init finds a volume by the ext4 label its name gives it,
+which an image keeps through export and import, so an image restores into
+a volume of the same name.
 
 ## Compared with docker compose
 

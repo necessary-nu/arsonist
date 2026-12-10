@@ -119,6 +119,7 @@ pub fn build_sandbox_plan(
         guest_volumes.push(GuestVolume {
             label: label.clone(),
             guest_path: guest_path.clone(),
+            root: None,
         });
     }
 

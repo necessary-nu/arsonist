@@ -1,4 +1,5 @@
-//! Named per-tenant persistent volumes under `<state_dir>/volumes/`.
+//! Named persistent volumes: per-tenant sandbox volumes under
+//! `<state_dir>/volumes/`, and stacks' volumes in stores of their own.
 //!
 //! Each volume is a raw filesystem image (ext4 on Linux, APFS on macOS) guarded
 //! by an exclusive `flock(2)` lock file so concurrent runs cannot corrupt the
@@ -9,7 +10,7 @@ use std::os::windows::fs::OpenOptionsExt;
 #[cfg(unix)]
 use std::os::{
     fd::AsRawFd,
-    unix::fs::{DirBuilderExt, PermissionsExt},
+    unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -20,6 +21,8 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::protocol::VolumeRoot;
 
 const MAX_VOLUME_NAME: usize = 64;
 const DEFAULT_VOLUME_MIB: u64 = 1024;
@@ -42,6 +45,10 @@ fn default_volume_mib() -> u64 {
 pub struct GuestVolume {
     pub label: String,
     pub guest_path: String,
+    /// Set for stack volumes, which Linux guests alone attach. Unset, init
+    /// leaves the root world-writable and sticky.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<VolumeRoot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +89,31 @@ pub struct VolumeLease {
     pub name: String,
     pub label: String,
     pub path: PathBuf,
+    lock_path: PathBuf,
     _lock: File,
+}
+
+impl VolumeLease {
+    /// Removes the image and then the lock file, returning whether the
+    /// image existed.
+    // [spec:ars:req:sandbox.volumes]
+    // [spec:ars:req:stack.volumes.transfer]
+    pub fn delete(self) -> Result<bool> {
+        let existed = match fs::remove_file(&self.path) {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e).with_context(|| format!("removing {}", self.path.display())),
+        };
+        let lock_path = self.lock_path.clone();
+        // Unlinked while still locked, so that anyone who opened it before
+        // finds it gone once they lock it, and opens the path again.
+        #[cfg(unix)]
+        let _ = fs::remove_file(&lock_path);
+        drop(self);
+        #[cfg(windows)]
+        let _ = fs::remove_file(&lock_path);
+        Ok(existed)
+    }
 }
 
 impl Drop for VolumeLease {
@@ -102,13 +133,21 @@ pub struct VolumeStore {
 }
 
 impl VolumeStore {
+    /// The sandbox volumes.
     pub fn new(state_dir: &Path) -> Self {
-        Self {
-            root: state_dir.join("volumes"),
-        }
+        Self::at(state_dir.join("volumes"))
     }
 
-    fn image_path(&self, name: &str) -> PathBuf {
+    /// Volumes kept in `root`, apart from any other store's.
+    pub fn at(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn image_path(&self, name: &str) -> PathBuf {
         #[cfg(windows)]
         {
             self.root.join(format!("{name}.vhdx"))
@@ -185,20 +224,33 @@ impl VolumeStore {
         builder
             .create(&self.root)
             .with_context(|| format!("creating {}", self.root.display()))?;
-        let lock = open_lock(&self.lock_path(name), name)?;
-        let path = self.image_path(name);
+        let mut lease = self.lock(name)?;
+        lease.label = label.to_owned();
+        let path = &lease.path;
         if !path.exists() {
-            if let Err(err) = create(&path) {
-                let _ = fs::remove_file(&path);
+            if let Err(err) = create(path) {
+                let _ = fs::remove_file(path);
                 return Err(err);
             }
             #[cfg(unix)]
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
         }
+        Ok(lease)
+    }
+
+    /// Locks a volume, whether or not its image exists, without creating
+    /// it. The store's directory must exist.
+    // [spec:ars:req:sandbox.volumes]
+    // [spec:ars:req:stack.volumes.transfer]
+    pub fn lock(&self, name: &str) -> Result<VolumeLease> {
+        validate_name(name)?;
+        let lock_path = self.lock_path(name);
+        let lock = open_lock(&lock_path, name)?;
         Ok(VolumeLease {
             name: name.to_owned(),
-            label: label.to_owned(),
-            path,
+            label: volume_label(name),
+            path: self.image_path(name),
+            lock_path,
             _lock: lock,
         })
     }
@@ -234,42 +286,45 @@ impl VolumeStore {
 
     pub fn delete(&self, name: &str) -> Result<bool> {
         validate_name(name)?;
-        let image = self.image_path(name);
-        let lock_path = self.lock_path(name);
-        if !image.exists() && !lock_path.exists() {
+        if !self.image_path(name).exists() && !self.lock_path(name).exists() {
             return Ok(false);
         }
-        let lock = open_lock(&lock_path, name)?;
-        let existed = match fs::remove_file(&image) {
-            Ok(()) => true,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-            Err(e) => return Err(e).with_context(|| format!("removing {}", image.display())),
-        };
-        drop(lock);
-        let _ = fs::remove_file(&lock_path);
-        Ok(existed)
+        self.lock(name)?.delete()
     }
 }
 
+/// [`VolumeLease::delete`] unlinks a lock file while holding it, so a lock
+/// taken on a file that has left `lock_path` guards nothing: retry on the
+/// file at the path.
 #[cfg(unix)]
 fn open_lock(lock_path: &Path, name: &str) -> Result<File> {
-    let file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(lock_path)
-        .with_context(|| format!("opening volume lock {}", lock_path.display()))?;
-    // SAFETY: `file` is a valid open descriptor; LOCK_EX | LOCK_NB is non-blocking.
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if rc != 0 {
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::WouldBlock {
-            bail!("volume {name:?} is currently in use by an active run");
+    for _ in 0..8 {
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(lock_path)
+            .with_context(|| format!("opening volume lock {}", lock_path.display()))?;
+        // SAFETY: `file` is a valid open descriptor; LOCK_EX | LOCK_NB is non-blocking.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::WouldBlock {
+                bail!("volume {name:?} is currently in use by an active run");
+            }
+            return Err(err).with_context(|| format!("locking volume {name:?}"));
         }
-        return Err(err).with_context(|| format!("locking volume {name:?}"));
+        let held = file.metadata()?;
+        match fs::metadata(lock_path) {
+            Ok(now) if (now.dev(), now.ino()) == (held.dev(), held.ino()) => return Ok(file),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("{}", lock_path.display())),
+        }
     }
-    Ok(file)
+    bail!("volume {name:?} kept being deleted while it was being locked")
 }
 
 // [spec:ars:req:arrowslit.sandbox.io]

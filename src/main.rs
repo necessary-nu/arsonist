@@ -105,6 +105,10 @@ enum Command {
     /// Manage host-local warm macOS VM snapshots.
     #[command(subcommand)]
     Snapshot(SnapshotCommand),
+    /// Long-lived service VMs and jobs from an application's stack file.
+    #[cfg(unix)]
+    #[command(subcommand)]
+    Stack(StackCommand),
 }
 
 #[derive(Subcommand)]
@@ -250,6 +254,107 @@ enum SnapshotCommand {
     },
     /// Delete all cached warm macOS VM snapshots.
     Prune,
+}
+
+#[cfg(unix)]
+#[derive(Subcommand)]
+enum StackCommand {
+    /// List, export, import or remove a stack's volumes.
+    #[command(subcommand)]
+    Volume(StackVolumeCommand),
+}
+
+#[cfg(unix)]
+#[derive(Subcommand)]
+enum StackVolumeCommand {
+    /// List a stack's volumes, their sizes and whether a boot holds them.
+    Ls { stack: String },
+    /// Write a volume's raw ext4 image: sparse to a file, every byte to
+    /// standard output. Refused while a boot holds the volume.
+    Export {
+        stack: String,
+        volume: String,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Replace a volume, or make it, from a raw ext4 image read from a file
+    /// or standard input, exported from a volume of the same name. Refused
+    /// while a boot holds the volume.
+    Import {
+        stack: String,
+        volume: String,
+        #[arg(short, long)]
+        input: Option<PathBuf>,
+    },
+    /// Delete a volume. Refused while a boot holds it.
+    Rm { stack: String, volume: String },
+}
+
+// [spec:ars:req:stack.volumes.transfer]
+#[cfg(unix)]
+fn run_stack(config_path: &Path, command: StackCommand) -> Result<()> {
+    use arsonist::stack::{Endpoint, StackVolumes};
+    use std::os::fd::AsFd;
+    let StackCommand::Volume(command) = command;
+    let state_dir = Config::load(config_path)?.state_dir;
+    match command {
+        StackVolumeCommand::Ls { stack } => {
+            die_on_broken_pipe();
+            let volumes = StackVolumes::new(&state_dir, &stack)?.list()?;
+            println!("{:<32} {:>10}  IN USE", "NAME", "SIZE");
+            for v in volumes {
+                let in_use = if v.locked { "yes" } else { "no" };
+                println!("{:<32} {:>10}  {in_use}", v.name, size(v.bytes));
+            }
+            Ok(())
+        }
+        StackVolumeCommand::Export {
+            stack,
+            volume,
+            output,
+        } => {
+            let volumes = StackVolumes::new(&state_dir, &stack)?;
+            match output {
+                Some(path) => volumes.export(&volume, Endpoint::Path(&path)),
+                None => {
+                    // A plain file, so the image passes through no line buffering.
+                    let mut stdout = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+                    volumes.export(&volume, Endpoint::Stream(&mut stdout))
+                }
+            }?;
+            Ok(())
+        }
+        StackVolumeCommand::Import {
+            stack,
+            volume,
+            input,
+        } => {
+            let volumes = StackVolumes::new(&state_dir, &stack)?;
+            match input {
+                Some(path) => volumes.import(&volume, Endpoint::Path(&path)),
+                None => {
+                    let mut stdin = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+                    volumes.import(&volume, Endpoint::Stream(&mut stdin))
+                }
+            }?;
+            Ok(())
+        }
+        StackVolumeCommand::Rm { stack, volume } => {
+            if !StackVolumes::new(&state_dir, &stack)?.remove(&volume)? {
+                anyhow::bail!("stack {stack} has no volume {volume}");
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(unix)]
+fn size(bytes: u64) -> String {
+    if bytes >= 1 << 30 {
+        format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
+    } else {
+        format!("{} MiB", bytes >> 20)
+    }
 }
 
 fn run_snapshot(config_path: &Path, cmd: SnapshotCommand) -> Result<()> {
@@ -594,6 +699,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             sandbox_cli::cancel_run(&cli.config, socket.as_deref(), &id, force)
         }
         Command::Snapshot(cmd) => run_snapshot(&cli.config, cmd),
+        #[cfg(unix)]
+        Command::Stack(command) => run_stack(&cli.config, command),
     }
     .map(|()| ExitCode::SUCCESS)
 }

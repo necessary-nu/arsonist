@@ -109,6 +109,7 @@ pub fn plan_kvm_sandbox(
         guest_volumes.push(GuestVolume {
             label: label.clone(),
             guest_path: guest_path.clone(),
+            root: None,
         });
         hot_attach_volumes.push(ScsiDisk {
             node_name: format!("vol{idx}"),

@@ -8,6 +8,8 @@ pub mod grants;
 pub mod host;
 pub mod images;
 pub mod port;
+#[cfg(unix)]
+pub mod volumes;
 
 use std::fs;
 #[cfg(unix)]
@@ -23,6 +25,8 @@ pub use grants::{check_grant, granted_path};
 pub use host::check_subnet_unused;
 pub use images::{StoreLock, check_pinned, prune_store, pull_stack, stack_kernel, unit_image};
 pub use port::{PortProto, Protocol, Publish};
+#[cfg(unix)]
+pub use volumes::{AttachedVolume, Endpoint, StackVolumes};
 
 /// Where stacks keep everything, apart from what slots and sandbox runs
 /// keep in the same state directory.

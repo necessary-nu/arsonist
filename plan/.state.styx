@@ -1029,6 +1029,16 @@ impl_evidence (
     ), rule_versions_seen (
         {id stack.images, version 0}
     )}
+    {id stacks.volumes, covered_rules (
+        stack.volumes
+        stack.volumes.transfer
+    ), covered_claims (
+        {impl_name main, rule stack.volumes}
+        {impl_name main, rule stack.volumes.transfer}
+    ), rule_versions_seen (
+        {id stack.volumes, version 0}
+        {id stack.volumes.transfer, version 0}
+    )}
     {id windows-kvm.config, covered_rules (
         windows-kvm.host.platform
     ), covered_claims (

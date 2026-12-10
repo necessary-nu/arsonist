@@ -138,6 +138,7 @@ fn stage_boot_dir(
         guest_volumes.push(GuestVolume {
             label: lease.label.clone(),
             guest_path: guest_path.clone(),
+            root: None,
         });
     }
 
@@ -774,6 +775,7 @@ mod tests {
             vec![GuestVolume {
                 label: "av-0123456789abc".into(),
                 guest_path: "/Users/admin/profile".into(),
+                root: None,
             }],
             Some(crate::protocol::VmInfo {
                 slot: "sandbox-1".into(),

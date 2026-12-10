@@ -214,6 +214,7 @@ mod tests {
             volumes: vec![GuestVolume {
                 label: "av-0000000000001".into(),
                 guest_path: r"C:\tenant".into(),
+                root: None,
             }],
             info: Some(VmInfo {
                 slot: "win-1".into(),
