@@ -3233,6 +3233,18 @@ children (
                     }
                 )
             }
+
+            {
+                id stacks.acceptance-rerun
+                title "Rerun stack acceptance over the follow-up fixes with real VMs"
+                kind @test
+                deps (
+                    stacks.after-gate
+                    stacks.volume-lock-lifetime
+                    sandbox.unreported-exit
+                    stacks.netns-test-cleanup
+                )
+            }
         )
     }
 

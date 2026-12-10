@@ -294,6 +294,7 @@ derived_priorities (
     {id snapshot.host, priority 0, derived_at 2026-12-05T02:35:20.943309Z}
     {id snapshot.spec, priority 0, derived_at 2026-12-05T02:35:20.943309Z}
     {id stacks.acceptance, priority 6, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.acceptance-rerun, priority 2, derived_at 2026-12-10T12:58:19.437878957Z}
     {id stacks.after-gate, priority 0, derived_at 2026-12-10T12:22:24.533699543Z}
     {id stacks.file, priority 1, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.files, priority 1, derived_at 2026-12-10T08:01:07.567393634Z}
