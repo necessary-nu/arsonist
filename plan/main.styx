@@ -2985,7 +2985,6 @@ children (
                 implements {
                     main (
                         [spec:ars:def:stack.file]
-                        [spec:ars:syn:stack.file.syntax]
                         [spec:ars:req:stack.host]
                         [spec:ars:req:stack.address]
                         [spec:ars:req:stack.grants]
@@ -3397,6 +3396,16 @@ children (
                         after_done true
                     }
                 )
+            }
+
+            {
+                id stacks.file-networks
+                title "List networks among the stack file fields"
+                kind @fix
+                implements {
+                    main ([spec:ars:syn:stack.file.syntax])
+                }
+                deps (networks.config)
             }
         )
     }
