@@ -259,6 +259,7 @@ fn hyperv_vm_boot_save_restore_hot_attach() {
         restore_state: None,
         hot_attach_vhdxs: vec![],
         container_process: None,
+        files: 0,
     };
     cfg.validate().unwrap();
 
@@ -316,6 +317,7 @@ fn hyperv_vm_boot_save_restore_hot_attach() {
             lun: 1,
         }],
         container_process: None,
+        files: 0,
     };
     restored_cfg.validate().unwrap();
     let restored = api

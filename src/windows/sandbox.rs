@@ -33,7 +33,10 @@ use crate::{
     },
     windows::{
         protocol::{BRIDGE_PORT_BASE, Job, build_hcs_process_params, fresh_entropy_seed},
-        runtime::{DISPOSE_GRACE, dispose_boot_dir, fresh_vm_uuid, pack_files_tar, reset_boot_dir},
+        runtime::{
+            DISPOSE_GRACE, dispose_boot_dir, fresh_vm_uuid, pack_files_tar, read_shared_files,
+            reset_boot_dir,
+        },
         snapshot::{self, SnapshotKeyInput},
     },
 };
@@ -187,10 +190,12 @@ pub fn build_sandbox_plan(
         utc_unix_secs: None,
     };
 
-    let container_process = if mode == Mode::WindowsContainer {
-        Some(build_hcs_process_params(&job)?)
+    // A container's files follow its config on arrowslit's stdin; a VM's
+    // follow the job on its control channel.
+    let (container_process, files) = if mode == Mode::WindowsContainer {
+        (Some(build_hcs_process_params(&job)?), files_tar_len)
     } else {
-        None
+        (None, 0)
     };
 
     let exec_cfg = ExecutorConfig {
@@ -208,6 +213,7 @@ pub fn build_sandbox_plan(
         restore_state: None,
         hot_attach_vhdxs: Vec::new(),
         container_process,
+        files,
     };
     exec_cfg.validate()?;
 
@@ -215,17 +221,14 @@ pub fn build_sandbox_plan(
 }
 
 /// Pipe a `windows-container` `arrowslit -` child's stdin/stdout/stderr
-/// through `RunIo`, its stdin opening with `config_line`, returning
-/// stdout/stderr pump handles to join on exit.
-pub fn relay_process_io(
-    child: &mut Child,
-    config_line: Vec<u8>,
-    mut io: RunIo,
-) -> Vec<JoinHandle<()>> {
+/// through `RunIo`, its stdin opening with `head`, the config and files it
+/// reads before anything it relays, returning stdout/stderr pump handles to
+/// join on exit.
+pub fn relay_process_io(child: &mut Child, head: Vec<u8>, mut io: RunIo) -> Vec<JoinHandle<()>> {
     if let Some(mut child_stdin) = child.stdin.take() {
         let rx = io.stdin.take();
         thread::spawn(move || {
-            if child_stdin.write_all(&config_line).is_err() {
+            if child_stdin.write_all(&head).is_err() {
                 return;
             }
             if let Some(rx) = rx {
@@ -395,11 +398,15 @@ pub fn run(
         let win_meta = image.meta.windows.clone().unwrap_or_default();
         let clone =
             images::windows::prepare_boot_clone(config.backend, &image.dir, &win_meta, &boot_dir)?;
-        let file_entries: Vec<(String, Vec<u8>)> = validated
-            .files
-            .iter()
-            .map(|f| (f.guest_path.clone(), f.data.clone()))
-            .collect();
+        // Configured files first, so that a run's inline file at the same
+        // path wins, as on the other backends.
+        let mut file_entries = read_shared_files(&config.files)?;
+        file_entries.extend(
+            validated
+                .files
+                .iter()
+                .map(|f| (f.guest_path.clone(), f.data.clone())),
+        );
         let files_tar = pack_files_tar(&file_entries)?;
 
         #[cfg(windows)]
@@ -472,8 +479,9 @@ pub fn run(
         };
         if exec_cfg.mode == Mode::WindowsContainer {
             exec_cfg.container_process = Some(build_hcs_process_params(&job)?);
+            exec_cfg.files = files_tar.len() as u64;
             exec_cfg.validate()?;
-            return run_container_sandbox(config, &exec_cfg, validated, io, cancel);
+            return run_container_sandbox(config, &exec_cfg, &files_tar, validated, io, cancel);
         }
         let config_path = boot_dir.join(arrowslit::CONFIG_FILE);
         fs::write(&config_path, serde_json::to_vec_pretty(&exec_cfg)?)?;
@@ -499,15 +507,18 @@ pub fn run(
 
 /// Run a `windows-container` sandbox, whose configuration carries the run's
 /// environment in its process parameters and so goes to `arrowslit` over
-/// stdin, never through the boot directory.
+/// stdin, never through the boot directory, as do the run's files, which
+/// `arrowslit` unpacks into the container before the process starts.
+// [spec:ars:req:arrowslit.container.files]
 fn run_container_sandbox(
     config: &Config,
     exec_cfg: &ExecutorConfig,
+    files_tar: &[u8],
     validated: &ValidatedRun,
     io: RunIo,
     cancel: &CancelToken,
 ) -> Result<RunOutcome> {
-    let config_line = arrowslit::config_line(exec_cfg)?;
+    let head = arrowslit::config_stdin(exec_cfg, files_tar)?;
     let mut cmd = Command::new(&config.arrowslit.executable);
     cmd.arg(arrowslit::CONFIG_FROM_STDIN)
         .stdin(Stdio::piped())
@@ -522,7 +533,7 @@ fn run_container_sandbox(
     let mut child = cmd
         .spawn()
         .with_context(|| format!("starting {}", config.arrowslit.executable.display()))?;
-    let io_joins = relay_process_io(&mut child, config_line, io);
+    let io_joins = relay_process_io(&mut child, head, io);
 
     let mut stop_ctrl = StopController::new(Instant::now() + validated.timeout, DISPOSE_GRACE);
     let exit_code = loop {
@@ -775,6 +786,7 @@ mod tests {
     };
 
     // [spec:ars:req:arrowslit.sandbox.io/test]
+    // [spec:ars:req:arrowslit.container.files/test]
     #[test]
     fn sandbox_plan_maps_volumes_and_hv_bridges() {
         let cfg = Config::parse(
@@ -849,6 +861,7 @@ mod tests {
         assert_eq!(exec.mode, Mode::WindowsContainer);
         assert!(exec.hns_endpoint_id.is_none());
         assert!(exec.container_process.is_some());
+        assert_eq!(exec.files, 512);
         assert_eq!(exec.volume_vhdxs.len(), 1);
         assert_eq!(exec.volume_vhdxs[0].lun, 2);
         assert_eq!(job.command, ["cmd.exe", "/C", "echo ok"]);

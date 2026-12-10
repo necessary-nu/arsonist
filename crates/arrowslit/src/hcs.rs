@@ -6,7 +6,7 @@
 
 use std::ffi::{OsStr, c_void};
 use std::fs::File;
-use std::io;
+use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::FromRawHandle;
 use std::path::Path;
@@ -14,7 +14,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_SUCCESS, HANDLE, HMODULE, INVALID_HANDLE_VALUE, LocalFree,
 };
@@ -29,8 +29,8 @@ use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use crate::Config;
 use crate::confinement::apply_boot_dacl;
 use crate::hcs_schema::{
-    build_compute_system_document, build_save_state_document, build_scsi_hot_attach_document,
-    set_volume_path,
+    build_compute_system_document, build_files_process_document, build_save_state_document,
+    build_scsi_hot_attach_document, set_volume_path,
 };
 use crate::layer::{LayerMount, create_sandbox_layer, mount_layers};
 
@@ -340,14 +340,9 @@ impl ComputeSystem<'_> {
         Ok(true)
     }
 
-    /// Launch one process inside a `windows-container` compute system, relay
-    /// host stdin/stdout/stderr to the HCS process pipes, honor graceful stop
-    /// signals, and return the guest process exit code.
-    pub fn run_process_with_stdio(
-        &self,
-        process_params_json: &str,
-        stop: &AtomicBool,
-    ) -> Result<i32> {
+    /// Start one process in this compute system from its HCS
+    /// `ProcessParameters` JSON, taking the stdio pipes HCS made for it.
+    fn start_process(&self, process_params_json: &str) -> Result<StartedProcess<'_>> {
         let params_w = wide(process_params_json);
         // SAFETY: synchronous HCS operation handle closed before returning.
         let op = unsafe { (self.api.create_operation)(ptr::null(), ptr::null()) };
@@ -390,27 +385,132 @@ impl ComputeSystem<'_> {
             .into());
         }
 
-        struct OwnedProcess<'a> {
-            api: &'a HcsApi,
-            handle: HcsProcess,
-        }
-        impl Drop for OwnedProcess<'_> {
-            fn drop(&mut self) {
-                if !self.handle.is_null() {
-                    unsafe { (self.api.close_process)(self.handle) };
-                }
-            }
-        }
-        let proc = OwnedProcess {
-            api: self.api,
-            handle: proc_handle,
+        let pipe = |h: HANDLE| {
+            // SAFETY: HCS transfers ownership of each pipe handle it made to the caller.
+            (!h.is_null() && h != INVALID_HANDLE_VALUE).then(|| unsafe { File::from_raw_handle(h) })
         };
+        Ok(StartedProcess {
+            process: OwnedProcess {
+                api: self.api,
+                handle: proc_handle,
+            },
+            stdin: pipe(proc_info.std_input),
+            stdout: pipe(proc_info.std_output),
+            stderr: pipe(proc_info.std_error),
+        })
+    }
 
-        let valid_handle = |h: HANDLE| !h.is_null() && h != INVALID_HANDLE_VALUE;
+    /// `None` while `process` runs; an exit HCS reports without a code
+    /// counts as a failure.
+    fn process_exit_code(&self, process: &OwnedProcess<'_>) -> Result<Option<i32>> {
+        let props = self
+            .api
+            .run_op("HcsGetProcessProperties", 15_000, |op| unsafe {
+                (self.api.get_process_properties)(process.handle, op, ptr::null())
+            })?;
+        let Ok(doc) = serde_json::from_str::<serde_json::Value>(&props) else {
+            return Ok(None);
+        };
+        if doc.get("Exited").and_then(|v| v.as_bool()) != Some(true) {
+            return Ok(None);
+        }
+        Ok(Some(
+            doc.get("ExitCode").and_then(|v| v.as_i64()).unwrap_or(1) as i32,
+        ))
+    }
+
+    /// Tell `process` its stdin has ended: closing the host's end of the
+    /// pipe alone does not reach it.
+    fn close_process_stdin(&self, process: &OwnedProcess<'_>) {
+        let close_req = wide(r#"{"Operation":"CloseHandle","CloseHandle":{"Handle":"StdIn"}}"#);
+        let _ = self.api.run_op("HcsModifyProcess", 5_000, |op| unsafe {
+            (self.api.modify_process)(process.handle, op, close_req.as_ptr())
+        });
+    }
+
+    fn terminate_process(&self, process: &OwnedProcess<'_>) {
+        let _ = self.api.run_op("HcsTerminateProcess", 10_000, |op| unsafe {
+            (self.api.terminate_process)(process.handle, op, ptr::null())
+        });
+    }
+
+    /// Unpack `tar`, the job's files, into the container's `C:\` before its
+    /// process starts. A `tar.exe` started inside the container reads it from
+    /// its stdin, so the files reach no host path on the way, and the
+    /// container's own sandbox layer, under the boot's DACL, is the only
+    /// disk they land on.
+    // [spec:ars:req:arrowslit.container.files]
+    pub fn unpack_files(&self, tar: &[u8], stop: &AtomicBool) -> Result<()> {
+        let params = build_files_process_document().to_string();
+        let StartedProcess {
+            process,
+            stdin,
+            stdout,
+            stderr,
+        } = self
+            .start_process(&params)
+            .context("starting tar.exe in the container to unpack the job's files")?;
+        // Drained while stdin is fed, so neither waits on the other.
+        let drain = stdout.map(|mut out| {
+            std::thread::spawn(move || {
+                let _ = io::copy(&mut out, &mut io::sink());
+            })
+        });
+        let report = stderr.map(|mut err| {
+            std::thread::spawn(move || {
+                let mut text = Vec::new();
+                let _ = (&mut err).take(4096).read_to_end(&mut text);
+                let _ = io::copy(&mut err, &mut io::sink());
+                text
+            })
+        });
+        if let Some(mut pipe) = stdin {
+            // A tar.exe that exits early breaks the pipe; its status says why.
+            let _ = pipe.write_all(tar);
+        }
+        self.close_process_stdin(&process);
+
+        let mut stopped = false;
+        let code = loop {
+            if let Some(code) = self.process_exit_code(&process)? {
+                break code;
+            }
+            if !stopped && stop.load(Ordering::Acquire) {
+                stopped = true;
+                self.terminate_process(&process);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        if let Some(t) = drain {
+            let _ = t.join();
+        }
+        let report = report.and_then(|t| t.join().ok()).unwrap_or_default();
+        ensure!(!stopped, "stopped while unpacking the job's files");
+        ensure!(
+            code == 0,
+            "unpacking the job's files in the container failed: tar.exe exited with {code}: {}",
+            String::from_utf8_lossy(&report).trim()
+        );
+        Ok(())
+    }
+
+    /// Launch one process inside a `windows-container` compute system, relay
+    /// host stdin/stdout/stderr to the HCS process pipes, honor graceful stop
+    /// signals, and return the guest process exit code.
+    pub fn run_process_with_stdio(
+        &self,
+        process_params_json: &str,
+        stop: &AtomicBool,
+    ) -> Result<i32> {
+        let StartedProcess {
+            process,
+            stdin,
+            stdout,
+            stderr,
+        } = self.start_process(process_params_json)?;
+
         let stdin_eof = std::sync::Arc::new(AtomicBool::new(false));
-        if valid_handle(proc_info.std_input) {
-            // SAFETY: HCS transfers ownership of `StdInput` pipe handle to caller.
-            let mut guest_in = unsafe { File::from_raw_handle(proc_info.std_input) };
+        if let Some(mut guest_in) = stdin {
             let eof_flag = stdin_eof.clone();
             std::thread::spawn(move || {
                 let mut host_in = io::stdin().lock();
@@ -419,17 +519,13 @@ impl ComputeSystem<'_> {
                 eof_flag.store(true, Ordering::Release);
             });
         }
-        let stdout_pump = valid_handle(proc_info.std_output).then(|| {
-            // SAFETY: HCS transfers ownership of `StdOutput` pipe handle to caller.
-            let mut guest_out = unsafe { File::from_raw_handle(proc_info.std_output) };
+        let stdout_pump = stdout.map(|mut guest_out| {
             std::thread::spawn(move || {
                 let mut host_out = io::stdout();
                 let _ = io::copy(&mut guest_out, &mut host_out);
             })
         });
-        let stderr_pump = valid_handle(proc_info.std_error).then(|| {
-            // SAFETY: HCS transfers ownership of `StdError` pipe handle to caller.
-            let mut guest_err = unsafe { File::from_raw_handle(proc_info.std_error) };
+        let stderr_pump = stderr.map(|mut guest_err| {
             std::thread::spawn(move || {
                 let mut host_err = io::stderr();
                 let _ = io::copy(&mut guest_err, &mut host_err);
@@ -441,21 +537,9 @@ impl ComputeSystem<'_> {
         let exit_code = loop {
             if !stdin_closed && stdin_eof.load(Ordering::Acquire) {
                 stdin_closed = true;
-                let close_req =
-                    wide(r#"{"Operation":"CloseHandle","CloseHandle":{"Handle":"StdIn"}}"#);
-                let _ = self.api.run_op("HcsModifyProcess", 5_000, |op| unsafe {
-                    (self.api.modify_process)(proc.handle, op, close_req.as_ptr())
-                });
+                self.close_process_stdin(&process);
             }
-            let props = self
-                .api
-                .run_op("HcsGetProcessProperties", 15_000, |op| unsafe {
-                    (self.api.get_process_properties)(proc.handle, op, ptr::null())
-                })?;
-            if let Ok(doc) = serde_json::from_str::<serde_json::Value>(&props)
-                && doc.get("Exited").and_then(|v| v.as_bool()) == Some(true)
-            {
-                let code = doc.get("ExitCode").and_then(|v| v.as_i64()).unwrap_or(1) as i32;
+            if let Some(code) = self.process_exit_code(&process)? {
                 break code;
             }
             if stop.load(Ordering::Acquire) {
@@ -463,14 +547,12 @@ impl ComputeSystem<'_> {
                     None => {
                         let sig = wide(r#"{"Signal":0}"#);
                         let _ = self.api.run_op("HcsSignalProcess", 10_000, |op| unsafe {
-                            (self.api.signal_process)(proc.handle, op, sig.as_ptr())
+                            (self.api.signal_process)(process.handle, op, sig.as_ptr())
                         });
                         drain_started = Some(Instant::now());
                     }
                     Some(since) if since.elapsed() >= Duration::from_secs(20) => {
-                        let _ = self.api.run_op("HcsTerminateProcess", 10_000, |op| unsafe {
-                            (self.api.terminate_process)(proc.handle, op, ptr::null())
-                        });
+                        self.terminate_process(&process);
                     }
                     Some(_) => {}
                 }
@@ -486,6 +568,29 @@ impl ComputeSystem<'_> {
         }
         Ok(exit_code)
     }
+}
+
+/// An HCS process handle, closed on drop.
+struct OwnedProcess<'a> {
+    api: &'a HcsApi,
+    handle: HcsProcess,
+}
+
+impl Drop for OwnedProcess<'_> {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: `self.handle` was created by `HcsCreateProcess`.
+            unsafe { (self.api.close_process)(self.handle) };
+        }
+    }
+}
+
+/// A process HCS started, with the stdio pipes it was asked to make.
+struct StartedProcess<'a> {
+    process: OwnedProcess<'a>,
+    stdin: Option<File>,
+    stdout: Option<File>,
+    stderr: Option<File>,
 }
 
 impl Drop for ComputeSystem<'_> {

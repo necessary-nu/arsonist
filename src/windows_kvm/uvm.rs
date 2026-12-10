@@ -189,6 +189,7 @@ pub fn build_uvm_container_job(
         restore_state: None,
         hot_attach_vhdxs: Vec::new(),
         container_process: Some(container_process),
+        files: 0,
     };
     arrowslit_cfg.validate()?;
 

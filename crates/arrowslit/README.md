@@ -18,7 +18,9 @@ against the schema without loading Windows DLLs.
 `vm.json` (`arrowslit::Config`) selects one of two Hyper-V execution modes:
 
 - **`windows-container`**: HCS v1 `Container` with `HvPartition: true` and
-  `HvRuntime.ImagePath` pointing at `<base>\UtilityVM`. Launches the workload
+  `HvRuntime.ImagePath` pointing at `<base>\UtilityVM`. Unpacks the job's
+  files, the `files` bytes of tar that follow the config on stdin, with a
+  `tar.exe` run inside the container, then launches the workload
   via `HcsCreateProcess`, streams stdout/stderr/stdin concurrently (closing
   guest stdin on EOF via `HcsModifyProcess`), and exits with the process's
   exit code.

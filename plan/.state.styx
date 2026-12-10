@@ -473,6 +473,13 @@ assertions (
 )
 
 impl_evidence (
+    {id arrowslit.container-files, covered_rules (
+        arrowslit.container.files
+    ), covered_claims (
+        {impl_name main, rule arrowslit.container.files}
+    ), rule_versions_seen (
+        {id arrowslit.container.files, version 0}
+    )}
     {id arrowslit.executor, covered_rules (
         arrowslit.boundary
         arrowslit.confinement.identity

@@ -89,14 +89,32 @@ pub fn reset_boot_dir(dir: &Path) -> Result<()> {
 }
 
 /// Pack `(guest_path, bytes)` entries into an in-memory tar stream whose
-/// relative paths unpack cleanly under `C:\` inside a Windows guest.
+/// relative paths unpack cleanly under `C:\` inside a Windows guest. Each
+/// file's directories come before it as entries of their own: the
+/// `tar.exe` that unpacks a container's files cannot make a missing
+/// directory at the drive's root for a file beneath it.
+// [spec:ars:req:arrowslit.container.files]
 pub fn pack_files_tar(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     if entries.is_empty() {
         return Ok(Vec::new());
     }
     let mut builder = tar::Builder::new(Vec::new());
+    let mut dirs = std::collections::HashSet::new();
     for (guest_path, data) in entries {
         let rel = normalize_guest_tar_path(guest_path)?;
+        for (end, _) in rel.match_indices('/') {
+            let dir = &rel[..end];
+            if dirs.insert(dir.to_owned()) {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Directory);
+                header.set_size(0);
+                header.set_mode(0o755);
+                header.set_cksum();
+                builder
+                    .append_data(&mut header, dir, io::empty())
+                    .with_context(|| format!("packing directory {dir:?} of {guest_path:?}"))?;
+            }
+        }
         let mut header = tar::Header::new_gnu();
         header.set_entry_type(tar::EntryType::Regular);
         header.set_size(data.len() as u64);
@@ -109,15 +127,17 @@ pub fn pack_files_tar(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     builder.into_inner().context("finalizing job files tar")
 }
 
-/// Read configured host-shared files and pack them into an in-memory tar stream.
-pub fn pack_shared_files(files: &[SharedFile]) -> Result<Vec<u8>> {
-    let mut entries = Vec::with_capacity(files.len());
-    for file in files {
-        let data = fs::read(&file.host)
-            .with_context(|| format!("reading shared file {}", file.host.display()))?;
-        entries.push((file.guest.clone(), data));
-    }
-    pack_files_tar(&entries)
+/// Read configured host-shared files as `(guest_path, bytes)` entries for
+/// [`pack_files_tar`], each freshly from the host at every boot.
+pub fn read_shared_files(files: &[SharedFile]) -> Result<Vec<(String, Vec<u8>)>> {
+    files
+        .iter()
+        .map(|file| {
+            let data = fs::read(&file.host)
+                .with_context(|| format!("reading shared file {}", file.host.display()))?;
+            Ok((file.guest.clone(), data))
+        })
+        .collect()
 }
 
 fn normalize_guest_tar_path(guest_path: &str) -> Result<String> {
@@ -507,6 +527,7 @@ pub fn build_slot_executor_config(
         restore_state: None,
         hot_attach_vhdxs: Vec::new(),
         container_process: None,
+        files: 0,
     };
     exec_cfg.validate()?;
     Ok(exec_cfg)
@@ -524,7 +545,8 @@ enum ExecutorInput {
     File(PathBuf),
     /// A `windows-container` configuration, whose process parameters carry
     /// the job's environment, as the line `arrowslit -` reads from stdin so
-    /// that the environment is never on disk.
+    /// that the environment is never on disk, followed there by the job's
+    /// files, which it unpacks into the container.
     Stdin(Vec<u8>),
 }
 
@@ -565,7 +587,7 @@ impl SupervisorRuntime for WindowsRuntime {
         let vm_id = fresh_vm_uuid()?;
         let hostname = crate::vm::guest_hostname(&crate::slot::host_name(), &slot.name);
         let resolved = prepare::resolve(config, slot, &image, &hostname)?;
-        let files_tar = pack_shared_files(&config.files)?;
+        let files_tar = pack_files_tar(&read_shared_files(&config.files)?)?;
         let ssh = self.ssh_agents.agent(config, slot)?;
         let ssh_enabled = ssh.is_some();
 
@@ -661,8 +683,10 @@ impl SupervisorRuntime for WindowsRuntime {
         };
         let executor_input = if exec_cfg.mode == Mode::WindowsContainer {
             exec_cfg.container_process = Some(protocol::build_hcs_process_params(&job)?);
+            exec_cfg.files = files_tar.len() as u64;
             exec_cfg.validate()?;
-            ExecutorInput::Stdin(arrowslit::config_line(&exec_cfg)?)
+            // [spec:ars:req:arrowslit.container.files]
+            ExecutorInput::Stdin(arrowslit::config_stdin(&exec_cfg, &files_tar)?)
         } else {
             let path = boot_dir.join(arrowslit::CONFIG_FILE);
             fs::write(&path, serde_json::to_vec_pretty(&exec_cfg)?)?;
@@ -714,14 +738,14 @@ impl SupervisorBoot for WindowsBoot {
         let mut child = cmd
             .spawn()
             .with_context(|| format!("starting {}", self.executor.display()))?;
-        if let ExecutorInput::Stdin(line) = &self.executor_input
+        if let ExecutorInput::Stdin(head) = &self.executor_input
             && let Some(mut stdin) = child.stdin.take()
         {
             // Off the supervisor's thread: an executor that never reads
             // would block the write once the pipe's buffer is full.
-            let line = line.clone();
+            let head = head.clone();
             thread::spawn(move || {
-                let _ = stdin.write_all(&line);
+                let _ = stdin.write_all(&head);
             });
         }
         self.child = Some(child);
@@ -977,6 +1001,35 @@ mod tests {
         dispose_boot_dir(&dir).unwrap();
         assert!(!dir.exists());
         dispose_boot_dir(&dir).unwrap();
+    }
+
+    // [spec:ars:req:arrowslit.container.files/test]
+    #[test]
+    fn files_tar_lists_directories_before_their_files() {
+        let tar_bytes = pack_files_tar(&[
+            (r"C:\data\nested\a.txt".into(), b"a".to_vec()),
+            (r"C:/data/b.txt".into(), b"b".to_vec()),
+            (r"C:\top.txt".into(), b"t".to_vec()),
+        ])
+        .unwrap();
+        let listed: Vec<(String, bool)> = tar::Archive::new(&tar_bytes[..])
+            .entries()
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let path = entry.path().unwrap().to_string_lossy().into_owned();
+                (path, entry.header().entry_type().is_dir())
+            })
+            .collect();
+        let expected = [
+            ("data", true),
+            ("data/nested", true),
+            ("data/nested/a.txt", false),
+            ("data/b.txt", false),
+            ("top.txt", false),
+        ]
+        .map(|(path, dir)| (path.to_owned(), dir));
+        assert_eq!(listed, expected);
     }
 
     #[test]

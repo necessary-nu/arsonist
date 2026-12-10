@@ -17,7 +17,7 @@ pub mod layer;
 pub mod staging;
 pub mod viosock;
 
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -53,6 +53,38 @@ pub fn read_config_line(reader: &mut impl BufRead) -> Result<Config> {
         "stdin ended before a whole arrowslit config line"
     );
     serde_json::from_slice(&line).context("parsing arrowslit config")
+}
+
+/// What `arrowslit -` reads from its stdin before what it relays to the
+/// container's process: `cfg`'s line, then `files`, the tar of the job's
+/// files, whose length `cfg.files` gives.
+pub fn config_stdin(cfg: &Config, files: &[u8]) -> Result<Vec<u8>> {
+    ensure!(
+        cfg.files == files.len() as u64,
+        "the config announces {} bytes of files, but {} were given",
+        cfg.files,
+        files.len()
+    );
+    let mut head = config_line(cfg)?;
+    head.extend_from_slice(files);
+    Ok(head)
+}
+
+/// Read the `len` bytes of files tar that follow the configuration on
+/// stdin, leaving the bytes after them unread in `reader`.
+// [spec:ars:req:arrowslit.container.files]
+pub fn read_files(reader: impl Read, len: u64) -> Result<Vec<u8>> {
+    let mut files = Vec::new();
+    reader
+        .take(len)
+        .read_to_end(&mut files)
+        .context("reading the job's files from stdin")?;
+    ensure!(
+        files.len() as u64 == len,
+        "stdin ended {} bytes into the job's {len} bytes of files",
+        files.len()
+    );
+    Ok(files)
 }
 
 /// Execution mode for one Arrowslit compute system.
@@ -166,6 +198,15 @@ pub struct Config {
     /// compute system with stdio relayed to this process.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container_process: Option<serde_json::Value>,
+    /// Length of the tar of the job's files that follows the configuration
+    /// on Arrowslit's stdin, to be unpacked into the container before
+    /// `container_process` starts.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub files: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// Convert a canonical UUID string into Windows binary `GUID` layout
@@ -251,6 +292,10 @@ impl Config {
                 "container_process cannot be combined with save_state"
             );
         }
+        ensure!(
+            self.files == 0 || self.container_process.is_some(),
+            "files are unpacked before container_process starts, so they need one"
+        );
 
         let mut used_luns = std::collections::HashSet::new();
         if self.mode == Mode::WindowsHyperv {
@@ -374,6 +419,7 @@ mod tests {
             restore_state: None,
             hot_attach_vhdxs: vec![],
             container_process: None,
+            files: 0,
         }
     }
 
@@ -402,6 +448,7 @@ mod tests {
             restore_state: None,
             hot_attach_vhdxs: vec![],
             container_process: None,
+            files: 0,
         }
     }
 
@@ -490,6 +537,37 @@ mod tests {
         let err = read_config_line(&mut &cut[..cut.len() - 1]).unwrap_err();
         assert!(format!("{err:#}").contains("stdin ended"), "{err:#}");
         assert!(read_config_line(&mut &b"{}\n"[..]).is_err());
+    }
+
+    // [spec:ars:req:arrowslit.container.files/test]
+    #[test]
+    fn files_follow_the_config_line_on_stdin() {
+        let mut ctr = sample_container();
+        ctr.container_process = Some(serde_json::json!({"CommandLine": "cmd.exe"}));
+        let tar = b"tar bytes\nacross lines".to_vec();
+        assert!(config_stdin(&ctr, &tar).is_err());
+        ctr.files = tar.len() as u64;
+        ctr.validate().unwrap();
+        let mut stdin = config_stdin(&ctr, &tar).unwrap();
+        stdin.extend_from_slice(b"for the process\n");
+
+        let mut reader = std::io::BufReader::with_capacity(4, &stdin[..]);
+        let cfg = read_config_line(&mut reader).unwrap();
+        assert_eq!(cfg, ctr);
+        assert_eq!(read_files(&mut reader, cfg.files).unwrap(), tar);
+        let mut rest = String::new();
+        reader.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "for the process\n");
+
+        let err = read_files(&b"short"[..], 6).unwrap_err();
+        assert!(format!("{err:#}").contains("ended 5 bytes into"), "{err:#}");
+        assert!(read_files(&b"unread"[..], 0).unwrap().is_empty());
+
+        let mut no_process = ctr.clone();
+        no_process.container_process = None;
+        assert!(no_process.validate().is_err());
+        let without = config_line(&sample_container()).unwrap();
+        assert!(!String::from_utf8(without).unwrap().contains("\"files\""));
     }
 
     #[test]

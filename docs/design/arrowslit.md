@@ -125,8 +125,9 @@ ones; nothing is deleted.
   system's status. On a Windows host Arsonist hands a `container` config,
   whose process parameters carry the workload's environment, to
   `arrowslit -` as the first line of its stdin, ahead of the stdin it relays
-  to the process, and never writes it to disk; a `hyperv` config is a file
-  in the boot directory. Pure config/schema/policy types compile on all targets so
+  to the process, and never writes it to disk, with the job's files after
+  it, which Arrowslit unpacks inside the container before the process
+  starts; a `hyperv` config is a file in the boot directory. Pure config/schema/policy types compile on all targets so
   `cargo test` runs on Linux and macOS; Win32 FFI calls compile under
   `#[cfg(windows)]`:
   - `hcs.rs`: `computecore.dll` compute system lifecycle, `HcsCreateProcess`
@@ -219,6 +220,22 @@ guest's stdin handle on host EOF using `HcsModifyProcess`
 (`{"Operation":"CloseHandle","CloseHandle":{"Handle":"StdIn"}}`) so interactive
 and piped commands observe clean EOF and exit cleanly with their exact process
 exit code.
+
+A container's files (a run's configured `[[files]]`, then its inline files,
+so that an inline file wins a shared path; a slot's configured files) reach
+`arrowslit` as a tar on its stdin right after the config line, whose `files`
+gives the tar's length. Once the compute system is up, `arrowslit` starts
+`C:\Windows\System32\tar.exe`, which every Windows base image has, inside
+the container as `ContainerAdministrator`, feeds it the tar, and starts the
+workload only after it exits 0; a failure fails the boot. The files pass
+through no host path: the container's own sandbox layer, under the boot's
+DACL and gone with the boot directory, is the only disk they are written to,
+and no name in them is resolved on the host, where an image's links lead
+into the host's own `C:\` when its layers are mounted there. Each file's
+directories precede it in the tar as entries of their own, since `tar.exe`
+cannot make a missing directory at the drive's root for a file beneath it.
+Inside a `windows-kvm` Utility VM, a container's files are still unpacked
+into the Utility VM's `C:\`, outside the container.
 
 Named volumes live under `<state_dir>\volumes\<name>.vhdx` with sibling
 `<name>.lock` files opened with Windows exclusive share mode (`dwShareMode = 0`)

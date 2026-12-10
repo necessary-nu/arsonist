@@ -331,10 +331,12 @@ hands the job to the guest over the Link's control connection, and
 memory. A `windows-container` run's environment is in the HCS process
 parameters of its `arrowslit` config, so the daemon starts `arrowslit -`
 and writes that config to its stdin as one JSON line ahead of the run's
-own stdin: `arrowslit` reads the line before it creates the compute system
-and relays what follows to the process, and the boot directory
-(`<state_dir>\sandbox\boots\<lease>`) holds only the container's sandbox
-layer. A slot's container boots the same way; a `windows-hyperv` config,
+files and own stdin: `arrowslit` reads the line and the files before it
+creates the compute system, unpacks the files inside the container before
+the process starts, and relays what follows to the process, and the boot
+directory (`<state_dir>\sandbox\boots\<lease>`) holds only the
+container's sandbox layer, the one disk the files are written to, which
+goes with the directory. A slot's container boots the same way; a `windows-hyperv` config,
 which names only disks and IDs, stays a file there.
 
 One copy is still on disk: a `windows-kvm` run of a Windows container

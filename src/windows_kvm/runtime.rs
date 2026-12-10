@@ -27,7 +27,7 @@ use crate::slot::supervisor::{Boot, Runtime};
 use crate::windows::protocol::{self, Cache, Job};
 use crate::windows::runtime::{ControlHandle, HostEvent};
 #[cfg(target_os = "linux")]
-use crate::windows::runtime::{pack_files_tar, pack_shared_files};
+use crate::windows::runtime::{pack_files_tar, read_shared_files};
 #[cfg(unix)]
 use crate::windows_kvm::{
     cache,
@@ -334,7 +334,7 @@ impl Runtime for WindowsKvmRuntime {
         network.apply(&slot_addr, uid)?;
 
         #[cfg(target_os = "linux")]
-        let mut files_tar = pack_shared_files(&config.files)?;
+        let mut files_tar = pack_files_tar(&read_shared_files(&config.files)?)?;
         #[cfg(target_os = "linux")]
         let ssh_agent = self.ensure_ssh_agent_socket(config, slot, &boot_dir)?;
         #[cfg(not(target_os = "linux"))]

@@ -11,7 +11,7 @@ fn run() -> anyhow::Result<i32> {
     use anyhow::{Context, bail};
     use arrowslit::confinement::apply_boot_dacl;
     use arrowslit::hcs::{HcsApi, ProcessNotStarted, verify_host_ready};
-    use arrowslit::{CONFIG_FROM_STDIN, Config, Mode, read_config_line};
+    use arrowslit::{CONFIG_FROM_STDIN, Config, Mode, read_config_line, read_files};
     use windows_sys::Win32::System::Console::{
         CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_SHUTDOWN_EVENT,
         SetConsoleCtrlHandler,
@@ -38,17 +38,22 @@ fn run() -> anyhow::Result<i32> {
         return Ok(0);
     }
 
-    let cfg: Config = if arg == CONFIG_FROM_STDIN {
-        // Through the global stdin buffer, which keeps what follows the
-        // line for the container process's stdin relay; a reader of its
-        // own would swallow those bytes.
-        read_config_line(&mut std::io::stdin().lock())?
-    } else {
-        let raw = std::fs::read(&arg)
-            .with_context(|| format!("reading {}", std::path::Path::new(&arg).display()))?;
-        serde_json::from_slice(&raw).context("parsing arrowslit config")?
+    // Through the global stdin buffer, which keeps what follows the config
+    // and files for the container process's stdin relay; a reader of its own
+    // would swallow those bytes. Released before the relay locks it.
+    let (cfg, files) = {
+        let mut stdin = std::io::stdin().lock();
+        let cfg: Config = if arg == CONFIG_FROM_STDIN {
+            read_config_line(&mut stdin)?
+        } else {
+            let raw = std::fs::read(&arg)
+                .with_context(|| format!("reading {}", std::path::Path::new(&arg).display()))?;
+            serde_json::from_slice(&raw).context("parsing arrowslit config")?
+        };
+        cfg.validate()?;
+        let files = read_files(&mut stdin, cfg.files)?;
+        (cfg, files)
     };
-    cfg.validate()?;
 
     // SAFETY: `on_ctrl` matches Win32 `PHANDLER_ROUTINE` and only sets an AtomicBool.
     unsafe {
@@ -67,6 +72,11 @@ fn run() -> anyhow::Result<i32> {
     if cfg.mode == Mode::WindowsContainer
         && let Some(proc_params) = &cfg.container_process
     {
+        // [spec:ars:req:arrowslit.container.files]
+        if !files.is_empty() {
+            system.unpack_files(&files, &STOP)?;
+        }
+        drop(files);
         // A process that never started exits as a shell reports one.
         let code = match system.run_process_with_stdio(&proc_params.to_string(), &STOP) {
             Ok(code) => code,

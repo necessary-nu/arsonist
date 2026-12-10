@@ -277,6 +277,26 @@ pub fn build_save_state_document(save_path: &Path) -> Value {
     })
 }
 
+/// Build the `HcsCreateProcess` parameters of the `tar.exe` that unpacks a
+/// job's files, fed to its stdin, into a container's `C:\` before the job's
+/// process starts. It runs inside the container as the
+/// `ContainerAdministrator` every Windows base image has, so the paths in
+/// the tar are resolved in the container and never on the host.
+// [spec:ars:req:arrowslit.container.files]
+pub fn build_files_process_document() -> Value {
+    json!({
+        // A directory the image has keeps its owner, mode and times; a
+        // file gets the time it is written at, as a guest's do.
+        "CommandLine": r"C:\Windows\System32\tar.exe --no-same-owner --no-same-permissions -x -m -f - -C C:\",
+        "User": "ContainerAdministrator",
+        "WorkingDirectory": r"C:\",
+        "EmulateConsole": false,
+        "CreateStdInPipe": true,
+        "CreateStdOutPipe": true,
+        "CreateStdErrPipe": true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -313,6 +333,7 @@ mod tests {
             restore_state: None,
             hot_attach_vhdxs: vec![],
             container_process: None,
+            files: 0,
         };
         let doc = build_compute_system_document(&cfg).unwrap();
         assert_eq!(doc["Owner"], "arsonist");
@@ -370,6 +391,7 @@ mod tests {
             restore_state: None,
             hot_attach_vhdxs: vec![],
             container_process: None,
+            files: 0,
         };
         let doc = build_compute_system_document(&cfg).unwrap();
         assert_eq!(doc["SystemType"], "Container");
@@ -417,6 +439,7 @@ mod tests {
                 lun: 1,
             }],
             container_process: None,
+            files: 0,
         };
         let doc = build_compute_system_document(&cfg).unwrap();
         assert_eq!(
@@ -470,6 +493,7 @@ mod tests {
             restore_state: None,
             hot_attach_vhdxs: vec![],
             container_process: None,
+            files: 0,
         };
         let doc = build_compute_system_document(&cfg).unwrap();
         assert!(doc.get("EndpointList").is_none());
@@ -529,5 +553,21 @@ mod tests {
         assert_eq!(crate::parse_guid_bytes(&g1).unwrap(), layer_guid_bytes(p1));
         assert_eq!(&g1[14..15], "5");
         assert!(matches!(&g1[19..20], "8" | "9" | "a" | "b"));
+    }
+
+    // [spec:ars:req:arrowslit.container.files/test]
+    #[test]
+    fn files_process_unpacks_stdin_inside_the_container() {
+        let doc = build_files_process_document();
+        assert_eq!(doc["User"], "ContainerAdministrator");
+        assert_eq!(doc["CreateStdInPipe"], true);
+        let command = doc["CommandLine"].as_str().unwrap();
+        assert!(command.starts_with(r"C:\Windows\System32\tar.exe "));
+        assert!(
+            command.contains(" --no-same-permissions -x -m "),
+            "{command}"
+        );
+        assert!(command.contains(" -f - "), "{command}");
+        assert!(command.ends_with(r" -C C:\"), "{command}");
     }
 }

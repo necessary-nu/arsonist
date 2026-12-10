@@ -592,6 +592,7 @@ mod tests {
             restore_state: None,
             hot_attach_vhdxs: vec![],
             container_process: None,
+            files: 0,
         };
 
         let warm = build_warm_config(&base, PathBuf::from(r"C:\snaps\state.vmrs")).unwrap();
@@ -707,6 +708,7 @@ mod tests {
             restore_state: None,
             hot_attach_vhdxs: vec![],
             container_process: None,
+            files: 0,
         };
 
         let prepared = try_prepare_restore_with(
