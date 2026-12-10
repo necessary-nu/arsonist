@@ -101,11 +101,12 @@ impl Subnet {
 /// guest but replies. Replaced whole every time, so it never accumulates.
 // [spec:ars:req:host.network.forwarding]
 pub fn nft_ruleset(subnet: Subnet, uplink: &str) -> String {
+    let source_check = source_check_chain();
     format!(
         r#"table ip {NFT_TABLE}
 delete table ip {NFT_TABLE}
 table ip {NFT_TABLE} {{
-  chain forward {{
+{source_check}  chain forward {{
     type filter hook forward priority filter; policy accept;
     iifname "{TAP_PREFIX}*" oifname != "{uplink}" drop
     oifname "{TAP_PREFIX}*" iifname != "{uplink}" drop
@@ -122,6 +123,25 @@ table ip {NFT_TABLE} {{
     ip saddr {subnet} oifname "{uplink}" masquerade
   }}
 }}
+"#
+    )
+}
+
+/// Drops whatever a guest sends under a source other than its own address,
+/// before conntrack sees it. The reverse-path lookup passes only sources
+/// routed back out of the tap the packet came in on: that tap's /30, less
+/// the host's own `.1`, which is local. Every block is four-aligned with the
+/// guest on `.2`, so the mask rejects the block's other two addresses.
+/// Neither rule needs to know which taps exist, so they cover sandbox runs
+/// whose taps another Arsonist configuration on the same host brought up.
+// [spec:ars:req:host.network.source-check]
+fn source_check_chain() -> String {
+    format!(
+        r#"  chain prerouting {{
+    type filter hook prerouting priority raw; policy accept;
+    iifname "{TAP_PREFIX}*" fib saddr . iif oif missing drop
+    iifname "{TAP_PREFIX}*" ip saddr & 0.0.0.3 != 0.0.0.2 drop
+  }}
 "#
     )
 }
@@ -354,6 +374,30 @@ mod tests {
         assert!(rules.contains(r#"iifname "arsonist*" oifname != "vmbr0" drop"#));
         assert!(rules.contains(r#"oifname "arsonist*" iifname != "vmbr0" drop"#));
         assert!(rules.contains(r#"ip saddr 172.30.0.0/16 oifname "vmbr0" masquerade"#));
+    }
+
+    // [spec:ars:req:host.network.source-check/test]
+    #[test]
+    fn guests_only_send_from_their_own_address() {
+        let rules = nft_ruleset("172.30.0.0/16".parse().unwrap(), "vmbr0");
+        let prerouting = rules
+            .split_once("chain prerouting {")
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .map(|(chain, _)| chain)
+            .expect("a prerouting chain");
+        assert!(prerouting.contains("type filter hook prerouting priority raw;"));
+        assert!(prerouting.contains(r#"iifname "arsonist*" fib saddr . iif oif missing drop"#));
+        assert!(prerouting.contains(r#"iifname "arsonist*" ip saddr & 0.0.0.3 != 0.0.0.2 drop"#));
+
+        for subnet in ["172.30.0.0/16", "10.0.0.0/8", "192.168.7.0/30"] {
+            let subnet: Subnet = subnet.parse().unwrap();
+            let last = (1u32 << (32 - subnet.prefix)) / 4 - 1;
+            for index in [0, last / 2, last] {
+                let slot = subnet.slot(index).unwrap();
+                assert_eq!(u32::from(slot.guest_ip) & 3, 2, "{slot:?}");
+                assert_eq!(u32::from(slot.host_ip) & 3, 1, "{slot:?}");
+            }
+        }
     }
 
     // [spec:ars:sem:host.network.uplink/test]

@@ -151,6 +151,14 @@ children (
                 implements {
                     main ([spec:ars:req:host.network.source-check])
                 }
+                log (
+                    {
+                        at 2026-12-10T08:16:15.470090218Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {
