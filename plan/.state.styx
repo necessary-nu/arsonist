@@ -800,6 +800,13 @@ impl_evidence (
         {id runtime.boot.newc, version 0}
         {id runtime.boot.static-init, version 0}
     )}
+    {id runtime.console-priority, covered_rules (
+        runtime.slots.console-priority
+    ), covered_claims (
+        {impl_name main, rule runtime.slots.console-priority}
+    ), rule_versions_seen (
+        {id runtime.slots.console-priority, version 0}
+    )}
     {id runtime.guest, covered_rules (
         runtime.guest
         runtime.guest.bindings

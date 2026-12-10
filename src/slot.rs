@@ -24,6 +24,8 @@ use crate::cmd::Cmd;
 #[cfg(unix)]
 use crate::config::IoEngine;
 use crate::config::{Config, Slot, SshAgent};
+#[cfg(unix)]
+use crate::console;
 #[cfg(any(unix, test))]
 use crate::images::Version;
 #[cfg(unix)]
@@ -313,6 +315,7 @@ struct Boot {
     args: Vec<String>,
     jailer: PathBuf,
     child: Option<Child>,
+    console: Vec<std::thread::JoinHandle<()>>,
     /// Answering until the boot is over.
     ssh_agent: Option<Serving>,
 }
@@ -505,6 +508,7 @@ fn prepare_boot(
         args,
         jailer: config.firecracker.jailer.clone(),
         child: None,
+        console: vec![],
         ssh_agent,
     })
 }
@@ -583,15 +587,26 @@ impl supervisor::Runtime for LinuxRuntime {
 
 #[cfg(unix)]
 impl supervisor::Boot for Boot {
+    // [spec:ars:req:runtime.slots.console-priority]
     fn start(&mut self) -> Result<()> {
         anyhow::ensure!(self.child.is_none(), "boot already has a child");
-        self.child = Some(
-            signals::unblocked(&mut Command::new(&self.jailer))
-                .args(&self.args)
-                .stdin(Stdio::null())
-                .spawn()
-                .with_context(|| format!("starting {}", self.jailer.display()))?,
-        );
+        let mut child = signals::unblocked(&mut Command::new(&self.jailer))
+            .args(&self.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("starting {}", self.jailer.display()))?;
+        let prefix = console::line_prefix();
+        if let Some(out) = child.stdout.take() {
+            self.console
+                .push(console::copy_console(out, prefix, console::stdout_sink()));
+        }
+        if let Some(err) = child.stderr.take() {
+            self.console
+                .push(console::copy_console(err, prefix, console::stderr_sink()));
+        }
+        self.child = Some(child);
         Ok(())
     }
 
@@ -626,6 +641,9 @@ impl supervisor::Boot for Boot {
             child.wait()?;
         }
         self.child = None;
+        for copier in self.console.drain(..) {
+            let _ = copier.join();
+        }
         drop(self.ssh_agent.take());
         net::tap_down(&self.addr)?;
         match fs::remove_dir_all(&self.jail.id_dir) {

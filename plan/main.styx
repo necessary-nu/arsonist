@@ -362,6 +362,14 @@ children (
                     main ([spec:ars:req:runtime.slots.console-priority])
                 }
                 deps (stacks.systemd)
+                log (
+                    {
+                        at 2026-12-10T10:49:45.995599982Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
         )
     }

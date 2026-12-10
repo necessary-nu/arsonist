@@ -8,6 +8,8 @@ pub mod apple;
 pub mod backend;
 pub mod cmd;
 pub mod config;
+#[cfg(unix)]
+pub mod console;
 pub mod elf;
 pub mod firecracker;
 #[cfg(target_os = "linux")]
