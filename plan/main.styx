@@ -270,6 +270,14 @@ children (
                 implements {
                     main ([spec:ars:req:security.ring-ban])
                 }
+                log (
+                    {
+                        at 2026-12-10T09:00:19.962113481Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
         )
     }

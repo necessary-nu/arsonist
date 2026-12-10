@@ -1,4 +1,4 @@
-# CI runs `cargo deny --locked --workspace check advisories` against the
+# CI runs `cargo deny --locked --workspace check advisories bans` against the
 # committed Cargo.lock (.github/workflows/advisories.yml).
 
 [graph]
@@ -14,3 +14,12 @@ yanked = "deny"
 # conditions, the enforced workaround and the removal condition
 # ([spec:ars:req:security.dependencies]).
 ignore = []
+
+[bans]
+# Cargo.lock lists ring, an optional dependency of rustls-webpki that no
+# enabled feature reaches. cargo-deny resolves features, so this fails once
+# something enables it, not before.
+deny = [
+    # [spec:ars:req:security.ring-ban]
+    { crate = "ring", reason = "aws-lc-rs is the only cryptography provider" },
+]

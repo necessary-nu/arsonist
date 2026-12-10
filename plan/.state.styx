@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T08:59:20.205155405Z
+last_sync_at 2026-12-10T09:03:47.999601683Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -951,6 +951,13 @@ impl_evidence (
         {id security.agent.listener-lifetime, version 0}
         {id security.agent.refusals, version 0}
         {id security.agent.versioned-signing, version 0}
+    )}
+    {id security.ring-ban, covered_rules (
+        security.ring-ban
+    ), covered_claims (
+        {impl_name main, rule security.ring-ban}
+    ), rule_versions_seen (
+        {id security.ring-ban, version 0}
     )}
     {id security.transit, covered_rules (
         security.transit
