@@ -1,0 +1,356 @@
+# Stack networks: design
+
+Status: approved design, not yet implemented.
+
+Stacks today have two kinds of path: a published port, reachable from the
+internet and from builder slots on the same host, and a link between two
+units of one stack on one host. Neither fits a database. FoundationDB has
+no authentication, so it must never be published, and its processes must
+reach each other, and their clients, at one address that is the same from
+every host. Garage's cluster RPC (3901) is in the same position.
+
+A network is a third kind of path: a named IPv4 network that units of any
+stack, on any member host, join under a name and a fixed address. Between
+hosts it is carried over iroh; on one host it is plain routing between
+taps. Either way the same names, addresses and rules apply.
+
+## Names
+
+Every arsonist host has its own identity on the mesh: a name such as
+`arson-1`, bound to its iroh key. A unit that joins a network is a member
+named under its host, `<member>.<host>`: `fdb.arson-1`, `fdb-3.arson-3`.
+The member part defaults to the unit's name and is unique on its host for
+that network, across all of the host's stacks.
+
+Names, not addresses, are what stack files and FoundationDB cluster files
+refer to. Each member also has a fixed address, because FoundationDB
+advertises an IP address, and every host must reach it at that same
+address.
+
+## What a unit sees
+
+A unit that joins a network gets its network address as a second address
+on `eth0`, and a route for the network's subnet through its own tap
+gateway with that address as the source and the network's MTU. Names from
+its links are added to `/etc/hosts`. Nothing else changes: its stack
+address, published ports and stack links work as before.
+
+```text
+eth0  172.31.0.10/30          stack address (unchanged)
+      10.77.0.3/32            network "fdb", as server.arson-1
+route 10.77.0.0/24 via 172.31.0.9 src 10.77.0.3 mtu 1420
+/etc/hosts  10.77.0.3 server.arson-1
+            10.77.0.2 fdb.arson-1
+            10.77.0.18 fdb-3.arson-3
+```
+
+A unit's own member name maps to its network address, and each link
+target's name to the target's. FoundationDB on `fdb.arson-1` binds and
+advertises `10.77.0.2:4500`; every client and every other FoundationDB
+process reaches it there, from any host.
+
+## Host configuration
+
+```toml
+[mesh]
+name = "arson-1"                      # this host's identity
+key_file = "/etc/arsonist/mesh.key"   # the default; created by `arsonist mesh init`, mode 0600
+port = 7843                           # UDP port for direct paths
+relays = ["https://relay.example.org"]   # self-hosted iroh-relay only; none means direct only
+
+[mesh.hosts]                          # the hosts this one talks to, by name and EndpointId
+arson-2 = "b21a...9d"
+arson-3 = "c4e1...02"
+
+[networks.fdb]
+subnet = "10.77.0.0/24"
+transport = "direct"        # "direct": never through a relay; "any": relay fallback
+hosts = { arson-1 = "10.77.0.0/28", arson-2 = "10.77.0.16/28", arson-3 = "10.77.0.32/28" }
+
+[stacks.grants.fdb]
+networks = ["fdb"]          # the networks this stack may join on this host
+```
+
+- A host's name is bound to its key by the other hosts' `[mesh.hosts]`. A
+  host cannot claim another's name, because peers know which key each name
+  belongs to.
+- Every member host carries the same `subnet`, `transport` and `hosts` for a
+  network. Hosts compare a digest of the definition when they connect and
+  refuse a network whose definitions differ.
+- A host owns its block and assigns its members' addresses inside it, on
+  first registration, keeping each for as long as the member stays
+  registered (as stack addresses are kept today). A member may pin one.
+- `arsonist mesh id` prints the host's EndpointId to put in other hosts'
+  configurations.
+- There are no public relays by default. Configure self-hosted iroh-relay
+  servers, or every path is direct.
+- The network subnet must not overlap `network.subnet`, `stacks.subnet` or
+  any address or route the host has, as for `stacks.subnet` today.
+
+## Stack file
+
+```toml
+# stack "fdb" on arson-1: member fdb.arson-1
+[services.fdb]
+image = "docker.io/foundationdb/foundationdb:7.4.11@sha256:…"
+networks.fdb = { serve = ["4500/tcp"], links = { "fdb-3.arson-3" = ["4500/tcp"] } }
+
+# stack "cicada" on any member host
+[services.server]
+networks.fdb = { links = { "fdb.arson-1" = ["4500/tcp"], "fdb-3.arson-3" = ["4500/tcp"] } }
+```
+
+- A member's name defaults to its unit name; `name` overrides it.
+  `address` pins its address inside the host's block.
+- `serve` lists the ports a unit accepts from members of that network.
+  Nothing else reaches it over the network.
+- `links` lists what a unit may open, by member name and port. Nothing else
+  leaves it onto the network.
+- Both are enforced: `links` on the source host, `serve` on the target host,
+  so a compromised member host still reaches only served ports.
+- The same declarations work when both units are on one host, in one stack
+  or two.
+
+## Directory
+
+Each host announces its registered members on each shared network to the
+other member hosts: name, address and served ports. A peer accepts an
+entry only if the name ends in the announcing host's own name and the
+address lies in that host's block, so no host can speak for another and
+no two hosts can disagree. Entries describe registrations, not running
+VMs, so a member is known before it boots.
+
+Hosts keep the last directory they received, so a unit can boot while a
+peer host is down. A unit does not boot until every link target resolves,
+in the same way the supervisor waits for `after` units today. `stack ps`
+shows a link that is waiting on a name.
+
+## Carriage
+
+```text
+unit A ─tap─▶ host 1 ─route 10.77.0.16/28─▶ arsmesh0 (TUN)
+                                             │ one IPv4 packet = one QUIC datagram
+                                             ▼
+                               iroh connection, host 1 ⇄ host 2
+                                             │
+host 2 ◀─arsmesh0 (TUN)◀─────────────────────┘
+   └─tap─▶ unit B
+```
+
+- `arsonist-mesh.service` on each host owns the host key, one iroh endpoint,
+  and a TUN device `arsmesh0`. It connects only to EndpointIds listed in its
+  networks and accepts only from them.
+- Routes send each remote host's block into `arsmesh0`. The mesh forwards a
+  packet as one unreliable, unordered QUIC datagram on the connection to the
+  owning host, which writes it into its own `arsmesh0`, from which it is
+  routed to the unit's tap. IP needs nothing more: no streams, so no
+  TCP-over-TCP stalls.
+- On receipt, the mesh drops any datagram that is not IPv4, whose source is
+  outside the sending host's block, whose destination is outside its own
+  block, or whose network the two hosts do not both carry.
+- Same-host members are routed tap to tap and never touch iroh. A network
+  with one member host opens no connection.
+
+### Transport policy
+
+`transport = "direct"` carries a network's packets only while the
+connection's selected path is a direct IP path (iroh reports the selected
+path and its changes). When the selected path is a relay, or there is no
+connection, the host answers the unit as below instead of sending. For
+FoundationDB a relay path would be correct but slow enough to destabilise
+the cluster, and failing fast is better.
+
+`transport = "any"` falls back to the relay when no direct path exists.
+
+### Throughput
+
+Garage carries object data and replication over networks, so the carriage
+is built the way fast userspace tunnels (wireguard-go, Tailscale) reach
+multiple Gbit/s, not one packet per system call:
+
+- `arsmesh0` is opened with `IFF_VNET_HDR` and TCP/UDP segmentation
+  offload enabled (`TUNSETOFFLOAD`), so each read or write carries a
+  super-packet of up to 64 KiB with a virtio-net header.
+- The mesh segments each super-packet into datagrams the current path can
+  carry, rewriting IP and TCP or UDP headers and checksums for each, and
+  the receiving mesh coalesces consecutive segments of a flow back into
+  super-packets before writing them to its own `arsmesh0`.
+- iroh's UDP socket uses GSO and GRO, so many datagrams leave and arrive
+  per system call.
+- The iroh connection between two hosts uses a permissive congestion
+  controller with pacing. Units' own TCP controls the rate, as it would
+  over WireGuard, which has no congestion control of its own; a second
+  controller underneath would halve throughput under loss.
+- Datagrams are dropped rather than queued when the send buffer is full,
+  which the units' TCP sees as ordinary loss.
+
+A benchmark gates the design before it is finished: bulk TCP (an S3
+transfer) and Garage replication between two hosts, at LAN speed and at
+50 ms RTT with 0.5% loss, against kernel WireGuard on the same paths. The
+target is within 20% of WireGuard's goodput on direct paths.
+
+If the target is missed, the data plane on direct paths moves into the
+kernel without a module of our own: kernel WireGuard carries the packets,
+and iroh stays as the control plane (host identities, WireGuard key
+exchange, endpoint discovery and NAT hole punching, the directory).
+WireGuard's cryptokey routing already enforces that a peer sends only from
+its own block. Pairs with no direct path, on `any` networks, keep the iroh
+relay path. Names, blocks, `serve`, `links`, isolation, MTU and failure
+behaviour are the same either way, so stack files and host configurations
+do not change.
+
+### MTU
+
+The MTU follows each path instead of being fixed at a floor:
+
+- Datagram size follows iroh's path MTU discovery, upward from QUIC's
+  1200-byte minimum to a ceiling set by the uplink's MTU (about 1400 bytes
+  of inner packet on a 1500-byte internet path, more on jumbo-frame links).
+- The guest's route for the network carries the uplink-derived ceiling.
+  When the selected path carries less (before discovery has run, or on a
+  relay), the host answers an oversize packet with ICMP fragmentation-needed
+  giving the current size, and the guest kernel's path MTU cache adjusts per
+  destination. TCP segment sizes follow without further help.
+- A packet without DF that does not fit is fragmented; nothing is dropped
+  for size without an answer.
+
+### Failure
+
+When a packet's owning host has no usable path (down, unreachable, or only
+reachable through a relay on a `direct` network), the sending host answers
+the unit at once with ICMP host unreachable. Units see:
+
+- New TCP connections fail fast with EHOSTUNREACH; FoundationDB and Garage
+  clients then try their other coordinators or nodes.
+- Established TCP connections stall: Linux treats unreachables as soft
+  errors, so they retry until their own timeouts and recover if the peer
+  returns first.
+- Connected UDP sockets get EHOSTUNREACH.
+- Nothing is queued across an outage; datagrams in flight are lost, as on
+  any IP network.
+
+The mesh reconnects in the background with backoff. `arsonist mesh status`
+shows each peer host, its path (direct or relay), RTT, and packets dropped
+by reason.
+
+## Hosts without inbound reachability
+
+Builder nodes are often outbound only, on unrelated private networks.
+Every mesh connection is opened outward, so they need no inbound ports:
+
+1. Each host keeps an outbound connection to the self-hosted iroh relay,
+   which must run somewhere publicly reachable. ci-vmhost can host it as a
+   stack unit publishing 443/tcp and the relay's UDP address-discovery
+   port. The relay tells each host its public address and passes the
+   opening messages of each pair.
+2. Both hosts of a pair then send UDP to each other's public address at
+   once, so each NAT sees outbound traffic and admits the reply. This
+   succeeds when at least one side's NAT keeps one public port whatever the
+   destination (most home routers and cloud NAT, and any public IP). The
+   pair then has a direct path at full speed.
+3. When both sides are behind hard NAT (a new port per destination, as
+   carrier-grade NAT and some cloud NAT gateways do), only the relay path
+   exists. An `any` network still works at relay speed; a `direct` network
+   treats the pair as unreachable and fails fast. Opening one inbound UDP
+   port on either host, placing a relay near both, or keeping FoundationDB
+   on hosts with direct paths to each other each fix it.
+
+The kernel WireGuard fallback behaves the same way: iroh still performs
+the rendezvous and coordinates the hole punch, WireGuard carries the
+packets once a direct path exists, and pairs that cannot punch use the iroh
+relay path.
+
+`arsonist mesh check <network>` tries every pair of the network's member
+hosts and reports which get a direct path, which only a relay path, and
+why, so placement can be checked before FoundationDB moves onto builder
+nodes. `arsonist mesh status` shows each peer's current path.
+
+## Isolation
+
+| From | To | Allowed |
+|---|---|---|
+| Unit | Network address:port | Only its `links` on that network |
+| Member host (any unit) | Unit | Only the unit's `serve` ports, from that network's subnet |
+| Builder slot, sandbox run | Any network | Never, on any host |
+| Network | Builder slot, host, other networks | Never |
+| Internet | Network | Never; networks are not published |
+
+Two independent layers enforce each row: the nftables stack table on each
+host, and the mesh's per-datagram checks. A compromised member host can
+send only from its own block, only to served ports, and only on networks it
+was granted.
+
+## What this changes
+
+- iroh enters arsonist, for traffic between hosts only. The `service-vms`
+  decision rejected iroh for links on one host; that stays true, since
+  same-host network traffic is routed locally.
+- The Linux guest's init stops being the arsonist binary. Today every boot
+  copies arsonist itself into its initramfs as `/init`; with iroh inside
+  arsonist, that would put the mesh into every guest. Init becomes its own
+  small static program, built and installed beside arsonist, sharing only
+  the boot protocol with it (see "Guest init" below). This lands first.
+- Published ports and stack links are unchanged. cicada can split one
+  stack into `cicada`, `fdb` and `garage` on one host using a network
+  instead of links, and move any of them to another host by changing
+  addresses and host blocks, not the shape of the stack files.
+
+## Alternatives considered
+
+- **Per-port TCP proxies over iroh streams.** Carries no UDP, hides the
+  client's address, and puts a proxy in every connection. Rejected.
+- **IP over QUIC streams.** Reliable streams under TCP stall the inner
+  connections on any loss. Rejected.
+- **Terminating TCP at each host and carrying it on QUIC streams.** One
+  congestion controller end to end, but connections to an unreachable peer
+  would appear to succeed and then reset, and every connection gets a proxy.
+  The offloaded packet carriage reaches the same throughput class without
+  changing connection semantics. Rejected.
+- **A fixed, conservative MTU (1140).** Never drops for size, but costs
+  about 20% more packets on every path. Rejected for a path-following
+  MTU.
+- **WireGuard between hosts.** Sound, but needs its own key distribution,
+  has no relay fallback or NAT traversal, and adds a second transport
+  next to cicada's iroh. Rejected.
+- **A layer-2 bridge between hosts.** Rejected for the reasons in
+  `service-vms`: units reach each other before any host rule applies.
+- **A second NIC per network in each unit.** Cleaner separation inside the
+  guest, but one more tap, MAC and Firecracker device per network.
+  Deferred; a secondary address is enough for now.
+- **Addresses written into stack files.** Every stack file would carry
+  other hosts' addresses. Names under each host's identity, with addresses
+  each host assigns in its own block, keep files portable without any
+  agreement between hosts.
+
+## Guest init
+
+The Linux guest init moves to its own crate and binary, `arsonist-init`:
+static, with no dependency on iroh, the registry client, TLS or anything
+else only the host needs. It shares one small crate with arsonist for the
+boot protocol (the guest configuration and stdio framing).
+
+- The host boots the init at `firecracker.init`, which defaults to the
+  installed `arsonist-init` beside the arsonist binary instead of
+  `/proc/self/exe`. It still checks that the file is a static ELF.
+- Host and init must speak the same protocol. Init carries a protocol
+  version that the host reads before booting, and a mismatch refuses the
+  boot rather than starting a guest that misreads its configuration.
+- Releases and `arsonist setup` install both binaries. cicada's provisioner
+  already passes an init path, so it ships `arsonist-init` with its own
+  binary.
+- The macOS and Windows guest agents are unchanged.
+
+This changes rule `runtime.boot.static-init`, which today says the slot
+uses its own executable as init.
+
+## Rules
+
+The contract is in [docs/spec/networks.md](../spec/networks.md), and the
+guest init's in `runtime.boot.static-init` in
+[docs/spec/runtime.md](../spec/runtime.md).
+
+## Not covered
+
+IPv6; updating a running unit's `/etc/hosts` when a peer's directory
+changes (it takes effect at the unit's next boot); changing a running
+unit's network membership without a restart; networks for builder slots.

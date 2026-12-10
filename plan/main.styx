@@ -323,7 +323,6 @@ children (
                 implements {
                     main (
                         [spec:ars:req:runtime.boot]
-                        [spec:ars:req:runtime.boot.static-init]
                         [spec:ars:syn:runtime.boot.newc]
                         [spec:ars:req:runtime.boot.host-files]
                         [spec:ars:req:runtime.boot.firecracker-release]
@@ -3628,6 +3627,149 @@ children (
                 author "brendan@necessary.nu"
                 kind @note
                 text "sealed — decomposition asserted complete (nplan seal)"
+            }
+        )
+    }
+
+    {
+        id guest-init
+        title "Separate the Linux guest init from the arsonist executable"
+        kind @refactor
+        children (
+            {
+                id guest-init.protocol
+                title "Move the boot protocol into a crate arsonist and its init share"
+            }
+
+            {
+                id guest-init.binary
+                title "Build arsonist-init from the guest code with no host dependencies"
+                implements {
+                    main ([spec:ars:req:runtime.boot.init-scope])
+                }
+                deps (guest-init.protocol)
+            }
+
+            {
+                id guest-init.host
+                title "Boot arsonist-init and check its boot protocol version"
+                implements {
+                    main ([spec:ars:req:runtime.boot.static-init])
+                }
+                deps (guest-init.binary)
+            }
+
+            {
+                id guest-init.release
+                title "Build, install and release arsonist-init beside arsonist"
+                kind @build
+                deps (guest-init.host)
+            }
+        )
+    }
+
+    {
+        id networks
+        title "Named networks joining stack units across stacks and hosts"
+        kind @feat
+        children (
+            {
+                id networks.spec
+                title "Record the networks and guest init decisions and author their rules"
+                kind @docs
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T16:44:59.649020733Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id networks.benchmark
+                title "Benchmark the offloaded iroh carriage against kernel WireGuard"
+                kind @test
+                deps (networks.spec)
+            }
+
+            {
+                id networks.config
+                title "Parse mesh, network and grant configuration and assign member addresses"
+                implements {
+                    main (
+                        [spec:ars:def:mesh.name]
+                        [spec:ars:syn:network.definition]
+                        [spec:ars:req:network.grant]
+                        [spec:ars:def:network.names]
+                        [spec:ars:req:network.addressing]
+                    )
+                }
+                deps (networks.spec)
+            }
+
+            {
+                id networks.firewall
+                title "Enforce served ports, links and isolation for networks"
+                implements {
+                    main ([spec:ars:req:network.access] [spec:ars:req:network.isolation] [spec:ars:req:network.same-host])
+                }
+                deps (networks.config)
+            }
+
+            {
+                id networks.mesh
+                title "Run the host mesh: identity, membership and offloaded carriage over iroh"
+                implements {
+                    main (
+                        [spec:ars:req:mesh.key]
+                        [spec:ars:req:mesh.membership]
+                        [spec:ars:req:mesh.relays]
+                        [spec:ars:req:network.agreement]
+                        [spec:ars:req:network.carriage]
+                        [spec:ars:req:network.transport]
+                        [spec:ars:req:network.throughput]
+                        [spec:ars:req:network.mtu]
+                        [spec:ars:req:network.failure]
+                    )
+                }
+                deps (networks.config networks.benchmark guest-init.host)
+            }
+
+            {
+                id networks.directory
+                title "Announce, check and cache each host's network members"
+                implements {
+                    main ([spec:ars:req:network.directory])
+                }
+                deps (networks.mesh)
+            }
+
+            {
+                id networks.guest
+                title "Give members their network address, route and names, and wait for links"
+                implements {
+                    main ([spec:ars:req:network.guest])
+                }
+                deps (networks.directory networks.firewall guest-init.binary)
+            }
+
+            {
+                id networks.cli
+                title "Add mesh init, id, status and check, and the mesh service unit"
+                implements {
+                    main ([spec:ars:req:mesh.status] [spec:ars:req:mesh.check])
+                }
+                deps (networks.mesh)
+            }
+
+            {
+                id networks.acceptance
+                title "Verify networks across simulated hosts, NATs and a relay"
+                kind @test
+                deps (networks.guest networks.cli)
             }
         )
     }

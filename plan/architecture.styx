@@ -218,4 +218,29 @@ elements (
         depends_on ([arch:ars:configuration] [arch:ars:network] [arch:ars:linux-runtime] [arch:ars:images] [arch:ars:control])
         decisions ([dec:ars:service-vms] [dec:ars:stacks])
     }
+    {
+        id [arch:ars:mesh]
+        name "Host mesh and stack networks"
+        kind @subsystem
+        lifecycle @provisional
+        exposes (src/mesh/)
+        owns (
+            [spec:ars:req:mesh.key]
+            [spec:ars:req:mesh.membership]
+            [spec:ars:req:network.carriage]
+            [spec:ars:req:network.directory]
+            [spec:ars:req:network.throughput]
+        )
+        depends_on ([arch:ars:configuration] [arch:ars:stacks] [arch:ars:network])
+        decisions ([dec:ars:stack-networks])
+    }
+    {
+        id [arch:ars:guest-init]
+        name "Linux guest init"
+        kind @service
+        lifecycle @provisional
+        exposes (crates/arsonist-init/)
+        owns ([spec:ars:req:runtime.boot.init-scope])
+        decisions ([dec:ars:guest-init])
+    }
 )
