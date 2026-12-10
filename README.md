@@ -216,8 +216,9 @@ arsonist volume delete tenant_a
 | --- | --- |
 | `GET /v1/health` | API version (`api_version`, `min_client_api_version`), whether a run can boot (`ready`, named `problems`: host, kernel, init, capacity), the kernel and init a run would boot, and capacity (`max_concurrent`, active runs, per-run `max_vcpus`, `max_memory_mib`, `max_scratch_mib`) |
 | `GET /v1/runs` | Active sandbox runs (`id`, `image`, `slot`, `started_at_unix`, `owner`, `labels`) |
-| `POST /v1/runs` | Streams NDJSON events (`started` with the run's `id`, `labels` and the pinned `image` and `kernel` it boots, `stdout`, `stderr`, `exited`, `error`); the request may carry `labels` (at most 32, printable) and `scratch_mib` (at most `[sandbox] scratch`) |
+| `POST /v1/runs` | Streams NDJSON events (`started` with the run's `id`, `labels` and the pinned `image` and `kernel` it boots, `stdout`, `stderr`, `exited`, `error`); the request may carry `labels` (at most 32, printable), `scratch_mib` (at most `[sandbox] scratch`) and `detach` (the run outlives its client's connection) |
 | `POST /v1/runs?stream=framed` | Upgrades (`101`) with `X-Arsonist-Run-Id` and `X-Arsonist-Started` (the `started` event as JSON) to full-duplex framed stdio |
+| `GET /v1/runs/{id}/events?from=n` | Re-attaches to a detached run (`"detach": true` in the request) from event number `n`; events are numbered (`"n"`), output past 8 MiB is dropped oldest first with a `dropped` marker, and a run's events stay 10 minutes after it ends |
 | `POST /v1/runs/{id}/cancel` | Graceful `SIGTERM` drain (`?force=1` powers off immediately) |
 | `POST /v1/images/pull` | `{"reference": "…"}`: pulls and converts with the host's registry credentials; answers the `pinned` generation now current for it |
 | `GET /v1/images` | Installed images (`reference`, `pinned`, `local`) |

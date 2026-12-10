@@ -52,6 +52,15 @@ pub struct RunRequest {
     // [spec:ars:req:sandbox.run.labels]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: Labels,
+    /// Keep the run going when its client disconnects, with its events
+    /// kept for the client to re-attach to. Detached runs stream NDJSON.
+    // [spec:ars:req:sandbox.run.detach]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub detach: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
 }
 
 // [spec:ars:req:sandbox.run.secrets-at-rest]
@@ -71,6 +80,7 @@ impl fmt::Debug for RunRequest {
             .field("timeout_secs", &self.timeout_secs)
             .field("scratch_mib", &self.scratch_mib)
             .field("labels", &self.labels)
+            .field("detach", &self.detach)
             .finish()
     }
 }
@@ -97,6 +107,7 @@ impl RunRequest {
             timeout_secs: None,
             scratch_mib: None,
             labels: Labels::new(),
+            detach: false,
         }
     }
 }
@@ -260,6 +271,25 @@ pub enum RunEvent {
     Error {
         message: String,
     },
+    /// Events `from` up to `to` (not included) were dropped from a detached
+    /// run's buffer before the client re-attached for them.
+    // [spec:ars:req:sandbox.run.detach]
+    Dropped {
+        from: u64,
+        to: u64,
+    },
+}
+
+/// A line of a run's NDJSON stream with its number, from 0 for `started`.
+/// Re-attaching to a detached run from a number replays the events kept
+/// from there on; a `dropped` event has no number of its own.
+// [spec:ars:req:sandbox.run.detach]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NumberedEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<u64>,
+    #[serde(flatten)]
+    pub event: RunEvent,
 }
 
 /// A run that has started, told before its guest runs anything: its ID,
@@ -301,6 +331,9 @@ pub struct ActiveRunInfo {
     // [spec:ars:req:sandbox.run.labels]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: Labels,
+    // [spec:ars:req:sandbox.run.detach]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub detached: bool,
 }
 
 /// A daemon peer that runs and volumes belong to, named by a path-safe key:
@@ -391,6 +424,31 @@ mod tests {
             ..file
         };
         assert!(neither.data().is_err());
+    }
+
+    // [spec:ars:req:sandbox.run.detach/test]
+    #[test]
+    fn events_carry_their_numbers_beside_them() {
+        let event = NumberedEvent {
+            n: Some(3),
+            event: RunEvent::Stdout {
+                data: "aGk=".into(),
+            },
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"n": 3, "type": "stdout", "data": "aGk="})
+        );
+        let unnumbered: NumberedEvent =
+            serde_json::from_str(r#"{"type":"dropped","from":1,"to":4}"#).unwrap();
+        assert_eq!(unnumbered.n, None);
+        assert_eq!(unnumbered.event, RunEvent::Dropped { from: 1, to: 4 });
+        let old: RunEvent = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            old, event.event,
+            "a client that ignores numbers still reads events"
+        );
     }
 
     // [spec:ars:req:sandbox.daemon.trust-domain/test]

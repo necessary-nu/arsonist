@@ -472,6 +472,7 @@ impl SandboxManager {
                             started_at_unix,
                             owner: scope.tenant().cloned(),
                             labels: validated.labels.clone(),
+                            detached: request.detach,
                         },
                     },
                 );
@@ -1304,6 +1305,7 @@ memory = "1G"
                 started_at_unix: 0,
                 owner: owner.cloned(),
                 labels: Default::default(),
+                detached: false,
             };
             manager
                 .active

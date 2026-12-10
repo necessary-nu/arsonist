@@ -63,6 +63,8 @@ elements (
             src/sandbox/cli.rs
             src/sandbox/daemon.rs
             src/sandbox/daemon/routes.rs
+            src/sandbox/daemon/events.rs
+            src/sandbox/daemon/detach.rs
             src/sandbox/health.rs
             src/sandbox/images.rs
             src/sandbox/io.rs
@@ -82,6 +84,7 @@ elements (
             [spec:ars:req:sandbox.daemon.admission]
             [spec:ars:req:sandbox.daemon.readiness]
             [spec:ars:req:sandbox.daemon.images]
+            [spec:ars:req:sandbox.run.detach]
         )
         depends_on ([arch:ars:images] [arch:ars:linux-runtime] [arch:ars:signing] [arch:ars:network] [arch:ars:client])
         decisions ([dec:ars:macos-backend])

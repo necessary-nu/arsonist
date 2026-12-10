@@ -33,6 +33,7 @@ pub use images::{ImageInfo, PullRequest, PulledImage, validate_reference};
 pub use io::{OutputSink, RunIo, StdinInput};
 pub use labels::{Labels, MAX_LABEL_KEY, MAX_LABEL_VALUE, MAX_LABELS, validate_labels};
 pub use wire::{
-    ActiveRunInfo, BridgeSpec, GuestEndpoint, InlineFile, NetworkMode, RunEvent, RunOutcome,
-    RunRequest, Started, Tenant, VolumeInfo, VolumeMount, validate_run_id, validate_volume_name,
+    ActiveRunInfo, BridgeSpec, GuestEndpoint, InlineFile, NetworkMode, NumberedEvent, RunEvent,
+    RunOutcome, RunRequest, Started, Tenant, VolumeInfo, VolumeMount, validate_run_id,
+    validate_volume_name,
 };

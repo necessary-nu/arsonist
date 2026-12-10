@@ -1,5 +1,5 @@
 #[cfg(windows)]
-use std::sync::mpsc;
+use std::{io::BufRead, sync::mpsc};
 use std::{
     io::{Cursor, Read, Write},
     path::Path,
@@ -66,6 +66,7 @@ impl SandboxBackend for StubBackend {
             started_at_unix: 1,
             owner: None,
             labels: Default::default(),
+            detached: false,
         };
         scope.reaches(None).then_some(run).into_iter().collect()
     }
@@ -400,6 +401,42 @@ fn eventually<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
         thread::sleep(Duration::from_millis(20));
     }
     panic!("{what} did not happen");
+}
+
+// [spec:ars:req:sandbox.run.detach/test]
+#[cfg(windows)]
+#[test]
+fn pipe_clients_reattach_to_detached_runs() {
+    let daemon = Daemon::start(Limits {
+        requests: 4,
+        streams: 2,
+        request_timeout: Duration::from_secs(5),
+    });
+    let mut raw = daemon.connect();
+    let body = r#"{"image":"img","command":["cmd.exe"],"detach":true}"#;
+    write!(
+        raw,
+        "POST /v1/runs HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut status = String::new();
+    std::io::BufReader::new(raw.try_clone().unwrap())
+        .read_line(&mut status)
+        .unwrap();
+    assert!(status.starts_with("HTTP/1.1 200 "), "{status}");
+    drop(raw);
+    let mut events = Vec::new();
+    let outcome = daemon
+        .client()
+        .attach("run-win-1", 0, |e| events.push(e))
+        .unwrap();
+    assert_eq!(outcome.exit_code, 7);
+    assert_eq!(events.first().and_then(|e| e.n), Some(0));
+    assert!(matches!(
+        &events[0].event,
+        arsonist_client::RunEvent::Started(s) if s.id == "run-win-1"
+    ));
 }
 
 // [spec:ars:req:arrowslit.sandbox.daemon/test]

@@ -172,6 +172,8 @@ full-duplex named pipe on Windows (default `\\.\pipe\arsonist`, allowing
   with the `started` event, the `101` names the run, and a run refused
   before it starts is answered `503` (no slot or stream free), `409` (a
   volume in use) or `400`.
+- `GET /v1/runs/{id}/events?from=n` — re-attaches to a detached run the
+  caller started, streaming its NDJSON events from number `n` (below).
 - `POST /v1/runs/{id}/cancel` — drains (SIGTERM) or forces (`?force=1`).
 - `POST /v1/images/pull` — `{"reference": "…"}`; pulls and converts it with
   the host's registry credentials and answers `{"reference", "pinned",
@@ -262,6 +264,39 @@ the two cannot make the event name another generation than the one booted.
 The event goes out before the guest runs anything, so a client can record
 what a run booted even when it fails at once. A run of an image not
 installed, or not admitted, is refused before it starts.
+
+### Detached runs
+
+Every NDJSON event carries its number beside it, `{"n": 4, "type":
+"stdout", …}`, from 0 for `started`; a client that ignores `n` reads the
+events as before. A run without `detach` is drained once its client has
+gone, as the admission section describes. A run with `detach: true` goes on
+when its client disconnects: its events go to the client while it reads
+them, and to a log the daemon keeps by run ID. Its owner (the peer that
+started it, or any system principal or trusted peer) re-attaches with `GET
+/v1/runs/<id>/events?from=<n>`, which streams the kept events numbered `n`
+and on and then those still to come, up to the run's last; anyone else is
+told `404`, as for a run that never was. Re-attaching gives the run no new
+caller to wait on: a stream may end, or several follow one run, and the run
+goes on. A detached run streams events only (`?stream=framed` is refused,
+`400`), since nothing could feed its stdin once its client has gone.
+
+The log keeps at most 8 MiB of a run's output. Past it the oldest output
+events go first, and a client re-attaching for them gets `{"type":
+"dropped", "from": a, "to": b}`, unnumbered, before the events it can still
+have; the `started` event and the run's last (`exited` or `error`) are
+never dropped. The log stays for 10 minutes after the run ends; past 64
+MiB of output kept for ended runs, or 1024 ended runs, the logs of those
+that ended earliest go first, so runs started and ended in a burst cannot
+grow the daemon without bound, while a small run's exit stays to be read.
+A running run's log stays as long as the run. A detached run's client, and a re-attached
+stream, have `request_timeout_secs` to take each write: one that stops
+reading loses its stream, never the run. A re-attached stream that waits
+for events sends a blank line every 15 seconds, which tells it whether its
+client is still there, so that a stream place is not held for one that has
+gone. The detached run itself holds its stream place until it ends, as any
+run does, and the pipe serves all of this alike, since the routes are the
+socket's.
 
 ### Labels, scratch, secrets and the SSH agent
 

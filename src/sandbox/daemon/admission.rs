@@ -54,6 +54,9 @@ pub(crate) struct Admission {
     pub(crate) requests: Gate,
     pub(crate) streams: Gate,
     pub(crate) request_timeout: Duration,
+    /// The events of detached runs, which outlive the connections that
+    /// started them.
+    pub(crate) detached: super::detach::Detached,
 }
 
 impl Admission {
@@ -62,6 +65,7 @@ impl Admission {
             requests: Gate::new(limits.requests),
             streams: Gate::new(limits.streams),
             request_timeout: limits.request_timeout,
+            detached: Default::default(),
         }
     }
 }

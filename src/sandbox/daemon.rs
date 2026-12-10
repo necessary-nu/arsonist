@@ -227,6 +227,10 @@ pub fn serve_until<B: SandboxBackend>(
 }
 
 mod admission;
+mod detach;
+#[cfg(all(test, unix))]
+mod detach_tests;
+mod events;
 mod routes;
 #[cfg(all(test, unix))]
 mod secrets_tests;
@@ -388,6 +392,7 @@ mod tests {
                 started_at_unix: 1_700_000_000,
                 owner: None,
                 labels: Default::default(),
+                detached: false,
             }]
         }
 

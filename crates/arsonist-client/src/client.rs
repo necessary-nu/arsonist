@@ -15,8 +15,8 @@ use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 
 use crate::{
-    ActiveRunInfo, HealthStatus, ImageInfo, PullRequest, PulledImage, RunEvent, RunIo, RunOutcome,
-    RunRequest, Started, StdinInput, UnsupportedDaemon, VolumeInfo,
+    ActiveRunInfo, HealthStatus, ImageInfo, NumberedEvent, PullRequest, PulledImage, RunEvent,
+    RunIo, RunOutcome, RunRequest, Started, StdinInput, UnsupportedDaemon, VolumeInfo,
     http::{self, DaemonError, Head, MAX_EVENT_BYTES},
     transport::Deadline,
     validate_labels, validate_reference, validate_run_id, validate_volume_name,
@@ -270,45 +270,40 @@ impl Client {
         request: &RunRequest,
         mut on_event: impl FnMut(RunEvent),
     ) -> Result<RunOutcome> {
+        self.run_events(request, |numbered| on_event(numbered.event))
+    }
+
+    /// Run with its events streamed as NDJSON, each handed to `on_event`
+    /// with its number. A run with `detach` set goes on if this connection
+    /// ends: [`Client::attach`] from the number after the last one handled
+    /// picks it up again.
+    // [spec:ars:req:sandbox.run.detach]
+    pub fn run_events(
+        &self,
+        request: &RunRequest,
+        on_event: impl FnMut(NumberedEvent),
+    ) -> Result<RunOutcome> {
         validate_labels(&request.labels)?;
         let payload = serde_json::to_vec(request)?;
         self.require_supported()?;
-        let (head, mut answer, _) = self.ask("POST", "/v1/runs", &payload, false)?;
-        if head.status != 200 {
-            return Err(refusal(&head, &mut answer));
-        }
-        answer.get_mut().lift()?;
-        loop {
-            let line = http::read_line(&mut answer, MAX_EVENT_BYTES)?;
-            if line.is_empty() {
-                bail!("daemon closed NDJSON stream before exit event");
-            }
-            if line.trim().is_empty() {
-                continue;
-            }
-            let event: RunEvent =
-                serde_json::from_str(&line).context("parsing NDJSON event from daemon")?;
-            match event {
-                RunEvent::Exited {
-                    code,
-                    timed_out,
-                    cancelled,
-                } => {
-                    on_event(event);
-                    return Ok(RunOutcome {
-                        exit_code: code,
-                        timed_out,
-                        cancelled,
-                    });
-                }
-                RunEvent::Error { ref message } => {
-                    let message = message.clone();
-                    on_event(event);
-                    bail!("{message}");
-                }
-                _ => on_event(event),
-            }
-        }
+        let (head, answer, _) = self.ask("POST", "/v1/runs", &payload, false)?;
+        follow_events(head, answer, on_event)
+    }
+
+    /// Re-attach to a detached run the caller started, from event number
+    /// `from`, handing each event to `on_event` until the run ends.
+    // [spec:ars:req:sandbox.run.detach]
+    pub fn attach(
+        &self,
+        id: &str,
+        from: u64,
+        on_event: impl FnMut(NumberedEvent),
+    ) -> Result<RunOutcome> {
+        validate_run_id(id)?;
+        self.require_supported()?;
+        let target = format!("/v1/runs/{id}/events?from={from}");
+        let (head, answer, _) = self.ask("GET", &target, &[], false)?;
+        follow_events(head, answer, on_event)
     }
 
     pub fn run_framed(&self, request: &RunRequest, io: RunIo) -> Result<(String, i32)> {
@@ -377,6 +372,49 @@ fn parse<T: DeserializeOwned>(status: u16, body: &[u8], what: &str) -> Result<T>
         return Err(DaemonError::from_body(status, body).into());
     }
     serde_json::from_slice(body).with_context(|| format!("parsing {what} from the daemon"))
+}
+
+/// Hand each NDJSON event of an answer to `on_event` until the run's last.
+fn follow_events(
+    head: Head,
+    mut answer: Answer,
+    mut on_event: impl FnMut(NumberedEvent),
+) -> Result<RunOutcome> {
+    if head.status != 200 {
+        return Err(refusal(&head, &mut answer));
+    }
+    answer.get_mut().lift()?;
+    loop {
+        let line = http::read_line(&mut answer, MAX_EVENT_BYTES)?;
+        if line.is_empty() {
+            bail!("daemon closed NDJSON stream before exit event");
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let numbered: NumberedEvent =
+            serde_json::from_str(&line).context("parsing NDJSON event from daemon")?;
+        match numbered.event {
+            RunEvent::Exited {
+                code,
+                timed_out,
+                cancelled,
+            } => {
+                on_event(numbered);
+                return Ok(RunOutcome {
+                    exit_code: code,
+                    timed_out,
+                    cancelled,
+                });
+            }
+            RunEvent::Error { ref message } => {
+                let message = message.clone();
+                on_event(numbered);
+                bail!("{message}");
+            }
+            _ => on_event(numbered),
+        }
+    }
 }
 
 /// True for 200, false for 404, and the daemon's error otherwise.

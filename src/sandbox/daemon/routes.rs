@@ -13,9 +13,8 @@ use std::{net::Shutdown, os::unix::net::UnixStream};
 
 use anyhow::{Context, Result, ensure};
 use arsonist_client::{
-    API_VERSION_HEADER, MIN_CLIENT_API_VERSION, PullRequest, RunEvent, STARTED_HEADER, Started,
+    API_VERSION_HEADER, MIN_CLIENT_API_VERSION, PullRequest, STARTED_HEADER, Started,
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Serialize;
 
 use super::{
@@ -23,6 +22,7 @@ use super::{
     admission::{
         Admission, Caller, Permit, is_timeout, pump_stdin, request_deadline, watch_caller,
     },
+    events,
 };
 use crate::sandbox::{
     images::Refused,
@@ -247,6 +247,9 @@ where
     if (request.method.as_str(), request.path.as_str()) == ("POST", "/v1/images/pull") {
         return pull_image(writer, backend, admission, admitted, &peer, &request);
     }
+    if let Some(id) = events_path(&request) {
+        return events::attach(writer, admission, admitted, &peer.scope, &request, id);
+    }
     if (request.method.as_str(), request.path.as_str()) == ("POST", "/v1/runs") {
         return start_run(
             reader, writer, backend, admission, admitted, &peer, &request,
@@ -304,6 +307,15 @@ fn answer<B: SandboxBackend>(
         }
         _ => write_error(writer, 404, "Not Found", "unknown endpoint"),
     }
+}
+
+/// The run whose events `GET /v1/runs/<id>/events` asks for.
+fn events_path(request: &Request) -> Option<&str> {
+    let id = request
+        .path
+        .strip_prefix("/v1/runs/")?
+        .strip_suffix("/events")?;
+    (request.method == "GET").then_some(id)
 }
 
 /// Pull an image for `peer`. A pull may take minutes, so it holds one of
@@ -371,21 +383,28 @@ where
             "the daemon is streaming as many runs as it admits",
         );
     }
-    // A stream's output waits for its caller to read: backpressure.
-    writer.set_write_timeout(None);
-    if query_param(&request.query, "stream") == Some("framed") {
+    let framed = query_param(&request.query, "stream") == Some("framed");
+    if framed && run.detach {
+        let why = "a detached run streams NDJSON events, not stdio frames";
+        return write_error(&mut writer, 400, "Bad Request", why);
+    }
+    // A stream's output waits for its caller to read: backpressure. A
+    // detached run's does not wait on a caller that stops reading.
+    writer.set_write_timeout(run.detach.then_some(admission.request_timeout));
+    if framed {
         watch_caller(backend, &peer.scope, |caller| {
             framed_run(reader, writer, backend, peer, &run, caller)
         })
     } else {
         drop(reader);
+        let detached = run.detach.then_some(&admission.detached);
         watch_caller(backend, &peer.scope, |caller| {
-            ndjson_run(writer, backend, peer, &run, caller)
+            events::ndjson_run(writer, backend, peer, &run, caller, detached)
         })
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -408,7 +427,7 @@ fn json_error(err: &serde_json::Error) -> String {
 }
 
 /// Answer a run that failed before it started as HTTP, not as a stream.
-fn refuse_run(writer: &mut impl Write, err: &anyhow::Error) -> Result<()> {
+pub(super) fn refuse_run(writer: &mut impl Write, err: &anyhow::Error) -> Result<()> {
     let msg = format!("{err:#}");
     let (code, reason) = if err.downcast_ref::<Refused>().is_some() {
         (403, "Forbidden")
@@ -420,96 +439,6 @@ fn refuse_run(writer: &mut impl Write, err: &anyhow::Error) -> Result<()> {
         (400, "Bad Request")
     };
     write_error(writer, code, reason, &msg)
-}
-
-/// A run's NDJSON events. The `200` head goes with the first of them, the
-/// `started` event, so a run refused before it starts gets an HTTP status.
-struct Events<W> {
-    writer: W,
-    answered: bool,
-}
-
-impl<W: Write> Events<W> {
-    fn send(&mut self, event: &RunEvent) -> io::Result<()> {
-        if !self.answered {
-            self.answered = true;
-            write!(
-                self.writer,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n"
-            )?;
-        }
-        let mut line = serde_json::to_vec(event)?;
-        line.push(b'\n');
-        self.writer.write_all(&line)?;
-        self.writer.flush()
-    }
-}
-
-// [spec:ars:req:sandbox.daemon]
-fn ndjson_run<B, W>(
-    writer: W,
-    backend: &B,
-    peer: &Peer,
-    request: &RunRequest,
-    caller: Caller,
-) -> Result<()>
-where
-    B: SandboxBackend,
-    W: Write + Send + 'static,
-{
-    let events = Arc::new(Mutex::new(Events {
-        writer,
-        answered: false,
-    }));
-    let sender = || {
-        let (events, caller) = (events.clone(), caller.clone());
-        move |event: RunEvent| {
-            if lock(&events).send(&event).is_err() {
-                caller.gone();
-            }
-        }
-    };
-    let (stdout, stderr, started) = (sender(), sender(), sender());
-    let io = RunIo {
-        stdin: None,
-        on_stdout: Box::new(move |bytes| {
-            stdout(RunEvent::Stdout {
-                data: STANDARD.encode(bytes),
-            })
-        }),
-        on_stderr: Box::new(move |bytes| {
-            stderr(RunEvent::Stderr {
-                data: STANDARD.encode(bytes),
-            })
-        }),
-    };
-    let started_caller = caller.clone();
-    let result = backend.run(
-        peer,
-        request,
-        io,
-        Box::new(move |run: &Started| {
-            started_caller.started(&run.id);
-            started(RunEvent::Started(run.clone()));
-        }),
-    );
-
-    let mut events = lock(&events);
-    let last = match result {
-        Err(err) if !events.answered => return refuse_run(&mut events.writer, &err),
-        Ok(outcome) => RunEvent::Exited {
-            code: outcome.exit_code,
-            timed_out: outcome.timed_out,
-            cancelled: outcome.cancelled,
-        },
-        Err(err) => RunEvent::Error {
-            message: format!("{err:#}"),
-        },
-    };
-    if events.send(&last).is_err() {
-        caller.gone();
-    }
-    Ok(())
 }
 
 /// A run's stdio frames, sent once the `101` upgrade naming the run is.
