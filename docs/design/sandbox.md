@@ -47,6 +47,14 @@ indices starting at `static_count` (validated against `network.subnet` and
 scheme as static slots). Each active on-demand run leases one free dynamic
 index and releases it only after disposal completes.
 
+A lease is named `sandbox-<n>`, which is also the name of a slot in a pool
+called `sandbox`, so the name alone cannot keep a run's files off a slot's.
+Every path a lease name picks lives under `<state_dir>/sandbox/`, which no
+slot path enters: the Firecracker jailer base directory `sandbox/jail`, the
+Windows and windows-kvm boot directories `sandbox/boots/<lease>`, and the
+macOS ssh-agent sockets `sandbox/run/<lease>.ssh-agent.sock`. Slots keep
+theirs under `jail`, `boots`, `jails` and `run`.
+
 ## Wire framing for stdio and bridges
 
 - **Linux (Firecracker vsock)**:

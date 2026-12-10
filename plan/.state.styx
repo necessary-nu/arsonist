@@ -837,6 +837,13 @@ impl_evidence (
         {id sandbox.bridges, version 0}
         {id sandbox.stdio, version 0}
     )}
+    {id sandbox.jail-names, covered_rules (
+        sandbox.jails
+    ), covered_claims (
+        {impl_name main, rule sandbox.jails}
+    ), rule_versions_seen (
+        {id sandbox.jails, version 0}
+    )}
     {id sandbox.network, covered_rules (
         sandbox.network
     ), covered_claims (

@@ -1417,6 +1417,14 @@ children (
                 implements {
                     main ([spec:ars:req:sandbox.jails])
                 }
+                log (
+                    {
+                        at 2026-12-10T08:16:24.776766121Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
         )
     }

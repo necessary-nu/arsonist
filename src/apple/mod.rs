@@ -148,15 +148,8 @@ impl supervisor::Runtime for AppleRuntime {
 
             let ssh_agent = match self.ssh_agents.agent(config, slot)? {
                 Some((background, agent)) => {
-                    let run = config.state_dir.join("run");
-                    fs::DirBuilder::new()
-                        .recursive(true)
-                        .mode(0o700)
-                        .create(&run)?;
-                    let socket = run.join(format!("{}.ssh-agent.sock", slot.name));
-                    let _ = fs::remove_file(&socket);
-                    let listener = UnixListener::bind(&socket)
-                        .with_context(|| format!("listening at {}", socket.display()))?;
+                    let socket = slot::ssh_agent_socket(config, &slot.name);
+                    let listener = bind_agent_socket(&socket)?;
                     Some((background.serve(listener, agent)?, socket))
                 }
                 None => None,
@@ -683,6 +676,19 @@ pub(super) fn terminate(child: &mut Child) -> Result<()> {
         kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).context("stopping Crabapple")?;
     }
     Ok(())
+}
+
+/// Listen at the host end of a guest's ssh agent, in a directory only its
+/// owner can enter.
+pub(super) fn bind_agent_socket(socket: &Path) -> Result<UnixListener> {
+    if let Some(dir) = socket.parent() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    let _ = fs::remove_file(socket);
+    UnixListener::bind(socket).with_context(|| format!("listening at {}", socket.display()))
 }
 
 pub(super) fn remove(dir: &Path) -> Result<()> {

@@ -69,9 +69,15 @@ pub(crate) struct JailPaths {
     pub(crate) root: PathBuf,
 }
 
+/// Slots only: a sandbox lease can carry a slot's name, so it takes
+/// `SlotLease::jail` instead.
 #[cfg(unix)]
 pub(crate) fn jail_paths_for_name(config: &Config, name: &str) -> JailPaths {
-    let base = config.state_dir.join("jail");
+    jail_paths_under(config.state_dir.join("jail"), config, name)
+}
+
+#[cfg(unix)]
+pub(crate) fn jail_paths_under(base: PathBuf, config: &Config, name: &str) -> JailPaths {
     let exec_name = config
         .firecracker
         .firecracker
@@ -83,6 +89,16 @@ pub(crate) fn jail_paths_for_name(config: &Config, name: &str) -> JailPaths {
         id_dir,
         base,
     }
+}
+
+/// Slots only: a sandbox lease can carry a slot's name, so it takes
+/// `SlotLease::ssh_agent_socket` instead.
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
+pub(crate) fn ssh_agent_socket(config: &Config, name: &str) -> PathBuf {
+    config
+        .state_dir
+        .join("run")
+        .join(format!("{name}.ssh-agent.sock"))
 }
 
 #[cfg(unix)]

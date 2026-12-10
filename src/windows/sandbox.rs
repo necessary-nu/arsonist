@@ -33,10 +33,7 @@ use crate::{
     },
     windows::{
         protocol::{BRIDGE_PORT_BASE, Job, build_hcs_process_params, fresh_entropy_seed},
-        runtime::{
-            DISPOSE_GRACE, boot_dir_for, dispose_boot_dir, fresh_vm_uuid, pack_files_tar,
-            reset_boot_dir,
-        },
+        runtime::{DISPOSE_GRACE, dispose_boot_dir, fresh_vm_uuid, pack_files_tar, reset_boot_dir},
         snapshot::{self, SnapshotKeyInput},
     },
 };
@@ -381,7 +378,7 @@ pub fn run(
     let image = images::current_version(&images::image_dir(config, &validated.image))?
         .with_context(|| format!("image {} is not installed", validated.image))?;
 
-    let boot_dir = boot_dir_for(config, &slot.name);
+    let boot_dir = slot.boot_dir(config);
     reset_boot_dir(&boot_dir)?;
 
     let result = (|| -> Result<RunOutcome> {

@@ -12,13 +12,12 @@ use std::os::unix::{
     net::UnixListener,
 };
 #[cfg(unix)]
-use std::path::PathBuf;
-#[cfg(unix)]
 use std::process::{Child, Command, Stdio};
 #[cfg(unix)]
 use std::thread::{self, JoinHandle};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -114,6 +113,37 @@ impl Drop for SlotLease {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.offset);
+    }
+}
+
+/// Where sandbox runs keep every path their lease name chooses. A pool may
+/// be called `sandbox`, so a lease name can equal a slot name; this
+/// directory, which no slot path enters, is what keeps a run's jail, boot
+/// directory and sockets off a slot's.
+// [spec:ars:req:sandbox.jails]
+fn lease_root(config: &Config) -> PathBuf {
+    config.state_dir.join("sandbox")
+}
+
+impl SlotLease {
+    // [spec:ars:req:sandbox.jails]
+    #[cfg(unix)]
+    pub(crate) fn jail(&self, config: &Config) -> slot::JailPaths {
+        slot::jail_paths_under(lease_root(config).join("jail"), config, &self.name)
+    }
+
+    /// The run's boot directory on the Windows backends.
+    // [spec:ars:req:sandbox.jails]
+    pub(crate) fn boot_dir(&self, config: &Config) -> PathBuf {
+        lease_root(config).join("boots").join(&self.name)
+    }
+
+    // [spec:ars:req:sandbox.jails]
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
+    pub(crate) fn ssh_agent_socket(&self, config: &Config) -> PathBuf {
+        lease_root(config)
+            .join("run")
+            .join(format!("{}.ssh-agent.sock", self.name))
     }
 }
 
@@ -807,7 +837,7 @@ fn run_firecracker(
     let uid = config.uid_base + slot.index;
     let addr = config.network.subnet.slot(slot.index)?;
     let hostname = vm::guest_hostname(&slot::host_name(), &slot.name);
-    let jail = slot::jail_paths_for_name(config, &slot.name);
+    let jail = slot.jail(config);
 
     let mut cleanup = FirecrackerCleanup {
         child: None,
@@ -1180,6 +1210,68 @@ memory = "2G"
         let c = alloc.acquire().unwrap();
         assert_eq!(c.index, 3);
         assert_eq!(c.name, "sandbox-1");
+    }
+
+    // [spec:ars:req:sandbox.jails/test]
+    #[test]
+    fn lease_paths_avoid_a_pool_named_sandbox() {
+        let cfg = Config::parse(
+            r#"
+[runner]
+command = ["/bin/true"]
+
+[sandbox]
+max_concurrent = 2
+
+[pools.sandbox]
+image = "ghcr.io/example/worker:latest"
+count = 2
+memory = "2G"
+"#,
+            Path::new("c.toml"),
+            8,
+        )
+        .unwrap();
+        let alloc = SlotAllocator::new(cfg.slots.len() as u32, 2);
+        let leases = [alloc.acquire().unwrap(), alloc.acquire().unwrap()];
+        assert!(
+            leases
+                .iter()
+                .all(|l| cfg.slots.iter().any(|s| s.name == l.name)),
+            "the leases reuse the slots' names, so only their paths can keep them apart"
+        );
+
+        let apart = |slot: &Path, lease: &Path| {
+            assert!(
+                !slot.starts_with(lease) && !lease.starts_with(slot),
+                "{} and {} overlap",
+                slot.display(),
+                lease.display()
+            );
+        };
+        for slot in &cfg.slots {
+            for lease in &leases {
+                #[cfg(unix)]
+                {
+                    let slot_jail = slot::jail_paths_for_name(&cfg, &slot.name);
+                    let lease_jail = lease.jail(&cfg);
+                    apart(&slot_jail.id_dir, &lease_jail.id_dir);
+                    apart(&slot_jail.base, &lease_jail.base);
+                }
+                apart(
+                    &crate::windows::runtime::boot_dir_for(&cfg, &slot.name),
+                    &lease.boot_dir(&cfg),
+                );
+                apart(
+                    &crate::windows_kvm::runtime::boot_dir_for_slot(&cfg, &slot.name),
+                    &lease.boot_dir(&cfg),
+                );
+                apart(
+                    &crate::slot::ssh_agent_socket(&cfg, &slot.name),
+                    &lease.ssh_agent_socket(&cfg),
+                );
+            }
+        }
     }
 
     // [spec:ars:req:sandbox.run/test]

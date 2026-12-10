@@ -5,7 +5,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::{
         fs::{DirBuilderExt, PermissionsExt},
-        net::{UnixListener, UnixStream},
+        net::UnixStream,
         process::CommandExt,
     },
     path::PathBuf,
@@ -22,7 +22,7 @@ use anyhow::{Context, Result};
 use bao_ssh_agent::Serving;
 
 use super::{
-    STARTUP, STOP, SlotUser, inheritable_fds_above, link, network,
+    STARTUP, STOP, SlotUser, bind_agent_socket, inheritable_fds_above, link, network,
     protocol::{Job, ToGuest, ToHost},
     remove, snapshot, terminate,
 };
@@ -368,13 +368,8 @@ fn run_once(
             .map_err(BootError::BeforeStart)?
         {
             Some((background, agent)) => {
-                let run = config.state_dir.join("run");
-                fs::create_dir_all(&run).map_err(|e| BootError::BeforeStart(e.into()))?;
-                let socket = run.join(format!("{}.ssh-agent.sock", slot.name));
-                let _ = fs::remove_file(&socket);
-                let listener = UnixListener::bind(&socket)
-                    .with_context(|| format!("listening at {}", socket.display()))
-                    .map_err(BootError::BeforeStart)?;
+                let socket = slot.ssh_agent_socket(config);
+                let listener = bind_agent_socket(&socket).map_err(BootError::BeforeStart)?;
                 let serving = background
                     .serve(listener, agent)
                     .map_err(BootError::BeforeStart)?;

@@ -208,7 +208,7 @@ pub fn run(
             )
         })?;
 
-    let boot_dir = config.state_dir.join("sandboxes").join(&slot.name);
+    let boot_dir = slot.boot_dir(config);
     let _ = fs::remove_dir_all(&boot_dir);
     fs::create_dir_all(&boot_dir)?;
 
