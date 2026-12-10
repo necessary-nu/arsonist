@@ -49,7 +49,6 @@ children (
                 implements {
                     main (
                         [spec:ars:req:images.versions]
-                        [spec:ars:def:images.versions.directory]
                         [spec:ars:sem:images.versions.environment]
                         [spec:ars:req:images.versions.kernel]
                         [spec:ars:req:images.versions.rootfs]
@@ -185,7 +184,6 @@ children (
                 implements {
                     main (
                         [spec:ars:req:security.transit]
-                        [spec:ars:syn:security.transit.address]
                         [spec:ars:sem:security.transit.approle-lease]
                         [spec:ars:req:security.transit.refused-token]
                         [spec:ars:req:security.transit.transit-key]
@@ -2663,6 +2661,159 @@ children (
                         text "Scope: on a local Linux host with /dev/kvm, register a stack shaped like cicada's control plane (FoundationDB and Garage from their upstream images, two small services standing in for cicada-server and cicada-ui) alongside one builder slot. Check: published TCP and UDP ports from outside and from the slot through the host's address; links allowed and every other edge dropped (slot to guest address, unit to unit, unit to host, spoofed source); readiness ordering and stack up --wait; file owner, mode and read-only binding; initramfs removed from the host after boot; volume contents surviving restart, an image digest change and stack down; export, stop, import, start round trip; graceful stop within stop_timeout_secs and forced stop after it; logs in the unit's journal."
                     }
                 )
+            }
+        )
+    }
+
+    {
+        id security-hardening
+        title "Remediate security assessment defects"
+        kind @fix
+        children (
+            {
+                id security-hardening.windows-layer-extraction
+                title "Confine untrusted Windows layer extraction to its staging directory"
+                implements {
+                    main ([spec:ars:req:arrowslit.images.extraction-confinement])
+                }
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T08:05:29.484051262Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "sealed — decomposition asserted complete (nplan seal)"
+                    }
+                )
+            }
+
+            {
+                id security-hardening.linux-network-isolation
+                title "Block host, IPv6 and uplink LAN access from Linux guest taps"
+                implements {
+                    main ([spec:ars:req:host.network.destination-isolation])
+                }
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T08:05:29.52294092Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "sealed — decomposition asserted complete (nplan seal)"
+                    }
+                )
+            }
+
+            {
+                id security-hardening.dependencies
+                title "Remove vulnerable and yanked Rust dependencies and enforce advisory checks"
+                kind @build
+                implements {
+                    main ([spec:ars:req:security.dependencies])
+                }
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T08:05:29.562080948Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "sealed — decomposition asserted complete (nplan seal)"
+                    }
+                )
+            }
+
+            {
+                id security-hardening.openbao-origin
+                title "Keep OpenBao credentials on the validated origin"
+                implements {
+                    main ([spec:ars:req:security.transit.origin] [spec:ars:syn:security.transit.address])
+                }
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T08:05:29.601328408Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "sealed — decomposition asserted complete (nplan seal)"
+                    }
+                )
+            }
+
+            {
+                id security-hardening.image-reference-identity
+                title "Make image generation directories collision-free and verify their identity"
+                implements {
+                    main ([spec:ars:req:images.versions.identity] [spec:ars:def:images.versions.directory])
+                }
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T08:05:29.639982654Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "sealed — decomposition asserted complete (nplan seal)"
+                    }
+                )
+            }
+
+            {
+                id security-hardening.windows-kvm-privilege-drop
+                title "Clear inherited groups from QEMU and swtpm"
+                implements {
+                    main ([spec:ars:req:windows-kvm.executor.privilege-drop])
+                }
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T08:05:29.684247359Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "sealed — decomposition asserted complete (nplan seal)"
+                    }
+                )
+            }
+
+            {
+                id security-hardening.daemon-trust-domain
+                title "Make the daemon caller trust model explicit and enforced"
+                implements {
+                    main ([spec:ars:req:sandbox.daemon.trust-domain])
+                }
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T08:05:29.72473931Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "sealed — decomposition asserted complete (nplan seal)"
+                    }
+                )
+            }
+
+            {
+                id security-hardening.daemon-admission-bounds
+                title "Bound daemon connections, workers and request read time"
+                implements {
+                    main ([spec:ars:req:sandbox.daemon.admission])
+                }
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T08:05:29.769707949Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "sealed — decomposition asserted complete (nplan seal)"
+                    }
+                )
+            }
+        )
+        sealed true
+        log (
+            {
+                at 2026-12-10T08:05:29.809118366Z
+                author "brendan@necessary.nu"
+                kind @note
+                text "sealed — decomposition asserted complete (nplan seal)"
             }
         )
     }

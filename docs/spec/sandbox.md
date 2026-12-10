@@ -77,3 +77,19 @@ describes the wire protocols and backend mechanics.
 > `arsonist volume` MUST provide a CLI covering the same operations,
 > connecting to the daemon socket when configured or running directly when
 > invoked with sufficient privileges.
+
+> [spec:ars:req:sandbox.daemon.trust-domain]
+> Daemon authorization MUST use an explicit trust model. A shared-administrator
+> mode MAY expose all runs and volumes to every permitted peer only when the
+> configuration declares those peers mutually trusted. Otherwise each run,
+> volume and mutating operation MUST be bound to the authenticated peer UID or
+> SID and inaccessible to other non-system principals. Merely listing multiple
+> allowed UIDs, SIDs or groups MUST NOT silently establish a shared tenant
+> boundary.
+
+> [spec:ars:req:sandbox.daemon.admission]
+> The Unix-socket and Windows named-pipe servers MUST bound concurrent request
+> and streaming handlers, apply a finite deadline while reading the request
+> line, headers and body, and refuse excess connections before allocating an
+> unbounded operating-system thread. A completed, rejected or disconnected
+> request and every closed framed stream MUST release its admission capacity.

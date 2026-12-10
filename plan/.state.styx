@@ -14,6 +14,7 @@ rule_versions (
     {id arrowslit.host.service, version 0}
     {id arrowslit.images.clone, version 0}
     {id arrowslit.images.container, version 0}
+    {id arrowslit.images.extraction-confinement, version 0}
     {id arrowslit.images.vm, version 0}
     {id arrowslit.isolation.cache, version 0}
     {id arrowslit.isolation.freshness, version 0}
@@ -54,6 +55,7 @@ rule_versions (
     {id host.config.ssh-agent, version 0}
     {id host.config.vm-size, version 0}
     {id host.network, version 0}
+    {id host.network.destination-isolation, version 0}
     {id host.network.forwarding, version 0}
     {id host.network.host-resolvers, version 0}
     {id host.network.rule-lifecycle, version 0}
@@ -88,9 +90,10 @@ rule_versions (
     {id images.registry.reference, version 0}
     {id images.registry.selector, version 0}
     {id images.versions, version 0}
-    {id images.versions.directory, version 1}
+    {id images.versions.directory, version 2}
     {id images.versions.environment, version 0}
     {id images.versions.export, version 0}
+    {id images.versions.identity, version 0}
     {id images.versions.kernel, version 0}
     {id images.versions.refresh, version 0}
     {id images.versions.retention, version 0}
@@ -123,6 +126,8 @@ rule_versions (
     {id runtime.slots.stop, version 0}
     {id sandbox.bridges, version 0}
     {id sandbox.daemon, version 0}
+    {id sandbox.daemon.admission, version 0}
+    {id sandbox.daemon.trust-domain, version 0}
     {id sandbox.jails, version 0}
     {id sandbox.network, version 0}
     {id sandbox.run, version 0}
@@ -133,9 +138,11 @@ rule_versions (
     {id security.agent.listener-lifetime, version 0}
     {id security.agent.refusals, version 0}
     {id security.agent.versioned-signing, version 0}
+    {id security.dependencies, version 0}
     {id security.transit, version 0}
-    {id security.transit.address, version 0}
+    {id security.transit.address, version 1}
     {id security.transit.approle-lease, version 0}
+    {id security.transit.origin, version 0}
     {id security.transit.platform-trust, version 0}
     {id security.transit.refused-token, version 0}
     {id security.transit.transit-key, version 0}
@@ -163,6 +170,7 @@ rule_versions (
     {id stack.units, version 0}
     {id stack.volumes, version 0}
     {id stack.volumes.transfer, version 0}
+    {id windows-kvm.executor.privilege-drop, version 0}
     {id windows-kvm.executor.qmp, version 0}
     {id windows-kvm.guest.viosock, version 0}
     {id windows-kvm.host.platform, version 0}
@@ -243,6 +251,14 @@ derived_priorities (
     {id sandbox.runtime, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.spec, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.volumes, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
+    {id security-hardening.daemon-admission-bounds, priority 0, derived_at 2026-12-10T08:14:16.67500573Z}
+    {id security-hardening.daemon-trust-domain, priority 0, derived_at 2026-12-10T08:14:16.67500573Z}
+    {id security-hardening.dependencies, priority 0, derived_at 2026-12-10T08:14:16.67500573Z}
+    {id security-hardening.image-reference-identity, priority 0, derived_at 2026-12-10T08:14:16.67500573Z}
+    {id security-hardening.linux-network-isolation, priority 0, derived_at 2026-12-10T08:14:16.67500573Z}
+    {id security-hardening.openbao-origin, priority 0, derived_at 2026-12-10T08:14:16.67500573Z}
+    {id security-hardening.windows-kvm-privilege-drop, priority 0, derived_at 2026-12-10T08:14:16.67500573Z}
+    {id security-hardening.windows-layer-extraction, priority 0, derived_at 2026-12-10T08:14:16.67500573Z}
     {id security.agent, priority 1, derived_at 2026-12-01T16:51:00.867298Z}
     {id security.rustls-provider, priority 1, derived_at 2026-12-08T18:15:46.804096833Z}
     {id security.transit, priority 0, derived_at 2026-12-01T16:51:00.867298Z}

@@ -51,8 +51,21 @@
 > [spec:ars:req:images.versions]
 > Before switching consumers to a new digest, conversion MUST finish the build and write `image.json` in a digest-specific staging directory. The updater MUST rename the completed directory into place and publish it by atomically replacing the relative `current` symlink. Resolving to the current digest MUST skip conversion. A previously completed generation may be selected again.
 
-> [spec:ars:def:images.versions.directory+1]
-> The kernel's versions live under `state_dir/kernel`. Pool image versions live under `state_dir/images/<ref>`, where the configured reference retains its tag, drops everything from `@` onward and replaces each character outside ASCII letters, digits, dot and hyphen with an underscore. Within either directory, a version is named by the manifest's hexadecimal SHA-256 digest. Its `image.json` records the pinned reference, environment pairs, and optional OCI execution metadata (`entrypoint`, `cmd`, `user`, `working_dir`). Absent fields default to empty.
+> [spec:ars:def:images.versions.directory+2]
+> The kernel's versions live under `state_dir/kernel`. Pool image versions live
+> under `state_dir/images/<ref-key>`, where `ref-key` is a deterministic,
+> collision-resistant encoding of the complete canonical configured reference,
+> including its digest when present. Within either directory, a version is
+> named by the manifest's hexadecimal SHA-256 digest. Its `image.json` records
+> the pinned reference, environment pairs, and optional OCI execution metadata
+> (`entrypoint`, `cmd`, `user`, `working_dir`). Absent fields default to empty.
+
+> [spec:ars:req:images.versions.identity]
+> Two distinct canonical image references MUST NOT share a version directory.
+> Before booting or reporting a generation, Arsonist MUST verify that its
+> recorded pinned reference agrees with the requested canonical reference and
+> any requested digest. A directory collision or mismatched generation MUST
+> fail closed rather than selecting another reference's `current` generation.
 
 > [spec:ars:sem:images.versions.environment]
 > Image environment entries split at the first equals sign and retain their input order, including empty values and additional equals signs. Entries with an empty name or without an equals sign are discarded.

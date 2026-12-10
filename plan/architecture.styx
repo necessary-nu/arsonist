@@ -5,7 +5,12 @@ elements (
         kind @subsystem
         lifecycle @active
         exposes (src/registry/ src/layers.rs src/tarball.rs src/images.rs src/images/)
-        owns ([spec:ars:req:images.registry] [spec:ars:req:images.layers] [spec:ars:req:images.versions])
+        owns (
+            [spec:ars:req:images.registry]
+            [spec:ars:req:images.layers]
+            [spec:ars:req:images.versions]
+            [spec:ars:req:images.versions.identity]
+        )
         depends_on ([arch:ars:configuration])
     }
     {
@@ -23,7 +28,7 @@ elements (
         kind @boundary
         lifecycle @active
         exposes (src/net.rs)
-        owns ([spec:ars:req:host.network])
+        owns ([spec:ars:req:host.network] [spec:ars:req:host.network.destination-isolation])
     }
     {
         id [arch:ars:signing]
@@ -31,7 +36,11 @@ elements (
         kind @boundary
         lifecycle @active
         exposes (crates/bao-ssh-agent/src/)
-        owns ([spec:ars:req:security.transit] [spec:ars:req:security.agent])
+        owns (
+            [spec:ars:req:security.transit]
+            [spec:ars:req:security.transit.origin]
+            [spec:ars:req:security.agent]
+        )
     }
     {
         id [arch:ars:linux-runtime]
@@ -47,8 +56,27 @@ elements (
         name "Arsonist host and slot supervision"
         kind @subsystem
         lifecycle @active
-        exposes (src/slot.rs src/slot/ src/host.rs src/systemd.rs src/main.rs)
-        owns ([spec:ars:req:runtime.slots] [spec:ars:req:host.operations])
+        exposes (
+            src/slot.rs
+            src/slot/
+            src/sandbox/mod.rs
+            src/sandbox/cli.rs
+            src/sandbox/daemon.rs
+            src/sandbox/io.rs
+            src/sandbox/network.rs
+            src/sandbox/runtime.rs
+            src/sandbox/volumes.rs
+            src/host.rs
+            src/systemd.rs
+            src/main.rs
+        )
+        owns (
+            [spec:ars:req:runtime.slots]
+            [spec:ars:req:host.operations]
+            [spec:ars:req:sandbox.daemon]
+            [spec:ars:req:sandbox.daemon.trust-domain]
+            [spec:ars:req:sandbox.daemon.admission]
+        )
         depends_on ([arch:ars:images] [arch:ars:linux-runtime] [arch:ars:signing] [arch:ars:network])
         decisions ([dec:ars:macos-backend])
     }
@@ -124,6 +152,7 @@ elements (
             [spec:ars:req:arrowslit.host.platform]
             [spec:ars:req:arrowslit.host.service]
             [spec:ars:req:arrowslit.images.container]
+            [spec:ars:req:arrowslit.images.extraction-confinement]
             [spec:ars:req:arrowslit.images.vm]
             [spec:ars:req:arrowslit.images.clone]
             [spec:ars:req:arrowslit.isolation.network]
@@ -158,6 +187,7 @@ elements (
             [spec:ars:req:windows-kvm.host.platform]
             [spec:ars:req:windows-kvm.images.vm]
             [spec:ars:req:windows-kvm.executor.qmp]
+            [spec:ars:req:windows-kvm.executor.privilege-drop]
             [spec:ars:req:windows-kvm.isolation.network]
             [spec:ars:req:windows-kvm.lifecycle]
             [spec:ars:req:windows-kvm.sandbox]

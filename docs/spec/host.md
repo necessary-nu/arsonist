@@ -71,6 +71,17 @@
 > whose IPv4 source is not the guest address of that tap's block, so that a
 > guest cannot send packets out of the uplink under another source.
 
+> [spec:ars:req:host.network.destination-isolation]
+> Traffic entering from a slot or sandbox run's tap MUST NOT reach any host
+> address over IPv4 or IPv6, including automatically configured link-local
+> addresses. Loopback, link-local, multicast, broadcast and the configured
+> guest subnet MUST remain unreachable. `egress` mode MUST forward only public
+> unicast IPv4 destinations through the selected uplink and MUST deny private
+> or directly connected uplink networks. `allowlist` mode MAY additionally
+> reach an explicitly allowed private destination, but MUST retain the host and
+> special-address denials. IPv6 MUST either be disabled on both ends of a tap
+> or filtered to the same isolation boundary.
+
 > [spec:ars:req:host.network.stack-taps]
 > As the one exception to the restrictions on slot traffic, the slot rules
 > MUST NOT drop traffic between a slot or sandbox run's tap and a stack

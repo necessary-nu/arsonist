@@ -61,6 +61,16 @@ how.
 > differencing VHDX parented to the immutable base `disk.vhdx` for
 > `windows-hyperv`). The published image generation MUST NOT be modified.
 
+> [spec:ars:req:arrowslit.images.extraction-confinement]
+> Windows container layer conversion MUST treat every archive entry and its
+> metadata as untrusted. Creating a regular file, directory or hard link MUST
+> NOT follow a symbolic link, junction, mount point or other reparse point in
+> that entry or any parent component. A link target, reparse payload or
+> duplicate path MUST NOT cause a read, write, link or metadata change outside
+> the layer's staging directory. Windows verification MUST include adversarial
+> archives with absolute and relative links, reparse metadata, parent links and
+> a link followed by a regular file at the same path.
+
 ## Executor and confinement
 
 > [spec:ars:req:arrowslit.executor.config]

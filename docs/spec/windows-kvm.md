@@ -47,6 +47,14 @@ process-isolated HCS (`HvPartition: false`). The
 > `virtio-rng-pci`, `virtio-scsi-pci`, `-sandbox on`, and a QMP Unix socket
 > for SCSI disk hot-attach, ACPI powerdown, snapshot migration, and teardown.
 
+> [spec:ars:req:windows-kvm.executor.privilege-drop]
+> A privileged supervisor launching QEMU or `swtpm` MUST clear the child's
+> inherited supplementary groups before setting its primary GID and UID. QEMU
+> MAY retain only the group required to open `/dev/kvm`; `swtpm` MUST retain no
+> supplementary group unless one is explicitly required for its private boot
+> resources. Failure to establish the exact group set, GID or UID MUST refuse
+> the launch.
+
 ## Network isolation
 
 > [spec:ars:req:windows-kvm.isolation.network]

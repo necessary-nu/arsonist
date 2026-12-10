@@ -43,10 +43,20 @@
 > the client token in `X-Vault-Token`. A successful HTTP 200 response supplies
 > the JSON `data` field. HTTP 204 supplies a JSON null result.
 
-> [spec:ars:syn:security.transit.address]
-> The OpenBao address check accepts the prefix `https://` followed by nonempty
-> text. The accepted cleartext prefixes are `http://127.0.0.1:`,
-> `http://localhost:` and `http://[::1]:`. Other prefixes are invalid.
+> [spec:ars:req:security.transit.origin]
+> The OpenBao address MUST parse as an absolute URI without user information.
+> HTTPS requires a nonempty host. Cleartext HTTP is permitted only when the
+> parsed host is exactly `127.0.0.1`, `localhost` or `::1`. AppRole credentials
+> and `X-Vault-Token` MUST NOT be sent after an origin change or HTTPS
+> downgrade; redirects MUST be disabled or restricted to the same HTTPS
+> scheme, host and effective port.
+
+> [spec:ars:syn:security.transit.address+1]
+> The OpenBao address is an absolute `https` URL with a nonempty parsed host,
+> or an absolute `http` URL whose parsed host is exactly `127.0.0.1`,
+> `localhost` or `::1`. User information, a query or a fragment is invalid.
+> Scheme and host checks operate on parsed URL fields rather than textual
+> prefixes.
 
 > [spec:ars:sem:security.transit.approle-lease]
 > Each AppRole login reads `role_id` and `secret_id` from the configured JSON
