@@ -85,6 +85,15 @@ theirs under `jail`, `boots`, `jails` and `run`.
 
 All backends share the framing codec in a single portable module.
 
+On Linux, init opens the stdio stream as soon as it has read the boot's
+config, so a failure before the process starts reaches the caller as the
+process's own: the reason on `Stderr`, then `Exit(127)` for a command not
+found, `Exit(126)` for one that could not be started (not executable, or
+no such working directory), and `Exit(1)` for any other failure in init.
+The VM then resets without the 60 s delay a slot waits. A run that ends
+with no `Exit` frame fails with an error unless it was cancelled or timed
+out (143, or 137 once forced off), whatever Firecracker's own exit status.
+
 ## Named per-tenant volumes
 
 Volumes live under `<state_dir>/volumes/`:

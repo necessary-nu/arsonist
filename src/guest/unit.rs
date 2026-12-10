@@ -23,7 +23,7 @@ use nix::unistd::Pid;
 
 use super::{connect_vsock, exit_status, find_on_path, run_as};
 use crate::protocol::{GuestConfig, GuestIdentity, READY_MESSAGE, READY_VSOCK_PORT, ReadyCommand};
-use crate::sandbox::io::{MAX_FRAME, STDIO_VSOCK_PORT, StdioFrame, status_code, write_frame};
+use crate::sandbox::io::{MAX_FRAME, StdioFrame, status_code, write_frame};
 use crate::signals::{self, Signals};
 use crate::{info, warn};
 
@@ -278,15 +278,17 @@ fn reap() -> Vec<(Pid, WaitStatus)> {
 }
 
 /// Runs the unit's process to its exit, as the stdio relay does for a
-/// sandbox run, but reaping every child itself and waiting for the output
-/// only for [`DRAIN_WINDOW`]. The first stop request reaches the process as
-/// one SIGTERM.
+/// sandbox run, its output and status going to the host over `stdio`, but
+/// reaping every child itself and waiting for the output only for
+/// [`DRAIN_WINDOW`]. The first stop request reaches the process as one
+/// SIGTERM.
 // [spec:ars:req:stack.logs]
 // [spec:ars:req:stack.ready]
 // [spec:ars:req:stack.guest]
 pub(super) fn supervise(
     signals: &Signals,
     mut child: Child,
+    stdio: File,
     ready: Option<ReadyRun>,
 ) -> Result<ExitStatus> {
     let main = Pid::from_raw(child.id() as i32);
@@ -298,7 +300,7 @@ pub(super) fn supervise(
         .stderr
         .take()
         .context("the unit's stderr is not piped")?;
-    let sink: Sink = Arc::new(Mutex::new(Some(connect_vsock(STDIO_VSOCK_PORT)?)));
+    let sink: Sink = Arc::new(Mutex::new(Some(stdio)));
     let streams = [
         copy_stream(stdout, sink.clone(), StdioFrame::Stdout),
         copy_stream(stderr, sink.clone(), StdioFrame::Stderr),

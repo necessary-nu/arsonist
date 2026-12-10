@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T12:42:30.599157202Z
+last_sync_at 2026-12-10T12:46:05.847225222Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -935,6 +935,13 @@ impl_evidence (
         {impl_name main, rule sandbox.run}
     ), rule_versions_seen (
         {id sandbox.run, version 0}
+    )}
+    {id sandbox.unreported-exit, covered_rules (
+        sandbox.run.unreported-exit
+    ), covered_claims (
+        {impl_name main, rule sandbox.run.unreported-exit}
+    ), rule_versions_seen (
+        {id sandbox.run.unreported-exit, version 0}
     )}
     {id sandbox.volumes, covered_rules (
         sandbox.volumes

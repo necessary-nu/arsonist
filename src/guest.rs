@@ -49,9 +49,11 @@ use crate::sandbox::{
     volumes::GuestVolume,
 };
 use crate::signals::{self, Signals};
-use crate::{error, info, warn};
+use crate::{info, warn};
+use unstarted::{OnFailure, program_to_run, start, unstarted_status};
 
 mod unit;
+mod unstarted;
 
 const NEW_ROOT: &str = "/newroot";
 const RUN_DIR: &str = "/run/arsonist";
@@ -71,30 +73,29 @@ const KILL_WAIT: Duration = Duration::from_secs(5);
 
 // [spec:ars:sem:runtime.guest.reset]
 // [spec:ars:req:stack.guest]
+// [spec:ars:req:sandbox.run.unreported-exit]
 pub fn main() -> ! {
-    // Until the config says otherwise: a failure to read it delays too.
-    let mut delay = FAIL_DELAY;
-    match std::panic::catch_unwind(AssertUnwindSafe(|| run(&mut delay))) {
+    // Until the config says otherwise, a failure delays the reset and has
+    // no channel to report over.
+    let mut on_failure = OnFailure::new(FAIL_DELAY);
+    match std::panic::catch_unwind(AssertUnwindSafe(|| run(&mut on_failure))) {
         Ok(Ok(())) => info!("done, resetting"),
-        Ok(Err(e)) => fail(&format!("{e:#}"), delay),
-        Err(_) => fail("init panicked", delay),
+        Ok(Err(e)) => on_failure.fail(&format!("{e:#}"), unstarted_status(&e)),
+        Err(_) => on_failure.fail("init panicked", 1),
     }
     reset()
 }
 
-/// A broken image or a bad token would otherwise have the host boot VMs in
-/// a tight loop.
-fn fail(why: &str, delay: Duration) {
-    error!("{why}; resetting in {}s", delay.as_secs());
-    std::thread::sleep(delay);
-}
-
-/// How long a failed boot waits before it resets. systemd already backs a
-/// unit's restarts off, and a stop request could not end the wait.
+/// How long a failed boot waits before it resets. Only a slot waits: the
+/// host boots its next VM at once, so a broken image or a bad token would
+/// otherwise have it boot VMs in a tight loop. systemd already backs a
+/// unit's restarts off, a sandbox run boots once, and a stop request could
+/// not end the wait.
 // [spec:ars:sem:runtime.guest.reset]
 // [spec:ars:req:stack.guest]
+// [spec:ars:req:sandbox.run.unreported-exit]
 fn fail_delay(config: &GuestConfig) -> Duration {
-    if config.unit.is_some() {
+    if config.unit.is_some() || config.stdio {
         Duration::ZERO
     } else {
         FAIL_DELAY
@@ -895,14 +896,15 @@ fn wind_down(
     Ok(())
 }
 
-/// `fail_after` is how long a failure here delays the reset, as the boot's
-/// config sets it once read.
+/// Sets `on_failure` from the boot's config as soon as it is read: the
+/// delay, and for a process with stdio, the channel to report over.
 // [spec:ars:req:runtime.guest]
 // [spec:ars:req:runtime.guest.drain]
 // [spec:ars:def:runtime.guest.identity]
 // [spec:ars:req:stack.guest]
 // [spec:ars:def:stack.identity]
-fn run(fail_after: &mut Duration) -> Result<()> {
+// [spec:ars:req:sandbox.run.unreported-exit]
+fn run(on_failure: &mut OnFailure) -> Result<()> {
     // Without this Ctrl-Alt-Del resets the VM on the spot, killing the job,
     // instead of reaching PID 1 as SIGINT.
     set_cad_enabled(false).context("routing Ctrl-Alt-Del to init")?;
@@ -923,7 +925,10 @@ fn run(fail_after: &mut Duration) -> Result<()> {
     let config_path = Path::new("/").join(INITRAMFS_CONFIG);
     let config: GuestConfig =
         serde_json::from_slice(&fs::read(&config_path)?).context("reading the boot's config")?;
-    *fail_after = fail_delay(&config);
+    on_failure.delay = fail_delay(&config);
+    if config.stdio {
+        on_failure.stdio = Some(connect_vsock(STDIO_VSOCK_PORT)?);
+    }
     let drives = find_drives(expects_cache(&config), &config.volumes)?;
     enter_root(&config, &drives)?;
     set_up_system(&config)?;
@@ -974,8 +979,7 @@ fn run(fail_after: &mut Duration) -> Result<()> {
     }
 
     let program = config.agent.first().context("no agent command")?;
-    let program = find_on_path(program, &env)
-        .with_context(|| format!("{program} is not on the image's PATH"))?;
+    let program = program_to_run(program, &env)?;
     let workdir = config.working_dir.as_deref().unwrap_or("/");
     let mut cmd = Command::new(&program);
     signals::unblocked(&mut cmd);
@@ -1000,18 +1004,17 @@ fn run(fail_after: &mut Duration) -> Result<()> {
     if let Some(id) = identity {
         run_as(&mut cmd, id);
     }
-    let mut agent_child = cmd
-        .spawn()
-        .with_context(|| format!("starting {}", program.display()))?;
+    let mut agent_child = start(&mut cmd)?;
     let agent = Pid::from_raw(agent_child.id() as i32);
     children.agent = Some(agent);
     info!("started {} as {}", config.agent.join(" "), config.hostname);
+    let stdio = on_failure.stdio.take();
 
     let status = if config.unit.is_some() {
         children.agent = None;
-        unit::supervise(&signals, agent_child, ready)?
-    } else if config.stdio {
-        let stdio = connect_vsock(STDIO_VSOCK_PORT)?;
+        let stdio = stdio.context("a unit has no stdio channel")?;
+        unit::supervise(&signals, agent_child, stdio, ready)?
+    } else if let Some(stdio) = stdio {
         let from_host = stdio.try_clone()?;
         let relay = thread::spawn(move || relay_child_stdio(&mut agent_child, from_host, stdio));
         let mut agent_signalled = false;
@@ -1203,7 +1206,7 @@ mod tests {
         assert!(expects_cache(&slot));
         assert!(!expects_cache(&sandbox) && !expects_cache(&told_of_a_cache));
         assert_eq!(fail_delay(&slot), FAIL_DELAY);
-        assert_eq!(fail_delay(&sandbox), FAIL_DELAY);
+        assert_eq!(fail_delay(&sandbox), Duration::ZERO);
         assert_eq!(fail_delay(&unit), Duration::ZERO);
         fs::remove_dir_all(&dir).unwrap();
     }

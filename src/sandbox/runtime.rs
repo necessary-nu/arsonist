@@ -1182,9 +1182,11 @@ fn run_firecracker(
 }
 
 /// The guest's exit code, as it reported it, or else what stopping the VM
-/// or its exit stands for. A VM that failed on its own is an error, which
-/// quotes Firecracker's standard error.
+/// stands for. A run that ended unreported with nothing stopping it is an
+/// error, which quotes Firecracker's standard error: its process may never
+/// have run, so a clean exit of Firecracker's, a guest reset, is no success.
 // [spec:ars:req:sandbox.run]
+// [spec:ars:req:sandbox.run.unreported-exit]
 #[cfg(unix)]
 fn run_exit_code(
     reported: Option<i32>,
@@ -1192,18 +1194,17 @@ fn run_exit_code(
     vm: ExitStatus,
     stderr: &str,
 ) -> Result<i32> {
-    Ok(match reported {
-        Some(code) => code,
-        None if stop.forced() => 137,
-        None if stop.cancelled() || stop.timed_out() => 143,
-        None if vm.success() => 0,
-        None if stderr.is_empty() => {
-            bail!("Firecracker exited with {vm} before the guest reported an exit status")
-        }
-        None => {
-            bail!("Firecracker exited with {vm} before the guest reported an exit status: {stderr}")
-        }
-    })
+    let why = match reported {
+        Some(code) => return Ok(code),
+        None if stop.forced() => return Ok(137),
+        None if stop.cancelled() || stop.timed_out() => return Ok(143),
+        None if vm.success() => "the VM reset".to_string(),
+        None => format!("Firecracker exited with {vm}"),
+    };
+    if stderr.is_empty() {
+        bail!("{why} before the guest reported an exit status")
+    }
+    bail!("{why} before the guest reported an exit status: {stderr}")
 }
 
 #[cfg(test)]
@@ -1439,16 +1440,24 @@ memory = "2G"
         );
     }
 
+    // [spec:ars:req:sandbox.run.unreported-exit/test]
     #[cfg(unix)]
     #[test]
-    fn failed_vms_quote_firecrackers_stderr() {
+    fn unreported_exits_fail_unless_the_run_was_stopped() {
         use std::os::unix::process::ExitStatusExt;
 
         let (failed, clean) = (ExitStatus::from_raw(1 << 8), ExitStatus::from_raw(0));
         let running = StopController::new(Instant::now() + Duration::from_secs(60), DRAIN_GRACE);
         let said = "Jailer error: no cgroup";
         assert_eq!(run_exit_code(Some(3), &running, failed, said).unwrap(), 3);
-        assert_eq!(run_exit_code(None, &running, clean, said).unwrap(), 0);
+        assert_eq!(run_exit_code(Some(0), &running, failed, said).unwrap(), 0);
+        let err = run_exit_code(None, &running, clean, "").unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "the VM reset before the guest reported an exit status"
+        );
+        let err = run_exit_code(None, &running, clean, said).unwrap_err();
+        assert!(format!("{err:#}").ends_with(said), "{err:#}");
         let err = run_exit_code(None, &running, failed, said).unwrap_err();
         assert_eq!(
             format!("{err:#}"),
@@ -1461,13 +1470,24 @@ memory = "2G"
             "{err:#}"
         );
 
-        let mut stopped = StopController::new(Instant::now(), DRAIN_GRACE);
+        let mut timed_out = StopController::new(Instant::now(), DRAIN_GRACE);
         let token = CancelToken::default();
-        stopped.step(Instant::now(), &token);
-        assert_eq!(run_exit_code(None, &stopped, failed, said).unwrap(), 143);
+        timed_out.step(Instant::now(), &token);
+        assert!(timed_out.timed_out());
+        assert_eq!(run_exit_code(None, &timed_out, clean, "").unwrap(), 143);
+        assert_eq!(run_exit_code(None, &timed_out, failed, said).unwrap(), 143);
         token.cancel(true);
-        stopped.step(Instant::now(), &token);
-        assert_eq!(run_exit_code(None, &stopped, failed, said).unwrap(), 137);
+        timed_out.step(Instant::now(), &token);
+        assert_eq!(run_exit_code(None, &timed_out, failed, said).unwrap(), 137);
+
+        let mut cancelled =
+            StopController::new(Instant::now() + Duration::from_secs(60), DRAIN_GRACE);
+        let token = CancelToken::default();
+        token.cancel(false);
+        cancelled.step(Instant::now(), &token);
+        assert!(cancelled.cancelled() && !cancelled.timed_out());
+        assert_eq!(run_exit_code(None, &cancelled, clean, "").unwrap(), 143);
+        assert_eq!(run_exit_code(Some(0), &cancelled, clean, "").unwrap(), 0);
     }
 
     #[cfg(unix)]
