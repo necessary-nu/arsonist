@@ -4,11 +4,11 @@
 
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
-use crate::protocol::{GuestConfig, INITRAMFS_CONFIG, INITRAMFS_DIR};
+use crate::protocol::{FileOwner, GuestConfig, GuestFile, INITRAMFS_CONFIG, INITRAMFS_DIR};
 
 const S_IFDIR: u32 = 0o040000;
 const S_IFREG: u32 = 0o100000;
@@ -142,6 +142,74 @@ pub enum FileSource<'a> {
     Inline { data: &'a [u8], mode: u32 },
 }
 
+/// One `files` entry of a stack unit, with an absolute host path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEntry {
+    pub host: PathBuf,
+    pub guest: String,
+    pub owner: FileOwner,
+    /// Permission bits for a file entry; a directory entry cannot have one.
+    pub mode: Option<u32>,
+}
+
+/// A stack unit's files for one boot: where [`write`] reads each from, and
+/// what init does with it. Resolve them again for every boot, since a host
+/// file may have been replaced since the last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedFiles {
+    hosts: Vec<PathBuf>,
+    guest: Vec<GuestFile>,
+}
+
+impl ResolvedFiles {
+    /// Host paths are followed through symbolic links, so the guest gets
+    /// the file or directory itself and never a link to a host path.
+    // [spec:ars:req:stack.files]
+    pub fn resolve(entries: &[FileEntry]) -> Result<Self> {
+        let mut hosts = Vec::with_capacity(entries.len());
+        let mut guest = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let what = || format!("{} for {}", entry.host.display(), entry.guest);
+            let host = std::fs::canonicalize(&entry.host).with_context(what)?;
+            let meta = std::fs::metadata(&host).with_context(what)?;
+            if !meta.is_file() && !meta.is_dir() {
+                bail!("{}: not a file or directory", what());
+            }
+            if let Some(mode) = entry.mode {
+                if meta.is_dir() {
+                    bail!("{}: a directory takes no mode", what());
+                }
+                if mode & !0o7777 != 0 {
+                    bail!("{}: mode {mode:#o} is not permission bits", what());
+                }
+            }
+            hosts.push(host);
+            guest.push(GuestFile {
+                path: entry.guest.clone(),
+                owner: Some(entry.owner),
+                mode: entry.mode,
+                read_only: true,
+            });
+        }
+        Ok(ResolvedFiles { hosts, guest })
+    }
+
+    /// The paths [`Self::sources`] reads, symbolic links resolved, in entry
+    /// order: what a host's grant has to allow.
+    pub fn host_paths(&self) -> &[PathBuf] {
+        &self.hosts
+    }
+
+    pub fn sources(&self) -> Vec<FileSource<'_>> {
+        self.hosts.iter().map(|h| FileSource::Host(h)).collect()
+    }
+
+    /// The boot's [`GuestConfig::files`], in the order of [`Self::sources`].
+    pub fn guest_files(&self) -> &[GuestFile] {
+        &self.guest
+    }
+}
+
 /// The whole initramfs for one boot.
 // [spec:ars:req:runtime.boot]
 pub fn write(
@@ -174,8 +242,17 @@ pub fn write(
 mod tests {
     use super::*;
 
-    /// (name, mode, rdev major, rdev minor, data) for each entry.
-    fn parse(mut data: &[u8]) -> Vec<(String, u32, u32, u32, Vec<u8>)> {
+    #[derive(Debug)]
+    struct Entry {
+        name: String,
+        mode: u32,
+        uid: u32,
+        gid: u32,
+        rdev: (u32, u32),
+        data: Vec<u8>,
+    }
+
+    fn parse_entries(mut data: &[u8]) -> Vec<Entry> {
         let mut out = vec![];
         let mut offset = 0usize;
         let field = |h: &[u8], i: usize| {
@@ -185,10 +262,7 @@ mod tests {
         loop {
             assert_eq!(&data[..6], b"070701", "at {offset}");
             let h = &data[..110];
-            let mode = field(h, 1);
             let size = field(h, 6) as usize;
-            let rmaj = field(h, 9);
-            let rmin = field(h, 10);
             let namesize = field(h, 11) as usize;
             let name = std::str::from_utf8(&data[110..110 + namesize - 1])
                 .unwrap()
@@ -196,14 +270,30 @@ mod tests {
             let data_start = (110 + namesize).next_multiple_of(4);
             let body = data[data_start..data_start + size].to_vec();
             let next = (data_start + size).next_multiple_of(4);
+            let entry = Entry {
+                name,
+                mode: field(h, 1),
+                uid: field(h, 2),
+                gid: field(h, 3),
+                rdev: (field(h, 9), field(h, 10)),
+                data: body,
+            };
             offset += next;
             data = &data[next..];
-            if name == "TRAILER!!!" {
+            if entry.name == "TRAILER!!!" {
                 assert!(data.is_empty());
                 return out;
             }
-            out.push((name, mode, rmaj, rmin, body));
+            out.push(entry);
         }
+    }
+
+    /// (name, mode, rdev major, rdev minor, data) for each entry.
+    fn parse(data: &[u8]) -> Vec<(String, u32, u32, u32, Vec<u8>)> {
+        parse_entries(data)
+            .into_iter()
+            .map(|e| (e.name, e.mode, e.rdev.0, e.rdev.1, e.data))
+            .collect()
     }
 
     // [spec:ars:syn:runtime.boot.newc/test]
@@ -271,5 +361,172 @@ mod tests {
             )
         );
         assert_eq!(entries[3].0, "arsonist/files/0/sub");
+    }
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("arsonist-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn entry(host: PathBuf, guest: &str, owner: &str, mode: Option<u32>) -> FileEntry {
+        FileEntry {
+            host,
+            guest: guest.into(),
+            owner: owner.parse().unwrap(),
+            mode,
+        }
+    }
+
+    fn sample_config(files: Vec<GuestFile>) -> GuestConfig {
+        GuestConfig {
+            hostname: "garage".into(),
+            dns: vec![],
+            env: vec![],
+            agent: vec!["/garage".into()],
+            cache_paths: vec![],
+            cache_drive: false,
+            files,
+            discard: false,
+            ssh_agent: false,
+            user: None,
+            working_dir: None,
+            stdio: true,
+            bridges: vec![],
+            volumes: vec![],
+            info: crate::protocol::VmInfo {
+                slot: "cicada:garage".into(),
+                host: "host".into(),
+                image: "image".into(),
+                kernel: "kernel".into(),
+                arsonist: "0".into(),
+            },
+        }
+    }
+
+    // [spec:ars:req:stack.files/test]
+    #[test]
+    fn unit_files_follow_links_into_read_only_binds() {
+        let dir = scratch_dir("unit-files");
+        std::fs::write(dir.join("admin_token"), "s3cret").unwrap();
+        std::fs::set_permissions(
+            dir.join("admin_token"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("admin_token", dir.join("current")).unwrap();
+        std::fs::create_dir(dir.join("conf.d")).unwrap();
+        std::fs::set_permissions(dir.join("conf.d"), std::fs::Permissions::from_mode(0o750))
+            .unwrap();
+        std::fs::write(dir.join("conf.d/garage.toml"), "x = 1\n").unwrap();
+        std::fs::set_permissions(
+            dir.join("conf.d/garage.toml"),
+            std::fs::Permissions::from_mode(0o640),
+        )
+        .unwrap();
+
+        let files = ResolvedFiles::resolve(&[
+            entry(
+                dir.join("current"),
+                "/run/secrets/admin_token",
+                "10001:10001",
+                Some(0o400),
+            ),
+            entry(dir.join("conf.d"), "/etc/garage", "0:0", None),
+        ])
+        .unwrap();
+        let canonical = dir.canonicalize().unwrap();
+        assert_eq!(
+            files.host_paths(),
+            [canonical.join("admin_token"), canonical.join("conf.d")]
+        );
+        assert_eq!(
+            files.guest_files(),
+            [
+                GuestFile {
+                    path: "/run/secrets/admin_token".into(),
+                    owner: Some(FileOwner {
+                        uid: 10001,
+                        gid: 10001
+                    }),
+                    mode: Some(0o400),
+                    read_only: true,
+                },
+                GuestFile {
+                    path: "/etc/garage".into(),
+                    owner: Some(FileOwner { uid: 0, gid: 0 }),
+                    mode: None,
+                    read_only: true,
+                },
+            ]
+        );
+
+        let config = sample_config(files.guest_files().to_vec());
+        let mut buf = vec![];
+        write(&mut buf, b"init", &config, &files.sources()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let entries = parse_entries(&buf);
+        let config_entry = entries.iter().find(|e| e.name == INITRAMFS_CONFIG).unwrap();
+        let written: GuestConfig = serde_json::from_slice(&config_entry.data).unwrap();
+        assert_eq!(written, config);
+
+        // The archive holds the host's content and bits as root's; init gives
+        // the copies their owner and mode.
+        let files: Vec<_> = entries
+            .iter()
+            .filter(|e| e.name.starts_with("arsonist/files/"))
+            .map(|e| (e.name.as_str(), e.mode, e.uid, e.gid, e.data.as_slice()))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                (
+                    "arsonist/files/0",
+                    S_IFREG | 0o644,
+                    0,
+                    0,
+                    b"s3cret".as_slice()
+                ),
+                ("arsonist/files/1", S_IFDIR | 0o750, 0, 0, b"".as_slice()),
+                (
+                    "arsonist/files/1/garage.toml",
+                    S_IFREG | 0o640,
+                    0,
+                    0,
+                    b"x = 1\n".as_slice()
+                ),
+            ]
+        );
+    }
+
+    // [spec:ars:req:stack.files/test]
+    #[test]
+    fn unit_files_fail_when_missing_or_misshapen() {
+        let dir = scratch_dir("unit-files-bad");
+        std::fs::create_dir(dir.join("conf.d")).unwrap();
+
+        let missing = ResolvedFiles::resolve(&[entry(dir.join("gone"), "/etc/gone", "0:0", None)])
+            .unwrap_err();
+        assert!(
+            format!("{missing:#}")
+                .contains(&format!("{} for /etc/gone", dir.join("gone").display())),
+            "{missing:#}"
+        );
+        std::os::unix::fs::symlink("gone", dir.join("dangling")).unwrap();
+        assert!(
+            ResolvedFiles::resolve(&[entry(dir.join("dangling"), "/etc/x", "0:0", None)]).is_err()
+        );
+        assert!(
+            ResolvedFiles::resolve(&[entry(dir.join("conf.d"), "/etc/x", "0:0", Some(0o700))])
+                .is_err()
+        );
+        std::fs::write(dir.join("file"), "").unwrap();
+        assert!(
+            ResolvedFiles::resolve(&[entry(dir.join("file"), "/etc/x", "0:0", Some(0o10644))])
+                .is_err()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

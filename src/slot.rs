@@ -337,7 +337,11 @@ fn guest_config(
         agent: resolved.command,
         cache_paths: config.cache.paths.clone(),
         cache_drive: true,
-        files: config.files.iter().map(|f| f.guest.clone()).collect(),
+        files: config
+            .files
+            .iter()
+            .map(|f| f.guest.clone().into())
+            .collect(),
         discard: pool.io_engine == IoEngine::Sync,
         ssh_agent: config.ssh_agent.is_some(),
         user: image.meta.user.clone(),

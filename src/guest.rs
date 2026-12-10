@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, lchown, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -35,8 +35,8 @@ use nix::unistd::{Pid, chdir, chroot, sethostname, sync};
 
 use crate::images::DEFAULT_PATH;
 use crate::protocol::{
-    CACHE_LABEL, GuestConfig, GuestIdentity, INITRAMFS_CONFIG, INITRAMFS_DIR, SCRATCH_LABEL,
-    SSH_AGENT_PORT, SSH_AUTH_SOCK, VM_INFO_PATH, cache_subdir, resolve_user,
+    CACHE_LABEL, FileOwner, GuestConfig, GuestFile, GuestIdentity, INITRAMFS_CONFIG, INITRAMFS_DIR,
+    SCRATCH_LABEL, SSH_AGENT_PORT, SSH_AUTH_SOCK, VM_INFO_PATH, cache_subdir, resolve_user,
 };
 use crate::sandbox::{
     io::{
@@ -187,7 +187,22 @@ fn find_drives(need_cache: bool, volumes: &[GuestVolume]) -> Result<Drives> {
     }
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+// [spec:ars:sem:runtime.guest.bindings]
+// [spec:ars:req:stack.files]
+fn copy_files(files: &[GuestFile], from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir(to).with_context(|| format!("creating {}", to.display()))?;
+    fs::set_permissions(to, fs::Permissions::from_mode(0o700))?;
+    for (i, file) in files.iter().enumerate() {
+        let name = i.to_string();
+        copy_tree(&from.join(&name), &to.join(&name), file.owner, file.mode)?;
+    }
+    Ok(())
+}
+
+/// `mode` replaces the permission bits of `to` itself, not of anything
+/// beneath it.
+// [spec:ars:req:stack.files]
+fn copy_tree(from: &Path, to: &Path, owner: Option<FileOwner>, mode: Option<u32>) -> Result<()> {
     let meta = fs::symlink_metadata(from).with_context(|| format!("{}", from.display()))?;
     if meta.file_type().is_symlink() {
         symlink(fs::read_link(from)?, to)?;
@@ -195,12 +210,22 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         fs::create_dir(to).with_context(|| format!("creating {}", to.display()))?;
         for entry in fs::read_dir(from)? {
             let entry = entry?;
-            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()), owner, None)?;
         }
-        fs::set_permissions(to, meta.permissions())?;
     } else {
         fs::copy(from, to)
             .with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
+    }
+    if let Some(owner) = owner {
+        lchown(to, Some(owner.uid), Some(owner.gid))
+            .with_context(|| format!("giving {} to {owner}", to.display()))?;
+    }
+    // After the chown, which clears set-user-ID and set-group-ID bits, and
+    // last for a directory, so a read-only one still took its entries.
+    if !meta.file_type().is_symlink() {
+        let bits = mode.unwrap_or(meta.mode() & 0o7777);
+        fs::set_permissions(to, fs::Permissions::from_mode(bits))
+            .with_context(|| format!("setting the mode of {}", to.display()))?;
     }
     Ok(())
 }
@@ -245,7 +270,8 @@ fn enter_root(config: &GuestConfig, drives: &Drives) -> Result<()> {
     )?;
     mkdir(in_root(RUN_DIR))?;
     fs::set_permissions(in_root(RUN_DIR), fs::Permissions::from_mode(0o755))?;
-    copy_tree(
+    copy_files(
+        &config.files,
         &Path::new("/").join(INITRAMFS_DIR).join("files"),
         Path::new(&in_root(FILES_DIR)),
     )?;
@@ -385,10 +411,11 @@ fn mount_volumes(config: &GuestConfig, drives: &Drives) -> Result<Vec<PathBuf>> 
 }
 
 // [spec:ars:sem:runtime.guest.bindings]
+// [spec:ars:req:stack.files]
 fn bind_files(config: &GuestConfig) -> Result<()> {
-    for (i, guest) in config.files.iter().enumerate() {
+    for (i, file) in config.files.iter().enumerate() {
         let src = Path::new(FILES_DIR).join(i.to_string());
-        let dest = Path::new(guest);
+        let dest = Path::new(&file.path);
         if src.is_dir() {
             mkdir(dest)?;
         } else {
@@ -398,6 +425,22 @@ fn bind_files(config: &GuestConfig) -> Result<()> {
             }
         }
         bind(&src, dest)?;
+        if file.read_only {
+            // A bind takes its flags from the mount it was made from and
+            // only a remount changes them; the flags given replace them all.
+            mount(
+                None::<&str>,
+                dest,
+                None::<&str>,
+                MsFlags::MS_BIND
+                    | MsFlags::MS_REMOUNT
+                    | MsFlags::MS_RDONLY
+                    | MsFlags::MS_NOSUID
+                    | MsFlags::MS_NODEV,
+                None::<&str>,
+            )
+            .with_context(|| format!("making {} read-only", dest.display()))?;
+        }
     }
     Ok(())
 }
@@ -843,4 +886,90 @@ fn run() -> Result<()> {
         bail!("the agent exited with {status}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("arsonist-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn put(path: &Path, data: &str, mode: u32) {
+        fs::write(path, data).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn owner_and_mode(path: &Path) -> (u32, u32, u32) {
+        let meta = fs::symlink_metadata(path).unwrap();
+        (meta.uid(), meta.gid(), meta.mode() & 0o7777)
+    }
+
+    /// Changing to another owner needs root, so this gives the copies the
+    /// test's own UID and GID; the chown still clears set-ID bits, which is
+    /// what the mode has to survive.
+    // [spec:ars:req:stack.files/test]
+    #[test]
+    fn copies_take_their_owner_and_exact_modes() {
+        let dir = scratch_dir("guest-files");
+        let from = dir.join("initramfs");
+        fs::create_dir(&from).unwrap();
+        put(&from.join("0"), "s3cret", 0o644);
+        fs::create_dir(from.join("1")).unwrap();
+        put(&from.join("1/run.sh"), "#!/bin/sh\n", 0o4755);
+        put(&from.join("1/shared"), "", 0o666);
+        symlink("run.sh", from.join("1/link")).unwrap();
+        fs::create_dir(from.join("1/private")).unwrap();
+        put(&from.join("1/private/key"), "k", 0o600);
+        fs::set_permissions(from.join("1/private"), fs::Permissions::from_mode(0o500)).unwrap();
+        fs::set_permissions(from.join("1"), fs::Permissions::from_mode(0o751)).unwrap();
+        put(&from.join("2"), "hook", 0o777);
+
+        let me = fs::metadata(&dir).unwrap();
+        let owner = FileOwner {
+            uid: me.uid(),
+            gid: me.gid(),
+        };
+        let files = [
+            GuestFile {
+                path: "/run/secrets/admin_token".into(),
+                owner: Some(owner),
+                mode: Some(0o400),
+                read_only: true,
+            },
+            GuestFile {
+                path: "/etc/unit".into(),
+                owner: Some(owner),
+                mode: None,
+                read_only: true,
+            },
+            GuestFile::from("/buildkite/hooks/environment".to_string()),
+        ];
+        let to = dir.join("run");
+        copy_files(&files, &from, &to).unwrap();
+
+        let (uid, gid) = (owner.uid, owner.gid);
+        assert_eq!(owner_and_mode(&to), (uid, gid, 0o700));
+        assert_eq!(owner_and_mode(&to.join("0")), (uid, gid, 0o400));
+        assert_eq!(fs::read_to_string(to.join("0")).unwrap(), "s3cret");
+        assert_eq!(owner_and_mode(&to.join("1")), (uid, gid, 0o751));
+        assert_eq!(owner_and_mode(&to.join("1/run.sh")), (uid, gid, 0o4755));
+        assert_eq!(owner_and_mode(&to.join("1/shared")), (uid, gid, 0o666));
+        assert_eq!(owner_and_mode(&to.join("1/private")), (uid, gid, 0o500));
+        assert_eq!(owner_and_mode(&to.join("1/private/key")), (uid, gid, 0o600));
+        assert_eq!(
+            fs::read_link(to.join("1/link")).unwrap(),
+            Path::new("run.sh")
+        );
+        assert_eq!(owner_and_mode(&to.join("1/link")).0, uid);
+        assert_eq!(owner_and_mode(&to.join("2")), (uid, gid, 0o777));
+
+        fs::set_permissions(from.join("1/private"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(to.join("1/private"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -57,7 +57,7 @@ use crate::{
     images::{self, KERNEL_FILE, ROOTFS_FILE},
     info, initramfs,
     net::{self, SlotAddress},
-    protocol::{GuestConfig, SCRATCH_LABEL, SSH_AGENT_PORT, SSH_AUTH_SOCK, VmInfo},
+    protocol::{GuestConfig, GuestFile, SCRATCH_LABEL, SSH_AGENT_PORT, SSH_AUTH_SOCK, VmInfo},
     signals, slot,
     vm::{self, MachineSpec, jail},
 };
@@ -872,14 +872,18 @@ fn run_firecracker(
     env.extend(validated.env.iter().cloned());
     inject_ssh_agent_env(&mut env, ssh_agent_enabled);
 
-    let mut guest_file_paths: Vec<String> = config.files.iter().map(|f| f.guest.clone()).collect();
+    let mut guest_files: Vec<GuestFile> = config
+        .files
+        .iter()
+        .map(|f| f.guest.clone().into())
+        .collect();
     let mut file_sources: Vec<initramfs::FileSource<'_>> = config
         .files
         .iter()
         .map(|f| initramfs::FileSource::Host(f.host.as_path()))
         .collect();
     for f in &validated.files {
-        guest_file_paths.push(f.guest_path.clone());
+        guest_files.push(f.guest_path.clone().into());
         file_sources.push(initramfs::FileSource::Inline {
             data: &f.data,
             mode: f.mode,
@@ -893,7 +897,7 @@ fn run_firecracker(
         agent: command,
         cache_paths: vec![],
         cache_drive: false,
-        files: guest_file_paths,
+        files: guest_files,
         discard: validated.io_engine == IoEngine::Sync,
         ssh_agent: ssh_agent_enabled,
         user: image.meta.user.clone(),

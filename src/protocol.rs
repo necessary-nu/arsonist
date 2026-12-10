@@ -41,7 +41,7 @@ pub struct GuestConfig {
     #[serde(default = "default_true")]
     pub cache_drive: bool,
     /// File `i` is at `arsonist/files/<i>` in the initramfs.
-    pub files: Vec<String>,
+    pub files: Vec<GuestFile>,
     /// Mount the scratch and cache disks with `discard`.
     pub discard: bool,
     /// The host answers as an ssh agent on vsock port [`SSH_AGENT_PORT`].
@@ -61,6 +61,123 @@ pub struct GuestConfig {
 
 fn default_true() -> bool {
     true
+}
+
+/// Where one of the boot's files goes in the guest, and how init leaves it.
+/// Slots and sandbox runs set only `path`, so their files stay root's with
+/// the archive's permission bits and are bound writable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "GuestFileRepr", into = "GuestFileRepr")]
+pub struct GuestFile {
+    pub path: String,
+    /// Owns every copied entry, symbolic links included.
+    pub owner: Option<FileOwner>,
+    /// Replaces the permission bits of the copy's top entry only.
+    pub mode: Option<u32>,
+    pub read_only: bool,
+}
+
+impl From<String> for GuestFile {
+    fn from(path: String) -> Self {
+        GuestFile {
+            path,
+            owner: None,
+            mode: None,
+            read_only: false,
+        }
+    }
+}
+
+/// A file with nothing but a path is a bare string, so a config without
+/// file settings keeps the form it has always had.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum GuestFileRepr {
+    Path(String),
+    Full {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<FileOwner>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<u32>,
+        #[serde(default)]
+        read_only: bool,
+    },
+}
+
+impl From<GuestFileRepr> for GuestFile {
+    fn from(repr: GuestFileRepr) -> Self {
+        match repr {
+            GuestFileRepr::Path(path) => path.into(),
+            GuestFileRepr::Full {
+                path,
+                owner,
+                mode,
+                read_only,
+            } => GuestFile {
+                path,
+                owner,
+                mode,
+                read_only,
+            },
+        }
+    }
+}
+
+impl From<GuestFile> for GuestFileRepr {
+    fn from(file: GuestFile) -> Self {
+        if file == GuestFile::from(file.path.clone()) {
+            return GuestFileRepr::Path(file.path);
+        }
+        GuestFileRepr::Full {
+            path: file.path,
+            owner: file.owner,
+            mode: file.mode,
+            read_only: file.read_only,
+        }
+    }
+}
+
+/// A numeric owner, written `UID:GID`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct FileOwner {
+    pub uid: u32,
+    pub gid: u32,
+}
+
+impl std::str::FromStr for FileOwner {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let parsed = s
+            .split_once(':')
+            .and_then(|(uid, gid)| Some((uid.parse().ok()?, gid.parse().ok()?)));
+        match parsed {
+            Some((uid, gid)) => Ok(FileOwner { uid, gid }),
+            None => bail!("owner {s:?} is not UID:GID"),
+        }
+    }
+}
+
+impl TryFrom<String> for FileOwner {
+    type Error = anyhow::Error;
+
+    fn try_from(s: String) -> Result<Self> {
+        s.parse()
+    }
+}
+
+impl From<FileOwner> for String {
+    fn from(owner: FileOwner) -> Self {
+        owner.to_string()
+    }
+}
+
+impl std::fmt::Display for FileOwner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.uid, self.gid)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -268,5 +385,53 @@ staff:x:50:node
         assert!(resolve_user("ghost", PASSWD, GROUP).is_err());
         assert!(resolve_user("node:nope", PASSWD, GROUP).is_err());
         assert!(resolve_user("", PASSWD, GROUP).is_err());
+    }
+
+    // [spec:ars:req:stack.files/test]
+    #[test]
+    fn files_without_settings_stay_bare_paths() {
+        let plain: GuestFile = serde_json::from_str(r#""/buildkite/hooks""#).unwrap();
+        assert_eq!(plain, GuestFile::from("/buildkite/hooks".to_string()));
+        assert_eq!(
+            serde_json::to_string(&plain).unwrap(),
+            r#""/buildkite/hooks""#
+        );
+
+        let unit = GuestFile {
+            path: "/run/secrets/admin_token".into(),
+            owner: Some(FileOwner {
+                uid: 10001,
+                gid: 10002,
+            }),
+            mode: Some(0o400),
+            read_only: true,
+        };
+        let json = serde_json::to_string(&unit).unwrap();
+        assert_eq!(
+            json,
+            r#"{"path":"/run/secrets/admin_token","owner":"10001:10002","mode":256,"read_only":true}"#
+        );
+        assert_eq!(serde_json::from_str::<GuestFile>(&json).unwrap(), unit);
+        assert_eq!(
+            serde_json::from_str::<GuestFile>(r#"{"path":"/etc/x"}"#).unwrap(),
+            GuestFile::from("/etc/x".to_string())
+        );
+        assert!(serde_json::from_str::<GuestFile>(r#"{"path":"/etc/x","owner":"root"}"#).is_err());
+    }
+
+    // [spec:ars:req:stack.files/test]
+    #[test]
+    fn owners_are_numeric_uid_and_gid() {
+        assert_eq!(
+            "10001:10002".parse::<FileOwner>().unwrap(),
+            FileOwner {
+                uid: 10001,
+                gid: 10002
+            }
+        );
+        assert_eq!(FileOwner::default().to_string(), "0:0");
+        for bad in ["", "10001", "root:root", "1:", ":1", "1:2:3", "-1:0"] {
+            assert!(bad.parse::<FileOwner>().is_err(), "{bad}");
+        }
     }
 }

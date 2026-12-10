@@ -2576,6 +2576,14 @@ children (
                     main ([spec:ars:req:stack.files])
                 }
                 deps (stacks.spec)
+                log (
+                    {
+                        at 2026-12-10T08:16:38.365846845Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {
