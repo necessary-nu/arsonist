@@ -17,6 +17,7 @@ rule_versions (
     {id arrowslit.images.extraction-confinement, version 0}
     {id arrowslit.images.hard-link-chains, version 0}
     {id arrowslit.images.vm, version 0}
+    {id arrowslit.images.windows-paths, version 0}
     {id arrowslit.isolation.cache, version 0}
     {id arrowslit.isolation.freshness, version 0}
     {id arrowslit.isolation.network, version 0}
@@ -214,6 +215,7 @@ derived_priorities (
     {id arrowslit.spec, priority 0, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.unreported-exit, priority 1, derived_at 2026-12-10T12:57:47.937449665Z}
     {id arrowslit.win32-ffi, priority 7, derived_at 2026-12-08T15:28:10.815436289Z}
+    {id arrowslit.windows-paths, priority 0, derived_at 2026-12-10T13:25:31.998458706Z}
     {id crabapple.acceptance, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
     {id crabapple.confinement, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
     {id crabapple.confinement-design, priority 3, derived_at 2026-12-01T17:03:01.207257Z}

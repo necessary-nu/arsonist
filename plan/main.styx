@@ -2404,6 +2404,15 @@ children (
                 kind @fix
                 deps (sandbox.server-identity)
             }
+
+            {
+                id arrowslit.windows-paths
+                title "Keep Windows layer paths short and layer folder names unique"
+                kind @fix
+                implements {
+                    main ([spec:ars:req:arrowslit.images.windows-paths])
+                }
+            }
         )
     }
 

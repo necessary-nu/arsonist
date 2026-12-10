@@ -55,6 +55,14 @@ how.
 > the end of the chain, and MUST refuse a chain that loops or that ends
 > anywhere other than a regular file of the same layer.
 
+> [spec:ars:req:arrowslit.images.windows-paths]
+> On Windows, every path a converted container image gives HCS, including
+> the deepest file of a layer's utility VM, MUST stay within 260
+> characters under the default state directory. The folder a layer is
+> stored in MUST be named uniquely for that layer's content, because HCS
+> derives a layer's identity from its folder name and two images must
+> never share one.
+
 > [spec:ars:req:arrowslit.images.vm]
 > A `windows-hyperv` image MUST be a `windows/amd64` OCI image whose layers
 > provide `/disk.vhdx` and `/windows.json` describing firmware settings (UEFI
