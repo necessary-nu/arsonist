@@ -19,7 +19,7 @@ use std::{
 use crate::{
     net::Subnet,
     sandbox::{
-        daemon::{Client, SandboxBackend, serve_until},
+        daemon::{Client, Limits, SandboxBackend, serve_until},
         network::{NetworkMode, ResolvedNetwork},
         runtime::{ActiveRunInfo, RunIo, RunOutcome, RunRequest, StdinInput},
         volumes::VolumeInfo,
@@ -131,7 +131,12 @@ fn sddl_named_pipe_daemon_round_trip() {
     let shutdown_c = shutdown.clone();
     let pipe_c = pipe.clone();
     let server = thread::spawn(move || {
-        if let Err(err) = serve_until(&pipe_c, Arc::new(EchoBackend), vec![], shutdown_c) {
+        let limits = Limits {
+            requests: 8,
+            streams: 8,
+            request_timeout: Duration::from_secs(10),
+        };
+        if let Err(err) = serve_until(&pipe_c, Arc::new(EchoBackend), vec![], limits, shutdown_c) {
             eprintln!("serve_until error: {err:#}");
         }
     });

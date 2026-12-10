@@ -42,6 +42,12 @@ env = { BUILDKITE_AGENT_TAGS = "queue=macos" }
 # max_concurrent = 2
 # memory = "4G"
 # timeout_secs = 1800
+# The daemon answers at most max_requests connections at once and streams at
+# most max_streams runs (twice max_concurrent by default); more get HTTP 503.
+# A peer has request_timeout_secs to send its whole request.
+# max_requests = 32
+# max_streams = 4
+# request_timeout_secs = 10
 # [sandbox.bridges.mcp]
 # kind = "tcp"
 # port = 4400

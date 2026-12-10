@@ -27,7 +27,7 @@ use super::*;
 use crate::{
     images::{Meta, macos::Metadata},
     sandbox::{
-        daemon::{Client, RunEvent, serve_until},
+        daemon::{Client, Limits, RunEvent, serve_until},
         io::{BridgeSpec, GuestEndpoint},
         network::NetworkMode,
         runtime::{InlineFile, RunIo, RunRequest, SandboxManager, StdinInput},
@@ -428,12 +428,13 @@ fn sandbox_daemon_verifies_stdio_volumes_bridges_and_network() {
     let (config, state, denied_addr) = setup_sandbox(mcp_port);
     let home = env("GUEST_HOME");
     let sock = config.sandbox.as_ref().unwrap().socket.clone();
+    let limits = Limits::from_config(config.sandbox.as_ref().unwrap());
     let manager = Arc::new(SandboxManager::new(config.clone()).unwrap());
     let shutdown = Arc::new(AtomicBool::new(false));
     let sock_bg = sock.clone();
     let shutdown_bg = shutdown.clone();
     let server = thread::spawn(move || {
-        serve_until(&sock_bg, manager, vec![], shutdown_bg).unwrap();
+        serve_until(&sock_bg, manager, vec![], limits, shutdown_bg).unwrap();
     });
     for _ in 0..100 {
         if sock.exists() {

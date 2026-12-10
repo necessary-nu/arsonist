@@ -298,6 +298,14 @@ pub struct Sandbox {
     pub scratch: Size,
     pub io_engine: IoEngine,
     pub timeout_secs: u64,
+    /// Connections `arsonist serve` reads, refuses or answers at once.
+    pub max_requests: u32,
+    /// Runs `arsonist serve` streams at once; twice `max_concurrent` unless
+    /// set, so a caller starting its next run while the last one's handler
+    /// is still closing is not turned away.
+    pub max_streams: Option<u32>,
+    /// Seconds a peer has to send its request line, headers and body.
+    pub request_timeout_secs: u64,
 }
 
 impl Default for Sandbox {
@@ -317,6 +325,9 @@ impl Default for Sandbox {
             scratch: Size(16 << 30),
             io_engine: IoEngine::Sync,
             timeout_secs: 1800,
+            max_requests: 32,
+            max_streams: None,
+            request_timeout_secs: 10,
         }
     }
 }
@@ -673,6 +684,16 @@ impl Config {
             }
             if sandbox.timeout_secs == 0 {
                 bail!("sandbox.timeout_secs: must be at least 1");
+            }
+            // [spec:ars:req:sandbox.daemon.admission]
+            if sandbox.max_requests == 0 {
+                bail!("sandbox.max_requests: must be at least 1");
+            }
+            if sandbox.max_streams == Some(0) {
+                bail!("sandbox.max_streams: must be at least 1");
+            }
+            if sandbox.request_timeout_secs == 0 {
+                bail!("sandbox.request_timeout_secs: must be at least 1");
             }
             sandbox.vcpus = Some(validate_vm_vcpus(
                 self.backend,

@@ -10,12 +10,13 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_IO_PENDING, ERROR_PIPE_BUSY,
-    ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
-    LocalFree,
+    CloseHandle, ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED,
+    ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
+    INVALID_HANDLE_VALUE, LocalFree, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -30,7 +31,13 @@ use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
     PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
 };
-use windows_sys::Win32::System::Threading::CreateEventW;
+use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+/// A finite wait in whole milliseconds: never 0, which would not wait at
+/// all, nor u32::MAX, which is INFINITE.
+fn wait_millis(timeout: Duration) -> u32 {
+    timeout.as_millis().clamp(1, u128::from(u32::MAX - 1)) as u32
+}
 
 fn wide(text: &str) -> Vec<u16> {
     OsStr::new(text).encode_wide().chain(Some(0)).collect()
@@ -60,17 +67,43 @@ impl Drop for OwnedPipeHandle {
     }
 }
 
-/// Cloneable full-duplex Win32 overlapped named-pipe stream.
+/// Cloneable full-duplex Win32 overlapped named-pipe stream. Each clone keeps
+/// its own read timeout.
 #[derive(Clone)]
 pub struct OverlappedPipe {
     inner: Arc<OwnedPipeHandle>,
+    read_timeout: Option<Duration>,
 }
 
 impl OverlappedPipe {
     fn new(handle: HANDLE, is_server: bool) -> Self {
         Self {
             inner: Arc::new(OwnedPipeHandle { handle, is_server }),
+            read_timeout: None,
         }
+    }
+
+    /// Bound how long each `read` on this clone waits; `None` waits forever.
+    /// A read that times out fails with `io::ErrorKind::TimedOut`.
+    pub fn set_read_timeout(&mut self, timeout: Option<Duration>) {
+        self.read_timeout = timeout;
+    }
+
+    fn wait_read(&self, ov: &mut OVERLAPPED) -> io::Result<u32> {
+        if let Some(timeout) = self.read_timeout
+            && unsafe { WaitForSingleObject(ov.hEvent, wait_millis(timeout)) } == WAIT_TIMEOUT
+        {
+            unsafe { CancelIoEx(self.inner.handle, ov) };
+            // The kernel owns `ov` and the buffer until the cancelled read
+            // completes, so wait for it before returning.
+            return match self.wait_overlapped(ov) {
+                Err(e) if e.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32) => Err(
+                    io::Error::new(io::ErrorKind::TimedOut, "named pipe read timed out"),
+                ),
+                other => other,
+            };
+        }
+        self.wait_overlapped(ov)
     }
 
     pub fn try_clone(&self) -> io::Result<Self> {
@@ -122,7 +155,7 @@ impl Read for OverlappedPipe {
         } else {
             let err = unsafe { GetLastError() };
             if err == ERROR_IO_PENDING {
-                match self.wait_overlapped(&mut ov) {
+                match self.wait_read(&mut ov) {
                     Ok(n) => Ok(n as usize),
                     Err(e)
                         if matches!(
@@ -316,5 +349,18 @@ pub fn open_pipe(pipe_path: &Path, wait_ms: u32) -> Result<OverlappedPipe> {
             return Err(io::Error::from_raw_os_error(err as i32))
                 .with_context(|| format!("connecting to {}", pipe_path.display()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finite_timeouts_stay_finite_and_nonzero() {
+        assert_eq!(wait_millis(Duration::ZERO), 1);
+        assert_eq!(wait_millis(Duration::from_micros(10)), 1);
+        assert_eq!(wait_millis(Duration::from_millis(1500)), 1500);
+        assert_eq!(wait_millis(Duration::from_secs(u64::MAX)), u32::MAX - 1);
     }
 }

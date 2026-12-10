@@ -20,7 +20,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use crate::{
     config::Config,
     sandbox::{
-        daemon::{Client, serve_until},
+        daemon::{Client, Limits, serve_until},
         io::{BridgeSpec, GuestEndpoint, MAX_FRAME},
         network::NetworkMode,
         runtime::{InlineFile, RunIo, RunRequest, SandboxManager, StdinInput},
@@ -182,6 +182,7 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
         .sandbox
         .clone()
         .with_context(|| format!("no [sandbox] table in {}", config_path.display()))?;
+    let limits = Limits::from_config(&sandbox);
     let socket = socket_override
         .map(Path::to_path_buf)
         .unwrap_or(sandbox.socket);
@@ -197,11 +198,11 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
 
     #[cfg(unix)]
     {
-        serve_until(&socket, manager, sandbox.allowed_uids, shutdown)
+        serve_until(&socket, manager, sandbox.allowed_uids, limits, shutdown)
     }
     #[cfg(not(unix))]
     {
-        serve_until(&socket, manager, sandbox.allowed_sids, shutdown)
+        serve_until(&socket, manager, sandbox.allowed_sids, limits, shutdown)
     }
 }
 

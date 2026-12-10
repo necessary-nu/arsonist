@@ -29,6 +29,13 @@ max_concurrent = 4
 allowed_sids = []
 memory = "2G"
 timeout_secs = 1800
+# The daemon serves at most max_requests pipe connections at once and streams
+# at most max_streams runs (twice max_concurrent by default); more are closed
+# unanswered or get HTTP 503. A peer has request_timeout_secs to send its
+# whole request.
+max_requests = 32
+max_streams = 8
+request_timeout_secs = 10
 
 [pools.win]
 # Any windows/amd64 OCI container image (e.g. nanoserver:ltsc2025 or servercore:ltsc2025).

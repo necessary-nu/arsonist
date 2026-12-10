@@ -139,3 +139,17 @@ full-duplex named pipe on Windows (default `\\.\pipe\arsonist`, allowing
 - `GET /v1/volumes` — lists named volumes and sizes.
 - `DELETE /v1/volumes/{name}` — removes an unlocked volume (`409 Conflict`
   if held by an active run).
+
+Admission is bounded by two gates. A connection takes a place among
+`max_requests` (32 by default) on the accepting thread, before any thread is
+started for it; with none free, a Unix-socket peer gets `503` and a pipe
+client is closed unanswered, because closing a pipe after writing to it waits
+for the client to read. The place covers reading the request, which must
+arrive within `request_timeout_secs` (10 by default; `408` otherwise) however
+slowly its bytes trickle in, and answering it. A run exchanges it for one of
+`max_streams` places (twice `max_concurrent` by default), or gets `503`, so
+streams never crowd out cancellation and listing requests. Each place is held
+by its handler thread and given back however the thread ends. A streaming run
+whose caller has gone (a failed write, or the connection ending before its
+`StdinEof` frame) is cancelled with the usual drain, so a closed stream gives
+its place back within the drain grace rather than at the run's timeout.

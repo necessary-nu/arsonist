@@ -888,6 +888,13 @@ impl_evidence (
     ), rule_versions_seen (
         {id sandbox.volumes, version 0}
     )}
+    {id security-hardening.daemon-admission-bounds, covered_rules (
+        sandbox.daemon.admission
+    ), covered_claims (
+        {impl_name main, rule sandbox.daemon.admission}
+    ), rule_versions_seen (
+        {id sandbox.daemon.admission, version 0}
+    )}
     {id security-hardening.dependencies, covered_rules (
         security.dependencies
     ), covered_claims (
