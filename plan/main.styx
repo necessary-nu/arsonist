@@ -2774,6 +2774,22 @@ children (
                 title "Release stack locks explicitly so concurrent spawns cannot hold them"
                 kind @fix
                 deps (stacks.file stacks.images)
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T09:13:43.567093382Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T09:16:00.593121927Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

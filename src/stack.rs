@@ -39,7 +39,7 @@ pub fn stacks_dir(state_dir: &Path) -> PathBuf {
 /// unlocks.
 pub struct StacksLock {
     dir: PathBuf,
-    _file: fs::File,
+    _lock: HeldLock,
 }
 
 impl StacksLock {
@@ -47,8 +47,8 @@ impl StacksLock {
     /// may enter, if it is missing.
     pub fn acquire(state_dir: &Path) -> Result<StacksLock> {
         let dir = stacks_dir(state_dir);
-        let file = lock_file(&dir, "stacks.lock")?;
-        Ok(StacksLock { dir, _file: file })
+        let lock = lock_file(&dir, "stacks.lock")?;
+        Ok(StacksLock { dir, _lock: lock })
     }
 
     pub fn dir(&self) -> &Path {
@@ -56,7 +56,18 @@ impl StacksLock {
     }
 }
 
-fn lock_file(dir: &Path, name: &str) -> Result<fs::File> {
+/// An exclusive `flock` that ends when this is dropped. Closing the file is
+/// not enough: a child spawned on another thread holds a copy of the
+/// descriptor until it execs, and the lock lasts while any copy is open.
+pub(crate) struct HeldLock(fs::File);
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock_file(dir: &Path, name: &str) -> Result<HeldLock> {
     create_private_dir(dir)?;
     let path = dir.join(name);
     let mut open = fs::OpenOptions::new();
@@ -68,7 +79,7 @@ fn lock_file(dir: &Path, name: &str) -> Result<fs::File> {
         .with_context(|| format!("opening {}", path.display()))?;
     file.lock()
         .with_context(|| format!("locking {}", path.display()))?;
-    Ok(file)
+    Ok(HeldLock(file))
 }
 
 fn create_private_dir(dir: &Path) -> Result<()> {
@@ -213,5 +224,23 @@ after = ["garage"]
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropped_lock_frees_despite_descriptor_copies() {
+        let dir = testing::temp_dir("held-lock");
+        let held = lock_file(&dir, "test.lock").unwrap();
+        let copy = held.0.try_clone().unwrap();
+        let other = fs::File::open(dir.join("test.lock")).unwrap();
+        assert!(other.try_lock().is_err());
+        drop(held);
+        other.try_lock().unwrap();
+        drop((copy, other));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

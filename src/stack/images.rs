@@ -34,14 +34,14 @@ pub fn store_dir(state_dir: &Path) -> PathBuf {
 /// also holds [`StacksLock`] takes that first.
 // [spec:ars:req:stack.images]
 pub struct StoreLock {
-    _file: fs::File,
+    _lock: super::HeldLock,
 }
 
 impl StoreLock {
     // [spec:ars:req:stack.images]
     pub fn acquire(state_dir: &Path) -> Result<StoreLock> {
-        let file = lock_file(&stacks_dir(state_dir), STORE_LOCK)?;
-        Ok(StoreLock { _file: file })
+        let lock = lock_file(&stacks_dir(state_dir), STORE_LOCK)?;
+        Ok(StoreLock { _lock: lock })
     }
 }
 
