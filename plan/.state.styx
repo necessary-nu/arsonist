@@ -301,53 +301,53 @@ derived_priorities (
 )
 
 assertions (
-    {id crabapple.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-01T17:03:01.158018Z}
-    {id crabapple.confinement-design, kind @complete, author "brendan@necessary.nu", at 2026-12-01T21:52:43.214672Z}
-    {id crabapple.worker, kind @blocked, reason "The actual Buildkite agent passes native registration/job/drain/restart cases (db02455), and the real VM has verified bootstrap, files, caches and egress. Completing live Buildkite-dispatched VM acceptance needs a dedicated test queue and agent-token file; these were requested and are not yet supplied. Keep the worker rule uncovered.", author "brendan@necessary.nu", at 2026-12-03T01:07:35.933653Z}
-    {id crabapple.simplify, kind @complete, author "brendan@necessary.nu", at 2026-12-04T22:50:17.324921Z}
-    {id runner.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-04T23:35:03.260416Z}
-    {id runner.config, kind @complete, author "brendan@necessary.nu", at 2026-12-04T23:38:24.351742Z}
-    {id sandbox.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-04T23:46:01.529054Z}
-    {id sandbox.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-05T00:26:37.122413Z}
-    {id parity.logging, kind @complete, author "brendan@necessary.nu", at 2026-12-05T00:46:04.378037Z}
-    {id parity.services, kind @complete, author "brendan@necessary.nu", at 2026-12-05T00:48:21.774352Z}
-    {id parity.readme, kind @complete, author "brendan@necessary.nu", at 2026-12-05T00:49:46.128084Z}
-    {id snapshot.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-05T02:35:14.738121Z}
-    {id snapshot.executor, kind @complete, author "brendan@necessary.nu", at 2026-12-05T02:36:38.497774Z}
-    {id snapshot.host, kind @complete, author "brendan@necessary.nu", at 2026-12-05T03:18:10.655589Z}
-    {id snapshot.bench, kind @complete, author "brendan@necessary.nu", at 2026-12-05T02:55:31.461153Z}
-    {id snapshot.hardening, kind @complete, author "brendan@necessary.nu", at 2026-12-05T03:19:39.75314Z}
-    {id sandbox.daemon-close, kind @complete, author "brendan@necessary.nu", at 2026-12-05T13:01:34.622005Z}
-    {id ops.ci-macos, kind @complete, author "brendan@necessary.nu", at 2026-12-05T14:56:39.184258Z}
-    {id ops.images-pull, kind @complete, author "brendan@necessary.nu", at 2026-12-05T14:58:20.05382Z}
-    {id ops.run-signals, kind @complete, author "brendan@necessary.nu", at 2026-12-05T14:59:12.221166Z}
-    {id ops.daemon-ops, kind @complete, author "brendan@necessary.nu", at 2026-12-05T15:02:48.171406Z}
-    {id ops.macos-setup, kind @complete, author "brendan@necessary.nu", at 2026-12-05T15:03:53.440646Z}
-    {id ops.docs, kind @complete, author "brendan@necessary.nu", at 2026-12-05T15:04:35.474122Z}
-    {id arrowslit.spec, kind @complete, author unknown, at 2026-12-08T13:59:13.503386944Z}
-    {id arrowslit.win32-ffi, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:26:44.120227432Z}
+    {id arrowslit.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-08T16:56:52.662602555Z}
+    {id arrowslit.container-live, kind @complete, author "brendan@necessary.nu", at 2026-12-08T17:48:23.841856004Z}
+    {id arrowslit.docs, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:24:00.170214373Z}
     {id arrowslit.guest-wiring, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:30:19.249582612Z}
     {id arrowslit.host-wiring, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:34:43.993994417Z}
     {id arrowslit.snapshot-wiring, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:39:22.50921044Z}
-    {id arrowslit.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-08T16:56:52.662602555Z}
-    {id arrowslit.container-live, kind @complete, author "brendan@necessary.nu", at 2026-12-08T17:48:23.841856004Z}
-    {id security.rustls-provider, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:15:45.792885694Z}
-    {id arrowslit.docs, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:24:00.170214373Z}
-    {id windows-kvm.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:43:51.825776495Z}
-    {id windows-kvm.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-08T19:10:01.703228254Z}
-    {id windows-kvm.uvm-builder-fixes, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:21:36.13452374Z}
-    {id windows-kvm.trim-q35-devices, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:26:26.368598042Z}
-    {id windows-kvm.strip-extra-services, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:33:02.279023616Z}
-    {id windows-kvm.snapshot-settle-and-flush, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:54:32.193667588Z}
-    {id windows-kvm.docs-update, kind @complete, author "brendan@necessary.nu", at 2026-12-08T23:18:36.871937121Z}
-    {id windows-kvm.readme-diagram, kind @complete, author "brendan@necessary.nu", at 2026-12-08T23:40:30.150297352Z}
-    {id windows-kvm.readme-quickstart, kind @complete, author "brendan@necessary.nu", at 2026-12-09T00:13:16.773950614Z}
-    {id windows-kvm.readme-operating, kind @doing, author "brendan@necessary.nu", at 2026-12-09T00:13:26.958063981Z}
-    {id windows-kvm.non-linux-build, kind @complete, author "brendan@necessary.nu", at 2026-12-09T13:34:31.574345386Z}
-    {id crabapple.sandbox-test-ssh-agent, kind @complete, author "brendan@necessary.nu", at 2026-12-09T13:50:33.686287147Z}
-    {id windows-kvm.portable-test-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-09T13:58:10.936428031Z}
+    {id arrowslit.spec, kind @complete, author unknown, at 2026-12-08T13:59:13.503386944Z}
+    {id arrowslit.win32-ffi, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:26:44.120227432Z}
+    {id crabapple.confinement-design, kind @complete, author "brendan@necessary.nu", at 2026-12-01T21:52:43.214672Z}
     {id crabapple.prepare-posix-guest-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-09T15:07:46.902032932Z}
+    {id crabapple.sandbox-test-ssh-agent, kind @complete, author "brendan@necessary.nu", at 2026-12-09T13:50:33.686287147Z}
+    {id crabapple.simplify, kind @complete, author "brendan@necessary.nu", at 2026-12-04T22:50:17.324921Z}
+    {id crabapple.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-01T17:03:01.158018Z}
+    {id crabapple.worker, kind @blocked, reason "The actual Buildkite agent passes native registration/job/drain/restart cases (db02455), and the real VM has verified bootstrap, files, caches and egress. Completing live Buildkite-dispatched VM acceptance needs a dedicated test queue and agent-token file; these were requested and are not yet supplied. Keep the worker rule uncovered.", author "brendan@necessary.nu", at 2026-12-03T01:07:35.933653Z}
+    {id ops.ci-macos, kind @complete, author "brendan@necessary.nu", at 2026-12-05T14:56:39.184258Z}
+    {id ops.daemon-ops, kind @complete, author "brendan@necessary.nu", at 2026-12-05T15:02:48.171406Z}
+    {id ops.docs, kind @complete, author "brendan@necessary.nu", at 2026-12-05T15:04:35.474122Z}
+    {id ops.images-pull, kind @complete, author "brendan@necessary.nu", at 2026-12-05T14:58:20.05382Z}
+    {id ops.macos-setup, kind @complete, author "brendan@necessary.nu", at 2026-12-05T15:03:53.440646Z}
+    {id ops.run-signals, kind @complete, author "brendan@necessary.nu", at 2026-12-05T14:59:12.221166Z}
+    {id parity.logging, kind @complete, author "brendan@necessary.nu", at 2026-12-05T00:46:04.378037Z}
+    {id parity.readme, kind @complete, author "brendan@necessary.nu", at 2026-12-05T00:49:46.128084Z}
+    {id parity.services, kind @complete, author "brendan@necessary.nu", at 2026-12-05T00:48:21.774352Z}
+    {id runner.config, kind @complete, author "brendan@necessary.nu", at 2026-12-04T23:38:24.351742Z}
+    {id runner.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-04T23:35:03.260416Z}
+    {id sandbox.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-05T00:26:37.122413Z}
+    {id sandbox.daemon-close, kind @complete, author "brendan@necessary.nu", at 2026-12-05T13:01:34.622005Z}
+    {id sandbox.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-04T23:46:01.529054Z}
+    {id security.rustls-provider, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:15:45.792885694Z}
+    {id snapshot.bench, kind @complete, author "brendan@necessary.nu", at 2026-12-05T02:55:31.461153Z}
+    {id snapshot.executor, kind @complete, author "brendan@necessary.nu", at 2026-12-05T02:36:38.497774Z}
+    {id snapshot.hardening, kind @complete, author "brendan@necessary.nu", at 2026-12-05T03:19:39.75314Z}
+    {id snapshot.host, kind @complete, author "brendan@necessary.nu", at 2026-12-05T03:18:10.655589Z}
+    {id snapshot.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-05T02:35:14.738121Z}
     {id stacks.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-10T08:00:53.162743817Z}
+    {id windows-kvm.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-08T19:10:01.703228254Z}
+    {id windows-kvm.docs-update, kind @complete, author "brendan@necessary.nu", at 2026-12-08T23:18:36.871937121Z}
+    {id windows-kvm.non-linux-build, kind @complete, author "brendan@necessary.nu", at 2026-12-09T13:34:31.574345386Z}
+    {id windows-kvm.portable-test-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-09T13:58:10.936428031Z}
+    {id windows-kvm.readme-diagram, kind @complete, author "brendan@necessary.nu", at 2026-12-08T23:40:30.150297352Z}
+    {id windows-kvm.readme-operating, kind @doing, author "brendan@necessary.nu", at 2026-12-09T00:13:26.958063981Z}
+    {id windows-kvm.readme-quickstart, kind @complete, author "brendan@necessary.nu", at 2026-12-09T00:13:16.773950614Z}
+    {id windows-kvm.snapshot-settle-and-flush, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:54:32.193667588Z}
+    {id windows-kvm.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:43:51.825776495Z}
+    {id windows-kvm.strip-extra-services, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:33:02.279023616Z}
+    {id windows-kvm.trim-q35-devices, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:26:26.368598042Z}
+    {id windows-kvm.uvm-builder-fixes, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:21:36.13452374Z}
 )
 
 impl_evidence (
@@ -864,6 +864,13 @@ impl_evidence (
         {impl_name main, rule security.dependencies}
     ), rule_versions_seen (
         {id security.dependencies, version 0}
+    )}
+    {id security-hardening.windows-kvm-privilege-drop, covered_rules (
+        windows-kvm.executor.privilege-drop
+    ), covered_claims (
+        {impl_name main, rule windows-kvm.executor.privilege-drop}
+    ), rule_versions_seen (
+        {id windows-kvm.executor.privilege-drop, version 0}
     )}
     {id security.agent, covered_rules (
         security.agent

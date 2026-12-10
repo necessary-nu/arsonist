@@ -290,6 +290,7 @@ impl QemuInstance {
     /// Launch `swtpm` (if `enable_vtpm`) and `qemu-system-x86_64`, dropping to
     /// `cfg.uid`/`cfg.gid` when running as root.
     // [spec:ars:req:windows-kvm.executor.qmp]
+    // [spec:ars:req:windows-kvm.executor.privilege-drop]
     pub fn spawn(cfg: &QemuConfig) -> Result<Self> {
         let args = build_qemu_args(cfg)?;
         fs::create_dir_all(&cfg.boot_dir)?;
@@ -297,6 +298,18 @@ impl QemuInstance {
 
         #[cfg(unix)]
         let drop_privs = unsafe { libc::geteuid() == 0 };
+        #[cfg(all(unix, not(target_os = "linux")))]
+        ensure!(
+            !drop_privs,
+            "windows-kvm can drop QEMU and swtpm privileges only on Linux"
+        );
+        // Resolved before swtpm starts, so a refusal leaves no child running.
+        #[cfg(target_os = "linux")]
+        let qemu_identity = if drop_privs {
+            Some(ChildIdentity::qemu(cfg.uid, cfg.gid, KvmNode::stat()?))
+        } else {
+            None
+        };
 
         #[cfg(unix)]
         if drop_privs {
@@ -322,10 +335,9 @@ impl QemuInstance {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped());
-            #[cfg(unix)]
+            #[cfg(target_os = "linux")]
             if drop_privs {
-                use std::os::unix::process::CommandExt;
-                cmd.uid(cfg.uid).gid(cfg.gid);
+                ChildIdentity::swtpm(cfg.uid, cfg.gid).apply(&mut cmd);
             }
             let mut child = cmd
                 .spawn()
@@ -358,34 +370,20 @@ impl QemuInstance {
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         #[cfg(target_os = "linux")]
-        if drop_privs {
-            use std::os::unix::process::CommandExt;
-            let uid = cfg.uid;
-            let gid = cfg.gid;
-            let kvm_gid = kvm_group_gid();
-            // SAFETY: only async-signal-safe libc syscalls (`setgroups`, `setgid`, `setuid`).
-            unsafe {
-                cmd.pre_exec(move || {
-                    if let Some(kg) = kvm_gid {
-                        let gids: [libc::gid_t; 1] = [kg];
-                        if libc::setgroups(1, gids.as_ptr()) != 0 {
-                            return Err(std::io::Error::last_os_error());
-                        }
-                    }
-                    if libc::setgid(gid) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    if libc::setuid(uid) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
+        if let Some(identity) = qemu_identity {
+            identity.apply(&mut cmd);
         }
 
-        let qemu = cmd
-            .spawn()
-            .with_context(|| format!("spawning {}", cfg.qemu_bin.display()))?;
+        let qemu = match cmd.spawn() {
+            Ok(qemu) => qemu,
+            Err(err) => {
+                if let Some(mut swtpm) = swtpm {
+                    let _ = swtpm.kill();
+                    let _ = swtpm.wait();
+                }
+                return Err(err).with_context(|| format!("spawning {}", cfg.qemu_bin.display()));
+            }
+        };
 
         Ok(Self {
             qemu,
@@ -435,12 +433,121 @@ impl Drop for QemuInstance {
     }
 }
 
+/// Credentials a root supervisor gives a QEMU or `swtpm` child before `exec`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildIdentity {
+    pub uid: u32,
+    pub gid: u32,
+    /// The complete supplementary group set; empty drops every inherited group.
+    pub groups: Vec<u32>,
+}
+
+impl ChildIdentity {
+    /// `swtpm` owns its state directory through `uid`/`gid` alone.
+    // [spec:ars:req:windows-kvm.executor.privilege-drop]
+    pub fn swtpm(uid: u32, gid: u32) -> Self {
+        Self {
+            uid,
+            gid,
+            groups: Vec::new(),
+        }
+    }
+
+    // [spec:ars:req:windows-kvm.executor.privilege-drop]
+    pub fn qemu(uid: u32, gid: u32, kvm: KvmNode) -> Self {
+        Self {
+            uid,
+            gid,
+            groups: kvm.access_group(uid, gid).into_iter().collect(),
+        }
+    }
+
+    /// Whether the real/effective/saved IDs and group list read back from a
+    /// process are exactly this identity. Linux omits the primary GID from
+    /// `getgroups`, but POSIX lets it appear, so it is tolerated there.
+    // [spec:ars:req:windows-kvm.executor.privilege-drop]
+    pub fn established(&self, uids: [u32; 3], gids: [u32; 3], groups: &[u32]) -> bool {
+        uids.iter().all(|&u| u == self.uid)
+            && gids.iter().all(|&g| g == self.gid)
+            && groups
+                .iter()
+                .all(|g| *g == self.gid || self.groups.contains(g))
+            && self.groups.iter().all(|g| groups.contains(g))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn apply(self, cmd: &mut Command) {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `become_identity` makes only raw syscalls and touches only
+        // the stack and `self`, which is allocated before fork.
+        unsafe {
+            cmd.pre_exec(move || become_identity(&self));
+        }
+    }
+}
+
+/// Runs between fork and exec: no allocation, no locks. Groups are cleared
+/// first, while the child still holds `CAP_SETGID`; `std`'s own `uid`/`gid`
+/// path clears them after `setgid` and ignores `EPERM`.
 #[cfg(target_os = "linux")]
-fn kvm_group_gid() -> Option<u32> {
-    nix::unistd::Group::from_name("kvm")
-        .ok()
-        .flatten()
-        .map(|g| g.gid.as_raw())
+fn become_identity(id: &ChildIdentity) -> std::io::Result<()> {
+    use std::io::Error;
+    let check = |rc: libc::c_int| {
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(Error::last_os_error())
+        }
+    };
+    let (mut uids, mut gids) = ([0; 3], [0; 3]);
+    let mut groups = [0 as libc::gid_t; 64];
+    // SAFETY: every pointer refers to a live local or `id.groups`, sized as passed.
+    let count = unsafe {
+        check(libc::setgroups(id.groups.len(), id.groups.as_ptr()))?;
+        check(libc::setresgid(id.gid, id.gid, id.gid))?;
+        check(libc::setresuid(id.uid, id.uid, id.uid))?;
+        check(libc::getresuid(&mut uids[0], &mut uids[1], &mut uids[2]))?;
+        check(libc::getresgid(&mut gids[0], &mut gids[1], &mut gids[2]))?;
+        libc::getgroups(groups.len() as libc::c_int, groups.as_mut_ptr())
+    };
+    let count = usize::try_from(count).map_err(|_| Error::last_os_error())?;
+    if id.established(uids, gids, &groups[..count]) {
+        Ok(())
+    } else {
+        Err(Error::from_raw_os_error(libc::EPERM))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KvmNode {
+    pub uid: u32,
+    pub gid: u32,
+    pub mode: u32,
+}
+
+impl KvmNode {
+    #[cfg(unix)]
+    pub fn stat() -> Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata("/dev/kvm").context("stat /dev/kvm")?;
+        Ok(Self {
+            uid: meta.uid(),
+            gid: meta.gid(),
+            mode: meta.mode(),
+        })
+    }
+
+    /// The supplementary group `uid`/`gid` needs to open this node read-write,
+    /// if one is needed at all. The kernel checks one permission class: owner
+    /// if the UID matches, else group if any of the process's groups match,
+    /// else other. Adding the node's group only helps when neither the UID nor
+    /// the primary GID matches, other lacks read-write, and group grants it.
+    // [spec:ars:req:windows-kvm.executor.privilege-drop]
+    pub fn access_group(&self, uid: u32, gid: u32) -> Option<u32> {
+        let grants = |rw: u32| self.mode & rw == rw;
+        let needed = self.uid != uid && self.gid != gid && !grants(0o006) && grants(0o060);
+        needed.then_some(self.gid)
+    }
 }
 
 #[cfg(unix)]
@@ -540,5 +647,90 @@ mod tests {
         let mut bad_cid = cfg;
         bad_cid.vsock_cid = 2;
         assert!(build_qemu_args(&bad_cid).is_err());
+    }
+
+    const SLOT: u32 = 900_000;
+    const KVM: u32 = 993;
+
+    fn kvm(uid: u32, gid: u32, perms: u32) -> KvmNode {
+        // S_IFCHR, as `stat` reports it for the device node.
+        KvmNode {
+            uid,
+            gid,
+            mode: 0o020_000 | perms,
+        }
+    }
+
+    // [spec:ars:req:windows-kvm.executor.privilege-drop/test]
+    #[test]
+    fn qemu_keeps_only_the_dev_kvm_group() {
+        let groups = |node| ChildIdentity::qemu(SLOT, SLOT, node).groups;
+        assert_eq!(groups(kvm(0, KVM, 0o660)), vec![KVM]);
+        assert_eq!(groups(kvm(0, KVM, 0o664)), vec![KVM]);
+        assert_eq!(groups(kvm(0, KVM, 0o666)), Vec::<u32>::new());
+        assert_eq!(groups(kvm(0, KVM, 0o600)), Vec::<u32>::new());
+        assert_eq!(groups(kvm(SLOT, KVM, 0o660)), Vec::<u32>::new());
+        assert_eq!(groups(kvm(0, SLOT, 0o660)), Vec::<u32>::new());
+    }
+
+    // [spec:ars:req:windows-kvm.executor.privilege-drop/test]
+    #[test]
+    fn swtpm_keeps_no_supplementary_group() {
+        let id = ChildIdentity::swtpm(SLOT, SLOT);
+        assert_eq!((id.uid, id.gid), (SLOT, SLOT));
+        assert!(id.groups.is_empty());
+    }
+
+    // [spec:ars:req:windows-kvm.executor.privilege-drop/test]
+    #[test]
+    fn identity_is_established_only_when_exact() {
+        let id = ChildIdentity::qemu(SLOT, SLOT, kvm(0, KVM, 0o660));
+        let ids = [SLOT; 3];
+        assert!(id.established(ids, ids, &[KVM]));
+        assert!(id.established(ids, ids, &[KVM, SLOT]));
+        // An inherited group survived (the supervisor's `root` or `sudo`).
+        assert!(!id.established(ids, ids, &[KVM, 0]));
+        assert!(!id.established(ids, ids, &[KVM, 27]));
+        // The `/dev/kvm` group was not applied.
+        assert!(!id.established(ids, ids, &[]));
+        // A real or saved ID still lets the child regain root.
+        assert!(!id.established([SLOT, SLOT, 0], ids, &[KVM]));
+        assert!(!id.established(ids, [0, SLOT, SLOT], &[KVM]));
+
+        let swtpm = ChildIdentity::swtpm(SLOT, SLOT);
+        assert!(swtpm.established(ids, ids, &[]));
+        assert!(!swtpm.established(ids, ids, &[KVM]));
+    }
+
+    // Unprivileged, `setgroups` fails with `EPERM`; `std`'s own `uid`/`gid`
+    // path ignores that, this one must refuse. As root the drop must land.
+    // [spec:ars:req:windows-kvm.executor.privilege-drop/test]
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn launch_is_refused_unless_the_identity_lands() {
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        if uid != 0 {
+            let mut cmd = Command::new("true");
+            ChildIdentity::swtpm(uid, gid).apply(&mut cmd);
+            let err = cmd.spawn().expect_err("spawn without CAP_SETGID");
+            assert_eq!(err.raw_os_error(), Some(libc::EPERM));
+            return;
+        }
+        let mut cmd = Command::new("cat");
+        cmd.arg("/proc/self/status");
+        ChildIdentity::swtpm(65_534, 65_534).apply(&mut cmd);
+        let out = cmd.output().unwrap();
+        assert!(out.status.success());
+        let status = String::from_utf8(out.stdout).unwrap();
+        let field = |name: &str| {
+            status
+                .lines()
+                .find_map(|l| l.strip_prefix(name))
+                .map(|v| v.split_whitespace().collect::<Vec<_>>())
+                .unwrap()
+        };
+        assert_eq!(field("Uid:"), vec!["65534"; 4]);
+        assert_eq!(field("Gid:"), vec!["65534"; 4]);
+        assert!(field("Groups:").is_empty());
     }
 }
