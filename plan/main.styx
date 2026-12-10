@@ -371,6 +371,19 @@ children (
                     }
                 )
             }
+
+            {
+                id runtime.wind-down-early
+                title "End guest wind-down as soon as no process is left"
+                kind @perf
+            }
+
+            {
+                id runtime.guest-log-prefix
+                title "Stop guest init writing priority prefixes the host replaces"
+                kind @fix
+                deps (runtime.wind-down-early)
+            }
         )
     }
 
@@ -1524,6 +1537,13 @@ children (
                     main ([spec:ars:req:sandbox.daemon.pipe-identity])
                 }
                 deps (sandbox.pipe-drain)
+            }
+
+            {
+                id sandbox.jailer-errors
+                title "Report why a sandbox run's jailer failed"
+                kind @fix
+                deps (runtime.guest-log-prefix)
             }
         )
     }
@@ -2992,6 +3012,25 @@ children (
                         text "Doing → Done (nplan complete)"
                     }
                 )
+            }
+
+            {
+                id stacks.after-gate
+                title "Hold a unit until its after units are ready or complete"
+                kind @fix
+                implements {
+                    main ([spec:ars:req:stack.after-gate])
+                }
+            }
+
+            {
+                id stacks.volume-lock-lifetime
+                title "Keep a volume locked while any VM that attached it lives"
+                kind @fix
+                implements {
+                    main ([spec:ars:req:stack.volumes.lock-lifetime])
+                }
+                deps (stacks.after-gate)
             }
         )
     }

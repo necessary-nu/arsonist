@@ -152,6 +152,7 @@ rule_versions (
     {id security.transit.refused-token, version 0}
     {id security.transit.transit-key, version 0}
     {id stack.address, version 0}
+    {id stack.after-gate, version 0}
     {id stack.cli.down, version 0}
     {id stack.cli.ops, version 0}
     {id stack.cli.up, version 0}
@@ -176,6 +177,7 @@ rule_versions (
     {id stack.ready.attempt, version 0}
     {id stack.units, version 0}
     {id stack.volumes, version 0}
+    {id stack.volumes.lock-lifetime, version 0}
     {id stack.volumes.transfer, version 0}
     {id windows-kvm.executor.privilege-drop, version 0}
     {id windows-kvm.executor.qmp, version 0}
@@ -253,12 +255,15 @@ derived_priorities (
     {id runtime.boot, priority 2, derived_at 2026-12-01T16:51:00.867298Z}
     {id runtime.console-priority, priority 6, derived_at 2026-12-10T10:26:13.803562309Z}
     {id runtime.guest, priority 3, derived_at 2026-12-01T16:51:00.867298Z}
+    {id runtime.guest-log-prefix, priority 1, derived_at 2026-12-10T12:22:24.533699543Z}
     {id runtime.slots, priority 3, derived_at 2026-12-01T16:51:00.867298Z}
+    {id runtime.wind-down-early, priority 0, derived_at 2026-12-10T12:22:24.533699543Z}
     {id sandbox.acceptance, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.daemon, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.daemon-close, priority 0, derived_at 2026-12-05T13:01:48.764055Z}
     {id sandbox.io, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.jail-names, priority 0, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id sandbox.jailer-errors, priority 2, derived_at 2026-12-10T12:22:24.533699543Z}
     {id sandbox.network, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.pipe-drain, priority 0, derived_at 2026-12-10T12:19:14.416842343Z}
     {id sandbox.pipe-identity, priority 1, derived_at 2026-12-10T12:19:14.416842343Z}
@@ -283,6 +288,7 @@ derived_priorities (
     {id snapshot.host, priority 0, derived_at 2026-12-05T02:35:20.943309Z}
     {id snapshot.spec, priority 0, derived_at 2026-12-05T02:35:20.943309Z}
     {id stacks.acceptance, priority 6, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.after-gate, priority 0, derived_at 2026-12-10T12:22:24.533699543Z}
     {id stacks.file, priority 1, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.files, priority 1, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.guest, priority 3, derived_at 2026-12-10T08:01:07.567393634Z}
@@ -294,6 +300,7 @@ derived_priorities (
     {id stacks.store-name, priority 3, derived_at 2026-12-10T09:55:02.043264712Z}
     {id stacks.supervisor, priority 4, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.systemd, priority 5, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.volume-lock-lifetime, priority 1, derived_at 2026-12-10T12:22:24.533699543Z}
     {id stacks.volumes, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.windows-tests, priority 0, derived_at 2026-12-10T12:19:14.416842343Z}
     {id windows-kvm.acceptance, priority 7, derived_at 2026-12-08T18:44:00.203267636Z}

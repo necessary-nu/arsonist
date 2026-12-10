@@ -161,6 +161,11 @@ publishes and the links other units declare. The
 > contents MUST persist across restarts, image changes and `stack down`
 > without `--volumes`.
 
+> [spec:ars:req:stack.volumes.lock-lifetime]
+> A boot MUST NOT attach a volume while a VM from an earlier boot that
+> attached it can still write to it, even when that boot's supervisor
+> ended without disposing of it.
+
 > [spec:ars:req:stack.volumes.transfer]
 > `stack volume export` MUST write a volume's raw image to a file or
 > standard output. `stack volume import` MUST replace a volume from a raw
@@ -194,6 +199,12 @@ publishes and the links other units declare. The
 > active after a successful exit and never restarts. A unit's `after` list
 > names units of its stack that it starts after: a service once it is
 > ready, a job once it has completed successfully.
+
+> [spec:ars:req:stack.after-gate]
+> `stack run` MUST NOT boot a unit until every service in its `after` list
+> is running and ready and every job in it has completed successfully. It
+> waits while any is not, whatever systemd's ordering allowed, and a stop
+> request ends the wait.
 
 > [spec:ars:req:stack.lifecycle]
 > `stack run` MUST boot one VM for the unit from fresh scratch over its
