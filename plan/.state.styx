@@ -230,6 +230,7 @@ derived_priorities (
     {id arrowslit.child-layer-import, priority 1, derived_at 2026-12-10T12:19:14.416842343Z}
     {id arrowslit.container-live, priority 12, derived_at 2026-12-08T18:15:46.804096833Z}
     {id arrowslit.docs, priority 13, derived_at 2026-12-08T18:24:10.06104016Z}
+    {id arrowslit.env-at-rest, priority 0, derived_at 2026-12-10T18:35:19.977346029Z}
     {id arrowslit.executor, priority 2, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.guest, priority 2, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.guest-wiring, priority 8, derived_at 2026-12-08T15:28:10.815436289Z}

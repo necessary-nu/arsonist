@@ -2480,6 +2480,12 @@ children (
                     }
                 )
             }
+
+            {
+                id arrowslit.env-at-rest
+                title "Keep Windows container run environments out of files on disk"
+                kind @fix
+            }
         )
     }
 
