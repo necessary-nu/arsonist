@@ -178,6 +178,13 @@ pub fn peer_uid(stream: &UnixStream) -> Result<u32> {
     }
 }
 
+/// Whether the CLI may send a request to a socket that `server` serves:
+/// root, or `daemon_uid`, the account the daemon runs as.
+// [spec:ars:req:sandbox.daemon.server-identity]
+pub fn server_uid_trusted(server: u32, daemon_uid: u32) -> bool {
+    server == 0 || server == daemon_uid
+}
+
 // [spec:ars:req:sandbox.daemon]
 pub fn uid_permitted(peer: u32, allowed: &[u32], server_uid: u32) -> bool {
     if peer == 0 {
@@ -733,6 +740,11 @@ fn handle_framed_run<B: SandboxBackend>(
 #[derive(Debug, Clone)]
 pub struct Client {
     socket: PathBuf,
+    /// The account besides root that may serve the socket. The systemd
+    /// unit and the launchd daemon run `arsonist serve` as root, and no
+    /// setting names another, so it is root unless a test serves.
+    #[cfg(unix)]
+    daemon_uid: u32,
     /// How long the daemon has to take a request and answer it.
     #[cfg(windows)]
     answer_within: std::time::Duration,
@@ -776,12 +788,41 @@ fn read_response_head(reader: &mut BufReader<UnixStream>) -> Result<HttpResponse
 #[cfg(unix)]
 impl Client {
     pub fn new(socket: PathBuf) -> Self {
-        Self { socket }
+        Self {
+            socket,
+            daemon_uid: 0,
+        }
     }
 
+    /// Trust a daemon running as `uid` too, as one a test starts does.
+    #[cfg(test)]
+    pub(crate) fn served_by(self, uid: u32) -> Self {
+        Self {
+            daemon_uid: uid,
+            ..self
+        }
+    }
+
+    /// Connect, and go on only when root or the daemon's account serves the
+    /// socket: whoever could bind its path while the daemon was down would
+    /// otherwise be sent the request.
+    // [spec:ars:req:sandbox.daemon.server-identity]
     fn connect(&self) -> Result<UnixStream> {
-        UnixStream::connect(&self.socket)
-            .with_context(|| format!("connecting to daemon at {}", self.socket.display()))
+        let stream = UnixStream::connect(&self.socket)
+            .with_context(|| format!("connecting to daemon at {}", self.socket.display()))?;
+        let server = peer_uid(&stream)
+            .with_context(|| format!("identifying the server of {}", self.socket.display()))?;
+        ensure!(
+            server_uid_trusted(server, self.daemon_uid),
+            "refusing to send to {}: uid {server} serves it, not root{}",
+            self.socket.display(),
+            if self.daemon_uid == 0 {
+                String::new()
+            } else {
+                format!(" or uid {}", self.daemon_uid)
+            }
+        );
+        Ok(stream)
     }
 
     fn send_json_request(
@@ -1135,6 +1176,58 @@ mod tests {
         assert!(uid_permitted(0, &[1000], 501));
     }
 
+    // [spec:ars:req:sandbox.daemon.server-identity/test]
+    #[test]
+    fn the_cli_trusts_root_and_the_daemons_account() {
+        assert!(server_uid_trusted(0, 0));
+        assert!(!server_uid_trusted(1000, 0));
+        assert!(server_uid_trusted(0, 501));
+        assert!(server_uid_trusted(501, 501));
+        assert!(!server_uid_trusted(502, 501));
+    }
+
+    // [spec:ars:req:sandbox.daemon.server-identity/test]
+    #[cfg(unix)]
+    #[test]
+    fn the_cli_sends_nothing_to_other_accounts() {
+        let me = nix::unistd::geteuid().as_raw();
+        if me == 0 {
+            eprintln!("skipped: root serves any socket root binds");
+            return;
+        }
+        let dir = nix::unistd::mkdtemp("/tmp/arsonist-squat-XXXXXX").unwrap();
+        let sock = dir.join("daemon.sock");
+        let squatter = UnixListener::bind(&sock).unwrap();
+        // What each of two clients sends before it ends its request or
+        // hangs up.
+        let heard = thread::spawn(move || {
+            let mut heard = Vec::new();
+            for _ in 0..2 {
+                let (mut conn, _) = squatter.accept().unwrap();
+                let (mut got, mut buf) = (Vec::new(), [0u8; 1024]);
+                while !got.ends_with(b"\r\n\r\n") {
+                    match conn.read(&mut buf).unwrap() {
+                        0 => break,
+                        n => got.extend_from_slice(&buf[..n]),
+                    }
+                }
+                heard.push(got);
+            }
+            heard
+        });
+        let err = Client::new(sock.clone()).health().unwrap_err();
+        assert!(
+            format!("{err:#}").contains(&format!("uid {me} serves it, not root")),
+            "{err:#}"
+        );
+        // The same socket hears a client that expects this account.
+        assert!(Client::new(sock).served_by(me).health().is_err());
+        let heard = heard.join().unwrap();
+        assert!(heard[0].is_empty(), "the squatter was sent {:?}", heard[0]);
+        assert!(heard[1].starts_with(b"GET /v1/health "));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     // [spec:ars:req:sandbox.daemon/test]
     #[cfg(unix)]
     #[test]
@@ -1160,7 +1253,7 @@ mod tests {
         let mode = fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o660);
 
-        let client = Client::new(sock.clone());
+        let client = Client::new(sock.clone()).served_by(nix::unistd::geteuid().as_raw());
         let health = client.health().unwrap();
         assert!(health.ok);
         assert_eq!(health.active_runs, 1);
@@ -1253,7 +1346,7 @@ mod tests {
         });
         wait_for_socket(&sock);
 
-        let client = Client::new(sock.clone());
+        let client = Client::new(sock.clone()).served_by(nix::unistd::geteuid().as_raw());
         let err = client.list_volumes().unwrap_err();
         assert!(
             format!("{err:#}").contains("403"),

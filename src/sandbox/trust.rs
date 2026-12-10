@@ -326,7 +326,7 @@ mod tests {
             while !sock.exists() {
                 thread::sleep(Duration::from_millis(10));
             }
-            let client = Client::new(sock);
+            let client = Client::new(sock).served_by(me);
             client.health().unwrap();
             client.list_runs().unwrap();
             client.list_volumes().unwrap();

@@ -1662,6 +1662,21 @@ children (
                 implements {
                     main ([spec:ars:req:sandbox.daemon.server-identity])
                 }
+                log (
+                    {
+                        at 2026-12-10T12:57:48.0726175Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T13:18:06.509449961Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "The CLI checks who serves the daemon's socket or pipe before it writes anything. Windows (Windows 11 build 26200): GetNamedPipeServerProcessId, OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) and OpenProcessToken(TOKEN_QUERY) as asked, but a probe showed a non-admin client (an allowed_sids tenant) gets ERROR_ACCESS_DENIED from OpenProcess on both a LocalSystem and an elevated-admin server, so token-only would lock every non-admin client out. The CLI therefore also requires the pipe's owner (GetSecurityInfo) to be LocalSystem or Administrators, which only LocalSystem or an elevated admin can set (observed defaults: S-1-5-18 for a SYSTEM task, S-1-5-32-544 for an elevated admin). When the token can be read it must also be LocalSystem's, or elevated with Administrators enabled. The owner is checked even when the token can be read, because a bare PID could belong to a process that reused a departed server's PID. Unix: SO_PEERCRED/getpeereid uid must be root. No setting names another account (the systemd unit and the launchd daemon run serve as root), so it is root only, and tests opt in to their own uid. Live on the host, with arsid2 (non-admin) squatting \\\\.\\pipe\\arsonist-ident while serve was down: the new CLI as elevated admin (sandbox list; run --env SECRET=...) and as non-admin arsid1 refused with \"refusing to send ... not LocalSystem or an elevated administrator\", and the squatter logged 0 bytes on each connection. The base CLI (1b0ffef) sent the squatter GET /v1/runs and a 364-byte POST that contained the secret env value. Serve run as an elevated admin and as NT AUTHORITY\\SYSTEM (a scheduled task): both admin and allowed non-admin arsid1 got \"no active runs\"; arsid2 (not allowed) was refused by the DACL. Windows fmt and clippy -D warnings (with and without windows-vm-tests) pass, and the pipe:: and sandbox:: tests pass (11 and 36)."
+                    }
+                )
             }
         )
     }

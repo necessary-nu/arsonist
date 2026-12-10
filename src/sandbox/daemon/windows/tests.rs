@@ -519,3 +519,40 @@ fn pipe_client_gives_up_on_silent_servers() {
         "the client waited {waited:?}"
     );
 }
+
+/// This process's user SID, read from a pipe it serves itself.
+#[cfg(windows)]
+fn own_sid() -> String {
+    let pipe = unique_pipe();
+    let _listener =
+        arrowslit::pipe::PipeListener::bind(&pipe, "D:P(A;;GA;;;BA)(A;;GA;;;OW)").unwrap();
+    let client = arrowslit::pipe::open_pipe(&pipe, 1_000).unwrap();
+    client.server_identity().unwrap().process.unwrap().sid
+}
+
+// [spec:ars:req:sandbox.daemon.server-identity/test]
+#[cfg(windows)]
+#[test]
+fn pipe_client_sends_nothing_to_other_servers() {
+    let pipe = unique_pipe();
+    // Owned by this process's user, as the pipe of anyone who is not an
+    // elevated administrator would be.
+    let sddl = format!("O:{}D:P(A;;GA;;;BA)(A;;GA;;;OW)", own_sid());
+    let mut squatter = arrowslit::pipe::PipeListener::bind(&pipe, &sddl).unwrap();
+    // Listening before the client comes, so that what it sends is kept.
+    assert!(
+        squatter
+            .accept(Some(Duration::from_millis(1)))
+            .unwrap()
+            .is_none()
+    );
+    let err = Client::new(pipe.clone()).health().unwrap_err();
+    assert!(format!("{err:#}").contains("refusing to send"), "{err:#}");
+    let mut conn = squatter
+        .accept(Some(Duration::from_secs(5)))
+        .unwrap()
+        .expect("the client connected");
+    let mut got = Vec::new();
+    conn.file_mut().read_to_end(&mut got).unwrap();
+    assert!(got.is_empty(), "the server was sent {got:?}");
+}

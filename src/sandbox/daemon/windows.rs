@@ -649,10 +649,28 @@ impl Client {
 
     /// Connect at identification level, so that whoever serves the pipe
     /// cannot act as this caller, and bound how long a write waits for it.
+    /// Whoever took the pipe's name while the daemon was down would be sent
+    /// the request, so the pipe must be served by LocalSystem, as the
+    /// service runs, or by an elevated administrator.
     // [spec:ars:req:sandbox.daemon.pipe-identity]
+    // [spec:ars:req:sandbox.daemon.server-identity]
     fn connect(&self) -> Result<arrowslit::pipe::OverlappedPipe> {
         validate_pipe_path(&self.socket)?;
         let mut pipe = arrowslit::pipe::open_pipe(&self.socket, 5_000)?;
+        let server = pipe
+            .server_identity()
+            .with_context(|| format!("identifying the server of {}", self.socket.display()))?;
+        if !server.system() {
+            let runs_as = server
+                .process
+                .map_or_else(|| "an account this user may not read".into(), |p| p.sid);
+            bail!(
+                "refusing to send to {}: its server, process {} running as {runs_as} on a pipe owned by {}, is not LocalSystem or an elevated administrator",
+                self.socket.display(),
+                server.pid,
+                server.owner
+            );
+        }
         pipe.set_write_timeout(Some(self.answer_within));
         Ok(pipe)
     }

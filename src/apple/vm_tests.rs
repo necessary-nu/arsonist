@@ -446,7 +446,7 @@ fn sandbox_daemon_verifies_stdio_volumes_bridges_and_network() {
     }
     assert!(sock.exists());
 
-    let client = Client::new(sock.clone());
+    let client = Client::new(sock.clone()).served_by(nix::unistd::geteuid().as_raw());
     let profile_path = format!("{home}/tenant-profile");
     let (denied_ip, denied_port) = denied_addr.split_once(' ').unwrap();
 

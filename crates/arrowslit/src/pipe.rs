@@ -19,27 +19,24 @@ use windows_sys::Win32::Foundation::{
     GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
-use windows_sys::Win32::Security::{
-    CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, IsWellKnownSid,
-    PSECURITY_DESCRIPTOR, PSID, RevertToSelf, SECURITY_ATTRIBUTES, SECURITY_MAX_SID_SIZE,
-    TOKEN_QUERY, TOKEN_USER, TokenUser, WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid,
-    WinLocalSystemSid,
-};
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
     PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, ImpersonateNamedPipeClient,
-    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
-    PIPE_WAIT, WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    WaitNamedPipeW,
 };
-use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentThread, INFINITE, OpenThreadToken, WaitForSingleObject,
-};
+use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+
+mod identity;
+
+pub use identity::{PeerIdentity, ServerIdentity};
 
 /// A finite wait in whole milliseconds: never 0, which would not wait at
 /// all, nor u32::MAX, which is INFINITE.
@@ -127,36 +124,6 @@ impl OverlappedPipe {
 
     pub fn try_clone(&self) -> io::Result<Self> {
         Ok(self.clone())
-    }
-
-    /// Identify the client of a server pipe by impersonating it. The client
-    /// must have written to the pipe first.
-    pub fn client_identity(&self) -> io::Result<ClientIdentity> {
-        if unsafe { ImpersonateNamedPipeClient(self.inner.0) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let _revert = Revert;
-        let mut token: HANDLE = ptr::null_mut();
-        if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let token = Token(token);
-        let mut len = 0u32;
-        unsafe { GetTokenInformation(token.0, TokenUser, ptr::null_mut(), 0, &mut len) };
-        // u64s keep TOKEN_USER and the SID it points into aligned.
-        let mut user = vec![0u64; (len as usize).div_ceil(8).max(1)];
-        if unsafe {
-            GetTokenInformation(token.0, TokenUser, user.as_mut_ptr().cast(), len, &mut len)
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let sid = unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-        let local_system = unsafe { IsWellKnownSid(sid, WinLocalSystemSid) } != 0;
-        Ok(ClientIdentity {
-            sid: sid_string(sid)?,
-            system: local_system || is_member(&token, WinBuiltinAdministratorsSid)?,
-        })
     }
 
     /// Cancel any pending overlapped I/O on this pipe handle (e.g. a background
@@ -259,60 +226,6 @@ impl Write for OverlappedPipe {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
-}
-
-/// Who is on the other end of a server pipe, from its token.
-pub struct ClientIdentity {
-    /// The token's user SID, as `S-1-...`.
-    pub sid: String,
-    /// LocalSystem, or an elevated member of BUILTIN\Administrators.
-    pub system: bool,
-}
-
-struct Revert;
-
-impl Drop for Revert {
-    fn drop(&mut self) {
-        // A thread left impersonating would go on acting as the client.
-        if unsafe { RevertToSelf() } == 0 {
-            std::process::abort();
-        }
-    }
-}
-
-struct Token(HANDLE);
-
-impl Drop for Token {
-    fn drop(&mut self) {
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
-fn sid_string(sid: PSID) -> io::Result<String> {
-    let mut text = ptr::null_mut();
-    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let len = (0..).take_while(|&i| unsafe { *text.add(i) } != 0).count();
-    let sid = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len) });
-    unsafe { LocalFree(text.cast()) };
-    Ok(sid)
-}
-
-/// Whether an impersonation token holds `group` enabled; a filtered
-/// administrator's deny-only membership does not count.
-fn is_member(token: &Token, group: WELL_KNOWN_SID_TYPE) -> io::Result<bool> {
-    let mut buf = [0u32; SECURITY_MAX_SID_SIZE as usize / 4];
-    let mut len = SECURITY_MAX_SID_SIZE;
-    let sid: PSID = buf.as_mut_ptr().cast();
-    if unsafe { CreateWellKnownSid(group, ptr::null_mut(), sid, &mut len) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let mut member = 0;
-    if unsafe { CheckTokenMembership(token.0, sid, &mut member) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(member != 0)
 }
 
 /// Owned connected server-side named-pipe instance.
@@ -578,14 +491,18 @@ mod tests {
     use std::time::Instant;
 
     use windows_sys::Win32::Security::{
-        SECURITY_IMPERSONATION_LEVEL, SecurityIdentification, TokenImpersonationLevel,
+        GetTokenInformation, SECURITY_IMPERSONATION_LEVEL, SecurityIdentification, TOKEN_QUERY,
+        TokenImpersonationLevel,
     };
+    use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 
+    use super::identity::{Handle, Revert};
     use super::*;
 
     const SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)";
 
-    fn unique_pipe() -> PathBuf {
+    pub(super) fn unique_pipe() -> PathBuf {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         PathBuf::from(format!(
             r"\\.\pipe\arrowslit-test-{}-{}",
@@ -595,7 +512,7 @@ mod tests {
     }
 
     /// Serve one client on a thread of its own, once it is listening.
-    fn serve<T: Send + 'static>(
+    pub(super) fn serve<T: Send + 'static>(
         f: impl FnOnce(OverlappedPipe) -> T + Send + 'static,
     ) -> (OverlappedPipe, thread::JoinHandle<T>) {
         let path = unique_pipe();
@@ -613,7 +530,7 @@ mod tests {
     }
 
     /// Join a server thread that must end without the client's help.
-    fn finished<T>(server: thread::JoinHandle<T>) -> T {
+    pub(super) fn finished<T>(server: thread::JoinHandle<T>) -> T {
         let started = Instant::now();
         while !server.is_finished() {
             assert!(
@@ -634,7 +551,7 @@ mod tests {
             unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) },
             0
         );
-        let token = Token(token);
+        let token = Handle(token);
         let mut level: SECURITY_IMPERSONATION_LEVEL = 0;
         let mut len = 0u32;
         assert_ne!(

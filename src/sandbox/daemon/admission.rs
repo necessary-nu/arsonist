@@ -439,7 +439,7 @@ mod tests {
         }
 
         fn client(&self) -> Client {
-            Client::new(self.sock.clone())
+            Client::new(self.sock.clone()).served_by(nix::unistd::geteuid().as_raw())
         }
     }
 
