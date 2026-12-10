@@ -188,6 +188,12 @@
 > On the normal supervision return path the slot drops its signing listener,
 > attempts to remove the jail and takes down the TAP before the next boot.
 
+> [spec:ars:req:runtime.slots.console-priority]
+> Guest console output reaches the journal of the slot or sandbox daemon
+> unit as data: a guest MUST NOT be able to choose the priority of what it
+> prints, so that it cannot raise emergency messages that journald
+> broadcasts to every terminal.
+
 > [spec:ars:req:runtime.slots.stop]
 > A stop request observed before launch MUST suppress the new VM. While the
 > child runs, the first SIGTERM or SIGINT MUST request Ctrl-Alt-Del through

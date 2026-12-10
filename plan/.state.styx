@@ -118,6 +118,7 @@ rule_versions (
     {id runtime.guest.ssh-agent, version 0}
     {id runtime.slots, version 1}
     {id runtime.slots.cache, version 0}
+    {id runtime.slots.console-priority, version 0}
     {id runtime.slots.hostname, version 1}
     {id runtime.slots.jail, version 0}
     {id runtime.slots.prepare, version 0}
@@ -245,6 +246,7 @@ derived_priorities (
     {id runner.prepare, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id runner.spec, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id runtime.boot, priority 2, derived_at 2026-12-01T16:51:00.867298Z}
+    {id runtime.console-priority, priority 6, derived_at 2026-12-10T10:26:13.803562309Z}
     {id runtime.guest, priority 3, derived_at 2026-12-01T16:51:00.867298Z}
     {id runtime.slots, priority 3, derived_at 2026-12-01T16:51:00.867298Z}
     {id sandbox.acceptance, priority 3, derived_at 2026-12-04T23:35:03.199652Z}

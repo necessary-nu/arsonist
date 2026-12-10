@@ -353,6 +353,16 @@ children (
                     security.agent
                 )
             }
+
+            {
+                id runtime.console-priority
+                title "Keep guests from choosing the journal priority of their console output"
+                kind @fix
+                implements {
+                    main ([spec:ars:req:runtime.slots.console-priority])
+                }
+                deps (stacks.systemd)
+            }
         )
     }
 
