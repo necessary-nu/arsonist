@@ -72,27 +72,57 @@ impl Subnet {
         u32::from(address) & (u32::MAX << (32 - self.prefix)) == self.base
     }
 
-    /// Slot `index` gets the `index`th /30: host side .1, guest .2.
-    /// Point-to-point links keep the guests off each other's segment.
-    // [spec:ars:def:host.network.slot-link]
-    pub fn slot(&self, index: u32) -> Result<SlotAddress> {
-        let size = 1u64 << (32 - self.prefix);
-        let block = u64::from(self.base) + u64::from(index) * 4;
-        if block + 4 > u64::from(self.base) + size {
-            bail!(
-                "{self} has room for {} slots, not {}",
-                size / 4,
-                u64::from(index) + 1
-            );
+    pub fn base(&self) -> Ipv4Addr {
+        Ipv4Addr::from(self.base)
+    }
+
+    pub fn prefix(&self) -> u8 {
+        self.prefix
+    }
+
+    pub fn blocks(&self) -> u32 {
+        1 << (30 - self.prefix)
+    }
+
+    /// Whether it shares any address with `base/prefix`, for a prefix
+    /// length from 0 through 32.
+    pub fn overlaps_prefix(&self, base: Ipv4Addr, prefix: u8) -> bool {
+        let shorter = self.prefix.min(prefix);
+        let mask = u32::MAX.checked_shl(32 - u32::from(shorter)).unwrap_or(0);
+        self.base & mask == u32::from(base) & mask
+    }
+
+    pub fn overlaps(&self, other: &Subnet) -> bool {
+        self.overlaps_prefix(other.base(), other.prefix)
+    }
+
+    /// The `index`th /30: host side .1, guest .2, and the tap `tap_prefix`
+    /// followed by the index. Point-to-point links keep the guests off each
+    /// other's segment.
+    pub fn link(&self, index: u32, tap_prefix: &str) -> Option<SlotAddress> {
+        if index >= self.blocks() {
+            return None;
         }
-        let guest = Ipv4Addr::from(block as u32 + 2);
+        let block = self.base + index * 4;
+        let guest = Ipv4Addr::from(block + 2);
         let [a, b, c, d] = guest.octets();
-        Ok(SlotAddress {
-            tap: format!("{TAP_PREFIX}{index}"),
-            host_ip: Ipv4Addr::from(block as u32 + 1),
+        Some(SlotAddress {
+            tap: format!("{tap_prefix}{index}"),
+            host_ip: Ipv4Addr::from(block + 1),
             guest_ip: guest,
             netmask: Ipv4Addr::new(255, 255, 255, 252),
             guest_mac: format!("06:00:{a:02x}:{b:02x}:{c:02x}:{d:02x}"),
+        })
+    }
+
+    // [spec:ars:def:host.network.slot-link]
+    pub fn slot(&self, index: u32) -> Result<SlotAddress> {
+        self.link(index, TAP_PREFIX).with_context(|| {
+            format!(
+                "{self} has room for {} slots, not {}",
+                self.blocks(),
+                u64::from(index) + 1
+            )
         })
     }
 }

@@ -1,12 +1,11 @@
 //! The host's config file: what pools of slots it runs, and how.
 
-use std::fmt;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use indexmap::IndexMap;
-use serde::{Deserialize, Deserializer, de};
+use serde::{Deserialize, Serialize};
 
 use crate::backend::{Arrowslit, Backend, WindowsKvm};
 use crate::net::Subnet;
@@ -17,7 +16,7 @@ pub const DEFAULT_CONFIG_PATH: &str = "/etc/arsonist/config.toml";
 pub const DEFAULT_CONFIG_PATH: &str = r"C:\ProgramData\arsonist\config.toml";
 pub const KERNEL_IMAGE: &str = "ghcr.io/necessary-nu/arsonist-kernel:latest";
 
-const MAX_POOL_NAME: usize = 32;
+pub(crate) const MAX_POOL_NAME: usize = 32;
 const MAX_VCPUS: u32 = 32;
 
 // [spec:ars:req:host.config+1]
@@ -60,6 +59,9 @@ pub struct Config {
     pub ssh_agent: Option<SshAgent>,
     #[serde(default)]
     pub sandbox: Option<Sandbox>,
+    #[serde(default)]
+    pub stacks: Option<crate::stack::Stacks>,
+    #[serde(default)]
     pub pools: IndexMap<String, Pool>,
     #[serde(skip)]
     pub slots: Vec<Slot>,
@@ -329,7 +331,7 @@ impl Sandbox {
     }
 }
 
-// [spec:ars:syn:host.config.pool-table+1]
+// [spec:ars:syn:host.config.pool-table+2]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pool {
@@ -388,8 +390,31 @@ pub struct Slot {
 }
 
 /// Bytes, written as `"24G"` (binary units) or a plain integer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "SizeRepr")]
 pub struct Size(pub u64);
+
+#[derive(Deserialize)]
+#[serde(untagged, expecting = r#"a size like "24G", or bytes"#)]
+enum SizeRepr {
+    Bytes(i64),
+    Text(String),
+}
+
+impl TryFrom<SizeRepr> for Size {
+    type Error = String;
+
+    fn try_from(repr: SizeRepr) -> Result<Size, String> {
+        match repr {
+            SizeRepr::Bytes(bytes) => u64::try_from(bytes)
+                .ok()
+                .filter(|&b| b > 0)
+                .map(Size)
+                .ok_or_else(|| "size must be positive".into()),
+            SizeRepr::Text(text) => Size::parse(&text).map_err(|e| format!("{e:#}")),
+        }
+    }
+}
 
 impl Size {
     pub fn parse(text: &str) -> Result<Size> {
@@ -417,29 +442,6 @@ impl Size {
     }
 }
 
-impl<'de> Deserialize<'de> for Size {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl de::Visitor<'_> for V {
-            type Value = Size;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str(r#"a size like "24G", or bytes"#)
-            }
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Size, E> {
-                Size::parse(v).map_err(|e| E::custom(format!("{e:#}")))
-            }
-            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Size, E> {
-                u64::try_from(v)
-                    .ok()
-                    .filter(|&v| v > 0)
-                    .map(Size)
-                    .ok_or_else(|| E::custom("size must be positive"))
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
 /// Firecracker takes 1 or an even number of vCPUs, at most 32.
 // [spec:ars:req:host.config.vm-size]
 pub fn default_vcpus(host_cpus: u32) -> u32 {
@@ -447,8 +449,8 @@ pub fn default_vcpus(host_cpus: u32) -> u32 {
     if n <= 1 { 1 } else { n - n % 2 }
 }
 
-// [spec:ars:syn:host.config.pool-table+1]
-fn valid_pool_name(name: &str) -> bool {
+// [spec:ars:syn:host.config.pool-table+2]
+pub(crate) fn valid_pool_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_POOL_NAME
         && name.split('-').all(|part| {
@@ -578,13 +580,14 @@ impl Config {
         Ok(config)
     }
 
-    // [spec:ars:syn:host.config.pool-table+1]
+    // [spec:ars:syn:host.config.pool-table+2]
     // [spec:ars:def:host.config.slot-identity]
     // [spec:ars:req:host.config.capacity]
     // [spec:ars:req:host.config.vm-size]
+    // [spec:ars:req:stack.host]
     fn validate(&mut self, host_cpus: u32) -> Result<()> {
-        if self.pools.is_empty() {
-            bail!("no [pools.<name>] tables");
+        if self.pools.is_empty() && self.stacks.is_none() {
+            bail!("no [pools.<name>] or [stacks] tables");
         }
         if self.runner.command.first().is_some_and(String::is_empty) {
             bail!("runner.command: first element must be nonempty");
@@ -703,7 +706,25 @@ impl Config {
                 .checked_add(last_index)
                 .context("uid_base leaves no room for the slots")?;
         }
+        if let Some(stacks) = &self.stacks {
+            let first = u64::from(self.uid_base);
+            stacks.validate(
+                self.backend,
+                self.network.subnet,
+                first..first + u64::from(total_slots),
+            )?;
+        }
         Ok(())
+    }
+
+    // [spec:ars:req:stack.host]
+    pub fn stacks(&self) -> Result<&crate::stack::Stacks> {
+        self.stacks.as_ref().with_context(|| {
+            format!(
+                "{} has no [stacks] table, so this host runs no stacks",
+                self.path.display()
+            )
+        })
     }
 
     pub fn pool(&self, slot: &Slot) -> &Pool {
@@ -858,6 +879,37 @@ cache = "500G"
         assert_eq!(Size::parse("4096").unwrap(), Size(4096));
         assert!(Size::parse("0G").is_err());
         assert!(Size::parse("lots").is_err());
+
+        let toml_size = |v: &str| {
+            toml::from_str::<IndexMap<String, Size>>(&format!("s = {v}"))
+                .map(|m| m["s"])
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(toml_size("\"2G\""), Ok(Size(2 << 30)));
+        assert_eq!(toml_size("4096"), Ok(Size(4096)));
+        assert!(
+            toml_size("0")
+                .unwrap_err()
+                .contains("size must be positive")
+        );
+        assert!(
+            toml_size("-1")
+                .unwrap_err()
+                .contains("size must be positive")
+        );
+        assert!(
+            toml_size("\"lots\"")
+                .unwrap_err()
+                .contains("cannot read size \"lots\"")
+        );
+        assert!(
+            toml_size("true")
+                .unwrap_err()
+                .contains(r#"a size like "24G", or bytes"#)
+        );
+        let json = serde_json::to_string(&Size(1 << 40)).unwrap();
+        assert_eq!(json, "1099511627776");
+        assert_eq!(serde_json::from_str::<Size>(&json).unwrap(), Size(1 << 40));
     }
 
     // [spec:ars:req:host.config.vm-size/test]
@@ -870,7 +922,7 @@ cache = "500G"
         assert!(format!("{:#}", parse(&odd).unwrap_err()).contains("even number"));
     }
 
-    // [spec:ars:syn:host.config.pool-table+1/test]
+    // [spec:ars:syn:host.config.pool-table+2/test]
     // [spec:ars:req:host.config.capacity/test]
     // [spec:ars:syn:host.config.guest-path/test]
     #[test]

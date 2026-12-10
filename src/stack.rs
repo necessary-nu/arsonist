@@ -1,0 +1,206 @@
+//! Stacks: long-lived service VMs and one-shot jobs that an application
+//! ships in one file, each unit its own Firecracker VM.
+
+pub mod address;
+pub mod config;
+pub mod file;
+pub mod grants;
+pub mod host;
+pub mod port;
+
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+
+pub use address::{Assignments, TAP_PREFIX, UnitAddress, unit_address};
+pub use config::{StackGrant, Stacks};
+pub use file::{Link, NetworkMode, Ready, ReadyCheck, Stack, Unit, UnitFile, UnitKind, Volume};
+pub use grants::{check_grant, granted_path};
+pub use host::check_subnet_unused;
+pub use port::{PortProto, Protocol, Publish};
+
+/// Where stacks keep everything, apart from what slots and sandbox runs
+/// keep in the same state directory.
+pub fn stacks_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join("stacks")
+}
+
+/// Held while reading or changing what is registered for stacks, so that
+/// two `stack` commands never interleave their updates. Dropping it
+/// unlocks.
+pub struct StacksLock {
+    dir: PathBuf,
+    _file: fs::File,
+}
+
+impl StacksLock {
+    /// Waits for the lock, creating the stacks directory, which only root
+    /// may enter, if it is missing.
+    pub fn acquire(state_dir: &Path) -> Result<StacksLock> {
+        let dir = stacks_dir(state_dir);
+        create_private_dir(&dir)?;
+        let path = dir.join("stacks.lock");
+        let mut open = fs::OpenOptions::new();
+        open.create(true).truncate(false).read(true).write(true);
+        #[cfg(unix)]
+        open.mode(0o600);
+        let file = open
+            .open(&path)
+            .with_context(|| format!("opening {}", path.display()))?;
+        file.lock()
+            .with_context(|| format!("locking {}", path.display()))?;
+        Ok(StacksLock { dir, _file: file })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+fn create_private_dir(dir: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder
+        .create(dir)
+        .with_context(|| format!("creating {}", dir.display()))?;
+    #[cfg(unix)]
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("{}", dir.display()))?;
+    Ok(())
+}
+
+/// Replaces `path` whole, so that a reader sees the old contents or the new,
+/// never a mix, with mode 0600.
+fn write_private_file(path: &Path, contents: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("new");
+    let mut open = fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    open.mode(0o600);
+    let mut out = open
+        .open(&tmp)
+        .with_context(|| format!("{}", tmp.display()))?;
+    // A leftover from an interrupted write keeps its old mode through open.
+    #[cfg(unix)]
+    out.set_permissions(fs::Permissions::from_mode(0o600))?;
+    std::io::Write::write_all(&mut out, contents)
+        .and_then(|()| out.sync_all())
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    drop(out);
+    fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        fs::File::open(dir).and_then(|d| d.sync_all())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::path::PathBuf;
+
+    /// xorshift64*: deterministic, so a failing case reproduces.
+    pub struct Rng(u64);
+
+    impl Rng {
+        pub fn new(seed: u64) -> Rng {
+            Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+        }
+
+        pub fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        pub fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+
+        pub fn chance(&mut self, percent: u64) -> bool {
+            self.below(100) < percent
+        }
+
+        pub fn string(&mut self, alphabet: &[u8], max_len: u64) -> String {
+            let len = self.below(max_len + 1);
+            (0..len)
+                .map(|_| alphabet[self.below(alphabet.len() as u64) as usize] as char)
+                .collect()
+        }
+    }
+
+    pub const DIGEST: &str =
+        "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// The design's cicada control plane, with a job added.
+    pub fn cicada() -> String {
+        r#"
+name = "cicada"
+
+[services.fdb]
+image = "docker.io/foundationdb/foundationdb:7.4.8@DIGEST"
+address = "172.31.0.2"           # fixed: cluster files name it
+memory = "4G"
+env = { FDB_NETWORKING_MODE = "container", FDB_PORT = "4500" }
+volumes = [{ name = "fdb-data", guest = "/var/fdb/data", size = "50G" }]
+ready = { tcp = 4500 }
+
+[services.garage]
+image = "docker.io/dxflrs/garage:v2.1.0@DIGEST"
+command = ["/garage", "-c", "/etc/garage.toml", "server"]
+files = [{ host = "garage.toml", guest = "/etc/garage.toml", mode = 0o400 }]
+volumes = [
+  { name = "garage-meta", guest = "/var/lib/garage/meta", size = "4G" },
+  { name = "garage-data", guest = "/var/lib/garage/data", size = "100G" },
+]
+ready = { tcp = 3903 }
+
+[services.server]
+image = "ghcr.io/divvun/cicada-server@DIGEST"
+network = "egress"
+vcpus = 4
+memory = "4G"
+publish = ["80/tcp", "8433/tcp", "4433/udp", "4434/udp"]
+links = { fdb = ["4500/tcp"], garage = ["3900/tcp", "3903/tcp"] }
+after = ["fdb", "garage", "garage-layout"]
+files = [
+  { host = "/etc/cicada/secrets/admin_token", guest = "/run/secrets/admin_token", owner = "10001:10001", mode = 0o400 },
+]
+volumes = [{ name = "server-state", guest = "/var/lib/cicada", owner = "10001:10001" }]
+ready = { tcp = 8433 }
+stop_timeout_secs = 60
+
+[services.ui]
+image = "ghcr.io/divvun/cicada-ui@DIGEST"
+publish = ["443/tcp"]
+links = { server = { ports = ["8433/tcp"], names = ["ci.example.org"] } }
+after = ["server"]
+
+[jobs.garage-layout]
+image = "docker.io/dxflrs/garage:v2.1.0@DIGEST"
+args = ["layout", "apply", "--version", "1"]
+env_files = { GARAGE_RPC_SECRET = "secrets/rpc_secret" }
+links = { garage = ["3901/tcp"] }
+after = ["garage"]
+"#
+        .replace("DIGEST", DIGEST)
+    }
+
+    #[cfg(unix)]
+    pub fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "arsonist-stack-{name}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+}

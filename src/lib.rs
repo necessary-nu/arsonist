@@ -26,6 +26,7 @@ pub mod registry;
 pub mod sandbox;
 pub mod signals;
 pub mod slot;
+pub mod stack;
 pub mod systemd;
 pub mod tarball;
 pub mod vm;

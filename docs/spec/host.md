@@ -11,12 +11,13 @@
 > the pool runs on Linux where the image's OCI `ENTRYPOINT`/`CMD` may supply
 > the command at boot.
 
-> [spec:ars:syn:host.config.pool-table+1]
-> A host configuration contains at least one TOML table named `[pools.<name>]`.
-> Each name consists of one or more groups of lowercase ASCII letters or digits,
-> joined by single hyphens, with a maximum length of 32 bytes. Each pool supplies
-> `image`, `count` and `memory`, and may override `[runner]` with `command`,
-> `env`, `env_files` and `prepare`. Unknown pool fields are errors.
+> [spec:ars:syn:host.config.pool-table+2]
+> A host configuration contains at least one TOML table named `[pools.<name>]`,
+> unless it has a `[stacks]` table. Each name consists of one or more groups of
+> lowercase ASCII letters or digits, joined by single hyphens, with a maximum
+> length of 32 bytes. Each pool supplies `image`, `count` and `memory`, and may
+> override `[runner]` with `command`, `env`, `env_files` and `prepare`. Unknown
+> pool fields are errors.
 
 > [spec:ars:def:host.config.slot-identity]
 > A slot has a name of the form `<pool>-<n>`, where `n` runs from one through

@@ -112,7 +112,6 @@ children (
                 implements {
                     main (
                         [spec:ars:req:host.config]
-                        [spec:ars:syn:host.config.pool-table]
                         [spec:ars:def:host.config.slot-identity]
                         [spec:ars:req:host.config.capacity]
                         [spec:ars:req:host.config.vm-size]
@@ -2565,6 +2564,7 @@ children (
                         [spec:ars:req:stack.host]
                         [spec:ars:req:stack.address]
                         [spec:ars:req:stack.grants]
+                        [spec:ars:syn:host.config.pool-table]
                     )
                 }
                 deps (stacks.spec)
@@ -2581,6 +2581,13 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "Correction to the earlier note: host.config.pool-table stays at version 1 in the spec commit. Bumping it there flagged 33 unrelated delivered nodes for review in an audit, cause unexplained. Bump it to version 2 here, together with the Config::validate change that lets a host with [stacks] have no pools, and the annotation updates in src/config.rs. ci-vmhost needs this: its host config has no pools because cicada's provisioner runs the builders."
+                    }
+
+                    {
+                        at 2026-12-10T08:16:35.176841423Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
                     }
                 )
             }
