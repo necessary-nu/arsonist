@@ -2760,6 +2760,13 @@ children (
                     }
                 )
             }
+
+            {
+                id stacks.lock-release
+                title "Release stack locks explicitly so concurrent spawns cannot hold them"
+                kind @fix
+                deps (stacks.file stacks.images)
+            }
         )
     }
 
