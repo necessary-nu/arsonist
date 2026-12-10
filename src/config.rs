@@ -608,7 +608,7 @@ impl Config {
         config.path = std::path::absolute(path)?;
         #[cfg(target_os = "linux")]
         config
-            .refuse_account_uids(&uids::host_accounts()?)
+            .check_host_accounts()
             .with_context(|| format!("{}", path.display()))?;
         config.backend.check_host()?;
         Ok(config)

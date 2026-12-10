@@ -223,6 +223,22 @@ children (
                 id host.uid-accounts-library
                 title "Apply the host account UID check to in-process sandbox managers"
                 kind @fix
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T15:18:22.73897073Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T15:20:15.531742268Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

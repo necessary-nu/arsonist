@@ -55,6 +55,18 @@ impl Config {
     }
 }
 
+impl Config {
+    /// Refuses VM UIDs that name an account in this host's user database.
+    /// `Config::load` runs it; a caller that builds its configuration with
+    /// `Config::parse` instead owes the same check, which
+    /// `SandboxManager::new` makes for it.
+    // [spec:ars:req:host.config.uid-accounts]
+    #[cfg(target_os = "linux")]
+    pub fn check_host_accounts(&self) -> Result<()> {
+        self.refuse_account_uids(&host_accounts()?)
+    }
+}
+
 /// Every account getpwent lists: the NSS sources with glibc, but only
 /// /etc/passwd with musl, which has no NSS. A read that fails part way is an
 /// error, not a shorter list.
@@ -100,6 +112,30 @@ mod tests {
 
     fn parse(text: &str) -> Result<Config> {
         Config::parse(text, Path::new("c.toml"), 16)
+    }
+
+    // [spec:ars:req:host.config.uid-accounts/test]
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn in_process_managers_refuse_host_account_uids() {
+        use crate::sandbox::runtime::SandboxManager;
+        use std::sync::Arc;
+        let uid = nix::unistd::getuid();
+        if uid.is_root() || nix::unistd::User::from_uid(uid).ok().flatten().is_none() {
+            // No named account other than root to collide with.
+            return;
+        }
+        let config = |uid_base: u32| {
+            let text = format!(
+                "uid_base = {uid_base}\n[sandbox]\n[pools.linux]\nimage = \"x\"\ncount = 1\nmemory = \"1G\"\n"
+            );
+            Arc::new(parse(&text).unwrap())
+        };
+        let err = SandboxManager::new(config(uid.as_raw()))
+            .err()
+            .expect("refused");
+        assert!(format!("{err:#}").contains("host account"), "{err:#}");
+        assert!(SandboxManager::new(config(900_000)).is_ok());
     }
 
     const POOLS: &str = r#"

@@ -530,11 +530,14 @@ impl Drop for ActiveRunGuard<'_> {
 }
 
 impl SandboxManager {
+    // [spec:ars:req:host.config.uid-accounts]
     pub fn new(config: Arc<Config>) -> Result<Self> {
         let sandbox = config
             .sandbox
             .as_ref()
             .context("no [sandbox] table in config")?;
+        #[cfg(target_os = "linux")]
+        config.check_host_accounts()?;
         let slots = SlotAllocator::new(config.slots.len() as u32, sandbox.max_concurrent);
         let volumes = VolumeStore::new(&config.state_dir);
         #[cfg(unix)]
