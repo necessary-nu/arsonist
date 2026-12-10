@@ -263,6 +263,11 @@ cargo zigbuild --workspace --locked --target x86_64-unknown-linux-musl
 docker buildx build --platform linux/amd64 --output type=local,dest=out kernel/
 scripts/qemu-boot.sh out/vmlinux target/x86_64-unknown-linux-musl/debug/arsonist
 
+# Run a cicada-shaped stack and a builder end to end on real Firecracker
+# (root and /dev/kvm; confined to network namespaces unless --host)
+cargo build --release --locked --target x86_64-unknown-linux-musl
+sudo scripts/stack-acceptance.sh
+
 # Boot real macOS guests end to end on Apple silicon (see src/apple/vm_tests.rs)
 cargo build --workspace --bins --examples
 sh crates/crabapple/package.sh target/debug/crabapple /private/tmp/Crabapple.app

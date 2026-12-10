@@ -2876,12 +2876,34 @@ children (
                 title "Verify a cicada-shaped stack end to end on local Firecracker"
                 kind @test
                 deps (stacks.systemd)
+                sealed true
                 log (
                     {
                         at 2026-12-10T07:47:06.897245062Z
                         author "brendan@necessary.nu"
                         kind @note
                         text "Scope: on a local Linux host with /dev/kvm, register a stack shaped like cicada's control plane (FoundationDB and Garage from their upstream images, two small services standing in for cicada-server and cicada-ui) alongside one builder slot. Check: published TCP and UDP ports from outside and from the slot through the host's address; links allowed and every other edge dropped (slot to guest address, unit to unit, unit to host, spoofed source); readiness ordering and stack up --wait; file owner, mode and read-only binding; initramfs removed from the host after boot; volume contents surviving restart, an image digest change and stack down; export, stop, import, start round trip; graceful stop within stop_timeout_secs and forced stop after it; logs in the unit's journal."
+                    }
+
+                    {
+                        at 2026-12-10T11:14:17.177879653Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T12:19:15.316273822Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Acceptance passed: scripts/stack-acceptance.sh in confined mode (network namespaces arsonist-acc/-inet/-client, units via a NetworkNamespacePath drop-in with a netns guard, scratch state in /var/tmp/arsonist-acc) on Brendan's workstation, run as root: 160 passed, 0 failed (the same three times over; earlier failures were test races, since fixed). Versions: arsonist 0.1.0 built static (x86_64-unknown-linux-gnu, crt-static) from this worktree; Firecracker and jailer v1.17.0, tarball sha256 checked against src/firecracker.rs; kernel ghcr.io/necessary-nu/arsonist-kernel@sha256:32225371504046c4b38b0c36adfdc4e4ceb0d346f4c9386cb1f7747987cdac82 (index; amd64 manifest 71c654431e41...); host kernel 6.12.121+deb13; nftables 1.1.3; systemd 257.13; erofs-utils 1.8.6. Images: FoundationDB 7.4.11 and Garage v2.6.0 at the digests cicada's bundle/docker-compose.yml pins (cicada pins 7.4.11, not 7.4.8), python 3.13/3.12-alpine and busybox 1.37 stand-ins by digest.\n\nPassed: stack up --wait returns after readiness and job completion in after order (journal timestamps), ps/ls/logs, a guest's <0> line logged at priority 6, hostname//etc/hosts/vm.json, files owner/mode/read-only bind (EROFS), env and trimmed env_files, volume root owner/mode, no initramfs in running jails, IPv6 off on arsvc taps; published 80,8433/tcp and 4433,4434/udp and ui 443/tcp from an outside client and from a builder sandbox run through the host's addresses (hairpin), client address kept; links allow exactly their ports and names; unit to unit without a link, unit to builder, unit to host (tap, uplink, slot tap), builder and outsiders to guest addresses, private/link-local/special/uplink-LAN egress, spoofed sources out of a unit and into published ports, and IPv6 all dropped; volumes survive stack restart (server-state and FoundationDB data), a digest change through stack up (only the changed service restarts) and stack down without --volumes; export refused while running; stop, export (file sparse, pipe identical), start, stop, import, start restores the export; graceful stop: SIGTERM to the process, 143, Result=success within stop_timeout_secs; forced at stop_timeout_secs (6s) with 137 as a failure; a second SIGTERM forces at once; stack up --wait fails on a service never ready.\n\nDecision (a), SIGKILL of a supervisor holding a volume another unit names: the flock frees when the supervisor dies, 5-12ms after the kill, while its Firecracker lives on until systemd kills the cgroup (KillMode=mixed, main gone, so SIGKILL at once): window 0.1 to 58.7ms over eight runs. A second unit started at the kill took the lock 107-110ms after it, after the old Firecracker was gone each time, with as little as ~40ms to spare. Real but narrow; closing it needs the lock to live as long as Firecracker (the jailer closes inherited fds) or an attach-time check for a live Firecracker of another unit naming the volume.\nDecision (b): a service stopped for not being ready and a guest that exits 69 both end Main process exited status=69/UNAVAILABLE, Result=exit-code, and both restart; only the journal line \"not ready in time; stopping it as a failed start\" tells them apart.\n\nAlso found, not fixed (not small or not clearly a stack bug): (1) a service in after = [svc] still starts when svc's start fails (Wants=), e.g. after a not-ready service; (2) every unit exit costs 2s in guest init's wind_down, whose SIGTERM grace waits its full 2s even with nothing left (shared guest code); (3) a sandbox run whose jailer fails exits 1 with no message (jailer output goes to /dev/null), hit under ip netns exec which hides /sys/fs/cgroup; the script uses nsenter; (4) guest init's own lines keep a literal <6> in the journal since the host prefixes every line; (5) FoundationDB 7.4.11's status and status json wait out their timeout on a database never created here, so cicada's fdb-init.sh path that waits for configuration_never_created may never configure; the test's job runs configure new and accepts \"already exists\"."
+                    }
+
+                    {
+                        at 2026-12-10T12:19:17.001886426Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }
