@@ -4,8 +4,8 @@ specs ({
     impls ({
         name main
         languages (@rust)
-        include (src/**/*.rs crates/**/src/**/*.rs examples/**/*.rs)
-        test_include (tests/**/*.rs crates/**/tests/**/*.rs scripts/qemu-boot.sh crates/bao-ssh-agent/scripts/e2e.sh)
+        include (src/**/*.rs crates/**/src/**/*.rs examples/**/*.rs deny.toml)
+        test_include (tests/**/*.rs crates/**/tests/**/*.rs scripts/qemu-boot.sh crates/bao-ssh-agent/scripts/e2e.sh .github/workflows/advisories.yml)
     }),
     verify_required (
         {pattern crabapple.confinement.*, facet /test/e2e}

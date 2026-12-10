@@ -2720,6 +2720,27 @@ children (
                         kind @note
                         text "sealed — decomposition asserted complete (nplan seal)"
                     }
+
+                    {
+                        at 2026-12-10T08:16:32.570462261Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T08:28:49.40045783Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "Advisory check runs in CI only (.github/workflows/advisories.yml: push to main, PRs, daily schedule), not as an nplan commit check: it needs the network RustSec database, so a commit would fail offline or when an advisory lands upstream for code the commit does not touch. The daily schedule catches advisories published between changes. deny.toml and the workflow were added to the nspec impl include so their claims on security.dependencies count."
+                    }
+
+                    {
+                        at 2026-12-10T08:29:42.645471286Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Correction to the decision above: deny.toml is in the nspec impl include (inline impl claim); .github/workflows/advisories.yml is in test_include and carries the /test claim through plan/annotations.styx, since the scheduled cargo-deny job is what verifies the lockfile."
+                    }
                 )
             }
 

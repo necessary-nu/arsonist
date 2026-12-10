@@ -1,0 +1,16 @@
+# CI runs `cargo deny --locked --workspace check advisories` against the
+# committed Cargo.lock (.github/workflows/advisories.yml).
+
+[graph]
+# No `targets`: every platform's dependencies are checked, not just the host's.
+# Development dependencies stay in the graph; a dev-only advisory needs its own
+# ignore entry below.
+all-features = true
+
+[advisories]
+# cargo-deny has no setting for vulnerabilities: they always fail.
+yanked = "deny"
+# Each entry must name the advisory, the dependency edge, the affected build
+# conditions, the enforced workaround and the removal condition
+# ([spec:ars:req:security.dependencies]).
+ignore = []
