@@ -39,6 +39,18 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-pro
 libc = "0.2.191"
 nix = { version = "0.32.0", features = ["mount", "reboot", "signal", "process", "fs", "hostname", "resource", "poll", "user", "socket"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+bytes = "1.11"
+# The host mesh. As cicada builds it: aws-lc-rs as the only crypto provider,
+# no ring, and none of iroh's default lookups or relays.
+iroh = { version = "~1.6.0", default-features = false, features = ["tls-aws-lc-rs"] }
+n0-future = "0.3"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "signal"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Certificates for the mesh's relay TLS tests, made with aws-lc-rs, not ring.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 crabapple = { path = "crates/crabapple" }
 nix = { version = "0.32.0", features = ["net"] }

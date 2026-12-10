@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -33,9 +33,18 @@ pub struct Mesh {
     /// Self-hosted iroh relays. Empty: direct paths only.
     #[serde(default)]
     pub relays: Vec<RelayUrl>,
+    /// The CA certificate, in PEM, that relays' TLS certificates must chain
+    /// to: the only roots the mesh trusts them against. Required with
+    /// `relays`.
+    #[serde(default)]
+    pub relay_ca: Option<PathBuf>,
     /// Every other host, under the one name the mesh knows its key by.
     #[serde(default)]
     pub hosts: IndexMap<String, EndpointId>,
+    /// UDP addresses other hosts may be reached at directly. Without a
+    /// relay to introduce two hosts, one of them must list the other here.
+    #[serde(default)]
+    pub addresses: IndexMap<String, Vec<SocketAddr>>,
 }
 
 fn default_key_file() -> PathBuf {
@@ -186,6 +195,26 @@ impl Mesh {
         for (i, relay) in self.relays.iter().enumerate() {
             if self.relays[..i].contains(relay) {
                 bail!("mesh.relays: {} is listed twice", relay.as_str());
+            }
+        }
+        match &self.relay_ca {
+            Some(ca) if !ca.is_absolute() => {
+                bail!("mesh.relay_ca: {} must be absolute", ca.display())
+            }
+            None if !self.relays.is_empty() => {
+                bail!("mesh.relays: set mesh.relay_ca, the CA relays are trusted against")
+            }
+            _ => {}
+        }
+        for (host, addresses) in &self.addresses {
+            if !self.hosts.contains_key(host) {
+                bail!("mesh.addresses.{host}: {host} is not one of [mesh.hosts]");
+            }
+            if addresses.is_empty() {
+                bail!("mesh.addresses.{host}: list at least one address, or leave the host out");
+            }
+            if let Some(port0) = addresses.iter().find(|a| a.port() == 0) {
+                bail!("mesh.addresses.{host}: {port0} has no port");
             }
         }
         for (i, (host, id)) in self.hosts.iter().enumerate() {
@@ -399,7 +428,8 @@ mod tests {
     // [spec:ars:syn:network.definition/test]
     #[test]
     fn the_design_mesh_and_network_parse() {
-        let relays = "relays = [\"https://relay.example.org\"]\n";
+        let relays =
+            "relays = [\"https://relay.example.org\"]\nrelay_ca = \"/etc/arsonist/relay-ca.pem\"\n";
         let c = parse(&network(DESIGN).replace("[mesh.hosts]", &format!("{relays}[mesh.hosts]")))
             .unwrap();
         let mesh = c.mesh.as_ref().unwrap();
@@ -407,6 +437,11 @@ mod tests {
         assert_eq!(mesh.key_file, Path::new("/etc/arsonist/mesh.key"));
         assert_eq!(mesh.port, 7843);
         assert_eq!(mesh.relays[0].as_str(), "https://relay.example.org");
+        assert_eq!(
+            mesh.relay_ca.as_deref(),
+            Some(Path::new("/etc/arsonist/relay-ca.pem"))
+        );
+        assert!(mesh.addresses.is_empty());
         assert_eq!(mesh.hosts["arson-2"].to_string(), ARSON_2);
         assert_eq!(mesh.hosts["arson-3"].as_bytes()[..2], [0xc4, 0xe1]);
         let id: EndpointId = ARSON_3.parse().unwrap();
@@ -525,6 +560,36 @@ mod tests {
                 "mesh.key_file: mesh.key must be absolute",
             ),
             (mesh("port = 0"), "mesh.port"),
+            (
+                mesh("relays = [\"https://relay.example.org\"]"),
+                "mesh.relays: set mesh.relay_ca",
+            ),
+            (
+                mesh("relay_ca = \"ca.pem\""),
+                "mesh.relay_ca: ca.pem must be absolute",
+            ),
+            (
+                format!(
+                    "{}[mesh.addresses]\narson-4 = [\"192.0.2.1:7843\"]\n",
+                    host("")
+                ),
+                "mesh.addresses.arson-4: arson-4 is not one of [mesh.hosts]",
+            ),
+            (
+                format!("{}[mesh.addresses]\narson-2 = []\n", host("")),
+                "mesh.addresses.arson-2: list at least one address",
+            ),
+            (
+                format!(
+                    "{}[mesh.addresses]\narson-2 = [\"192.0.2.1:0\"]\n",
+                    host("")
+                ),
+                "192.0.2.1:0 has no port",
+            ),
+            (
+                format!("{}[mesh.addresses]\narson-2 = [\"192.0.2.1\"]\n", host("")),
+                "invalid socket address",
+            ),
             (mesh("port = 70000"), "expected u16"),
             (
                 mesh("relays = [\"http://relay.example.org\"]"),
@@ -558,7 +623,19 @@ mod tests {
             let e = err(&text);
             assert!(e.contains(expected), "{expected}: {e}");
         }
-        assert!(parse(&mesh("relays = [\"https://relay.example.org:8443/x?y#z\"]")).is_ok());
+        let ca = "relay_ca = \"/etc/ca.pem\"";
+        assert!(
+            parse(&mesh(&format!(
+                "relays = [\"https://relay.example.org:8443/x?y#z\"]\n{ca}"
+            )))
+            .is_ok()
+        );
+        let listed = format!(
+            "{}[mesh.addresses]\narson-2 = [\"192.0.2.1:7843\", \"[2001:db8::1]:7843\"]\n",
+            host("")
+        );
+        let addresses = &parse(&listed).unwrap().mesh.unwrap().addresses;
+        assert_eq!(addresses["arson-2"][1].to_string(), "[2001:db8::1]:7843");
     }
 
     // [spec:ars:syn:network.definition/test]

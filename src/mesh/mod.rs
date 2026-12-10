@@ -1,0 +1,23 @@
+//! The host mesh: carries stack networks between hosts over iroh.
+//!
+//! `arsonist mesh run` (arsonist-mesh.service) owns the host's mesh key, one
+//! iroh endpoint and the TUN device `arsmesh0`. It connects only to the hosts
+//! `[mesh.hosts]` lists, agrees with each which networks they both carry,
+//! and forwards each IPv4 packet routed into `arsmesh0` as one QUIC datagram
+//! on the connection to the host whose block holds its destination.
+
+pub mod carriage;
+pub mod cc;
+pub mod cli;
+pub mod endpoint;
+pub mod hello;
+pub mod key;
+pub mod link;
+pub mod offload;
+pub mod packet;
+pub mod peers;
+pub mod run;
+pub mod status;
+pub mod table;
+pub mod transport;
+pub mod tun;

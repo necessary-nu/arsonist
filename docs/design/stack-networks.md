@@ -63,6 +63,9 @@ relay_ca = "/etc/arsonist/relay-ca.pem" # OpenBao PKI CA; relays are trusted aga
 arson-2 = "b21a…9d"                   # 64 lowercase hex digits, as `arsonist mesh id` prints
 arson-3 = "c4e1…02"
 
+[mesh.addresses]                      # where other hosts are reachable directly, if known
+arson-2 = ["203.0.113.7:7843"]
+
 [networks.fdb]
 subnet = "10.77.0.0/24"
 transport = "direct"        # "direct": never through a relay; "any": relay fallback
@@ -97,8 +100,13 @@ networks = ["fdb"]          # the networks this stack may join on this host
 - `arsonist mesh id` prints the host's EndpointId to put in other hosts'
   configurations.
 - There are no public relays by default. Configure self-hosted iroh-relay
-  servers, or every path is direct.
-- Relay certificates come from OpenBao's PKI engine. `relay_ca` names its CA
+  servers, or every path is direct. The mesh looks up no addresses: a host
+  dials another at the addresses `[mesh.addresses]` lists for it and
+  through every listed relay, and without either waits for the other to
+  dial it. Two hosts with no relay between them need at least one of them
+  to list the other's address.
+- Relay certificates come from OpenBao's PKI engine, and `relays` needs
+  `relay_ca`. `relay_ca` names its CA
   certificate, and the mesh verifies relay TLS against that CA alone (iroh's
   custom roots), so a relay with a certificate from any other CA, public or
   private, is refused. The relay's operator renews its certificate from the

@@ -114,6 +114,10 @@ enum Command {
     #[cfg(unix)]
     #[command(subcommand)]
     Stack(arsonist::stack::cli::StackCommand),
+    /// The host mesh, which carries stack networks between hosts.
+    #[cfg(target_os = "linux")]
+    #[command(subcommand)]
+    Mesh(arsonist::mesh::cli::MeshCommand),
 }
 
 #[derive(Subcommand)]
@@ -625,6 +629,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             return arsonist::stack::cli::run(&cli.config, command);
         }
+        #[cfg(target_os = "linux")]
+        Command::Mesh(command) => arsonist::mesh::cli::run(&cli.config, command),
     }
     .map(|()| ExitCode::SUCCESS)
 }

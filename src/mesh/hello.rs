@@ -1,0 +1,138 @@
+//! What two hosts tell each other when they connect: which run of the
+//! mesh each is, and the networks each defines with both of them in it,
+//! by name and digest. A network is carried between them only if both
+//! offer it with the same digest.
+
+use std::fmt;
+
+use anyhow::{Context, Result, bail};
+
+/// The first line of every hello. A peer speaking another version is
+/// refused rather than misread.
+const MAGIC: &str = "arsonist-mesh 1";
+
+pub const MAX_HELLO: usize = 64 << 10;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hello {
+    /// Random for each run of the mesh, so that a peer can tell a restart
+    /// from a second connection of the same run.
+    pub boot: u64,
+    /// The networks that list both hosts, as the sender defines them.
+    pub networks: Vec<(String, [u8; 32])>,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    if text.len() != N * 2 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+impl Hello {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut text = format!("{MAGIC}\nboot {}\n", hex(&self.boot.to_be_bytes()));
+        for (name, digest) in &self.networks {
+            text += &format!("network {name} {}\n", hex(digest));
+        }
+        text.into_bytes()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Hello> {
+        if bytes.len() > MAX_HELLO {
+            bail!("a hello of {} bytes is too long", bytes.len());
+        }
+        let text = std::str::from_utf8(bytes).context("a hello must be text")?;
+        let mut lines = text.lines();
+        if lines.next() != Some(MAGIC) {
+            bail!("not an arsonist mesh hello of a version this host speaks ({MAGIC})");
+        }
+        let boot = lines
+            .next()
+            .and_then(|l| l.strip_prefix("boot "))
+            .and_then(unhex::<8>)
+            .map(u64::from_be_bytes)
+            .context("a hello names its boot")?;
+        let mut networks: Vec<(String, [u8; 32])> = vec![];
+        for line in lines {
+            let mut words = line.split(' ');
+            let parsed = match (words.next(), words.next(), words.next(), words.next()) {
+                (Some("network"), Some(name), Some(digest), None) if !name.is_empty() => {
+                    unhex::<32>(digest).map(|d| (name.to_string(), d))
+                }
+                _ => None,
+            };
+            let (name, digest) = parsed.with_context(|| format!("a hello line {line:?}"))?;
+            if networks.iter().any(|(n, _)| *n == name) {
+                bail!("a hello offers network {name} twice");
+            }
+            networks.push((name, digest));
+        }
+        Ok(Hello { boot, networks })
+    }
+}
+
+/// Why a network one host defines with the other is not carried between
+/// them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Disagreement {
+    /// Both define it with both hosts, differently.
+    Differs,
+    /// Only this host defines it with both hosts.
+    PeerLacks,
+    /// Only the peer defines it with both hosts.
+    WeLack,
+}
+
+impl fmt::Display for Disagreement {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Disagreement::Differs => {
+                "the two hosts define it differently (subnet, transport or hosts)"
+            }
+            Disagreement::PeerLacks => "the peer does not define it with both hosts",
+            Disagreement::WeLack => "only the peer defines it with both hosts",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Agreement {
+    /// The networks both define alike, in this host's order.
+    pub carried: Vec<String>,
+    pub refused: Vec<(String, Disagreement)>,
+}
+
+/// Compares what this host offers a peer with what the peer offers it.
+// [spec:ars:req:network.agreement]
+pub fn agree(ours: &[(String, [u8; 32])], theirs: &[(String, [u8; 32])]) -> Agreement {
+    let mut agreement = Agreement::default();
+    for (name, digest) in ours {
+        match theirs.iter().find(|(n, _)| n == name) {
+            Some((_, d)) if d == digest => agreement.carried.push(name.clone()),
+            Some(_) => agreement
+                .refused
+                .push((name.clone(), Disagreement::Differs)),
+            None => agreement
+                .refused
+                .push((name.clone(), Disagreement::PeerLacks)),
+        }
+    }
+    for (name, _) in theirs {
+        if !ours.iter().any(|(n, _)| n == name) {
+            agreement.refused.push((name.clone(), Disagreement::WeLack));
+        }
+    }
+    agreement
+}
+
+#[cfg(test)]
+mod tests;

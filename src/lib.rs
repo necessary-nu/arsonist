@@ -23,6 +23,8 @@ pub mod initramfs;
 pub mod launchd;
 pub mod layers;
 pub mod log;
+#[cfg(target_os = "linux")]
+pub mod mesh;
 pub mod net;
 pub mod protocol;
 pub mod registry;
