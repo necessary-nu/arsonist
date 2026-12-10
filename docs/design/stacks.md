@@ -12,7 +12,7 @@ stack file (shipped by the application)
   ▼
 registration  state_dir/stacks/<stack>/stack.json   (resolved, absolute paths)
   ├─ address assignments   state_dir/stacks/addresses.json  (host-wide)
-  ├─ images and kernel     state_dir/stacks/images/          (stacks' own store)
+  ├─ images and kernel     state_dir/stacks/images.store/    (stacks' own store)
   ├─ nftables              ip arsonist_stacks table, stacks only
   └─ systemd               arsonist-stack-network.service
                            arsonist-stack@<stack>:<unit>.service + drop-in
@@ -250,7 +250,7 @@ nftables, so each keeps to its own:
 | taps | `arsonist<n>` | `arsvc<n>` |
 | subnet (default) | 172.30.0.0/16 | 172.31.0.0/24 |
 | host UIDs (default) | 900000 up | 800000 up |
-| images and kernel | `state_dir/images`, `state_dir/kernel`, `images.lock` | `state_dir/stacks/images`, its own lock |
+| images and kernel | `state_dir/images`, `state_dir/kernel`, `images.lock` | `state_dir/stacks/images.store`, its own lock |
 | jails | `state_dir/jail/` | `state_dir/stacks/<stack>/jail/` |
 | volumes | `state_dir/volumes/` | `state_dir/stacks/<stack>/volumes/` |
 
@@ -351,7 +351,7 @@ systemd restarts it.
 ## Images
 
 Stack images and the stack kernel name digests and live in the stacks'
-own store, `state_dir/stacks/images/<ref>/<hex>/`, converted under the
+own store, `state_dir/stacks/images.store/<ref>/<hex>/`, converted under the
 stacks' own lock by the same conversion code pools use. There is no
 `current` link: a unit boots the generation its digest names and nothing
 else, so an image changes only when `stack up` registers a new digest.

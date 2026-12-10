@@ -2813,6 +2813,22 @@ children (
                 title "Name the stack image store so no stack can share its directory"
                 kind @fix
                 deps (stacks.images)
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T09:55:04.424533513Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T09:58:42.888900708Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

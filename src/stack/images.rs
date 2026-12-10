@@ -21,7 +21,10 @@ use crate::{error, info, warn};
 
 /// Units are Linux guests on Firecracker.
 const PLATFORM: Platform = Platform::LinuxAmd64;
-const STORE_DIR: &str = "images";
+/// The dot puts this name outside the stack-name syntax, so no stack's own
+/// directory under `state_dir/stacks` can be the store, whose retention
+/// removes whatever it does not pin.
+const STORE_DIR: &str = "images.store";
 const STORE_LOCK: &str = "images.lock";
 
 // [spec:ars:req:stack.images]
@@ -462,7 +465,7 @@ mod tests {
         let config = config_in(Path::new("/state-root"));
         let state = &config.state_dir;
         let store = store_dir(state);
-        assert_eq!(store, state.join("stacks/images"));
+        assert_eq!(store, state.join("stacks/images.store"));
         let image = format!("ghcr.io/divvun/cicada-server@{DIGEST}");
         let pin = Pin::new(&image, Payload::Rootfs).unwrap();
         let pool_dir = images::image_dir(&config, &image);
@@ -585,6 +588,16 @@ mod tests {
         fs::remove_file(dir.join(META)).unwrap();
         assert!(unit_image(&config, server).unwrap().is_none());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    // [spec:ars:req:stack.images/test]
+    #[test]
+    fn no_stack_name_reaches_the_store() {
+        let state = Path::new("/var/lib/arsonist");
+        let store = store_dir(state);
+        let name = store.file_name().unwrap().to_str().unwrap();
+        assert!(!crate::config::valid_pool_name(name), "{name}");
+        assert_ne!(store, stacks_dir(state).join("images"));
     }
 
     // [spec:ars:req:stack.images/test]
