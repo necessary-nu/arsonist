@@ -40,6 +40,14 @@ env_files = { BUILDKITE_AGENT_TOKEN = "/etc/arsonist/agent-token" }
 # Appended to the kernel command line. Drop "quiet" to see the boot.
 # args = "quiet"
 
+[firecracker]
+# firecracker = "/usr/local/bin/firecracker"
+# jailer = "/usr/local/bin/jailer"
+# Every guest's init: a static arsonist-init from the same release as this
+# arsonist, which refuses to boot one that speaks another boot protocol.
+# Unset: arsonist-init beside the arsonist executable.
+# init = "/usr/local/bin/arsonist-init"
+
 [images]
 # mkfs.erofs -z: lz4, lz4hc, lzma, or "none".
 # compression = "lz4"

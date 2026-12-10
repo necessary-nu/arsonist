@@ -15,6 +15,18 @@ mod user;
 
 use std::process::ExitCode;
 
+use arsonist_boot::BootNote;
+
+/// The boot protocol this init speaks, which the host reads from the file
+/// before it boots it.
+// [spec:ars:req:runtime.boot.static-init+1]
+#[cfg(target_os = "linux")]
+#[used]
+#[unsafe(link_section = ".note.arsonist.boot")]
+static BOOT_NOTE: BootNote = BootNote::CURRENT;
+#[cfg(not(target_os = "linux"))]
+static BOOT_NOTE: BootNote = BootNote::CURRENT;
+
 /// Anything but PID 1 only answers `--version`: init's first act is to
 /// mount over the root it finds, and its last to reboot the machine.
 fn main() -> ExitCode {
@@ -37,6 +49,6 @@ fn version() -> String {
     format!(
         "arsonist-init {} (boot protocol {})",
         env!("CARGO_PKG_VERSION"),
-        arsonist_boot::BOOT_PROTOCOL_VERSION
+        BOOT_NOTE.version()
     )
 }

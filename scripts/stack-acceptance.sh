@@ -246,7 +246,6 @@ state_dir = "$state"
 [firecracker]
 firecracker = "$ACC_ROOT/bin/firecracker"
 jailer = "$ACC_ROOT/bin/jailer"
-init = "$init_bin"
 
 [network]
 subnet = "172.30.0.0/16"

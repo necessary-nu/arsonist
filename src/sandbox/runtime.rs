@@ -557,7 +557,9 @@ impl SandboxManager {
         })
     }
 
-    /// Set an explicit static Linux guest init binary path for library embedders.
+    /// Boot Linux guests from the `arsonist-init` at `path`, in place of
+    /// `firecracker.init` or the one beside the running executable: an
+    /// embedding program ships its own.
     #[cfg(unix)]
     pub fn with_linux_init(mut self, path: impl Into<std::path::PathBuf>) -> Self {
         self.linux_init_path = Some(path.into());
@@ -636,14 +638,7 @@ impl SandboxManager {
         if let Some(init) = guard.as_ref() {
             return Ok(init.clone());
         }
-        let path = self
-            .linux_init_path
-            .as_deref()
-            .unwrap_or(std::path::Path::new("/proc/self/exe"));
-        let init = fs::read(path)
-            .with_context(|| format!("reading guest init binary {}", path.display()))?;
-        elf::check_static(&init)?;
-        let init = Arc::new(init);
+        let init = Arc::new(elf::load_init(self.linux_init_path.as_deref())?);
         *guard = Some(init.clone());
         Ok(init)
     }
@@ -1496,12 +1491,7 @@ memory = "2G"
     #[cfg(unix)]
     #[test]
     fn linux_init_override_reads_configured_static_elf() {
-        let mut elf = vec![0u8; 120];
-        elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
-        elf[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
-        elf[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
-        elf[0x38..0x3a].copy_from_slice(&1u16.to_le_bytes());
-        elf[64..68].copy_from_slice(&1u32.to_le_bytes());
+        let elf = crate::elf::test_elf(1, Some(crate::protocol::BOOT_PROTOCOL_VERSION));
 
         let dir = std::env::temp_dir().join(format!("arsonist-init-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();

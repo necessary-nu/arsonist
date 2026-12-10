@@ -104,6 +104,8 @@ sudo arsonist install        # enables systemd units for slots, networking, imag
 sudo arsonist status
 ```
 
+Linux guests boot `arsonist-init`, a small static program from the same release, which Arsonist looks for beside its own executable (here `/usr/local/bin/arsonist-init`) unless `[firecracker] init` names another path. Before each boot it checks that the init is static and speaks its boot protocol, and refuses to boot otherwise, so upgrade both together.
+
 The Firecracker guest kernel (`ghcr.io/necessary-nu/arsonist-kernel:latest`) is pulled automatically. If `ufw` or another default-drop firewall runs alongside Arsonist, permit forwarding on `arsonist+` (Docker's `DOCKER-USER` chain is handled automatically).
 
 #### Linux running Windows (`windows-kvm`)

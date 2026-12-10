@@ -685,6 +685,13 @@ impl_evidence (
     ), rule_versions_seen (
         {id runtime.boot.init-scope, version 0}
     )}
+    {id guest-init.host, covered_rules (
+        runtime.boot.static-init
+    ), covered_claims (
+        {impl_name main, rule runtime.boot.static-init}
+    ), rule_versions_seen (
+        {id runtime.boot.static-init, version 1}
+    )}
     {id host.config, covered_rules (
         host.config
         host.config.capacity

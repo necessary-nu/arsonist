@@ -16,7 +16,6 @@ mod ready;
 mod record;
 mod stop;
 
-use std::fs;
 use std::net::SocketAddrV4;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
@@ -274,18 +273,6 @@ fn wait_to_boot(
             return Ok(None);
         }
     }
-}
-
-fn guest_init(config: &Config) -> Result<Vec<u8>> {
-    let path = config
-        .firecracker
-        .init
-        .as_deref()
-        .unwrap_or(Path::new("/proc/self/exe"));
-    let init =
-        fs::read(path).with_context(|| format!("reading guest init binary {}", path.display()))?;
-    elf::check_static(&init)?;
-    Ok(init)
 }
 
 /// A booted unit, its tap up and the stacks lock released.
@@ -617,7 +604,7 @@ pub fn run(config_path: &Path, target: &str) -> Result<u8> {
     config.stacks()?;
     // Before any thread starts, so that every thread leaves these to it.
     let signals = Signals::listen(true)?;
-    let init = guest_init(&config)?;
+    let init = elf::load_init(config.firecracker.init.as_deref())?;
     let Some(pinned) = wait_to_boot(&config, &signals, &mut HostSystemctl, &stack, &unit)? else {
         info!("{target}: stopped before it booted");
         return Ok(0);
@@ -641,6 +628,8 @@ pub fn run(config_path: &Path, target: &str) -> Result<u8> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

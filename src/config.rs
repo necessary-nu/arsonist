@@ -113,8 +113,9 @@ impl Default for Crabapple {
 pub struct Firecracker {
     pub firecracker: PathBuf,
     pub jailer: PathBuf,
-    /// Optional path to a static Linux guest init binary. When unset,
-    /// `/proc/self/exe` is used (the standalone `arsonist` CLI default).
+    /// The Linux guests' init, a static `arsonist-init` speaking this
+    /// arsonist's boot protocol. Unset: `arsonist-init` beside the running
+    /// executable.
     pub init: Option<PathBuf>,
 }
 

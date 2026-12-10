@@ -7,6 +7,7 @@
 //! protocol carries [`BOOT_PROTOCOL_VERSION`].
 
 mod config;
+mod note;
 mod owner;
 mod relay;
 mod stdio;
@@ -15,13 +16,15 @@ pub use config::{
     GuestConfig, GuestEndpoint, GuestVolume, HostsEntry, ReadyCommand, UnitGuest, VmInfo,
     cache_subdir,
 };
+pub use note::{BootNote, NT_BOOT_PROTOCOL, boot_protocol_of};
 pub use owner::{FileOwner, GuestFile, OwnerError, VolumeOwner, VolumeRoot};
 pub use relay::{relay_child_stdio, status_code};
 pub use stdio::{MAX_FRAME, StdioFrame, read_frame, write_frame};
 
-/// Host and init MUST agree on this before a boot. Bump it whenever either
-/// side would misread what the other writes: the guest configuration, the
-/// initramfs layout, the vsock ports or the stdio framing.
+/// Host and init MUST agree on this before a boot; the init carries it as a
+/// [`BootNote`]. Bump it whenever either side would misread what the other
+/// writes: the guest configuration, the initramfs layout, the vsock ports
+/// or the stdio framing.
 pub const BOOT_PROTOCOL_VERSION: u32 = 1;
 
 /// Where the initramfs holds the config and the shared files.

@@ -3698,6 +3698,14 @@ children (
                     main ([spec:ars:req:runtime.boot.static-init])
                 }
                 deps (guest-init.binary)
+                log (
+                    {
+                        at 2026-12-10T17:11:57.095350988Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {

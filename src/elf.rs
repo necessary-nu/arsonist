@@ -1,7 +1,16 @@
-//! The guest boots this binary as its init from an initramfs that holds
-//! nothing else, so it must not need a dynamic loader or libc.
+//! The Linux guests' init, `arsonist-init`: where the host finds it, and
+//! what it checks before booting it. The guest boots it from an initramfs
+//! that holds nothing else, so it must not need a dynamic loader or libc,
+//! and it must read the boot's configuration as this arsonist writes it.
 
-use anyhow::{Result, bail};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use arsonist_boot::{BOOT_PROTOCOL_VERSION, boot_protocol_of};
+
+/// The init's file name, which the host looks for beside its own executable.
+pub const INIT_NAME: &str = "arsonist-init";
 
 const PT_INTERP: u32 = 3;
 
@@ -26,49 +35,178 @@ pub fn needs_interpreter(elf: &[u8]) -> Result<bool> {
     Ok(false)
 }
 
-// [spec:ars:req:runtime.boot.static-init]
+/// Refuse an ELF file that needs a dynamic loader.
 pub fn check_static(elf: &[u8]) -> Result<()> {
     if needs_interpreter(elf)? {
         bail!(
-            "this arsonist is dynamically linked, so it cannot be a guest's init; \
+            "it is dynamically linked, so it cannot be a guest's init; \
              use a static build (x86_64-unknown-linux-musl), as the releases are"
         );
     }
     Ok(())
 }
 
+/// Refuse anything but a static `arsonist-init` that speaks this arsonist's
+/// boot protocol.
+// [spec:ars:req:runtime.boot.static-init+1]
+pub fn check_init(elf: &[u8]) -> Result<()> {
+    check_static(elf)?;
+    match boot_protocol_of(elf) {
+        Some(version) if version == BOOT_PROTOCOL_VERSION => Ok(()),
+        Some(version) => bail!(
+            "it speaks boot protocol {version} and this arsonist {BOOT_PROTOCOL_VERSION}; \
+             use the {INIT_NAME} built with this arsonist"
+        ),
+        None => bail!(
+            "it names no boot protocol, so it is not an {INIT_NAME}; \
+             an arsonist executable cannot be a guest's init"
+        ),
+    }
+}
+
+/// Where the guest init is: `configured` (`firecracker.init`) when set,
+/// else [`INIT_NAME`] in the directory of the running executable.
+// [spec:ars:req:runtime.boot.static-init+1]
+pub fn init_path(configured: Option<&Path>) -> Result<PathBuf> {
+    if let Some(path) = configured {
+        return Ok(path.to_path_buf());
+    }
+    let exe = std::env::current_exe().context("finding the arsonist executable")?;
+    Ok(exe.with_file_name(INIT_NAME))
+}
+
+/// Read the guest init from [`init_path`] and [`check_init`] it.
+// [spec:ars:req:runtime.boot.static-init+1]
+pub fn load_init(configured: Option<&Path>) -> Result<Vec<u8>> {
+    let path = init_path(configured)?;
+    let init = match std::fs::read(&path) {
+        Ok(init) => init,
+        Err(e) if e.kind() == ErrorKind::NotFound => bail!(
+            "no guest init at {}: install the {INIT_NAME} released with this arsonist there, \
+             or set [firecracker] init to its path",
+            path.display()
+        ),
+        Err(e) => return Err(e).with_context(|| format!("reading guest init {}", path.display())),
+    };
+    check_init(&init).with_context(|| format!("guest init {}", path.display()))?;
+    Ok(init)
+}
+
+/// A minimal 64-bit little-endian ELF executable with one program header of
+/// `kind`, and when `boot_protocol` is set, a `PT_NOTE` naming it.
+#[cfg(test)]
+pub(crate) fn test_elf(kind: u32, boot_protocol: Option<u32>) -> Vec<u8> {
+    let phnum: u16 = if boot_protocol.is_some() { 2 } else { 1 };
+    let notes_at = 64 + 56 * u64::from(phnum);
+    let mut elf = vec![0u8; notes_at as usize];
+    elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    elf[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
+    elf[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
+    elf[0x38..0x3a].copy_from_slice(&phnum.to_le_bytes());
+    elf[64..68].copy_from_slice(&kind.to_le_bytes());
+    if let Some(version) = boot_protocol {
+        let note = 120;
+        elf[note..note + 4].copy_from_slice(&4u32.to_le_bytes());
+        elf[note + 8..note + 16].copy_from_slice(&notes_at.to_le_bytes());
+        elf[note + 32..note + 40].copy_from_slice(&28u64.to_le_bytes());
+        for word in [9, 4, arsonist_boot::NT_BOOT_PROTOCOL] {
+            elf.extend_from_slice(&u32::to_le_bytes(word));
+        }
+        elf.extend_from_slice(b"arsonist\0\0\0\0");
+        elf.extend_from_slice(&version.to_le_bytes());
+    }
+    elf
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // [spec:ars:req:runtime.boot.static-init/test]
+    const PT_LOAD: u32 = 1;
+
+    // [spec:ars:req:runtime.boot.static-init+1/test]
     #[cfg(target_os = "linux")]
     #[test]
     fn the_test_binary_itself_is_read() {
         let me = std::fs::read("/proc/self/exe").unwrap();
         let dynamic = needs_interpreter(&me).unwrap();
         assert_eq!(dynamic, cfg!(target_env = "gnu"));
+        assert!(check_init(&me).is_err(), "arsonist is no guest init");
     }
 
-    // [spec:ars:req:runtime.boot.static-init/test]
+    // [spec:ars:req:runtime.boot.static-init+1/test]
     #[test]
     fn interpreter_headers_require_a_dynamic_loader() {
-        let mut elf = vec![0u8; 120];
-        elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
-        elf[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
-        elf[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
-        elf[0x38..0x3a].copy_from_slice(&1u16.to_le_bytes());
-        elf[64..68].copy_from_slice(&1u32.to_le_bytes());
+        let mut elf = test_elf(PT_LOAD, None);
         assert!(check_static(&elf).is_ok());
         elf[64..68].copy_from_slice(&PT_INTERP.to_le_bytes());
         assert!(needs_interpreter(&elf).unwrap());
         assert!(check_static(&elf).is_err());
         assert!(needs_interpreter(&elf[..66]).is_err());
+        let dynamic = test_elf(PT_INTERP, Some(BOOT_PROTOCOL_VERSION));
+        let err = check_init(&dynamic).unwrap_err().to_string();
+        assert!(err.contains("dynamically linked"), "{err}");
     }
 
-    // [spec:ars:req:runtime.boot.static-init/test]
+    // [spec:ars:req:runtime.boot.static-init+1/test]
     #[test]
     fn non_elf_is_refused() {
         assert!(needs_interpreter(b"#!/bin/sh\n").is_err());
+        assert!(check_init(b"#!/bin/sh\n").is_err());
+    }
+
+    // [spec:ars:req:runtime.boot.static-init+1/test]
+    #[test]
+    fn inits_must_speak_this_boot_protocol() {
+        assert!(check_init(&test_elf(PT_LOAD, Some(BOOT_PROTOCOL_VERSION))).is_ok());
+
+        let older = test_elf(PT_LOAD, Some(BOOT_PROTOCOL_VERSION - 1));
+        let err = check_init(&older).unwrap_err().to_string();
+        let expected = format!(
+            "boot protocol {} and this arsonist {BOOT_PROTOCOL_VERSION}",
+            BOOT_PROTOCOL_VERSION - 1
+        );
+        assert!(err.contains(&expected), "{err}");
+
+        let unmarked = test_elf(PT_LOAD, None);
+        let err = check_init(&unmarked).unwrap_err().to_string();
+        assert!(err.contains("names no boot protocol"), "{err}");
+    }
+
+    // [spec:ars:req:runtime.boot.static-init+1/test]
+    #[test]
+    fn the_init_defaults_to_beside_arsonist() {
+        let configured = Path::new("/opt/cicada/arsonist-init");
+        assert_eq!(init_path(Some(configured)).unwrap(), configured);
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(
+            init_path(None).unwrap(),
+            exe.parent().unwrap().join(INIT_NAME)
+        );
+    }
+
+    // [spec:ars:req:runtime.boot.static-init+1/test]
+    #[test]
+    fn missing_and_mismatched_inits_are_named() {
+        let dir = std::env::temp_dir().join(format!("arsonist-elf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join(INIT_NAME);
+        let err = format!("{:#}", load_init(Some(&missing)).unwrap_err());
+        assert!(
+            err.contains("no guest init at") && err.contains("[firecracker] init"),
+            "{err}"
+        );
+
+        std::fs::write(&missing, test_elf(PT_LOAD, Some(BOOT_PROTOCOL_VERSION + 1))).unwrap();
+        let err = format!("{:#}", load_init(Some(&missing)).unwrap_err());
+        assert!(
+            err.starts_with(&format!("guest init {}: ", missing.display())),
+            "{err}"
+        );
+
+        let good = test_elf(PT_LOAD, Some(BOOT_PROTOCOL_VERSION));
+        std::fs::write(&missing, &good).unwrap();
+        assert_eq!(load_init(Some(&missing)).unwrap(), good);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

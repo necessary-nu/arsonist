@@ -529,14 +529,7 @@ pub fn run(config_path: &Path, slot_name: &str) -> Result<supervisor::Exit> {
     }
     crate::backend::Backend::Firecracker.check_host()?;
     let config = Config::load(config_path)?;
-    let init_path = config
-        .firecracker
-        .init
-        .as_deref()
-        .unwrap_or(Path::new("/proc/self/exe"));
-    let init = fs::read(init_path)
-        .with_context(|| format!("reading guest init binary {}", init_path.display()))?;
-    elf::check_static(&init)?;
+    let init = elf::load_init(config.firecracker.init.as_deref())?;
     let mut runtime = LinuxRuntime {
         init,
         ssh_agents: SshAgents::default(),
