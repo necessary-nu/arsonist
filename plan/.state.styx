@@ -5,7 +5,9 @@ last_sync_at 2026-12-10T18:33:37.031984248Z
 rule_versions (
     {id arrowslit.boundary, version 0}
     {id arrowslit.confinement.identity, version 0}
+    {id arrowslit.container.files, version 0}
     {id arrowslit.executor.config, version 0}
+    {id arrowslit.executor.config-stdin, version 0}
     {id arrowslit.executor.process, version 0}
     {id arrowslit.guest.job, version 0}
     {id arrowslit.guest.protocol, version 0}
@@ -228,6 +230,7 @@ rule_versions (
 derived_priorities (
     {id arrowslit.acceptance, priority 7, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.child-layer-import, priority 1, derived_at 2026-12-10T12:19:14.416842343Z}
+    {id arrowslit.container-files, priority 0, derived_at 2026-12-10T19:04:07.500799635Z}
     {id arrowslit.container-live, priority 12, derived_at 2026-12-08T18:15:46.804096833Z}
     {id arrowslit.docs, priority 13, derived_at 2026-12-08T18:24:10.06104016Z}
     {id arrowslit.env-at-rest, priority 0, derived_at 2026-12-10T18:35:19.977346029Z}
@@ -246,6 +249,7 @@ derived_priorities (
     {id arrowslit.snapshots, priority 6, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.spec, priority 0, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.unreported-exit, priority 1, derived_at 2026-12-10T12:57:47.937449665Z}
+    {id arrowslit.uvm-config-stdin, priority 1, derived_at 2026-12-10T19:04:07.500799635Z}
     {id arrowslit.win32-ffi, priority 7, derived_at 2026-12-08T15:28:10.815436289Z}
     {id arrowslit.windows-paths, priority 0, derived_at 2026-12-10T13:25:31.998458706Z}
     {id crabapple.acceptance, priority 3, derived_at 2026-12-01T17:03:01.207257Z}

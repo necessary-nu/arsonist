@@ -2509,6 +2509,41 @@ children (
                     }
                 )
             }
+
+            {
+                id arrowslit.container-files
+                title "Deliver files into Windows containers before the process starts"
+                kind @fix
+                implements {
+                    main ([spec:ars:req:arrowslit.container.files])
+                }
+                log (
+                    {
+                        at 2026-12-10T19:03:58.11680422Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Found by arrowslit.env-at-rest on jaheira-win11 (build 26200): windows-container sandbox runs and slot boots pack the files tar (inline `files` and configured `files`) but never deliver it, so the container never sees them; `type C:\\inline.txt` failed in the container. Fix both paths on a Windows host and verify live there with inline and configured files, including a nested directory and a file the process reads at start. Read the windows-kvm UVM container path too: it carries the inner config in the job's files tar, so state whether files reach the inner container there, but it cannot be run without a KVM host and UVM image. Files must not widen what reaches disk: the env-at-rest guarantee (no environment in any file) must still hold."
+                    }
+                )
+            }
+
+            {
+                id arrowslit.uvm-config-stdin
+                title "Hand UVM container configs to arrowslit over stdin"
+                kind @fix
+                implements {
+                    main ([spec:ars:req:arrowslit.executor.config-stdin])
+                }
+                deps (arrowslit.container-files)
+                log (
+                    {
+                        at 2026-12-10T19:03:58.207065792Z
+                        author "brendan@necessary.nu"
+                        kind @blocker
+                        text "The windows-container path on Windows hosts already does this (d668e82: `arrowslit -` reads the config as the first line of stdin); this node annotates those sites and fixes the remaining copy. In a windows-kvm UVM container run, the inner arrowslit config (environment included) travels in the job's files tar and the guest writes it to C:\\ProgramData\\arsonist\\uvm-sandbox\\vm.json on sandbox.ntfs.img in the host boot dir for the whole run. The fix needs windows-guest to start arrowslit with `-` and write the config line to its stdin ahead of the run's stdin (a Job protocol change), plus a UVM image rebuild. Blocked on verification: it needs a Linux KVM host with a Server 2025 UVM image, and neither this workstation (no UVM image or Server media) nor jaheira-win11 has one."
+                    }
+                )
+            }
         )
     }
 

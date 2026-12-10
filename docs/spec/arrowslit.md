@@ -94,6 +94,17 @@ how.
 > optional snapshot restore state. Malformed or incomplete configurations MUST
 > be refused before creating an HCS compute system.
 
+> [spec:ars:req:arrowslit.executor.config-stdin]
+> A `windows-container` boot's configuration carries the workload's
+> environment, so it MUST reach Arrowslit as the first line of Arrowslit's
+> stdin and MUST NOT be written to a file, on a Windows host and inside a
+> windows-kvm UVM alike.
+
+> [spec:ars:req:arrowslit.container.files]
+> In `windows-container` mode, the `files` of a slot boot or on-demand run,
+> whether configured or inline, MUST be in place inside the container before
+> its process starts.
+
 > [spec:ars:req:arrowslit.executor.process]
 > One Arrowslit execution MUST create, start, and supervise one HCS compute
 > system (`Container` with `HvRuntime` or `VirtualMachine`), returning exit
