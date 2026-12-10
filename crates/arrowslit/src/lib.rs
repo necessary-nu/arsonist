@@ -17,12 +17,43 @@ pub mod layer;
 pub mod staging;
 pub mod viosock;
 
+use std::io::BufRead;
 use std::path::PathBuf;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 pub const CONFIG_FILE: &str = "vm.json";
+
+/// The argument that has `arrowslit` read its configuration as the first
+/// line of its stdin, which keeps the configuration off the disk: a
+/// `windows-container` one carries the workload's environment, which may
+/// hold secrets.
+pub const CONFIG_FROM_STDIN: &str = "-";
+
+/// `cfg` as the line `arrowslit -` reads before relaying the rest of its
+/// stdin to the container's process.
+pub fn config_line(cfg: &Config) -> Result<Vec<u8>> {
+    // Compact JSON escapes every newline inside a string, so the only one
+    // is the terminator.
+    let mut line = serde_json::to_vec(cfg)?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+/// Read the configuration line [`config_line`] wrote, leaving the bytes
+/// after it unread in `reader`.
+pub fn read_config_line(reader: &mut impl BufRead) -> Result<Config> {
+    let mut line = Vec::new();
+    reader
+        .read_until(b'\n', &mut line)
+        .context("reading arrowslit config from stdin")?;
+    ensure!(
+        line.ends_with(b"\n"),
+        "stdin ended before a whole arrowslit config line"
+    );
+    serde_json::from_slice(&line).context("parsing arrowslit config")
+}
 
 /// Execution mode for one Arrowslit compute system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -436,6 +467,29 @@ mod tests {
         assert_eq!(ctr_doc["TerminateOnLastHandleClosed"], true);
         assert_eq!(ctr_doc["SystemType"], "Container");
         assert_eq!(ctr_doc["HvPartition"], true);
+    }
+
+    #[test]
+    fn config_line_leaves_the_rest_of_stdin() {
+        let mut ctr = sample_container();
+        ctr.container_process = Some(serde_json::json!({
+            "CommandLine": "cmd.exe",
+            "Environment": {"TOKEN": "line one\nline two"},
+        }));
+        let mut stdin = config_line(&ctr).unwrap();
+        assert_eq!(stdin.iter().filter(|b| **b == b'\n').count(), 1);
+        stdin.extend_from_slice(b"for the process\n");
+
+        let mut reader = std::io::BufReader::with_capacity(4, &stdin[..]);
+        assert_eq!(read_config_line(&mut reader).unwrap(), ctr);
+        let mut rest = String::new();
+        std::io::Read::read_to_string(&mut reader, &mut rest).unwrap();
+        assert_eq!(rest, "for the process\n");
+
+        let cut = config_line(&ctr).unwrap();
+        let err = read_config_line(&mut &cut[..cut.len() - 1]).unwrap_err();
+        assert!(format!("{err:#}").contains("stdin ended"), "{err:#}");
+        assert!(read_config_line(&mut &b"{}\n"[..]).is_err());
     }
 
     #[test]

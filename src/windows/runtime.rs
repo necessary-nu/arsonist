@@ -517,13 +517,24 @@ pub struct WindowsRuntime {
     ssh_agents: SshAgents,
 }
 
+/// Where `arrowslit` reads a boot's configuration.
+enum ExecutorInput {
+    /// A `windows-hyperv` configuration, which names only disks and IDs,
+    /// in the boot directory.
+    File(PathBuf),
+    /// A `windows-container` configuration, whose process parameters carry
+    /// the job's environment, as the line `arrowslit -` reads from stdin so
+    /// that the environment is never on disk.
+    Stdin(Vec<u8>),
+}
+
 pub struct WindowsBoot {
     backend: Backend,
     slot_name: String,
     vm_id: String,
     boot_dir: PathBuf,
     executor: PathBuf,
-    config_path: PathBuf,
+    executor_input: ExecutorInput,
     job: Job,
     files_tar: Vec<u8>,
     child: Option<Child>,
@@ -648,12 +659,15 @@ impl SupervisorRuntime for WindowsRuntime {
         } else {
             None
         };
-        if exec_cfg.mode == Mode::WindowsContainer {
+        let executor_input = if exec_cfg.mode == Mode::WindowsContainer {
             exec_cfg.container_process = Some(protocol::build_hcs_process_params(&job)?);
             exec_cfg.validate()?;
-        }
-        let config_path = boot_dir.join(arrowslit::CONFIG_FILE);
-        fs::write(&config_path, serde_json::to_vec_pretty(&exec_cfg)?)?;
+            ExecutorInput::Stdin(arrowslit::config_line(&exec_cfg)?)
+        } else {
+            let path = boot_dir.join(arrowslit::CONFIG_FILE);
+            fs::write(&path, serde_json::to_vec_pretty(&exec_cfg)?)?;
+            ExecutorInput::File(path)
+        };
 
         Ok(Some(WindowsBoot {
             backend: config.backend,
@@ -661,7 +675,7 @@ impl SupervisorRuntime for WindowsRuntime {
             vm_id,
             boot_dir,
             executor: config.arrowslit.executable.clone(),
-            config_path,
+            executor_input,
             job,
             files_tar,
             child: None,
@@ -686,19 +700,30 @@ impl SupervisorBoot for WindowsBoot {
         self.lifecycle = BootLifecycle::new(Instant::now());
 
         let mut cmd = Command::new(&self.executor);
-        cmd.arg(&self.config_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit());
+        match &self.executor_input {
+            ExecutorInput::File(path) => cmd.arg(path).stdin(Stdio::null()),
+            ExecutorInput::Stdin(_) => cmd.arg(arrowslit::CONFIG_FROM_STDIN).stdin(Stdio::piped()),
+        };
+        cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
             cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
         }
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .with_context(|| format!("starting {}", self.executor.display()))?;
+        if let ExecutorInput::Stdin(line) = &self.executor_input
+            && let Some(mut stdin) = child.stdin.take()
+        {
+            // Off the supervisor's thread: an executor that never reads
+            // would block the write once the pipe's buffer is full.
+            let line = line.clone();
+            thread::spawn(move || {
+                let _ = stdin.write_all(&line);
+            });
+        }
         self.child = Some(child);
 
         if self.backend == Backend::WindowsContainer {

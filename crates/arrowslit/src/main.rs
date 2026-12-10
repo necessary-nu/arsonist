@@ -1,5 +1,6 @@
-//! Standalone `arrowslit` executable: validates one JSON boot config and runs
-//! one HCS compute system until it stops.
+//! Standalone `arrowslit` executable: validates one JSON boot config, from a
+//! file or (`arrowslit -`) the first line of stdin, and runs one HCS compute
+//! system until it stops.
 
 use std::process::ExitCode;
 
@@ -10,7 +11,7 @@ fn run() -> anyhow::Result<i32> {
     use anyhow::{Context, bail};
     use arrowslit::confinement::apply_boot_dacl;
     use arrowslit::hcs::{HcsApi, ProcessNotStarted, verify_host_ready};
-    use arrowslit::{Config, Mode};
+    use arrowslit::{CONFIG_FROM_STDIN, Config, Mode, read_config_line};
     use windows_sys::Win32::System::Console::{
         CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_SHUTDOWN_EVENT,
         SetConsoleCtrlHandler,
@@ -30,16 +31,23 @@ fn run() -> anyhow::Result<i32> {
 
     let mut args = std::env::args_os().skip(1);
     let Some(arg) = args.next() else {
-        bail!("usage: arrowslit [--check | <vm.json>]");
+        bail!("usage: arrowslit [--check | <vm.json> | {CONFIG_FROM_STDIN}]");
     };
     if arg == "--check" {
         verify_host_ready()?;
         return Ok(0);
     }
 
-    let raw = std::fs::read(&arg)
-        .with_context(|| format!("reading {}", std::path::Path::new(&arg).display()))?;
-    let cfg: Config = serde_json::from_slice(&raw).context("parsing arrowslit config")?;
+    let cfg: Config = if arg == CONFIG_FROM_STDIN {
+        // Through the global stdin buffer, which keeps what follows the
+        // line for the container process's stdin relay; a reader of its
+        // own would swallow those bytes.
+        read_config_line(&mut std::io::stdin().lock())?
+    } else {
+        let raw = std::fs::read(&arg)
+            .with_context(|| format!("reading {}", std::path::Path::new(&arg).display()))?;
+        serde_json::from_slice(&raw).context("parsing arrowslit config")?
+    };
     cfg.validate()?;
 
     // SAFETY: `on_ctrl` matches Win32 `PHANDLER_ROUTINE` and only sets an AtomicBool.

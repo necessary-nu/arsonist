@@ -214,12 +214,20 @@ pub fn build_sandbox_plan(
     Ok((exec_cfg, job))
 }
 
-/// Pipe a `windows-container` `arrowslit.exe` child's stdin/stdout/stderr
-/// through `RunIo`, returning stdout/stderr pump handles to join on exit.
-pub fn relay_process_io(child: &mut Child, mut io: RunIo) -> Vec<JoinHandle<()>> {
+/// Pipe a `windows-container` `arrowslit -` child's stdin/stdout/stderr
+/// through `RunIo`, its stdin opening with `config_line`, returning
+/// stdout/stderr pump handles to join on exit.
+pub fn relay_process_io(
+    child: &mut Child,
+    config_line: Vec<u8>,
+    mut io: RunIo,
+) -> Vec<JoinHandle<()>> {
     if let Some(mut child_stdin) = child.stdin.take() {
         let rx = io.stdin.take();
         thread::spawn(move || {
+            if child_stdin.write_all(&config_line).is_err() {
+                return;
+            }
             if let Some(rx) = rx {
                 while let Ok(item) = rx.recv() {
                     match item {
@@ -465,13 +473,10 @@ pub fn run(
         if exec_cfg.mode == Mode::WindowsContainer {
             exec_cfg.container_process = Some(build_hcs_process_params(&job)?);
             exec_cfg.validate()?;
+            return run_container_sandbox(config, &exec_cfg, validated, io, cancel);
         }
         let config_path = boot_dir.join(arrowslit::CONFIG_FILE);
         fs::write(&config_path, serde_json::to_vec_pretty(&exec_cfg)?)?;
-
-        if config.backend == Backend::WindowsContainer {
-            return run_container_sandbox(config, &config_path, validated, io, cancel);
-        }
         run_hyperv_sandbox(
             config,
             &boot_dir,
@@ -492,15 +497,19 @@ pub fn run(
     result
 }
 
+/// Run a `windows-container` sandbox, whose configuration carries the run's
+/// environment in its process parameters and so goes to `arrowslit` over
+/// stdin, never through the boot directory.
 fn run_container_sandbox(
     config: &Config,
-    config_path: &Path,
+    exec_cfg: &ExecutorConfig,
     validated: &ValidatedRun,
     io: RunIo,
     cancel: &CancelToken,
 ) -> Result<RunOutcome> {
+    let config_line = arrowslit::config_line(exec_cfg)?;
     let mut cmd = Command::new(&config.arrowslit.executable);
-    cmd.arg(config_path)
+    cmd.arg(arrowslit::CONFIG_FROM_STDIN)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -513,7 +522,7 @@ fn run_container_sandbox(
     let mut child = cmd
         .spawn()
         .with_context(|| format!("starting {}", config.arrowslit.executable.display()))?;
-    let io_joins = relay_process_io(&mut child, io);
+    let io_joins = relay_process_io(&mut child, config_line, io);
 
     let mut stop_ctrl = StopController::new(Instant::now() + validated.timeout, DISPOSE_GRACE);
     let exit_code = loop {
@@ -930,6 +939,7 @@ mod tests {
 
         let joins = relay_process_io(
             &mut child,
+            b"{\"config\":1}\n".to_vec(),
             RunIo {
                 stdin: Some(rx),
                 on_stdout: Box::new(move |b| out_c.lock().unwrap().extend_from_slice(b)),
@@ -940,7 +950,7 @@ mod tests {
         for j in joins {
             j.join().unwrap();
         }
-        assert_eq!(*stdout.lock().unwrap(), b"hi-proc");
+        assert_eq!(*stdout.lock().unwrap(), b"{\"config\":1}\nhi-proc");
 
         // Verify framed HV stdio relay over loopback TCP.
         let srv = TcpListener::bind("127.0.0.1:0").unwrap();

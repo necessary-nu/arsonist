@@ -325,14 +325,24 @@ daemon creates it exclusively (`O_EXCL`, so nothing planted in its place is
 written through) with mode `0400`, gives it to the run's UID before writing
 a byte, and deletes it as soon as Firecracker's API reports the instance
 `Running`, by which time Firecracker has loaded it into guest memory; the
-jail's removal takes it with the rest if the VM never gets that far. The
-other backends keep no copy on disk but one: macOS hands the job to the
-guest over the Link's control connection, and `windows-hyperv` and
-`windows-kvm` over their control channels, all from memory, but a
-`windows-container` run's environment is in the HCS process parameters of
-the `arrowslit` config in its boot directory (`<state_dir>\sandbox\boots\
-<lease>`) for as long as the run lasts, readable by what can read the state
-directory.
+jail's removal takes it with the rest if the VM never gets that far. macOS
+hands the job to the guest over the Link's control connection, and
+`windows-hyperv` and `windows-kvm` over their control channels, all from
+memory. A `windows-container` run's environment is in the HCS process
+parameters of its `arrowslit` config, so the daemon starts `arrowslit -`
+and writes that config to its stdin as one JSON line ahead of the run's
+own stdin: `arrowslit` reads the line before it creates the compute system
+and relays what follows to the process, and the boot directory
+(`<state_dir>\sandbox\boots\<lease>`) holds only the container's sandbox
+layer. A slot's container boots the same way; a `windows-hyperv` config,
+which names only disks and IDs, stays a file there.
+
+One copy is still on disk: a `windows-kvm` run of a Windows container
+image sends its Utility VM the inner `arrowslit` config, environment
+included, among the job's files, and the guest writes it to
+`C:\ProgramData\arsonist\uvm-sandbox\vm.json` on the run's sandbox disk,
+`sandbox.ntfs.img` in the boot directory, given to the UID QEMU runs as,
+until the boot directory goes.
 
 A run gets the host's SSH signing agent (`[ssh_agent]`) only when its peer
 may sign with it: root, the daemon's own UID, or a UID in `[sandbox]

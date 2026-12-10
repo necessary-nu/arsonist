@@ -122,7 +122,11 @@ ones; nothing is deleted.
 - `crates/arrowslit`: Minimal Windows HCS executor library + CLI (`arrowslit`)
   that validates one JSON boot config, runs one compute system (`container` or
   `hyperv`), handles drain/save/terminate signals, and exits with the compute
-  system's status. Pure config/schema/policy types compile on all targets so
+  system's status. On a Windows host Arsonist hands a `container` config,
+  whose process parameters carry the workload's environment, to
+  `arrowslit -` as the first line of its stdin, ahead of the stdin it relays
+  to the process, and never writes it to disk; a `hyperv` config is a file
+  in the boot directory. Pure config/schema/policy types compile on all targets so
   `cargo test` runs on Linux and macOS; Win32 FFI calls compile under
   `#[cfg(windows)]`:
   - `hcs.rs`: `computecore.dll` compute system lifecycle, `HcsCreateProcess`

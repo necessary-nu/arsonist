@@ -399,6 +399,7 @@ assertions (
     {id arrowslit.child-layer-import, kind @complete, author "brendan@necessary.nu", at 2026-12-10T13:06:20.198651745Z}
     {id arrowslit.container-live, kind @complete, author "brendan@necessary.nu", at 2026-12-08T17:48:23.841856004Z}
     {id arrowslit.docs, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:24:00.170214373Z}
+    {id arrowslit.env-at-rest, kind @complete, author "brendan@necessary.nu", at 2026-12-10T19:01:15.475637108Z}
     {id arrowslit.guest-wiring, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:30:19.249582612Z}
     {id arrowslit.host-wiring, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:34:43.993994417Z}
     {id arrowslit.snapshot-wiring, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:39:22.50921044Z}

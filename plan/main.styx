@@ -2485,6 +2485,29 @@ children (
                 id arrowslit.env-at-rest
                 title "Keep Windows container run environments out of files on disk"
                 kind @fix
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T18:35:43.28369867Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T19:01:13.836349551Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Windows evidence (jaheira-win11, Windows 11 build 26200, mcr.microsoft.com/windows/nanoserver:ltsc2025 pulled into a scratch state dir C:\\ers). Native clippy --workspace --all-targets -D warnings is clean with and without --features windows-vm-tests; cargo test -p arrowslit --lib (28) and cargo test --lib windows:: (48) pass on the host. Live sandbox run (arsonist run --direct --network none, env ARS_SECRET=<random marker>): arrowslit ran as `arrowslit.exe -`, the boot dir held only sandbox\\layerchain.json and sandbox\\sandbox.vhdx, and a scan of every file under the state dir (8984 files, 1067 MiB, marker searched as UTF-8 and UTF-16LE, no unreadable files) while the process waited on stdin found no copy; the process saw ARS_SECRET equal to the marker, then read a stdin line sent after the config line and exited 0. Live slot boot (slot run win-1, marker as a runner env_files agent key): `arrowslit.exe -`, the job saw the key, 0 hits in the state dir while it ran. Control with the pre-fix binaries: the same two runs found the marker in sandbox\\boots\\sandbox-1\\vm.json and boots\\win-1\\vm.json while running. Left as found: a windows-kvm run of a Windows container image still sends the inner arrowslit config (environment included) as a job file that the UVM guest writes to C:\\ProgramData\\arsonist\\uvm-sandbox\\vm.json on sandbox.ntfs.img in the host boot dir (now stated in docs/design/sandbox.md); fixing it needs the guest to feed arrowslit's stdin and a UVM image rebuild. Also found: windows-container sandbox runs and slots silently drop inline `files` and config `files` (the tar is packed but never delivered; verified live, `type C:\\inline.txt` fails in the container), so no files reach disk there but none reach the guest either."
+                    }
+
+                    {
+                        at 2026-12-10T19:01:15.475637108Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }
