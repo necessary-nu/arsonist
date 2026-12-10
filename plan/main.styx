@@ -160,7 +160,7 @@ children (
                 implements {
                     main ([spec:ars:req:host.network.stack-taps])
                 }
-                deps (host.tap-source-check)
+                deps (host.tap-source-check security-hardening.linux-network-isolation)
                 log (
                     {
                         at 2026-12-10T08:00:41.416653146Z
@@ -2548,6 +2548,7 @@ children (
                         [spec:ars:syn:stack.file.syntax]
                         [spec:ars:req:stack.host]
                         [spec:ars:req:stack.address]
+                        [spec:ars:req:stack.grants]
                     )
                 }
                 deps (stacks.spec)
@@ -2583,7 +2584,7 @@ children (
                 implements {
                     main ([spec:ars:req:stack.images])
                 }
-                deps (stacks.file)
+                deps (stacks.file security-hardening.image-reference-identity)
             }
 
             {

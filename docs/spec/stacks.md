@@ -49,6 +49,17 @@ publishes and the links other units declare. The
 > own configuration, `stack up` MUST also refuse a subnet that overlaps an
 > IPv4 address or route the host has outside stack taps.
 
+> [spec:ars:req:stack.grants]
+> A stack file is the application's request; the host configuration bounds
+> it. `stack up` MUST refuse a stack that has no `[stacks.grants.<name>]`
+> table, and MUST refuse one whose units publish a host port and protocol
+> missing from the grant's `publish`, use `egress` when the grant's
+> `egress` is not true, together exceed the grant's `vcpus`, `memory` or
+> `volumes` totals, or name a host path in `files` or `env_files` that does
+> not resolve, after following symbolic links, inside one of the grant's
+> `paths`. Preparation MUST repeat the path check when it reads each file
+> at boot.
+
 > [spec:ars:req:stack.address]
 > Each unit occupies one /30 block of `stacks.subnet`, with the host on the
 > first usable address and the guest on the second, the tap
@@ -70,11 +81,13 @@ publishes and the links other units declare. The
 > tap whose IPv4 source is not the unit's guest address. Slots and sandbox
 > runs MUST NOT reach a unit's guest address directly.
 
-> [spec:ars:req:stack.network.modes]
+> [spec:ars:req:stack.network.modes+1]
 > A unit's `network` is `none` by default, which lets it open connections
-> only along its links. With `egress` it may also open connections out of
-> the uplink, masqueraded, and to published ports through the host's own
-> addresses.
+> only along its links. With `egress` it may also open connections to
+> public unicast IPv4 destinations out of the uplink, masqueraded, and to
+> published ports through the host's own addresses. Private, special-purpose
+> and directly connected uplink networks MUST stay unreachable in both
+> modes, and a unit's tap MUST carry no IPv6.
 
 > [spec:ars:req:stack.network.publish]
 > A service's `publish` entries have the form `[HOSTPORT:]PORT/PROTO`, with

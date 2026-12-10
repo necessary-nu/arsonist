@@ -61,7 +61,7 @@ rule_versions (
     {id host.network.rule-lifecycle, version 0}
     {id host.network.slot-link, version 0}
     {id host.network.source-check, version 0}
-    {id host.network.stack-taps, version 0}
+    {id host.network.stack-taps, version 1}
     {id host.network.uplink, version 0}
     {id host.operations, version 0}
     {id host.operations.image-timer, version 0}
@@ -155,6 +155,7 @@ rule_versions (
     {id stack.file.syntax, version 0}
     {id stack.files, version 0}
     {id stack.files.at-rest, version 0}
+    {id stack.grants, version 0}
     {id stack.guest, version 0}
     {id stack.host, version 0}
     {id stack.identity, version 0}
@@ -163,7 +164,7 @@ rule_versions (
     {id stack.logs, version 0}
     {id stack.network.isolation, version 0}
     {id stack.network.links, version 0}
-    {id stack.network.modes, version 0}
+    {id stack.network.modes, version 1}
     {id stack.network.publish, version 0}
     {id stack.network.rules, version 0}
     {id stack.ready, version 0}

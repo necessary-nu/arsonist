@@ -82,11 +82,13 @@
 > special-address denials. IPv6 MUST either be disabled on both ends of a tap
 > or filtered to the same isolation boundary.
 
-> [spec:ars:req:host.network.stack-taps]
+> [spec:ars:req:host.network.stack-taps+1]
 > As the one exception to the restrictions on slot traffic, the slot rules
-> MUST NOT drop traffic between a slot or sandbox run's tap and a stack
-> unit's `arsvc` tap, in either direction. The stack table, which another
-> Arsonist revision may own, decides that traffic.
+> MUST NOT drop a connection from a slot or sandbox run's tap whose
+> destination the stack table translated to a stack unit's `arsvc` tap, nor
+> that connection's replies. They MUST drop every other packet between a
+> slot or sandbox run's tap and an `arsvc` tap, so that no slot reaches a
+> unit's guest address directly, even while the stack table is absent.
 
 > [spec:ars:sem:host.network.uplink]
 > An explicit `network.uplink` selects the named interface. Otherwise the host

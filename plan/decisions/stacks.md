@@ -12,6 +12,7 @@ scope {
         [spec:ars:syn:stack.file.syntax]
         [spec:ars:req:stack.file.command]
         [spec:ars:req:stack.host]
+        [spec:ars:req:stack.grants]
         [spec:ars:def:stack.units]
         [spec:ars:req:stack.ready]
         [spec:ars:req:stack.cli.up]
@@ -30,11 +31,12 @@ alternatives (
     {option "Read docker compose files.", rejected_because "Compose semantics rest on Docker networks, image builds, variable interpolation and shared volumes, none of which carry over to isolated VMs."}
     {option "Interpolate variables into stack files.", rejected_because "It moves secrets into environment variables and makes the file a host runs differ from the file the application ships. Secrets come from files; a better mechanism will be designed when one is needed."}
     {option "Build images from a Dockerfile during stack up.", rejected_because "Arsonist runs images; CI builds them."}
+    {option "Trust the stack file for host ports, host paths and resources.", rejected_because "The file comes from the application, while stack up runs as root: it could publish over the host's SSH port, copy any host file into a VM it controls, or exhaust the host's disk and memory."}
 )
 consequences {
     accepted (
         "A stack file names a stack and its services and jobs; relative host paths resolve against the file's directory."
-        "The host only grants stacks an address range and a UID range in its own configuration, and may run stacks with no pools."
+        "The host grants stacks an address range, a UID range and a kernel, and grants each stack by name the host ports it may publish, the host paths its files may come from, whether it may reach the internet, and its vCPU, memory and volume totals. A stack file cannot exceed its grant. The host may run stacks with no pools."
         "Addresses are assigned on first registration and kept, so a stack file stays portable between hosts; an explicit address overrides the assignment."
         "stack up restarts only services whose resolved definition changed; units read the registered definition, never the file."
         "Jobs and readiness checks replace compose's one-shot containers, health checks and depends_on conditions."

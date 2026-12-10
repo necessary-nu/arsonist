@@ -42,9 +42,24 @@ kernel = "ghcr.io/necessary-nu/arsonist-kernel@sha256:…"
 subnet = "172.31.0.0/24"   # 64 units; must not overlap network.subnet
 uid_base = 800000          # 800000..800063 for this subnet
 
+[stacks.grants.cicada]
+publish = ["80/tcp", "443/tcp", "8433/tcp", "4433/udp", "4434/udp"]
+paths = ["/etc/cicada", "/opt/cicada/bundle"]
+egress = true
+vcpus = 12
+memory = "16G"
+volumes = "400G"
+
 [images]
 auth_file = "/etc/arsonist/auth.json"   # the default; pools use it too
 ```
+
+A stack file comes from the application, but `stack up` runs as root, so
+the host grants each stack by name what it may claim: host ports to
+publish, host directories its `files` and `env_files` may read from (checked
+after resolving symbolic links, at `stack up` and again at every boot),
+whether any unit may use `egress`, and totals for vCPUs, memory and volume
+sizes. `stack up` refuses a stack without a grant or beyond it.
 
 A host with a `[stacks]` table needs no pools. Stacks need the Firecracker
 backend. The kernel is pinned like unit images, so a stack's kernel changes
@@ -179,14 +194,21 @@ there whatever the stack table says:
 
 ```text
 table ip arsonist   # the slot table
-  iifname "arsonist*" oifname != "vmbr0" oifname != "arsvc*" drop
-  oifname "arsonist*" iifname != "vmbr0" iifname != "arsvc*" drop
+  iifname "arsonist*" oifname "arsvc*" ct status dnat accept
+  iifname "arsvc*" oifname "arsonist*" ct status dnat ct state established,related accept
+  iifname "arsonist*" oifname != "vmbr0" drop
+  oifname "arsonist*" iifname != "vmbr0" drop
 ```
 
-The stack table then decides that traffic: DNAT'd connections to published
-ports and their replies pass, and everything else between slot and stack
-taps is dropped. A unit refuses to boot while the stack table is absent,
+Only connections the stack table translated pass the slot table, so a slot
+that dials a unit's guest address is dropped there even if the stack table
+is missing. The stack table then checks the translated connection against
+the published ports a second time. A unit refuses to boot while the stack table is absent,
 so an `arsvc` tap never exists without the rules that confine it.
+
+Egress units reach public unicast IPv4 only: the stack table drops their
+traffic to private, special-purpose and directly connected uplink networks,
+as the slot rules do for builders, and unit taps have IPv6 disabled.
 
 Published ports are IPv4 only. The host itself reaches units at their guest
 addresses; DNAT does not apply to traffic the host originates.
