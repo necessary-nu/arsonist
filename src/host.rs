@@ -13,13 +13,12 @@ use crate::cmd::Cmd;
 use crate::config::Config;
 #[cfg(unix)]
 use crate::config::DEFAULT_CONFIG_PATH;
+use crate::elf;
 #[cfg(target_os = "linux")]
 use crate::firecracker;
 use crate::registry::{Credential, Credentials};
 use crate::slot::{cache_paths, ext4_usage};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use crate::warn;
-use crate::{images, info, systemd};
+use crate::{images, info, systemd, warn};
 
 #[cfg(target_os = "linux")]
 const BIN_DIR: &str = "/usr/local/bin";
@@ -66,8 +65,9 @@ pub fn install(config: &Config, print: bool) -> Result<()> {
 }
 
 /// Install what a host needs, and an example config if there is none.
+/// `init` replaces the guest init this build carries.
 // [spec:ars:req:host.operations.setup]
-pub fn setup(config_path: &Path) -> Result<()> {
+pub fn setup(config_path: &Path, init: Option<&Path>) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         crate::backend::Backend::Firecracker.check_host()?;
@@ -90,6 +90,14 @@ pub fn setup(config_path: &Path) -> Result<()> {
             );
         }
         firecracker::install(Path::new(BIN_DIR))?;
+        install_init(init)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    if let Some(init) = init {
+        warn!(
+            "ignoring --init {}: only Linux guests boot it",
+            init.display()
+        );
     }
     #[cfg(target_os = "macos")]
     crate::backend::Backend::Crabapple.check_host()?;
@@ -126,6 +134,32 @@ pub fn setup(config_path: &Path) -> Result<()> {
         let loaded = Config::load(config_path).ok();
         crate::windows::service::check_setup_prerequisites(loaded.as_ref())?;
     }
+    Ok(())
+}
+
+/// Put the guests' init beside this executable: `from`, else the one this
+/// build carries. A build that carries none only checks the one there.
+#[cfg(target_os = "linux")]
+fn install_init(from: Option<&Path>) -> Result<()> {
+    let dest = elf::init_path(None)?;
+    let init = match (from, elf::BUILT_WITH_INIT) {
+        (Some(from), _) => fs::read(from).with_context(|| format!("reading {}", from.display()))?,
+        (None, Some(init)) => init.to_vec(),
+        (None, None) => {
+            match elf::load_init(Some(&dest)) {
+                Ok(_) => info!("guest init {}", elf::describe_init(&dest)),
+                Err(e) => warn!(
+                    "{e:#}; this arsonist was built without an init to install, \
+                     so pass one with `arsonist setup --init PATH`"
+                ),
+            }
+            return Ok(());
+        }
+    };
+    let installed = elf::install_init(&init, &dest)
+        .with_context(|| format!("installing the guest init at {}", dest.display()))?;
+    let verb = if installed { "installed" } else { "kept" };
+    info!("{verb} guest init {}", elf::describe_init(&dest));
     Ok(())
 }
 
@@ -357,6 +391,10 @@ pub fn status(config: &Config) -> Result<()> {
                 |k| k.meta.image
             )
         );
+    }
+    if config.backend == Backend::Firecracker || config.stacks.is_some() {
+        let init = elf::init_path(config.firecracker.init.as_deref())?;
+        println!("init    {}", elf::describe_init(&init));
     }
     for pool in config.pools.values() {
         let image = images::current_image(config, &pool.image)?;

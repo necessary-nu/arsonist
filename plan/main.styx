@@ -3713,6 +3713,22 @@ children (
                 title "Build, install and release arsonist-init beside arsonist"
                 kind @build
                 deps (guest-init.host)
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T17:21:02.109430269Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T17:28:14.437261734Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

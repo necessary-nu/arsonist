@@ -15,12 +15,21 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo test --workspace --locked
+      # The guests' init first, so that arsonist can carry it for `arsonist setup`.
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p arsonist-init
+      - run: mkdir -p dist && cp target/x86_64-unknown-linux-musl/release/arsonist-init dist/arsonist-init-x86_64-linux
+      # The host refuses a guest init with a program interpreter.
+      - run: "! readelf -lW dist/arsonist-init-x86_64-linux | grep -q INTERP"
       - run: cargo build --workspace --release --locked --target x86_64-unknown-linux-musl
+        env:
+          ARSONIST_INIT: ${{ github.workspace }}/dist/arsonist-init-x86_64-linux
       - run: |
-          mkdir -p dist
           for bin in arsonist bao-ssh-agent; do
             cp "target/x86_64-unknown-linux-musl/release/$bin" "dist/$bin-x86_64-linux"
-            (cd dist && sha256sum "$bin-x86_64-linux" > "$bin-x86_64-linux.sha256")
+          done
+          cd dist
+          for bin in arsonist arsonist-init bao-ssh-agent; do
+            sha256sum "$bin-x86_64-linux" > "$bin-x86_64-linux.sha256"
           done
       - uses: actions/upload-artifact@v7
         with:

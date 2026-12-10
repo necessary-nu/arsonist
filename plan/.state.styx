@@ -456,6 +456,7 @@ assertions (
     {id windows-kvm.strip-extra-services, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:33:02.279023616Z}
     {id windows-kvm.trim-q35-devices, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:26:26.368598042Z}
     {id windows-kvm.uvm-builder-fixes, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:21:36.13452374Z}
+    {id guest-init.release, kind @complete, author "brendan@necessary.nu", at 2026-12-10T17:28:14.437261734Z}
 )
 
 impl_evidence (

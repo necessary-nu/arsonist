@@ -96,7 +96,7 @@ Requires `x86_64` Linux with `/dev/kvm`, systemd (cgroup v2), and `apt` (Debian/
 ```sh
 gh release download --repo necessary-nu/arsonist --pattern arsonist-x86_64-linux
 sudo install -m 755 arsonist-x86_64-linux /usr/local/bin/arsonist
-sudo arsonist setup          # installs dependencies, pinned Firecracker, and example config
+sudo arsonist setup          # installs dependencies, pinned Firecracker, arsonist-init, and example config
 sudoedit /etc/arsonist/config.toml
 echo -n "$RUNNER_TOKEN" | sudo install -m 600 /dev/stdin /etc/arsonist/agent-token
 echo -n "$GHCR_TOKEN"   | sudo arsonist auth login ghcr.io -u <user>   # private registries only
@@ -104,7 +104,7 @@ sudo arsonist install        # enables systemd units for slots, networking, imag
 sudo arsonist status
 ```
 
-Linux guests boot `arsonist-init`, a small static program from the same release, which Arsonist looks for beside its own executable (here `/usr/local/bin/arsonist-init`) unless `[firecracker] init` names another path. Before each boot it checks that the init is static and speaks its boot protocol, and refuses to boot otherwise, so upgrade both together.
+Linux guests boot `arsonist-init`, a small static program from the same release, which Arsonist looks for beside its own executable (here `/usr/local/bin/arsonist-init`) unless `[firecracker] init` names another path. Before each boot it checks that the init is static and speaks its boot protocol, and refuses to boot otherwise. The release's `arsonist` carries its `arsonist-init`, and `arsonist setup` installs it beside itself, so run `arsonist setup` again after upgrading; `arsonist status` shows the init and its boot protocol. Each release also publishes `arsonist-init-x86_64-linux` on its own, for a program that embeds Arsonist to ship and name with `[firecracker] init` (or `SandboxManager::with_linux_init`), and `arsonist setup --init PATH` installs a given build instead.
 
 The Firecracker guest kernel (`ghcr.io/necessary-nu/arsonist-kernel:latest`) is pulled automatically. If `ufw` or another default-drop firewall runs alongside Arsonist, permit forwarding on `arsonist+` (Docker's `DOCKER-USER` chain is handled automatically).
 
@@ -258,8 +258,9 @@ nplan check
 # Cross-check the Windows target from Linux/macOS (requires x86_64-pc-windows-msvc rustup target)
 cargo clippy --workspace --target x86_64-pc-windows-msvc --all-targets -- -D warnings
 
-# Build the static guest init
+# Build the static guest init, and an arsonist that carries it for `arsonist setup`, as releases do
 cargo build --locked -p arsonist-init --target x86_64-unknown-linux-musl
+ARSONIST_INIT=$PWD/target/x86_64-unknown-linux-musl/debug/arsonist-init cargo build --locked -p arsonist
 
 # Cross-compile static Linux binaries from macOS
 cargo zigbuild --workspace --locked --target x86_64-unknown-linux-musl

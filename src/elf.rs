@@ -3,7 +3,10 @@
 //! that holds nothing else, so it must not need a dynamic loader or libc,
 //! and it must read the boot's configuration as this arsonist writes it.
 
+use std::fs;
 use std::io::ErrorKind;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -11,6 +14,15 @@ use arsonist_boot::{BOOT_PROTOCOL_VERSION, boot_protocol_of};
 
 /// The init's file name, which the host looks for beside its own executable.
 pub const INIT_NAME: &str = "arsonist-init";
+
+/// The `arsonist-init` this arsonist was built with, for `arsonist setup`
+/// to install, when the build named one in `ARSONIST_INIT` as release
+/// builds do.
+#[cfg(arsonist_embedded_init)]
+pub const BUILT_WITH_INIT: Option<&[u8]> =
+    Some(include_bytes!(concat!(env!("OUT_DIR"), "/arsonist-init")));
+#[cfg(not(arsonist_embedded_init))]
+pub const BUILT_WITH_INIT: Option<&[u8]> = None;
 
 const PT_INTERP: u32 = 3;
 
@@ -79,7 +91,7 @@ pub fn init_path(configured: Option<&Path>) -> Result<PathBuf> {
 // [spec:ars:req:runtime.boot.static-init+1]
 pub fn load_init(configured: Option<&Path>) -> Result<Vec<u8>> {
     let path = init_path(configured)?;
-    let init = match std::fs::read(&path) {
+    let init = match fs::read(&path) {
         Ok(init) => init,
         Err(e) if e.kind() == ErrorKind::NotFound => bail!(
             "no guest init at {}: install the {INIT_NAME} released with this arsonist there, \
@@ -90,6 +102,34 @@ pub fn load_init(configured: Option<&Path>) -> Result<Vec<u8>> {
     };
     check_init(&init).with_context(|| format!("guest init {}", path.display()))?;
     Ok(init)
+}
+
+/// [`check_init`] `init` and put it at `dest`, renaming it into place so
+/// that a boot never reads half of it. False when `dest` already held it.
+pub fn install_init(init: &[u8], dest: &Path) -> Result<bool> {
+    check_init(init)?;
+    if fs::read(dest).is_ok_and(|have| have == init) {
+        return Ok(false);
+    }
+    let tmp = dest.with_file_name(format!(".{INIT_NAME}.new"));
+    fs::write(&tmp, init).with_context(|| format!("writing {}", tmp.display()))?;
+    #[cfg(unix)]
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
+    fs::rename(&tmp, dest).with_context(|| format!("installing {}", dest.display()))?;
+    Ok(true)
+}
+
+/// The init at `path` as `arsonist status` reports it: the boot protocol
+/// it speaks, or why the host would refuse to boot it.
+pub fn describe_init(path: &Path) -> String {
+    match fs::read(path) {
+        Ok(init) => match check_init(&init) {
+            Ok(()) => format!("{}, boot protocol {BOOT_PROTOCOL_VERSION}", path.display()),
+            Err(e) => format!("{}, unusable: {e:#}", path.display()),
+        },
+        Err(e) if e.kind() == ErrorKind::NotFound => format!("{}, missing", path.display()),
+        Err(e) => format!("{}, unreadable: {e}", path.display()),
+    }
 }
 
 /// A minimal 64-bit little-endian ELF executable with one program header of
@@ -183,6 +223,43 @@ mod tests {
             init_path(None).unwrap(),
             exe.parent().unwrap().join(INIT_NAME)
         );
+    }
+
+    #[test]
+    fn a_carried_init_is_one_the_host_boots() {
+        if let Some(init) = BUILT_WITH_INIT {
+            check_init(init).unwrap();
+        }
+    }
+
+    #[test]
+    fn installs_replace_only_a_different_init() {
+        let dir = std::env::temp_dir().join(format!("arsonist-install-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join(INIT_NAME);
+        assert_eq!(describe_init(&dest), format!("{}, missing", dest.display()));
+
+        let unmarked = test_elf(PT_LOAD, None);
+        assert!(install_init(&unmarked, &dest).is_err());
+        assert!(!dest.exists());
+
+        let init = test_elf(PT_LOAD, Some(BOOT_PROTOCOL_VERSION));
+        assert!(install_init(&init, &dest).unwrap());
+        assert!(!install_init(&init, &dest).unwrap());
+        assert_eq!(fs::read(&dest).unwrap(), init);
+        #[cfg(unix)]
+        assert_eq!(
+            fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(
+            describe_init(&dest),
+            format!("{}, boot protocol {BOOT_PROTOCOL_VERSION}", dest.display())
+        );
+
+        fs::write(&dest, test_elf(PT_LOAD, Some(BOOT_PROTOCOL_VERSION + 1))).unwrap();
+        assert!(describe_init(&dest).contains(", unusable: it speaks boot protocol"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     // [spec:ars:req:runtime.boot.static-init+1/test]

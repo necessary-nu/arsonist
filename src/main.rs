@@ -41,7 +41,12 @@ enum Command {
     #[cfg(windows)]
     WindowsGuest,
     /// Install what the host needs, and an example config.
-    Setup,
+    Setup {
+        /// On Linux, install this arsonist-init beside arsonist in place of
+        /// the one this build carries.
+        #[arg(long)]
+        init: Option<PathBuf>,
+    },
     /// Run exactly the configured slots: systemd units on Linux, launchd
     /// daemons on macOS.
     Install {
@@ -475,7 +480,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::MacosGuest { interface } => arsonist::apple::guest::run(&interface),
         #[cfg(windows)]
         Command::WindowsGuest => arsonist::windows::guest::run(),
-        Command::Setup => host::setup(&cli.config),
+        Command::Setup { init } => host::setup(&cli.config, init.as_deref()),
         Command::Install { print } => host::install(&Config::load(&cli.config)?, print),
         Command::Status => {
             die_on_broken_pipe();
