@@ -29,7 +29,7 @@ pub const KERNEL_FILE: &str = "vmlinux";
 pub const ROOTFS_FILE: &str = "rootfs.erofs";
 pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-// [spec:ars:def:images.versions.directory+2]
+// [spec:ars:def:images.versions.directory+3]
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
     /// `registry/repository@sha256:…`
@@ -106,7 +106,7 @@ pub fn kernel_dir(config: &Config) -> PathBuf {
 /// A registry image with its registry and repository spelled out, `latest`
 /// when it names neither tag nor digest, and its digest kept; a local image
 /// as written.
-// [spec:ars:def:images.versions.directory+2]
+// [spec:ars:def:images.versions.directory+3]
 pub fn canonical_reference(image: &str) -> Result<String> {
     if is_local(image) {
         check_local(image)?;
@@ -127,7 +127,7 @@ const KEY_HINT_LEN: usize = 48;
 /// A readable hint, then the SHA-256 of the complete canonical reference.
 /// An invalid reference is hashed as written: every canonical reference is
 /// valid, so it cannot collide with one, and nothing is converted for it.
-// [spec:ars:def:images.versions.directory+2]
+// [spec:ars:def:images.versions.directory+3]
 // [spec:ars:req:images.versions.identity]
 fn ref_key(image: &str) -> String {
     let canonical = canonical_reference(image).unwrap_or_else(|_| image.to_string());
@@ -163,7 +163,7 @@ fn is_ref_key(name: &str) -> bool {
 }
 
 /// One directory per complete canonical reference, tag and digest included.
-// [spec:ars:def:images.versions.directory+2]
+// [spec:ars:def:images.versions.directory+3]
 // [spec:ars:req:images.versions.identity]
 pub fn image_dir(config: &Config, image: &str) -> PathBuf {
     config.state_dir.join("images").join(ref_key(image))
@@ -884,7 +884,7 @@ mod tests {
         }
     }
 
-    // [spec:ars:def:images.versions.directory+2/test]
+    // [spec:ars:def:images.versions.directory+3/test]
     // [spec:ars:req:images.versions.identity/test]
     #[test]
     fn each_canonical_reference_gets_its_own_directory() {
@@ -964,6 +964,29 @@ mod tests {
         assert_eq!(parsed.cmd, ["--once"]);
         assert_eq!(parsed.user.as_deref(), Some("node"));
         assert_eq!(parsed.working_dir.as_deref(), Some("/work"));
+    }
+
+    // [spec:ars:def:images.versions.directory+3/test]
+    #[test]
+    fn image_json_records_the_published_reference() {
+        let root = std::env::temp_dir().join(format!("arsonist-img-record-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let reference = format!("docker.io/library/ubuntu@{DA}");
+        let recorded = pulled(&format!("docker.io/library/ubuntu@{DB}"), Some(&reference));
+        write_meta(&root, &recorded).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join(META)).unwrap()).unwrap();
+        assert_eq!(json["reference"], reference.as_str());
+        assert_eq!(read_meta(&root), Some(recorded));
+
+        let unrecorded = pulled(&format!("docker.io/library/ubuntu@{DB}"), None);
+        write_meta(&root, &unrecorded).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join(META)).unwrap()).unwrap();
+        assert!(json.get("reference").is_none());
+        assert_eq!(read_meta(&root), Some(unrecorded));
+        fs::remove_dir_all(root).unwrap();
     }
 
     // [spec:ars:req:images.versions.identity/test]
