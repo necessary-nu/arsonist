@@ -302,13 +302,13 @@ fn unpack_container_layers(blobs: &[PathBuf], directory: &Path) -> Result<Metada
 }
 
 #[derive(Default)]
-struct WinEntryMeta {
-    raw_sd: Option<Vec<u8>>,
-    sddl: Option<String>,
-    file_attr: Option<u32>,
-    reparse: Option<Vec<u8>>,
-    mount_point: bool,
-    eas: Vec<(String, Vec<u8>)>,
+pub(super) struct WinEntryMeta {
+    pub(super) raw_sd: Option<Vec<u8>>,
+    pub(super) sddl: Option<String>,
+    pub(super) file_attr: Option<u32>,
+    pub(super) reparse: Option<Vec<u8>>,
+    pub(super) mount_point: bool,
+    pub(super) eas: Vec<(String, Vec<u8>)>,
 }
 
 fn strip_verbatim(path: &Path) -> PathBuf {
@@ -338,10 +338,12 @@ fn unpack_container_layers_with(
         let layer_dir = layers_root.join(&name);
 
         if stage_children && idx > 0 {
-            let stage_dir = layers_root.join(format!(".stage-{idx:03}"));
-            let _ = fs::remove_dir_all(&stage_dir);
-            fs::create_dir_all(&stage_dir)?;
-            unpack_layer_tar(blob, &stage_dir)?;
+            // vmcompute records the path it imports a child layer at, so the
+            // archive waits for the layer's permanent path.
+            let staged = layers_root.join(staged_blob(&name));
+            if fs::rename(blob, &staged).is_err() {
+                fs::copy(blob, &staged)?;
+            }
         } else {
             fs::create_dir_all(&layer_dir)?;
             unpack_layer_tar(blob, &layer_dir)?;
@@ -360,6 +362,12 @@ fn unpack_container_layers_with(
         enable_ui: false,
         ..Default::default()
     })
+}
+
+/// Where a child layer's archive waits in the layers directory until the
+/// layer is imported at its permanent path.
+pub(super) fn staged_blob(name: &str) -> String {
+    format!(".{name}.blob")
 }
 
 /// Unpack `blobs` (base first) into `directory\layers\layer-NNN` and finalize
@@ -395,9 +403,7 @@ pub fn finalize_container_layers(version_dir: &Path, meta: &Metadata) -> Result<
         if idx == 0 {
             arrowslit::layer::process_base_layer(&layer_dir)?;
         } else {
-            let stage_dir = layers_root.join(format!(".stage-{idx:03}"));
-            arrowslit::layer::import_child_layer(&layers_root, name, &stage_dir, &parent_paths)?;
-            let _ = fs::remove_dir_all(&stage_dir);
+            super::child::import(&layers_root, name, &parent_paths)?;
         }
         let chain_json = serde_json::to_vec_pretty(&parent_chain)?;
         fs::write(layer_dir.join(LAYERCHAIN_FILE), chain_json)?;
@@ -435,7 +441,9 @@ pub fn destroy_container_layers(version_dir: &Path) {
     let _ = version_dir;
 }
 
-fn parse_win_pax_meta<R: io::Read>(entry: &mut tar::Entry<'_, R>) -> Result<WinEntryMeta> {
+pub(super) fn parse_win_pax_meta<R: io::Read>(
+    entry: &mut tar::Entry<'_, R>,
+) -> Result<WinEntryMeta> {
     let mut meta = WinEntryMeta::default();
     if let Ok(Some(exts)) = entry.pax_extensions() {
         for ext in exts {
@@ -496,7 +504,8 @@ fn apply_win_entry_meta(target: &Path, meta: &WinEntryMeta) -> Result<()> {
     if let Some(raw_sd) = &meta.raw_sd {
         let _ = arrowslit::layer::apply_raw_security_descriptor(target, raw_sd);
     } else if let Some(sddl) = &meta.sddl {
-        let _ = arrowslit::layer::apply_sddl_security_descriptor(target, sddl);
+        let _ = arrowslit::layer::sddl_to_security_descriptor(sddl)
+            .and_then(|raw| arrowslit::layer::apply_raw_security_descriptor(target, &raw));
     }
     if let Some(attrs) = meta.file_attr {
         let _ = arrowslit::layer::apply_file_attributes(target, attrs);
@@ -581,6 +590,7 @@ fn unpack_layer_tar(blob: &Path, dest: &Path) -> Result<()> {
                 staging::create_dirs(&dest, parents)?;
                 deferred_hardlinks.push((components, source.to_owned(), meta));
             }
+            EntryKind::Whiteout => unreachable!("no entry is admitted as a whiteout here"),
         }
     }
 
@@ -611,7 +621,7 @@ fn unpack_layer_tar(blob: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-fn utf8_name(raw: &[u8]) -> Result<String> {
+pub(super) fn utf8_name(raw: &[u8]) -> Result<String> {
     String::from_utf8(raw.to_vec()).with_context(|| {
         format!(
             "layer entry name {:?} is not UTF-8",

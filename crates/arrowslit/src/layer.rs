@@ -5,8 +5,12 @@
 
 use std::path::Path;
 
+use anyhow::{Result, ensure};
+
+pub const BACKUP_DATA: u32 = 1;
 pub const BACKUP_EA_DATA: u32 = 2;
 pub const BACKUP_SECURITY_DATA: u32 = 3;
+pub const BACKUP_REPARSE_DATA: u32 = 8;
 pub const STREAM_CONTAINS_SECURITY: u32 = 2;
 
 /// Convert an absolute Windows drive path (`C:\...`) into an extended-length
@@ -67,12 +71,73 @@ pub fn encode_ea_buffer(eas: &[(String, Vec<u8>)]) -> Vec<u8> {
 /// Wrap `payload` in a 20-byte `WIN32_STREAM_ID` header for `BackupWrite`.
 pub fn encode_backup_stream(stream_id: u32, attributes: u32, payload: &[u8]) -> Vec<u8> {
     let mut buf = Vec::with_capacity(20 + payload.len());
-    buf.extend_from_slice(&stream_id.to_le_bytes());
-    buf.extend_from_slice(&attributes.to_le_bytes());
-    buf.extend_from_slice(&(payload.len() as i64).to_le_bytes());
-    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&backup_stream_header(
+        stream_id,
+        attributes,
+        payload.len() as u64,
+    ));
     buf.extend_from_slice(payload);
     buf
+}
+
+/// A `WIN32_STREAM_ID` header alone, for a payload of `size` bytes streamed
+/// after it rather than held in memory.
+pub fn backup_stream_header(stream_id: u32, attributes: u32, size: u64) -> [u8; 20] {
+    let mut header = [0u8; 20];
+    header[0..4].copy_from_slice(&stream_id.to_le_bytes());
+    header[4..8].copy_from_slice(&attributes.to_le_bytes());
+    header[8..16].copy_from_slice(&size.to_le_bytes());
+    header
+}
+
+/// `IO_REPARSE_TAG_SYMLINK` or `IO_REPARSE_TAG_MOUNT_POINT` data naming
+/// `target`, laid out as go-winio's `EncodeReparsePoint` lays out a tar
+/// symlink's: a symlink not rooted at a drive, `\\?\` or UNC path is relative.
+pub fn encode_link_reparse(target: &str, mount_point: bool) -> Result<Vec<u8>> {
+    let target = target.replace('/', "\\");
+    let bytes = target.as_bytes();
+    let (substitute, relative) = if let Some(rest) = target.strip_prefix(r"\\?\") {
+        (format!(r"\??\{rest}"), false)
+    } else if let Some(rest) = target.strip_prefix(r"\\") {
+        (format!(r"\??\UNC\{rest}"), false)
+    } else if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        (format!(r"\??\{target}"), false)
+    } else {
+        (target.clone(), true)
+    };
+    let wide = |text: &str| -> Vec<u8> {
+        text.encode_utf16()
+            .chain(Some(0))
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    };
+    let (substitute, print) = (wide(&substitute), wide(&target));
+    let (tag, flags): (u32, &[u8]) = if mount_point {
+        (0xA000_0003, &[])
+    } else {
+        (0xA000_000C, if relative { &[1, 0, 0, 0] } else { &[0; 4] })
+    };
+    let length = 8 + flags.len() + substitute.len() + print.len();
+    ensure!(
+        8 + length <= 16 * 1024,
+        "link target {target:?} is too long for a reparse point"
+    );
+    let mut buf = Vec::with_capacity(8 + length);
+    buf.extend_from_slice(&tag.to_le_bytes());
+    for field in [
+        length,
+        0,
+        0,
+        substitute.len() - 2,
+        substitute.len(),
+        print.len() - 2,
+    ] {
+        buf.extend_from_slice(&(field as u16).to_le_bytes());
+    }
+    buf.extend_from_slice(flags);
+    buf.extend_from_slice(&substitute);
+    buf.extend_from_slice(&print);
+    Ok(buf)
 }
 
 #[cfg(windows)]
@@ -93,12 +158,14 @@ mod win {
         TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, CreateHardLinkW, CreateSymbolicLinkW, FILE_ATTRIBUTE_DIRECTORY,
+        CreateFileW, CreateHardLinkW, CreateSymbolicLinkW, DELETE, FILE_ATTRIBUTE_DIRECTORY,
         FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
+        FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE,
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FileBasicInfo,
-        OPEN_EXISTING, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE, SYMBOLIC_LINK_FLAG_DIRECTORY,
-        SetFileInformationByHandle,
+        FileDispositionInfoEx, OPEN_EXISTING, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE,
+        SYMBOLIC_LINK_FLAG_DIRECTORY, SetFileInformationByHandle,
     };
     use windows_sys::Win32::System::IO::DeviceIoControl;
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -363,7 +430,8 @@ mod win {
         res
     }
 
-    pub fn apply_sddl_security_descriptor(path: &Path, sddl: &str) -> Result<()> {
+    /// The self-relative security descriptor an SDDL string describes.
+    pub fn sddl_to_security_descriptor(sddl: &str) -> Result<Vec<u8>> {
         let sddl_w = wide(sddl);
         let mut sd_ptr: *mut c_void = ptr::null_mut();
         let mut sd_len: u32 = 0;
@@ -384,7 +452,50 @@ mod win {
         let raw =
             unsafe { std::slice::from_raw_parts(sd_ptr as *const u8, sd_len as usize).to_vec() };
         unsafe { LocalFree(sd_ptr) };
-        apply_raw_security_descriptor(path, &raw)
+        Ok(raw)
+    }
+
+    /// Deletes the entry at `path` itself, read-only or not, without following
+    /// it when it is a reparse point. A directory must be empty.
+    pub fn delete_entry(path: &Path) -> Result<()> {
+        let path_w = wide(&extended_length_path(path));
+        let handle = unsafe {
+            CreateFileW(
+                path_w.as_ptr(),
+                DELETE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            bail!(
+                "CreateFileW({}, delete) failed: {}",
+                path.display(),
+                io::Error::last_os_error()
+            );
+        }
+        let info = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE
+                | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+                | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        };
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                handle,
+                FileDispositionInfoEx,
+                (&info as *const FILE_DISPOSITION_INFO_EX).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+            )
+        };
+        let err = (ok == 0).then(io::Error::last_os_error);
+        unsafe { CloseHandle(handle) };
+        if let Some(err) = err {
+            bail!("deleting {} failed: {err}", path.display());
+        }
+        Ok(())
     }
 
     pub fn apply_reparse_point(path: &Path, data: &[u8]) -> Result<()> {
@@ -664,9 +775,9 @@ mod win {
 #[cfg(windows)]
 pub use win::{
     apply_extended_attributes, apply_file_attributes, apply_raw_security_descriptor,
-    apply_reparse_point, apply_sddl_security_descriptor, create_hardlink, create_sandbox_layer,
-    create_symlink, destroy_layer, enable_backup_restore_privileges, import_child_layer,
-    process_base_layer,
+    apply_reparse_point, create_hardlink, create_sandbox_layer, create_symlink, delete_entry,
+    destroy_layer, enable_backup_restore_privileges, import_child_layer, process_base_layer,
+    sddl_to_security_descriptor,
 };
 
 #[cfg(test)]
@@ -726,6 +837,58 @@ mod tests {
         assert_eq!(u16::from_le_bytes(second[6..8].try_into().unwrap()), 2);
         assert_eq!(&second[8..10], b"K\0");
         assert_eq!(&second[10..12], b"xy");
+    }
+
+    #[test]
+    fn link_reparse_data_matches_go_winio_layout() {
+        let wide = |text: &str| -> Vec<u8> {
+            text.encode_utf16()
+                .chain(Some(0))
+                .flat_map(u16::to_le_bytes)
+                .collect()
+        };
+        let field = |buf: &[u8], at: usize| u16::from_le_bytes([buf[at], buf[at + 1]]);
+        for (target, mount_point, tag, flags, substitute, print) in [
+            (
+                "../a.dll",
+                false,
+                0xA000_000Cu32,
+                Some(1u32),
+                r"..\a.dll",
+                r"..\a.dll",
+            ),
+            (r"C:\x", false, 0xA000_000C, Some(0), r"\??\C:\x", r"C:\x"),
+            (
+                r"\\srv\share",
+                false,
+                0xA000_000C,
+                Some(0),
+                r"\??\UNC\srv\share",
+                r"\\srv\share",
+            ),
+            (r"C:\x", true, 0xA000_0003, None, r"\??\C:\x", r"C:\x"),
+        ] {
+            let buf = encode_link_reparse(target, mount_point).unwrap();
+            let (substitute, print) = (wide(substitute), wide(print));
+            let names = 16 + flags.map_or(0, |_| 4);
+            assert_eq!(u32::from_le_bytes(buf[0..4].try_into().unwrap()), tag);
+            assert_eq!(usize::from(field(&buf, 4)), buf.len() - 8, "{target}");
+            assert_eq!(field(&buf, 6), 0);
+            assert_eq!(usize::from(field(&buf, 8)), 0);
+            assert_eq!(usize::from(field(&buf, 10)), substitute.len() - 2);
+            assert_eq!(usize::from(field(&buf, 12)), substitute.len());
+            assert_eq!(usize::from(field(&buf, 14)), print.len() - 2);
+            if let Some(flags) = flags {
+                assert_eq!(u32::from_le_bytes(buf[16..20].try_into().unwrap()), flags);
+            }
+            assert_eq!(
+                buf[names..names + substitute.len()],
+                substitute[..],
+                "{target}"
+            );
+            assert_eq!(buf[names + substitute.len()..], print[..], "{target}");
+        }
+        assert!(encode_link_reparse(&"x".repeat(9000), false).is_err());
     }
 
     #[test]

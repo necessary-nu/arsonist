@@ -22,6 +22,9 @@ pub enum EntryKind<'a> {
     Symlink,
     /// A hard link, by the archive path of its source.
     HardLink(&'a str),
+    /// The path a child layer's whiteout deletes from its parents: it holds
+    /// nothing, and no other entry of the layer may take it.
+    Whiteout,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +36,7 @@ enum Node {
     /// A hard link, holding its source's components: that source need not
     /// be in the tree yet.
     HardLink(Vec<String>),
-    /// A link, anything carrying reparse data, or a reserved name.
+    /// A link, anything carrying reparse data, a whiteout, or a reserved name.
     Opaque,
 }
 

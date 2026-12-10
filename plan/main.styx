@@ -2373,6 +2373,29 @@ children (
                 title "Import Windows child layers in the layout vmcompute expects"
                 kind @fix
                 deps (arrowslit.hard-link-chains)
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T12:43:37.394215657Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T13:06:20.096288978Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Windows 11 26200 (jaheira-win11), elevated. Format taken from hcsshim internal/wclayer/legacy.go + importlayer.go, pkg/ociwclayer/import.go and go-winio backuptar. Probed by hand first: ImportLayer accepts the transport layout in both the DriverInfo{home}+name and {\"\"}+full path forms; import expands the layer over its parents and leaves their entries as WCI placeholders (tag 0x80000018), so whiteouts are deleted afterwards (a deep whiteout under an unlisted directory fails import with 0x80070003 if given as tombstones.txt, and has nothing to delete afterwards, hence the rule that every directory above an entry must be listed). Checks: clippy -D warnings clean with and without windows-vm-tests (after a local, uncommitted #[cfg(unix)] on src/stack/config.rs POOLS/STACKS, whose dead-code error on Windows comes from main's 6e038d5); cargo test --features windows-vm-tests images::windows 9 ok; cargo test -p arrowslit layer 6 ok. `arsonist images finalize-layers` on nanoserver ltsc2025 + a synthetic child (files, a c->b->a hard link chain, whiteouts of License.txt and Windows\\System32\\drivers\\etc\\hosts, hive deltas) imported layer-001; a Hyper-V container on [layer-001, layer-000] printed the child's files, read the hard link, saw License.txt and hosts gone and services kept. `arsonist images pull mcr.microsoft.com/dotnet/runtime:10.0-nanoserver-ltsc2025` (6 layers, 5 children) converted in 67 s and `arsonist run --direct` ran `dotnet --list-runtimes` (Microsoft.NETCore.App 10.0.16) in a Hyper-V-isolated container. Not verified: child layers with symlinks or SDDL-only descriptors (none in the images tried), process isolation (windows-kvm.process-isolation-volume)."
+                    }
+
+                    {
+                        at 2026-12-10T13:06:20.198651745Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

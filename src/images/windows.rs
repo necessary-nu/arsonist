@@ -5,6 +5,8 @@
 use serde::{Deserialize, Serialize};
 
 mod bundle;
+#[cfg(any(windows, test))]
+mod child;
 
 pub use bundle::{
     BootClone, DISK_FILE, DISK_QCOW2_FILE, KVM_OVERLAY_FILE, LAYERCHAIN_FILE, OVMF_VARS_FILE,

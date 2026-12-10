@@ -75,7 +75,17 @@ After `images.rs` atomically renames a downloaded image from `.partial` into
 its permanent `version_dir`, Arsonist finalizes the base layer with
 `ProcessBaseImage` + `ProcessUtilityImage` (producing `<base>\UtilityVM`) and
 each child layer with `ImportLayer` at its permanent path so the layer chain
-stays intact. Each boot creates an isolated `sandbox.vhdx` via
+stays intact. A child layer's archive waits in the layers directory until then
+and is written (`src/images/windows/child.rs`) into the transport layout
+`ImportLayer` reads, as hcsshim's legacy layer writer does: a
+`<dir>.$wcidirs$` file describes each directory, each file under `Files\`
+holds its Win32 attributes and backup stream, and hive deltas are plain files.
+Import expands the layer over its parents, leaving their entries as
+placeholders; the layer's `.wh.` whiteouts then delete those placeholders and
+its hard links are made between the imported files. Every directory above a
+child layer entry must appear in the archive before it, since import makes
+only the directories it is told about, and a child layer that changes the
+utility VM is refused. Each boot creates an isolated `sandbox.vhdx` via
 `CreateSandboxLayer`, and both per-boot sandboxes and pruned images are cleaned
 up with `DestroyLayer`.
 
