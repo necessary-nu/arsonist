@@ -22,8 +22,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::protocol::VolumeRoot;
 use crate::sandbox::trust::Tenant;
+pub use arsonist_boot::GuestVolume;
 
 const MAX_VOLUME_NAME: usize = 64;
 const DEFAULT_VOLUME_MIB: u64 = 1024;
@@ -40,16 +40,6 @@ pub struct VolumeMount {
 
 fn default_volume_mib() -> u64 {
     DEFAULT_VOLUME_MIB
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GuestVolume {
-    pub label: String,
-    pub guest_path: String,
-    /// Set for stack volumes, which Linux guests alone attach. Unset, init
-    /// leaves the root world-writable and sticky.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub root: Option<VolumeRoot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

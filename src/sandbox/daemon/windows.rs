@@ -350,7 +350,7 @@ impl<W: Write> StreamState<W> {
 
     fn send_frame(&mut self, frame: &StdioFrame) -> Result<()> {
         self.send_headers("")?;
-        write_frame(&mut self.writer, frame)
+        Ok(write_frame(&mut self.writer, frame)?)
     }
 }
 

@@ -1,6 +1,7 @@
 //! Single-use microVMs, booted from OCI images. The binary is both the
 //! host's tool and every Linux guest's init.
 
+pub use arsonist_boot;
 pub use bao_ssh_agent;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

@@ -507,7 +507,11 @@ fn set_volume_roots(
                 root.mode
             );
         }
-        let owner = root.owner.ids(user)?;
+        let image_user = user.map(|u| FileOwner {
+            uid: u.uid,
+            gid: u.gid,
+        });
+        let owner = root.owner.ids(image_user)?;
         chown(mount, Some(owner.uid), Some(owner.gid))
             .with_context(|| format!("giving volume {} to {owner}", volume.guest_path))?;
         // After the chown, which may clear set-group-ID.

@@ -1,5 +1,6 @@
-//! Streaming stdio framing and scoped host-service bridges shared by the
-//! Linux (Firecracker vsock) and macOS (Crabapple Link) backends.
+//! Stdio relayed in the boot protocol's frames, and scoped host-service
+//! bridges, shared by the Linux (Firecracker vsock) and macOS (Crabapple
+//! Link) backends.
 
 #[cfg(unix)]
 use std::os::unix::{
@@ -30,106 +31,10 @@ use anyhow::{Context, Result, bail, ensure};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-/// Bound each frame payload so memory stays bounded under backpressure.
-pub const MAX_FRAME: usize = 64 * 1024;
-pub const STDIO_VSOCK_PORT: u32 = 1023;
-/// First Firecracker vsock port for scoped host-service bridges (`1024 + index`).
-pub const BRIDGE_VSOCK_BASE: u32 = 1024;
-
-const TAG_STDIN: u8 = 1;
-const TAG_STDIN_EOF: u8 = 2;
-const TAG_STDOUT: u8 = 3;
-const TAG_STDERR: u8 = 4;
-const TAG_EXIT: u8 = 5;
-
-// [spec:ars:req:sandbox.stdio]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StdioFrame {
-    Stdin(Vec<u8>),
-    StdinEof,
-    Stdout(Vec<u8>),
-    Stderr(Vec<u8>),
-    Exit(i32),
-}
-
-// [spec:ars:req:sandbox.stdio]
-pub fn write_frame(writer: &mut impl Write, frame: &StdioFrame) -> Result<()> {
-    match frame {
-        StdioFrame::Stdin(data) => write_chunked(writer, TAG_STDIN, data)?,
-        StdioFrame::StdinEof => write_raw(writer, TAG_STDIN_EOF, &[])?,
-        StdioFrame::Stdout(data) => write_chunked(writer, TAG_STDOUT, data)?,
-        StdioFrame::Stderr(data) => write_chunked(writer, TAG_STDERR, data)?,
-        StdioFrame::Exit(code) => write_raw(writer, TAG_EXIT, &code.to_be_bytes())?,
-    }
-    writer.flush().context("flushing stdio frame")
-}
-
-fn write_chunked(writer: &mut impl Write, tag: u8, data: &[u8]) -> Result<()> {
-    if data.is_empty() {
-        return Ok(());
-    }
-    for chunk in data.chunks(MAX_FRAME) {
-        write_raw(writer, tag, chunk)?;
-    }
-    Ok(())
-}
-
-fn write_raw(writer: &mut impl Write, tag: u8, payload: &[u8]) -> Result<()> {
-    ensure!(
-        payload.len() <= MAX_FRAME,
-        "stdio frame exceeds {MAX_FRAME} bytes"
-    );
-    let mut header = [0u8; 5];
-    header[0] = tag;
-    header[1..5].copy_from_slice(&(payload.len() as u32).to_be_bytes());
-    writer.write_all(&header)?;
-    if !payload.is_empty() {
-        writer.write_all(payload)?;
-    }
-    Ok(())
-}
-
-// [spec:ars:req:sandbox.stdio]
-pub fn read_frame(reader: &mut impl Read) -> Result<Option<StdioFrame>> {
-    let mut header = [0u8; 5];
-    match reader.read(&mut header[..1])? {
-        0 => return Ok(None),
-        1 => {}
-        _ => unreachable!(),
-    }
-    reader
-        .read_exact(&mut header[1..])
-        .context("reading stdio frame header")?;
-    let tag = header[0];
-    let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
-    ensure!(
-        len <= MAX_FRAME,
-        "stdio frame length {len} exceeds {MAX_FRAME}"
-    );
-    let mut payload = vec![0u8; len];
-    if len > 0 {
-        reader
-            .read_exact(&mut payload)
-            .context("reading stdio frame payload")?;
-    }
-    let frame = match tag {
-        TAG_STDIN => StdioFrame::Stdin(payload),
-        TAG_STDIN_EOF => {
-            ensure!(len == 0, "stdin_eof frame must have length 0");
-            StdioFrame::StdinEof
-        }
-        TAG_STDOUT => StdioFrame::Stdout(payload),
-        TAG_STDERR => StdioFrame::Stderr(payload),
-        TAG_EXIT => {
-            ensure!(len == 4, "exit frame must have length 4");
-            StdioFrame::Exit(i32::from_be_bytes([
-                payload[0], payload[1], payload[2], payload[3],
-            ]))
-        }
-        other => bail!("unknown stdio frame tag {other}"),
-    };
-    Ok(Some(frame))
-}
+pub use arsonist_boot::{
+    BRIDGE_VSOCK_BASE, GuestEndpoint, MAX_FRAME, STDIO_VSOCK_PORT, StdioFrame, read_frame,
+    write_frame,
+};
 
 pub fn status_code(status: ExitStatus) -> i32 {
     if let Some(code) = status.code() {
@@ -223,15 +128,6 @@ where
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostEndpoint {
     Unix { path: PathBuf },
-    Tcp { port: u16 },
-}
-
-/// Guest listener exposed inside the VM for one scoped host-service bridge.
-// [spec:ars:req:sandbox.bridges]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum GuestEndpoint {
-    Unix { path: String },
     Tcp { port: u16 },
 }
 
@@ -553,57 +449,13 @@ pub fn copy_duplex_unix_tcp(u: UnixStream, t_stream: TcpStream) {
     let _ = handle.join();
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
-    #[cfg(unix)]
     use std::process::{Command, Stdio};
 
     use super::*;
 
     // [spec:ars:req:sandbox.stdio/test]
-    #[test]
-    fn stdio_frames_chunk_preserve_order_and_reject_invalid() {
-        let mut wire = Vec::new();
-        let big = vec![b'x'; MAX_FRAME + 17];
-        write_frame(&mut wire, &StdioFrame::Stdin(big.clone())).unwrap();
-        write_frame(&mut wire, &StdioFrame::StdinEof).unwrap();
-        write_frame(&mut wire, &StdioFrame::Stdout(b"out".to_vec())).unwrap();
-        write_frame(&mut wire, &StdioFrame::Stderr(b"err".to_vec())).unwrap();
-        write_frame(&mut wire, &StdioFrame::Exit(42)).unwrap();
-
-        let mut cursor = &wire[..];
-        let mut stdin_reassembled = Vec::new();
-        assert_eq!(
-            read_frame(&mut cursor).unwrap(),
-            Some(StdioFrame::Stdin(big[..MAX_FRAME].to_vec()))
-        );
-        stdin_reassembled.extend_from_slice(&big[..MAX_FRAME]);
-        assert_eq!(
-            read_frame(&mut cursor).unwrap(),
-            Some(StdioFrame::Stdin(big[MAX_FRAME..].to_vec()))
-        );
-        stdin_reassembled.extend_from_slice(&big[MAX_FRAME..]);
-        assert_eq!(stdin_reassembled, big);
-        assert_eq!(read_frame(&mut cursor).unwrap(), Some(StdioFrame::StdinEof));
-        assert_eq!(
-            read_frame(&mut cursor).unwrap(),
-            Some(StdioFrame::Stdout(b"out".to_vec()))
-        );
-        assert_eq!(
-            read_frame(&mut cursor).unwrap(),
-            Some(StdioFrame::Stderr(b"err".to_vec()))
-        );
-        assert_eq!(read_frame(&mut cursor).unwrap(), Some(StdioFrame::Exit(42)));
-        assert_eq!(read_frame(&mut cursor).unwrap(), None);
-
-        let oversized = [TAG_STDOUT, 0, 0x02, 0, 0];
-        assert!(read_frame(&mut &oversized[..]).is_err());
-        let bad_tag = [99, 0, 0, 0, 0];
-        assert!(read_frame(&mut &bad_tag[..]).is_err());
-    }
-
-    // [spec:ars:req:sandbox.stdio/test]
-    #[cfg(unix)]
     #[test]
     fn relay_child_stdio_streams_eof_output_and_exit() {
         let (mut host_side, guest_side) = UnixStream::pair().unwrap();
@@ -647,7 +499,6 @@ mod tests {
     }
 
     // [spec:ars:req:sandbox.bridges/test]
-    #[cfg(unix)]
     #[test]
     fn bridges_enforce_allowlist_and_revoke_on_drop() {
         let dir = std::env::temp_dir().join(format!("arsonist-bridge-{}", std::process::id()));

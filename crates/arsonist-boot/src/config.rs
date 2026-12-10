@@ -1,0 +1,192 @@
+//! What the host tells a guest, written as JSON at
+//! [`INITRAMFS_CONFIG`](crate::INITRAMFS_CONFIG) in each boot's initramfs.
+
+use std::net::Ipv4Addr;
+
+use serde::{Deserialize, Serialize};
+
+use crate::owner::{GuestFile, VolumeRoot};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GuestConfig {
+    pub hostname: String,
+    pub dns: Vec<Ipv4Addr>,
+    /// In order; a later entry overrides an earlier one with the same name.
+    pub env: Vec<(String, String)>,
+    /// The agent's whole argv.
+    pub agent: Vec<String>,
+    /// Guest paths bound from the cache disk.
+    pub cache_paths: Vec<String>,
+    /// Whether a cache block device is attached to this VM.
+    #[serde(default = "default_true")]
+    pub cache_drive: bool,
+    /// File `i` is at `arsonist/files/<i>` in the initramfs.
+    pub files: Vec<GuestFile>,
+    /// Mount the scratch and cache disks with `discard`.
+    pub discard: bool,
+    /// The host answers as an ssh agent on vsock port
+    /// [`SSH_AGENT_PORT`](crate::SSH_AGENT_PORT).
+    pub ssh_agent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
+    #[serde(default)]
+    pub stdio: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bridges: Vec<GuestEndpoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<GuestVolume>,
+    pub info: VmInfo,
+    /// Set only for a stack unit, which init then runs as one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<UnitGuest>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Which stack unit a boot is, and the names that resolve in it.
+// [spec:ars:def:stack.identity]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitGuest {
+    pub stack: String,
+    pub unit: String,
+    /// The unit's own guest address, which its hostname resolves to.
+    pub address: Ipv4Addr,
+    pub links: Vec<HostsEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready: Option<ReadyCommand>,
+}
+
+/// What init runs, as the unit's user, every `interval_secs` until it
+/// exits zero, killing an attempt still running after `attempt_secs`.
+// [spec:ars:req:stack.ready]
+// [spec:ars:req:stack.ready.attempt]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadyCommand {
+    pub command: Vec<String>,
+    pub interval_secs: u64,
+    pub attempt_secs: u64,
+}
+
+/// An `/etc/hosts` line: names that resolve to `address`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostsEntry {
+    pub address: Ipv4Addr,
+    pub names: Vec<String>,
+}
+
+/// Guest listener exposed inside the VM for one scoped host-service bridge.
+// [spec:ars:req:sandbox.bridges]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GuestEndpoint {
+    Unix { path: String },
+    Tcp { port: u16 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestVolume {
+    pub label: String,
+    pub guest_path: String,
+    /// Set for stack volumes, which Linux guests alone attach. Unset, init
+    /// leaves the root world-writable and sticky.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<VolumeRoot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VmInfo {
+    pub slot: String,
+    pub host: String,
+    /// The pinned image ref the root filesystem is.
+    pub image: String,
+    pub kernel: String,
+    pub arsonist: String,
+}
+
+/// `/a/b` → `a/b`, the place a guest path's data lives on the cache disk.
+pub fn cache_subdir(guest_path: &str) -> &str {
+    guest_path.trim_start_matches('/')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::owner::{FileOwner, VolumeOwner};
+
+    // [spec:ars:def:stack.identity/test]
+    #[test]
+    fn slot_configs_serialize_without_a_unit() {
+        let json = r#"{"hostname":"h","dns":[],"env":[],"agent":["a"],"cache_paths":[],"files":[],"discard":false,"ssh_agent":false,"info":{"slot":"s","host":"h","image":"i","kernel":"k","arsonist":"0"}}"#;
+        let slot: GuestConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(slot.unit, None);
+        assert!(!serde_json::to_string(&slot).unwrap().contains(r#""unit""#));
+
+        let unit = GuestConfig {
+            unit: Some(UnitGuest {
+                stack: "cicada".into(),
+                unit: "ui".into(),
+                address: Ipv4Addr::new(172, 31, 0, 14),
+                links: vec![HostsEntry {
+                    address: Ipv4Addr::new(172, 31, 0, 10),
+                    names: vec!["server".into(), "ci.example.org".into()],
+                }],
+                ready: None,
+            }),
+            ..slot
+        };
+        let json = serde_json::to_string(&unit).unwrap();
+        assert!(json.contains(r#""unit":{"stack":"cicada","unit":"ui","address":"172.31.0.14","links":[{"address":"172.31.0.10","names":["server","ci.example.org"]}]}"#), "{json}");
+        assert_eq!(serde_json::from_str::<GuestConfig>(&json).unwrap(), unit);
+    }
+
+    // [spec:ars:req:stack.volumes/test]
+    #[test]
+    fn sandbox_volumes_serialize_without_a_root() {
+        let volume = GuestVolume {
+            label: "av-0123456789abc".into(),
+            guest_path: "/var/lib/cicada".into(),
+            root: None,
+        };
+        let json = serde_json::to_string(&volume).unwrap();
+        assert_eq!(
+            json,
+            r#"{"label":"av-0123456789abc","guest_path":"/var/lib/cicada"}"#
+        );
+        assert_eq!(serde_json::from_str::<GuestVolume>(&json).unwrap(), volume);
+        let app = VolumeOwner::Id(FileOwner {
+            uid: 10001,
+            gid: 10002,
+        });
+        for (owner, text) in [(VolumeOwner::ImageUser, "image"), (app, "10001:10002")] {
+            let volume = GuestVolume {
+                root: Some(VolumeRoot { owner, mode: 0o700 }),
+                ..volume.clone()
+            };
+            let json = serde_json::to_string(&volume).unwrap();
+            assert!(json.ends_with(&format!(r#""root":{{"owner":"{text}","mode":448}}}}"#)));
+            assert_eq!(serde_json::from_str::<GuestVolume>(&json).unwrap(), volume);
+        }
+    }
+
+    // [spec:ars:req:sandbox.bridges/test]
+    #[test]
+    fn guest_endpoints_are_tagged_by_kind() {
+        let unix = GuestEndpoint::Unix {
+            path: "/run/mcp.sock".into(),
+        };
+        let json = serde_json::to_string(&unix).unwrap();
+        assert_eq!(json, r#"{"kind":"unix","path":"/run/mcp.sock"}"#);
+        assert_eq!(serde_json::from_str::<GuestEndpoint>(&json).unwrap(), unix);
+        assert_eq!(
+            serde_json::from_str::<GuestEndpoint>(r#"{"kind":"tcp","port":4400}"#).unwrap(),
+            GuestEndpoint::Tcp { port: 4400 }
+        );
+        assert!(
+            serde_json::from_str::<GuestEndpoint>(r#"{"kind":"tcp","port":1,"host":"x"}"#).is_err()
+        );
+    }
+}

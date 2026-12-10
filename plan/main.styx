@@ -3639,6 +3639,22 @@ children (
             {
                 id guest-init.protocol
                 title "Move the boot protocol into a crate arsonist and its init share"
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T16:45:42.681633682Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T16:54:46.440097827Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {
