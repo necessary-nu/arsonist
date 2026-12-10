@@ -2313,6 +2313,21 @@ children (
                 implements {
                     main ([spec:ars:req:arrowslit.images.hard-link-chains])
                 }
+                log (
+                    {
+                        at 2026-12-10T12:19:26.73767348Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T12:42:38.001094143Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Windows 11 26200 (jaheira-win11), elevated: clippy -D warnings clean with and without windows-vm-tests; cargo test -p arrowslit staging (8 ok) and --features windows-vm-tests images::windows (7 ok, incl. the junction and link-attribute assertions). `arsonist images pull mcr.microsoft.com/windows/nanoserver:ltsc2025` (sha256:29203fe4, 3781 hard links, 187 chained) converted in 63-84 s; `images finalize-layers` on the same blob succeeded (WinSxS c_61883.inf_loc has 99 names). `arsonist run --direct --network none` ran cmd.exe in a Hyper-V-isolated container on the pulled image (ver printed, exit 0) with state_dir C:\\arsonist-test\\s. With a 29-char state_dir (as long as the default C:\\ProgramData\\arsonist\\state) the same run fails HcsCreateComputeSystem 0x80070003: the generation's layer path is 229 chars and its UtilityVM\\SystemTemplateBase.vhdx 263, past MAX_PATH; separate bug, not this node."
+                    }
+                )
             }
 
             {

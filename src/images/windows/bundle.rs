@@ -482,13 +482,16 @@ fn parse_win_pax_meta<R: io::Read>(entry: &mut tar::Entry<'_, R>) -> Result<WinE
     Ok(meta)
 }
 
+/// Restores an entry's Windows metadata. A reparse point that does not land
+/// fails the layer, since the entry would be a different kind of node; the
+/// rest stays best-effort.
 #[cfg(windows)]
-fn apply_win_entry_meta(target: &Path, meta: &WinEntryMeta) {
+fn apply_win_entry_meta(target: &Path, meta: &WinEntryMeta) -> Result<()> {
     if !meta.eas.is_empty() {
         let _ = arrowslit::layer::apply_extended_attributes(target, &meta.eas);
     }
     if let Some(reparse) = &meta.reparse {
-        let _ = arrowslit::layer::apply_reparse_point(target, reparse);
+        arrowslit::layer::apply_reparse_point(target, reparse)?;
     }
     if let Some(raw_sd) = &meta.raw_sd {
         let _ = arrowslit::layer::apply_raw_security_descriptor(target, raw_sd);
@@ -498,10 +501,13 @@ fn apply_win_entry_meta(target: &Path, meta: &WinEntryMeta) {
     if let Some(attrs) = meta.file_attr {
         let _ = arrowslit::layer::apply_file_attributes(target, attrs);
     }
+    Ok(())
 }
 
 #[cfg(not(windows))]
-fn apply_win_entry_meta(_target: &Path, _meta: &WinEntryMeta) {}
+fn apply_win_entry_meta(_target: &Path, _meta: &WinEntryMeta) -> Result<()> {
+    Ok(())
+}
 
 /// Unpacks one untrusted layer archive into `dest`. Every entry is admitted
 /// to a [`StagingTree`] before anything is written, and every write goes
@@ -523,6 +529,10 @@ fn unpack_layer_tar(blob: &Path, dest: &Path) -> Result<()> {
         let mut entry = entry?;
         let name = utf8_name(&entry.path_bytes())?;
         let entry_type = entry.header().entry_type();
+        let link = match entry.link_name_bytes() {
+            Some(link) if entry_type.is_hard_link() => utf8_name(&link)?,
+            _ => String::new(),
+        };
         let kind = if entry_type.is_dir() {
             EntryKind::Directory
         } else if entry_type.is_file() {
@@ -530,7 +540,7 @@ fn unpack_layer_tar(blob: &Path, dest: &Path) -> Result<()> {
         } else if entry_type.is_symlink() {
             EntryKind::Symlink
         } else if entry_type.is_hard_link() {
-            EntryKind::HardLink
+            EntryKind::HardLink(&link)
         } else {
             continue;
         };
@@ -550,7 +560,7 @@ fn unpack_layer_tar(blob: &Path, dest: &Path) -> Result<()> {
             EntryKind::File => {
                 let target = staging::create_dirs(&dest, parents)?.join(file_name);
                 io::copy(&mut entry, &mut staging::create_file(&target)?)?;
-                apply_win_entry_meta(&target, &meta);
+                apply_win_entry_meta(&target, &meta)?;
             }
             EntryKind::Symlink => {
                 let target = staging::create_dirs(&dest, parents)?.join(file_name);
@@ -561,23 +571,23 @@ fn unpack_layer_tar(blob: &Path, dest: &Path) -> Result<()> {
                     let is_dir =
                         meta.mount_point || meta.file_attr.is_some_and(|a| (a & 0x10) != 0);
                     let link = String::from_utf8_lossy(&link);
-                    let _ = arrowslit::layer::create_symlink(&target, &link, is_dir);
-                    apply_win_entry_meta(&target, &meta);
+                    arrowslit::layer::create_symlink(&target, &link, is_dir)?;
+                    apply_win_entry_meta(&target, &meta)?;
                 }
                 #[cfg(not(windows))]
                 let _ = target;
             }
-            EntryKind::HardLink => {
+            EntryKind::HardLink(source) => {
                 staging::create_dirs(&dest, parents)?;
-                if let Some(link) = entry.link_name_bytes() {
-                    deferred_hardlinks.push((components, utf8_name(&link)?, meta));
-                }
+                deferred_hardlinks.push((components, source.to_owned(), meta));
             }
         }
     }
 
-    // Sources may follow their links in the archive, so they are resolved
-    // only once the whole tree is known.
+    // A source, and any hard link between it and its regular file, may come
+    // later in the archive, so links are resolved once the whole tree is
+    // known, each straight to the regular file.
+    // [spec:ars:req:arrowslit.images.hard-link-chains]
     for (components, source, meta) in deferred_hardlinks {
         let source = tree.hard_link_source(&source)?;
         #[cfg(windows)]
@@ -585,7 +595,7 @@ fn unpack_layer_tar(blob: &Path, dest: &Path) -> Result<()> {
             let existing = staging::existing_file(&dest, &source)?;
             let target = staging::existing_dirs(&dest, parents)?.join(file_name);
             arrowslit::layer::create_hardlink(&target, &existing)?;
-            apply_win_entry_meta(&target, &meta);
+            apply_win_entry_meta(&target, &meta)?;
         }
         #[cfg(not(windows))]
         let _ = (components, source, meta);
@@ -596,7 +606,7 @@ fn unpack_layer_tar(blob: &Path, dest: &Path) -> Result<()> {
     deferred_dirs.sort_by_key(|(components, _)| std::cmp::Reverse(components.len()));
     for (components, meta) in deferred_dirs {
         let dir = staging::existing_dirs(&dest, &components)?;
-        apply_win_entry_meta(&dir, &meta);
+        apply_win_entry_meta(&dir, &meta)?;
     }
     Ok(())
 }
@@ -1093,6 +1103,21 @@ mod tests {
                 vec![Raw::HardLink("Files/h", "../outside/secret".into())],
             ),
             (
+                "hard links that loop",
+                vec![
+                    Raw::HardLink("Files/a", "Files/b".into()),
+                    Raw::HardLink("Files/b", "Files/a".into()),
+                ],
+            ),
+            (
+                "hard link chain ending at a link",
+                vec![
+                    Raw::HardLink("Files/a", "Files/b".into()),
+                    Raw::HardLink("Files/b", "Files/l".into()),
+                    Raw::Symlink("Files/l", secret.clone()),
+                ],
+            ),
+            (
                 "hard link to an absolute path",
                 vec![Raw::HardLink("Files/h", secret)],
             ),
@@ -1149,6 +1174,34 @@ mod tests {
         }
     }
 
+    // [spec:ars:req:arrowslit.images.hard-link-chains/test]
+    #[test]
+    fn hard_link_chains_unpack_in_any_archive_order() {
+        let root = temp_dir("arsonist-win-chains");
+        let blob = root.join("layer.tar");
+        let (a, b, c) = (
+            "Files/DriverStore/a.inf_loc",
+            "Files/DriverStore/b.inf_loc",
+            "Files/WinSxS/c.inf_loc",
+        );
+        write_raw_tar(
+            &blob,
+            &[
+                Raw::HardLink(c, b.into()),
+                Raw::HardLink(b, a.into()),
+                Raw::File(a, b"payload"),
+            ],
+        );
+        let dest = root.join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        unpack_layer_tar(&blob, &dest).unwrap();
+        #[cfg(windows)]
+        for link in [b, c] {
+            assert_eq!(fs::read(dest.join(link)).unwrap(), b"payload");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     // [spec:ars:req:arrowslit.images.extraction-confinement/test]
     #[cfg(unix)]
     #[test]
@@ -1172,6 +1225,8 @@ mod tests {
     #[cfg(all(windows, feature = "windows-vm-tests"))]
     mod ntfs {
         use super::*;
+
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
         // [spec:ars:req:arrowslit.images.extraction-confinement/test]
         #[test]
@@ -1229,6 +1284,9 @@ mod tests {
             for link in ["Files/abs", "Files/rel"] {
                 assert!(fs::symlink_metadata(dest.join(link)).unwrap().is_symlink());
             }
+            let mount = dest.join("Files/mount");
+            assert_ne!(attributes(&mount) & FILE_ATTRIBUTE_REPARSE_POINT, 0);
+            assert!(fs::read_link(&mount).unwrap().ends_with("secret"));
             assert!(outside_untouched(&outside));
 
             // Attributes meant for a link must land on the link.
@@ -1243,8 +1301,14 @@ mod tests {
                 ],
             );
             unpack_layer_tar(&attr_blob, &attr_dest).unwrap();
+            assert_eq!(attributes(&attr_dest.join("Files/abs")) & 3, 3);
             assert!(outside_untouched(&outside));
             fs::remove_dir_all(root).unwrap();
+        }
+
+        fn attributes(path: &Path) -> u32 {
+            use std::os::windows::fs::MetadataExt;
+            fs::symlink_metadata(path).unwrap().file_attributes()
         }
     }
 }

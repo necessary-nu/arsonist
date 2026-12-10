@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T12:28:31.228577515Z
+last_sync_at 2026-12-10T12:42:30.599157202Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -421,6 +421,13 @@ impl_evidence (
         {id arrowslit.guest.job, version 0}
         {id arrowslit.guest.protocol, version 0}
         {id arrowslit.isolation.signing, version 0}
+    )}
+    {id arrowslit.hard-link-chains, covered_rules (
+        arrowslit.images.hard-link-chains
+    ), covered_claims (
+        {impl_name main, rule arrowslit.images.hard-link-chains}
+    ), rule_versions_seen (
+        {id arrowslit.images.hard-link-chains, version 0}
     )}
     {id arrowslit.host-service, covered_rules (
         arrowslit.host.service

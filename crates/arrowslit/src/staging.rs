@@ -16,22 +16,30 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EntryKind {
+pub enum EntryKind<'a> {
     Directory,
     File,
     Symlink,
-    HardLink,
+    /// A hard link, by the archive path of its source.
+    HardLink(&'a str),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Node {
     /// The only node another entry may sit beneath.
     Directory,
-    /// The only node a hard link may name.
+    /// The only node a hard link chain may end at.
     File,
-    /// A link, a hard link, anything carrying reparse data, or a reserved name.
+    /// A hard link, holding its source's components: that source need not
+    /// be in the tree yet.
+    HardLink(Vec<String>),
+    /// A link, anything carrying reparse data, or a reserved name.
     Opaque,
 }
+
+/// NTFS gives a file at most 1024 names, which bounds any chain of hard links
+/// that could be created: a walk past it has looped or could never be made.
+const MAX_HARD_LINK_HOPS: usize = 1024;
 
 /// The staging tree an archive has described so far, keyed the way NTFS
 /// compares names: case-insensitively.
@@ -62,14 +70,18 @@ impl StagingTree {
             return Ok(None);
         }
         for depth in 1..components.len() {
-            if let Some(Node::File | Node::Opaque) = self.nodes.get(&fold(&components[..depth])) {
+            let parent = self.nodes.get(&fold(&components[..depth]));
+            if parent.is_some_and(|node| *node != Node::Directory) {
                 bail!("layer entry {name:?} lies beneath a link or a non-directory");
             }
         }
         let node = match (kind, reparse) {
             (EntryKind::Directory, false) => Node::Directory,
             (EntryKind::File, false) => Node::File,
-            (EntryKind::HardLink, true) => bail!("layer hard link {name:?} carries reparse data"),
+            (EntryKind::HardLink(_), true) => {
+                bail!("layer hard link {name:?} carries reparse data")
+            }
+            (EntryKind::HardLink(source), false) => Node::HardLink(entry_components(source)?),
             _ => Node::Opaque,
         };
         let key = fold(&components);
@@ -87,16 +99,24 @@ impl StagingTree {
         Ok(Some(components))
     }
 
-    /// Resolves a hard link's source, which must be a plain regular file this
-    /// archive placed itself.
+    /// Resolves a hard link's source to the plain regular file this archive
+    /// placed itself at the end of its chain: the source may be another hard
+    /// link of the archive, wherever the archive puts it.
     // [spec:ars:req:arrowslit.images.extraction-confinement]
-    pub fn hard_link_source(&self, target: &str) -> Result<Vec<String>> {
-        let components = entry_components(target)?;
-        ensure!(
-            self.nodes.get(&fold(&components)) == Some(&Node::File),
-            "layer hard link source {target:?} is not a regular file in this layer"
-        );
-        Ok(components)
+    // [spec:ars:req:arrowslit.images.hard-link-chains]
+    pub fn hard_link_source(&self, source: &str) -> Result<Vec<String>> {
+        let mut components = entry_components(source)?;
+        for _ in 0..MAX_HARD_LINK_HOPS {
+            match self.nodes.get(&fold(&components)) {
+                Some(Node::File) => return Ok(components),
+                Some(Node::HardLink(next)) => components = next.clone(),
+                _ => bail!(
+                    "layer hard link source {source:?} leads to {:?}, not a regular file in this layer",
+                    components.join("/")
+                ),
+            }
+        }
+        bail!("layer hard link source {source:?} loops or chains past NTFS's link limit")
     }
 }
 
@@ -310,7 +330,7 @@ mod tests {
             .unwrap();
         tree.admit("Files/reparse", EntryKind::File, true).unwrap();
         admit(&mut tree, "Files/plain", EntryKind::File).unwrap();
-        admit(&mut tree, "Files/hard", EntryKind::HardLink).unwrap();
+        admit(&mut tree, "Files/hard", EntryKind::HardLink("Files/plain")).unwrap();
         for name in [
             "Files/abs/evil.dll",
             "files/ABS/evil.dll",
@@ -339,7 +359,7 @@ mod tests {
 
         admit(&mut tree, "Files/a.txt", EntryKind::File).unwrap();
         assert!(admit(&mut tree, "Files/A.TXT", EntryKind::File).is_err());
-        assert!(admit(&mut tree, "Files/a.txt", EntryKind::HardLink).is_err());
+        assert!(admit(&mut tree, "Files/a.txt", EntryKind::HardLink("Files/b")).is_err());
 
         admit(&mut tree, "Files/dir/inner", EntryKind::File).unwrap();
         assert_eq!(
@@ -360,9 +380,13 @@ mod tests {
         let mut tree = StagingTree::default();
         admit(&mut tree, "Files/a.dll", EntryKind::File).unwrap();
         admit(&mut tree, "Files/link", EntryKind::Symlink).unwrap();
-        admit(&mut tree, "Files/hard", EntryKind::HardLink).unwrap();
+        admit(&mut tree, "Files/hard", EntryKind::HardLink("Files/link")).unwrap();
         tree.admit("Files/reparse", EntryKind::File, true).unwrap();
-        assert!(tree.admit("Files/x", EntryKind::HardLink, true).is_err());
+        let reparse_link = EntryKind::HardLink("Files/a.dll");
+        assert!(tree.admit("Files/x", reparse_link, true).is_err());
+        for source in ["../../outside/secret", r"C:\Windows\win.ini", "Files/a:b"] {
+            assert!(admit(&mut tree, "Files/y", EntryKind::HardLink(source)).is_err());
+        }
 
         assert_eq!(
             tree.hard_link_source(r"files\A.DLL").unwrap(),
@@ -380,6 +404,66 @@ mod tests {
             "",
         ] {
             assert!(tree.hard_link_source(source).is_err(), "{source:?}");
+        }
+    }
+
+    // [spec:ars:req:arrowslit.images.hard-link-chains/test]
+    #[test]
+    fn hard_link_chains_resolve_to_their_regular_file() {
+        let mut tree = StagingTree::default();
+        // C names B and B names A before A itself appears.
+        admit(&mut tree, "Files/c.inf", EntryKind::HardLink("files/B.INF")).unwrap();
+        admit(
+            &mut tree,
+            "Files/b.inf",
+            EntryKind::HardLink(r"Files\a.inf"),
+        )
+        .unwrap();
+        admit(&mut tree, "Files/a.inf", EntryKind::File).unwrap();
+        for source in ["Files/a.inf", "Files/b.inf", "Files/c.inf"] {
+            assert_eq!(tree.hard_link_source(source).unwrap(), ["Files", "a.inf"]);
+        }
+        assert!(admit(&mut tree, "Files/c.inf/x", EntryKind::File).is_err());
+        assert!(admit(&mut tree, "Files/b.inf/", EntryKind::Directory).is_err());
+    }
+
+    // [spec:ars:req:arrowslit.images.hard-link-chains/test]
+    #[test]
+    fn hard_link_loops_are_refused() {
+        let mut tree = StagingTree::default();
+        admit(&mut tree, "Files/self", EntryKind::HardLink("Files/SELF")).unwrap();
+        admit(&mut tree, "Files/a", EntryKind::HardLink("Files/b")).unwrap();
+        admit(&mut tree, "Files/b", EntryKind::HardLink("Files/c")).unwrap();
+        admit(&mut tree, "Files/c", EntryKind::HardLink("Files/a")).unwrap();
+        for source in ["Files/self", "Files/a", "Files/b", "Files/c"] {
+            let err = tree.hard_link_source(source).unwrap_err().to_string();
+            assert!(err.contains("loops"), "{source:?}: {err}");
+        }
+    }
+
+    // [spec:ars:req:arrowslit.images.hard-link-chains/test]
+    #[test]
+    fn hard_link_chains_must_end_at_a_file() {
+        let mut tree = StagingTree::default();
+        tree.reserve("layerchain.json");
+        admit(&mut tree, "Files/dir/inner", EntryKind::File).unwrap();
+        admit(&mut tree, "Files/link", EntryKind::Symlink).unwrap();
+        tree.admit("Files/reparse", EntryKind::File, true).unwrap();
+        for (idx, end) in [
+            "Files/dir",
+            "Files/link",
+            "Files/reparse",
+            "Files/missing",
+            "layerchain.json",
+            "",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (first, second) = (format!("Files/first{idx}"), format!("Files/second{idx}"));
+            admit(&mut tree, &second, EntryKind::HardLink(end)).unwrap();
+            admit(&mut tree, &first, EntryKind::HardLink(&second)).unwrap();
+            assert!(tree.hard_link_source(&first).is_err(), "{end:?}");
         }
     }
 
