@@ -27,7 +27,6 @@ pub mod windows;
 pub use macos::import;
 pub const KERNEL_FILE: &str = "vmlinux";
 pub const ROOTFS_FILE: &str = "rootfs.erofs";
-pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 // [spec:ars:def:images.versions.directory+3]
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]

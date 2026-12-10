@@ -13,7 +13,8 @@ use std::time::Duration;
 use nix::sys::socket::{setsockopt, sockopt};
 
 use super::find_on_path;
-use crate::sandbox::io::{StdioFrame, write_frame};
+use arsonist_boot::{StdioFrame, write_frame};
+
 use crate::{error, warn};
 
 /// The longest a failure report waits, closing the stdio channel, for
@@ -135,7 +136,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::sandbox::io::read_frame;
+    use arsonist_boot::read_frame;
 
     fn not_started<T>(result: Result<T, NotStarted>) -> (i32, String) {
         let Err(e) = result else { panic!("it started") };

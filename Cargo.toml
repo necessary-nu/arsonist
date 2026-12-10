@@ -47,10 +47,10 @@ smoltcp = { version = "0.14.0", default-features = false, features = ["std", "me
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 [profile.release]
-# The binary is also the guests' init, copied into every boot's initramfs.
+# Small binaries: arsonist-init is copied into every Linux boot's initramfs.
 lto = true
 codegen-units = 1
 strip = true
 
 [workspace]
-members = ["crates/arrowslit", "crates/arsonist-boot", "crates/bao-ssh-agent", "crates/crabapple"]
+members = ["crates/arrowslit", "crates/arsonist-boot", "crates/arsonist-init", "crates/bao-ssh-agent", "crates/crabapple"]

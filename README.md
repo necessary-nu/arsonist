@@ -2,7 +2,7 @@
 
 Single-use microVMs from OCI images on **Linux** (Firecracker & Windows-on-KVM), **Apple silicon macOS** (Crabapple), and **Windows x86_64** (Arrowslit).
 
-Every run boots a fresh VM with its own kernel, clean copy-on-write root filesystem, and hardware isolation — then throws the VM away on exit. No Docker daemon, sysbox, or privileged containers on the host. One binary acts as both the host controller and the guest bootstrap (`/init` on Linux, `arsonist macos-guest` on macOS, `arsonist windows-guest` on Windows).
+Every run boots a fresh VM with its own kernel, clean copy-on-write root filesystem, and hardware isolation — then throws the VM away on exit. No Docker daemon, sysbox, or privileged containers on the host. The `arsonist` binary is the host controller and, on macOS and Windows, the guest bootstrap (`arsonist macos-guest`, `arsonist windows-guest`); Linux guests boot the small static `arsonist-init` as `/init`, which shares only the boot protocol with `arsonist`.
 
 ## Two ways to use it
 
@@ -247,7 +247,7 @@ sudo arsonist ssh-agent public-key   # register on your git host
 
 ## Developing
 
-Arsonist builds and tests natively on Linux, Apple silicon macOS, and Windows x86_64. On Linux, `arsonist slot run` requires a statically linked binary because it is copied directly into each VM's initramfs as `/init`.
+Arsonist builds and tests natively on Linux, Apple silicon macOS, and Windows x86_64. Linux guests boot `arsonist-init` (`crates/arsonist-init`), which must be statically linked because it is copied directly into each VM's initramfs as `/init`; build it for `x86_64-unknown-linux-musl`.
 
 ```sh
 # Format, clippy (all targets + macos-vm-tests), bundle lint, and unit tests
@@ -256,16 +256,19 @@ nplan check
 # Cross-check the Windows target from Linux/macOS (requires x86_64-pc-windows-msvc rustup target)
 cargo clippy --workspace --target x86_64-pc-windows-msvc --all-targets -- -D warnings
 
-# Cross-compile static Linux binary from macOS
+# Build the static guest init
+cargo build --locked -p arsonist-init --target x86_64-unknown-linux-musl
+
+# Cross-compile static Linux binaries from macOS
 cargo zigbuild --workspace --locked --target x86_64-unknown-linux-musl
 
 # Boot a Linux guest under QEMU (no KVM required)
 docker buildx build --platform linux/amd64 --output type=local,dest=out kernel/
-scripts/qemu-boot.sh out/vmlinux target/x86_64-unknown-linux-musl/debug/arsonist
+scripts/qemu-boot.sh out/vmlinux target/x86_64-unknown-linux-musl/debug/arsonist-init
 
 # Run a cicada-shaped stack and a builder end to end on real Firecracker
 # (root and /dev/kvm; confined to network namespaces unless --host)
-cargo build --release --locked --target x86_64-unknown-linux-musl
+cargo build --release --locked --target x86_64-unknown-linux-musl -p arsonist -p arsonist-init
 sudo scripts/stack-acceptance.sh
 
 # Boot real macOS guests end to end on Apple silicon (see src/apple/vm_tests.rs)

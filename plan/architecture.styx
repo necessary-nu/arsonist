@@ -47,8 +47,8 @@ elements (
         name "Linux boot and guest execution"
         kind @subsystem
         lifecycle @active
-        exposes (src/vm.rs src/firecracker.rs src/initramfs.rs src/elf.rs src/protocol.rs src/guest.rs src/guest/ src/signals.rs crates/arsonist-boot/)
-        owns ([spec:ars:req:runtime.boot] [spec:ars:req:runtime.guest])
+        exposes (src/vm.rs src/firecracker.rs src/initramfs.rs src/elf.rs src/protocol.rs src/signals.rs crates/arsonist-boot/)
+        owns ([spec:ars:req:runtime.boot])
         depends_on ([arch:ars:configuration] [arch:ars:network])
     }
     {
@@ -240,7 +240,8 @@ elements (
         kind @service
         lifecycle @provisional
         exposes (crates/arsonist-init/)
-        owns ([spec:ars:req:runtime.boot.init-scope])
+        owns ([spec:ars:req:runtime.boot.init-scope] [spec:ars:req:runtime.guest])
+        depends_on ([arch:ars:linux-runtime])
         decisions ([dec:ars:guest-init])
     }
 )

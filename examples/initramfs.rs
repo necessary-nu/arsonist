@@ -1,7 +1,7 @@
 //! Write a guest's initramfs the way a slot does, for booting a guest
 //! outside Firecracker, as scripts/qemu-boot.sh does.
 //!
-//! cargo run --example initramfs -- <static arsonist> <guest-config.json> <out.cpio> [host files...]
+//! cargo run --example initramfs -- <static arsonist-init> <guest-config.json> <out.cpio> [host files...]
 
 #[cfg(unix)]
 fn main() -> anyhow::Result<()> {
@@ -14,7 +14,9 @@ fn main() -> anyhow::Result<()> {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [init, config, out, files @ ..] = args.as_slice() else {
-        bail!("usage: initramfs <static arsonist> <guest-config.json> <out.cpio> [host files...]");
+        bail!(
+            "usage: initramfs <static arsonist-init> <guest-config.json> <out.cpio> [host files...]"
+        );
     };
     let init = fs::read(init)?;
     arsonist::elf::check_static(&init)?;

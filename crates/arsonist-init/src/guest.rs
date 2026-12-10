@@ -12,9 +12,8 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, lchown, symlink};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -28,33 +27,29 @@ use nix::mount::{MsFlags, mount};
 use nix::sys::reboot::{RebootMode, reboot, set_cad_enabled};
 use nix::sys::resource::{Resource, setrlimit};
 use nix::sys::signal::{Signal, kill};
-use nix::sys::socket::{
-    AddressFamily, Shutdown, SockFlag, SockType, VsockAddr, connect, shutdown, socket,
-};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, chdir, chroot, sethostname, sync};
 use serde::Serialize;
 
-use crate::images::DEFAULT_PATH;
-use crate::protocol::{
-    CACHE_LABEL, FileOwner, GuestConfig, GuestFile, GuestIdentity, INITRAMFS_CONFIG, INITRAMFS_DIR,
-    SCRATCH_LABEL, SSH_AGENT_PORT, SSH_AUTH_SOCK, VM_INFO_PATH, cache_subdir, resolve_user,
+use arsonist_boot::{
+    CACHE_LABEL, FileOwner, GuestConfig, GuestFile, GuestVolume, INITRAMFS_CONFIG, INITRAMFS_DIR,
+    SCRATCH_LABEL, STDIO_VSOCK_PORT, VM_INFO_PATH, cache_subdir, relay_child_stdio,
 };
 #[cfg(test)]
-use crate::protocol::{VolumeOwner, VolumeRoot};
-use crate::sandbox::{
-    io::{
-        BRIDGE_VSOCK_BASE, GuestEndpoint, STDIO_VSOCK_PORT, relay_child_stdio, serve_guest_endpoint,
-    },
-    volumes::GuestVolume,
-};
+use arsonist_boot::{VolumeOwner, VolumeRoot};
+
 use crate::signals::{self, Signals};
+use crate::user::{GuestIdentity, resolve_user};
 use crate::{info, warn};
 use unstarted::{OnFailure, program_to_run, start, unstarted_status};
+use vsock::{bridge_ssh_agent, connect_vsock, start_vsock_bridges};
 
 mod unit;
 mod unstarted;
+mod vsock;
 
+/// Docker's default for a container's PATH.
+const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const NEW_ROOT: &str = "/newroot";
 const RUN_DIR: &str = "/run/arsonist";
 const CACHE_MOUNT: &str = "/run/arsonist/cache";
@@ -556,96 +551,6 @@ fn bind_files(config: &GuestConfig) -> Result<()> {
     Ok(())
 }
 
-/// Listen at [`SSH_AUTH_SOCK`] and carry each connection to the host's
-/// agent over vsock. Init's threads outlive the agent's processes, which
-/// the wind-down kills, and end with the VM.
-// [spec:ars:req:runtime.guest.ssh-agent]
-fn bridge_ssh_agent() -> Result<()> {
-    let listener = UnixListener::bind(SSH_AUTH_SOCK)
-        .with_context(|| format!("listening at {SSH_AUTH_SOCK}"))?;
-    // Allow non-root OCI users inside the guest to connect to the bridged agent.
-    fs::set_permissions(SSH_AUTH_SOCK, fs::Permissions::from_mode(0o666))?;
-    thread::spawn(move || {
-        for client in listener.incoming() {
-            match client {
-                Ok(client) => {
-                    thread::spawn(move || {
-                        if let Err(e) = carry_unix_to_vsock(client, SSH_AGENT_PORT) {
-                            warn!("ssh agent: {e:#}");
-                        }
-                    });
-                }
-                Err(e) => warn!("ssh agent: {e}"),
-            }
-        }
-    });
-    Ok(())
-}
-
-fn connect_vsock(port: u32) -> Result<File> {
-    let host = socket(
-        AddressFamily::Vsock,
-        SockType::Stream,
-        SockFlag::SOCK_CLOEXEC,
-        None,
-    )?;
-    connect(
-        host.as_raw_fd(),
-        &VsockAddr::new(libc::VMADDR_CID_HOST, port),
-    )
-    .with_context(|| format!("connecting to host vsock port {port}"))?;
-    Ok(File::from(host))
-}
-
-fn carry_unix_to_vsock(client: UnixStream, port: u32) -> Result<()> {
-    let host = connect_vsock(port)?;
-    let (mut from_client, mut to_client) = (client.try_clone()?, client);
-    let (mut from_host, mut to_host) = (host.try_clone()?, host);
-    let upstream = thread::spawn(move || {
-        let _ = io::copy(&mut from_client, &mut to_host);
-        let _ = shutdown(to_host.as_raw_fd(), Shutdown::Write);
-    });
-    let _ = io::copy(&mut from_host, &mut to_client);
-    let _ = to_client.shutdown(std::net::Shutdown::Write);
-    let _ = upstream.join();
-    Ok(())
-}
-
-fn carry_tcp_to_vsock(client: std::net::TcpStream, port: u32) -> Result<()> {
-    let host = connect_vsock(port)?;
-    let (mut from_client, mut to_client) = (client.try_clone()?, client);
-    let (mut from_host, mut to_host) = (host.try_clone()?, host);
-    let upstream = thread::spawn(move || {
-        let _ = io::copy(&mut from_client, &mut to_host);
-        let _ = shutdown(to_host.as_raw_fd(), Shutdown::Write);
-    });
-    let _ = io::copy(&mut from_host, &mut to_client);
-    let _ = to_client.shutdown(std::net::Shutdown::Write);
-    let _ = upstream.join();
-    Ok(())
-}
-
-// [spec:ars:req:sandbox.bridges]
-fn start_vsock_bridges(bridges: &[GuestEndpoint]) -> Result<()> {
-    for (index, endpoint) in bridges.iter().enumerate() {
-        let port = BRIDGE_VSOCK_BASE + index as u32;
-        serve_guest_endpoint(
-            endpoint,
-            move |client| {
-                if let Err(e) = carry_unix_to_vsock(client, port) {
-                    warn!("bridge {index}: {e:#}");
-                }
-            },
-            move |client| {
-                if let Err(e) = carry_tcp_to_vsock(client, port) {
-                    warn!("bridge {index}: {e:#}");
-                }
-            },
-        )?;
-    }
-    Ok(())
-}
-
 /// Docker's defaults for a container's environment, then the image's, the
 /// pool's and the agent's, each overriding the ones before.
 // [spec:ars:req:runtime.guest]
@@ -1072,7 +977,7 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use super::*;
-    use crate::protocol::{HostsEntry, UnitGuest, VmInfo};
+    use arsonist_boot::{HostsEntry, UnitGuest, VmInfo};
 
     fn scratch_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("arsonist-{name}-{}", std::process::id()));

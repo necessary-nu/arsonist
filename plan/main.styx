@@ -3664,6 +3664,14 @@ children (
                     main ([spec:ars:req:runtime.boot.init-scope])
                 }
                 deps (guest-init.protocol)
+                log (
+                    {
+                        at 2026-12-10T16:55:54.906487805Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {

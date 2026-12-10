@@ -677,6 +677,13 @@ impl_evidence (
     ), covered_claims (
         {impl_name main, rule crabapple.guest.job}
     )}
+    {id guest-init.binary, covered_rules (
+        runtime.boot.init-scope
+    ), covered_claims (
+        {impl_name main, rule runtime.boot.init-scope}
+    ), rule_versions_seen (
+        {id runtime.boot.init-scope, version 0}
+    )}
     {id host.config, covered_rules (
         host.config
         host.config.capacity

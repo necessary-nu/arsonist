@@ -620,10 +620,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
 }
 
 fn main() -> ExitCode {
-    #[cfg(target_os = "linux")]
-    if std::process::id() == 1 {
-        arsonist::guest::main();
-    }
     log::init();
     match run(Cli::parse()) {
         Ok(code) => code,

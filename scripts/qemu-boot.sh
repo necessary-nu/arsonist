@@ -5,14 +5,17 @@
 # /dev/vhost-vsock for the guest to reach the host's ssh agent, which here
 # is OpenSSH's with a key made for the run.
 #
-#   scripts/qemu-boot.sh <vmlinux> <static x86_64 arsonist>
+#   scripts/qemu-boot.sh <vmlinux> <static x86_64 arsonist-init>
+#
+# Build the init with
+#   cargo build --release --target x86_64-unknown-linux-musl -p arsonist-init
 #
 # It boots twice on one cache disk: the first job runs to the end, the
 # second is stopped with Ctrl-Alt-Del while it runs and must still finish.
 set -euo pipefail
 
 kernel=$(realpath "$1")
-arsonist=$(realpath "$2")
+init=$(realpath "$2")
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -22,7 +25,7 @@ cid=$(docker create --platform linux/amd64 arsonist-qemu-test)
 docker export "$cid" >"$work/image.tar"
 docker rm "$cid" >/dev/null
 cp "$kernel" "$work/vmlinux"
-cp "$arsonist" "$work/arsonist"
+cp "$init" "$work/arsonist-init"
 mkdir -p "$work/hooks"
 echo "export FROM_HOOK=1" >"$work/hooks/environment"
 
@@ -58,7 +61,7 @@ boot() {
   "info": {"slot": "test-1", "host": "qemu", "image": "arsonist-qemu-test", "kernel": "local", "arsonist": "dev"}
 }
 JSON
-  cargo run -q --manifest-path /src/Cargo.toml --example initramfs -- /work/arsonist guest.json initrd.cpio /work/hooks
+  cargo run -q --manifest-path /src/Cargo.toml --example initramfs -- /work/arsonist-init guest.json initrd.cpio /work/hooks
   rm -f mon.sock "$name.log"
   if [ "$wait" = 1 ]; then
     ( until grep -q "waiting for SIGTERM" "$name.log" 2>/dev/null; do sleep 1; done

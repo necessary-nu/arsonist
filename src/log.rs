@@ -1,10 +1,6 @@
 //! Log lines on stderr, plus journald priority prefixes on Linux and native
 //! Apple Unified Logging (`os_log`) on macOS under subsystem
 //! `nu.necessary.arsonist`.
-//!
-//! Guest init writes no priority prefix: the host logs a guest's console at
-//! a priority of its own (`crate::console`), so a prefix would only show up
-//! in the journal as text. Its errors and warnings say so in words.
 
 use std::fmt;
 use std::io::Write;

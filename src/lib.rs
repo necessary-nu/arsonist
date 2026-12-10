@@ -1,5 +1,6 @@
-//! Single-use microVMs, booted from OCI images. The binary is both the
-//! host's tool and every Linux guest's init.
+//! Single-use microVMs, booted from OCI images. Linux guests boot the
+//! separate `arsonist-init` as their init, sharing only the boot protocol
+//! in `arsonist-boot` with this crate.
 
 pub use arsonist_boot;
 pub use bao_ssh_agent;
@@ -13,8 +14,6 @@ pub mod config;
 pub mod console;
 pub mod elf;
 pub mod firecracker;
-#[cfg(target_os = "linux")]
-pub mod guest;
 pub mod host;
 pub mod images;
 #[cfg(unix)]

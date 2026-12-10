@@ -5,12 +5,14 @@
 # beside one builder, a sandbox run in egress mode, plus a second stack for
 # stop behaviour, volume locks outliving a killed supervisor, readiness,
 # the after gate, commands that cannot start and init's wind-down. Run it
-# as root on a Linux host with /dev/kvm, from a checkout, with a static
-# arsonist built:
+# as root on a Linux host with /dev/kvm, from a checkout, with arsonist and
+# a static arsonist-init built:
 #
-#   cargo build --release --target x86_64-unknown-linux-musl   (or -gnu with
-#       RUSTFLAGS="-C target-feature=+crt-static")
-#   sudo scripts/stack-acceptance.sh [--host] [--keep] [--arsonist PATH] [PHASE...]
+#   cargo build --release --target x86_64-unknown-linux-musl -p arsonist -p arsonist-init
+#       (or -gnu with RUSTFLAGS="-C target-feature=+crt-static")
+#   sudo scripts/stack-acceptance.sh [--host] [--keep] [--arsonist PATH] [--init PATH] [PHASE...]
+#
+# --init defaults to the arsonist-init beside the arsonist it uses.
 #
 # PHASE is setup, test or cleanup; all three by default, cleanup also when
 # a phase fails unless --keep is given.
@@ -49,14 +51,16 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 mode=confined
 keep=0
 arsonist_src=
+init_src=
 phases=()
 while [ $# -gt 0 ]; do
     case "$1" in
     --host) mode=host ;;
     --keep) keep=1 ;;
     --arsonist) arsonist_src=$2; shift ;;
+    --init) init_src=$2; shift ;;
     setup | test | cleanup) phases+=("$1") ;;
-    *) echo "usage: $0 [--host] [--keep] [--arsonist PATH] [setup|test|cleanup]..." >&2; exit 2 ;;
+    *) echo "usage: $0 [--host] [--keep] [--arsonist PATH] [--init PATH] [setup|test|cleanup]..." >&2; exit 2 ;;
     esac
     shift
 done
@@ -67,6 +71,7 @@ NS=arsonist-acc
 INET_NS=arsonist-acc-inet
 CLIENT_NS=arsonist-acc-client
 bin=$ACC_ROOT/bin/arsonist
+init_bin=$ACC_ROOT/bin/arsonist-init
 config=$ACC_ROOT/config.toml
 state=$ACC_ROOT/state
 stackdir=$ACC_ROOT/stack
@@ -197,19 +202,25 @@ find_arsonist() {
             return
         fi
     done
-    echo "no static arsonist under $repo/target; build one (see the header) or pass --arsonist" >&2
+    echo "no arsonist under $repo/target; build one (see the header) or pass --arsonist" >&2
     exit 1
 }
 
 install_binaries() {
-    local src
+    local src init_from
     src=$(find_arsonist)
-    if file -L "$src" | grep -q 'interpreter'; then
-        echo "$src is dynamically linked; a guest's init must be static" >&2
+    init_from=${init_src:-$(dirname "$src")/arsonist-init}
+    if ! [ -x "$init_from" ]; then
+        echo "no arsonist-init at $init_from; build it (see the header) or pass --init" >&2
+        exit 1
+    fi
+    if file -L "$init_from" | grep -q 'interpreter'; then
+        echo "$init_from is dynamically linked; a guest's init must be static" >&2
         exit 1
     fi
     mkdir -p "$ACC_ROOT/bin" "$ACC_ROOT/download"
     install -m 0755 "$src" "$bin"
+    install -m 0755 "$init_from" "$init_bin"
     local version sha tgz dir
     version=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' "$repo/src/firecracker.rs")
     sha=$(sed -n 's/^const SHA256: &str = "\(.*\)";/\1/p' "$repo/src/firecracker.rs")
@@ -235,6 +246,7 @@ state_dir = "$state"
 [firecracker]
 firecracker = "$ACC_ROOT/bin/firecracker"
 jailer = "$ACC_ROOT/bin/jailer"
+init = "$init_bin"
 
 [network]
 subnet = "172.30.0.0/16"
@@ -719,6 +731,7 @@ versions() {
     log "versions"
     {
         echo "arsonist: $("$bin" --version) ($(sha256sum "$bin" | cut -c1-16))"
+        echo "init: $("$init_bin" --version) ($(sha256sum "$init_bin" | cut -c1-16))"
         echo "firecracker: $("$ACC_ROOT/bin/firecracker" --version | head -1)"
         echo "jailer: $("$ACC_ROOT/bin/jailer" --version | head -1)"
         echo "kernel image: $KERNEL"

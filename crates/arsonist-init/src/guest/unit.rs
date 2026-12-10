@@ -22,9 +22,13 @@ use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::Pid;
 
 use super::{connect_vsock, exit_status, find_on_path, run_as};
-use crate::protocol::{GuestConfig, GuestIdentity, READY_MESSAGE, READY_VSOCK_PORT, ReadyCommand};
-use crate::sandbox::io::{MAX_FRAME, StdioFrame, status_code, write_frame};
+use arsonist_boot::{
+    GuestConfig, MAX_FRAME, READY_MESSAGE, READY_VSOCK_PORT, ReadyCommand, StdioFrame, status_code,
+    write_frame,
+};
+
 use crate::signals::{self, Signals};
+use crate::user::GuestIdentity;
 use crate::{info, warn};
 
 /// How long init waits for the process's output to end once it has
@@ -485,7 +489,7 @@ mod tests {
 
     fn frames(mut bytes: &[u8]) -> Vec<StdioFrame> {
         let mut out = vec![];
-        while let Some(frame) = crate::sandbox::io::read_frame(&mut bytes).unwrap() {
+        while let Some(frame) = arsonist_boot::read_frame(&mut bytes).unwrap() {
             out.push(frame);
         }
         out
@@ -523,11 +527,13 @@ mod tests {
     fn a_stuck_writer_cannot_hold_the_reset() {
         let sink: Sink = Arc::new(Mutex::new(None));
         let held = sink.clone();
+        let (locked, is_locked) = std::sync::mpsc::channel();
         let guard = thread::spawn(move || {
             let _held = held.lock().unwrap();
+            locked.send(()).unwrap();
             thread::sleep(DRAIN_WINDOW + Duration::from_millis(500));
         });
-        thread::sleep(Duration::from_millis(50));
+        is_locked.recv().unwrap();
         let start = Instant::now();
         finish(&sink, 0);
         let took = start.elapsed();

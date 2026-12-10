@@ -1,13 +1,14 @@
 //! The boot protocol between arsonist and its Linux guest init: the guest
 //! configuration the host writes into each boot's initramfs, where it
 //! writes it, and the vsock ports and stdio framing the two talk over once
-//! the guest runs.
+//! the guest runs, with the guest's end of that framing.
 //!
 //! Host and init are separate programs and can be built apart, so the
 //! protocol carries [`BOOT_PROTOCOL_VERSION`].
 
 mod config;
 mod owner;
+mod relay;
 mod stdio;
 
 pub use config::{
@@ -15,6 +16,7 @@ pub use config::{
     cache_subdir,
 };
 pub use owner::{FileOwner, GuestFile, OwnerError, VolumeOwner, VolumeRoot};
+pub use relay::{relay_child_stdio, status_code};
 pub use stdio::{MAX_FRAME, StdioFrame, read_frame, write_frame};
 
 /// Host and init MUST agree on this before a boot. Bump it whenever either

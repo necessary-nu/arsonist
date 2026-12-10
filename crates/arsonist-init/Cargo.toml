@@ -1,0 +1,20 @@
+[package]
+name = "arsonist-init"
+version = "0.1.0"
+edition = "2024"
+description = "The init of arsonist's Linux guests, booted as PID 1 from each boot's initramfs"
+license = "EUPL-1.2"
+publish = false
+
+# Copied into every Linux boot, so it shares only the boot protocol with
+# arsonist and takes nothing a guest does not need: no arsonist, iroh, TLS
+# library or registry client (tests/dependencies.rs).
+[dependencies]
+arsonist-boot = { path = "../arsonist-boot" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+anyhow = "1.0.104"
+libc = "0.2.191"
+nix = { version = "0.32.0", features = ["mount", "reboot", "signal", "process", "fs", "hostname", "resource", "poll", "socket"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"

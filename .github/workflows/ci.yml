@@ -46,8 +46,12 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p arsonist -p arsonist-init
+      # The host refuses a guest init with a program interpreter.
+      - run: "! readelf -lW target/x86_64-unknown-linux-musl/release/arsonist-init | grep -q INTERP"
       - uses: actions/upload-artifact@v7
         with:
           name: arsonist-x86_64-unknown-linux-musl
-          path: target/x86_64-unknown-linux-musl/release/arsonist
+          path: |
+            target/x86_64-unknown-linux-musl/release/arsonist
+            target/x86_64-unknown-linux-musl/release/arsonist-init
