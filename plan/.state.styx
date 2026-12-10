@@ -135,6 +135,7 @@ rule_versions (
     {id sandbox.jails, version 0}
     {id sandbox.network, version 0}
     {id sandbox.run, version 0}
+    {id sandbox.run.unreported-exit, version 0}
     {id sandbox.stdio, version 0}
     {id sandbox.volumes, version 0}
     {id security.agent, version 0}
@@ -269,6 +270,7 @@ derived_priorities (
     {id sandbox.pipe-identity, priority 1, derived_at 2026-12-10T12:19:14.416842343Z}
     {id sandbox.runtime, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.spec, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
+    {id sandbox.unreported-exit, priority 0, derived_at 2026-12-10T12:35:38.701478651Z}
     {id sandbox.volumes, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id security-hardening.daemon-admission-bounds, priority 0, derived_at 2026-12-10T08:14:16.67500573Z}
     {id security-hardening.daemon-trust-domain, priority 0, derived_at 2026-12-10T08:14:16.67500573Z}
@@ -294,6 +296,7 @@ derived_priorities (
     {id stacks.guest, priority 3, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.images, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.lock-release, priority 3, derived_at 2026-12-10T09:13:38.48583557Z}
+    {id stacks.netns-test-cleanup, priority 1, derived_at 2026-12-10T12:35:38.701478651Z}
     {id stacks.network, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.ready-attempt, priority 5, derived_at 2026-12-10T11:14:10.359806027Z}
     {id stacks.spec, priority 0, derived_at 2026-12-10T08:01:07.567393634Z}

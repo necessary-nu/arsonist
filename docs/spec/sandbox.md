@@ -22,6 +22,12 @@ describes the wire protocols and backend mechanics.
 > A sandbox run's jail MUST NOT share a path with any slot's jail,
 > whatever names the configured pools have.
 
+> [spec:ars:req:sandbox.run.unreported-exit]
+> A run whose guest process never reports an exit status, because init
+> failed before starting it or the VM ended first, MUST fail rather than
+> report success, and init MUST report a failure to start the process
+> over the stdio channel without waiting out the failure delay.
+
 ## Streaming stdio
 
 > [spec:ars:req:sandbox.stdio]

@@ -1593,6 +1593,15 @@ children (
                     }
                 )
             }
+
+            {
+                id sandbox.unreported-exit
+                title "Fail a run whose guest process never reports an exit status"
+                kind @fix
+                implements {
+                    main ([spec:ars:req:sandbox.run.unreported-exit])
+                }
+            }
         )
     }
 
@@ -3087,6 +3096,13 @@ children (
                     main ([spec:ars:req:stack.volumes.lock-lifetime])
                 }
                 deps (stacks.after-gate)
+            }
+
+            {
+                id stacks.netns-test-cleanup
+                title "Stop the network test harness leaving probe listeners behind"
+                kind @test
+                deps (sandbox.unreported-exit)
             }
         )
     }
