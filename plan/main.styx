@@ -2600,6 +2600,12 @@ children (
                     }
                 )
             }
+
+            {
+                id windows-kvm.finalize-layers-command
+                title "Add the images finalize-layers command the UVM prep boot runs"
+                kind @fix
+            }
         )
     }
 
@@ -2863,6 +2869,16 @@ children (
                         text "Doing → Done (nplan complete)"
                     }
                 )
+            }
+
+            {
+                id stacks.ready-attempt
+                title "Kill a ready command attempt that runs past its limit"
+                kind @fix
+                implements {
+                    main ([spec:ars:req:stack.ready.attempt])
+                }
+                deps (stacks.supervisor)
             }
         )
     }

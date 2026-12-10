@@ -216,6 +216,12 @@ publishes and the links other units declare. The
 > its VM has started. A service that is not ready within `timeout_secs`
 > (300 by default) MUST be stopped as a failed start.
 
+> [spec:ars:req:stack.ready.attempt]
+> Init MUST kill an attempt of a service's ready command that is still
+> running after the ready table's `attempt_secs`, 10 by default, and count
+> it as an attempt that failed, so that one hung attempt cannot hold back
+> the attempts after it.
+
 > [spec:ars:req:stack.logs]
 > The guest process's standard output and standard error MUST reach the
 > unit's journal through the boot-private vsock stdio channel, each stream

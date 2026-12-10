@@ -171,6 +171,7 @@ rule_versions (
     {id stack.network.publish, version 0}
     {id stack.network.rules, version 0}
     {id stack.ready, version 0}
+    {id stack.ready.attempt, version 0}
     {id stack.units, version 0}
     {id stack.volumes, version 0}
     {id stack.volumes.transfer, version 0}
@@ -282,6 +283,7 @@ derived_priorities (
     {id stacks.images, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.lock-release, priority 3, derived_at 2026-12-10T09:13:38.48583557Z}
     {id stacks.network, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.ready-attempt, priority 5, derived_at 2026-12-10T11:14:10.359806027Z}
     {id stacks.spec, priority 0, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.store-name, priority 3, derived_at 2026-12-10T09:55:02.043264712Z}
     {id stacks.supervisor, priority 4, derived_at 2026-12-10T08:01:07.567393634Z}
@@ -290,6 +292,7 @@ derived_priorities (
     {id windows-kvm.acceptance, priority 7, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.config, priority 1, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.docs-update, priority 12, derived_at 2026-12-08T22:55:11.864681338Z}
+    {id windows-kvm.finalize-layers-command, priority 0, derived_at 2026-12-10T11:14:10.359806027Z}
     {id windows-kvm.guest-viosock, priority 1, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.images, priority 2, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.non-linux-build, priority 17, derived_at 2026-12-09T13:34:49.267272194Z}
