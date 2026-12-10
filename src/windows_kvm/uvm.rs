@@ -167,6 +167,7 @@ pub fn build_uvm_container_job(
             image_os_build: None,
             clone_template_id: None,
             process_isolated: true,
+            create_sandbox: true,
         }),
         hyperv: None,
         cache_vhdx: None,
@@ -588,7 +589,8 @@ memory = "2G"
         assert_eq!(outer.command[0], ARROWSLIT_GUEST_EXE);
         assert!(outer.stdio);
         assert_eq!(outer.volumes.len(), 2);
-        assert!(arrowslit_cfg.container.as_ref().unwrap().process_isolated);
+        let storage = arrowslit_cfg.container.as_ref().unwrap();
+        assert!(storage.process_isolated && storage.create_sandbox);
 
         let hcs_doc = arrowslit::hcs_schema::build_compute_system_document(&arrowslit_cfg).unwrap();
         assert_eq!(hcs_doc["SystemType"], "Container");

@@ -69,6 +69,10 @@ pub struct ContainerStorage {
     /// LTSC Utility VM without nested Hyper-V.
     #[serde(default)]
     pub process_isolated: bool,
+    /// Make `sandbox_folder` with `CreateSandboxLayer` before the boot: the
+    /// windows-kvm UVM's sandbox disk arrives empty.
+    #[serde(default)]
+    pub create_sandbox: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,6 +364,7 @@ mod tests {
                 image_os_build: Some(20348),
                 clone_template_id: None,
                 process_isolated: false,
+                create_sandbox: false,
             }),
             hyperv: None,
             cache_vhdx: None,

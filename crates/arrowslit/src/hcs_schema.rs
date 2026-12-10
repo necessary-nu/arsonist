@@ -27,10 +27,18 @@ pub fn build_compute_system_document(cfg: &Config) -> Result<Value> {
 }
 
 /// Derive a deterministic RFC 4122 UUID (Windows binary `GUID` layout) from
-/// a container layer directory path so `vmcompute.dll` (`CreateSandboxLayer`,
-/// `ImportLayer`) and HCS `Layers[].ID` always agree on each layer's ID.
+/// a container layer directory's name, as hcsshim's `LayerID` does, so
+/// `vmcompute.dll` (`ImportLayer`, `CreateSandboxLayer`, `PrepareLayer`) and
+/// HCS `Layers[].ID` agree on each layer's ID wherever its disk is mounted.
+/// An imported child layer records its parents' IDs, and the windows-kvm
+/// UVM imports layers through one path and runs them through another.
 pub fn layer_guid_bytes(path: &Path) -> [u8; 16] {
-    let text = path.to_string_lossy();
+    let path = path.to_string_lossy();
+    let text = path
+        .trim_end_matches(['\\', '/'])
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or_default();
     // Two independent FNV-1a 64-bit hashes give a deterministic 128-bit ID
     // without extra crate dependencies.
     let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
@@ -62,6 +70,19 @@ pub fn layer_guid_string(path: &Path) -> String {
         "{d1:08x}-{d2:04x}-{d3:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
         b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
     )
+}
+
+/// Run a process-isolated container on `volume`, the `\\?\Volume{GUID}\`
+/// path `GetLayerMountPath` gave for its prepared sandbox layer. HCS v1
+/// wants it without the trailing backslash.
+pub fn set_volume_path(doc: &mut Value, volume: &str) -> Result<()> {
+    let guid = volume
+        .strip_prefix(r"\\?\Volume{")
+        .and_then(|rest| rest.strip_suffix("}\\").or_else(|| rest.strip_suffix('}')))
+        .with_context(|| format!("{volume:?} is not a volume GUID path"))?;
+    crate::validate_uuid(guid)?;
+    doc["VolumePath"] = json!(volume.strip_suffix('\\').unwrap_or(volume));
+    Ok(())
 }
 
 fn build_container_document(cfg: &Config) -> Result<Value> {
@@ -340,6 +361,7 @@ mod tests {
                 image_os_build: Some(20348),
                 clone_template_id: None,
                 process_isolated: false,
+                create_sandbox: false,
             }),
             hyperv: None,
             cache_vhdx: None,
@@ -439,6 +461,7 @@ mod tests {
                 image_os_build: None,
                 clone_template_id: Some("tpl-1".into()),
                 process_isolated: false,
+                create_sandbox: false,
             }),
             hyperv: None,
             cache_vhdx: None,
@@ -468,15 +491,40 @@ mod tests {
     }
 
     #[test]
+    fn volume_path_must_name_a_volume_guid() {
+        let volume = r"\\?\Volume{0f3c1a2b-4d5e-4f60-8a7b-9c0d1e2f3a4b}";
+        for given in [format!("{volume}\\"), volume.to_owned()] {
+            let mut doc = json!({});
+            set_volume_path(&mut doc, &given).unwrap();
+            assert_eq!(doc["VolumePath"], volume);
+        }
+        for bad in [
+            r"C:\ProgramData\arsonist\uvm-sandbox\sandbox",
+            r"\\?\Volume{not-a-guid}\",
+            r"\\?\GLOBALROOT\Device\HarddiskVolume3\",
+            "",
+        ] {
+            assert!(set_volume_path(&mut json!({}), bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn layer_guid_is_deterministic_case_insensitive_uuid() {
         let p1 = Path::new(r"C:\ProgramData\arsonist\layers\layer-000");
-        let p2 = Path::new(r"c:\programdata\arsonist\layers\layer-000");
+        let p2 = Path::new(r"c:\programdata\arsonist\layers\LAYER-000");
         let p3 = Path::new(r"C:\ProgramData\arsonist\layers\layer-001");
         let g1 = layer_guid_string(p1);
         let g2 = layer_guid_string(p2);
         let g3 = layer_guid_string(p3);
         assert_eq!(g1, g2);
         assert_ne!(g1, g3);
+        // The UVM prep boot imports at a drive root, the run boot through a mount path.
+        assert_eq!(
+            layer_guid_string(Path::new(r"E:\layers\layer-000")),
+            layer_guid_string(Path::new(
+                r"C:\ProgramData\arsonist\uvm-layers\layers\layer-000"
+            ))
+        );
         crate::validate_uuid(&g1).unwrap();
         assert_eq!(crate::parse_guid_bytes(&g1).unwrap(), layer_guid_bytes(p1));
         assert_eq!(&g1[14..15], "5");

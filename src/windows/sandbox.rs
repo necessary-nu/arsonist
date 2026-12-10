@@ -140,6 +140,7 @@ pub fn build_sandbox_plan(
                 image_os_build: win_meta.os_build,
                 clone_template_id: None,
                 process_isolated: false,
+                create_sandbox: false,
             }),
             None,
         ),

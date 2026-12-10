@@ -148,7 +148,7 @@ mod win {
     use std::path::{Path, PathBuf};
     use std::ptr;
 
-    use anyhow::{Context, Result, bail};
+    use anyhow::{Context, Result, bail, ensure};
     use windows_sys::Win32::Foundation::{
         CloseHandle, HANDLE, HMODULE, INVALID_HANDLE_VALUE, LUID, LocalFree,
     };
@@ -226,7 +226,16 @@ mod win {
         *const LayerDescriptor,
         u32,
     ) -> Hresult;
-    type FnDestroyLayer = unsafe extern "system" fn(*const DriverInfo, *const u16) -> Hresult;
+    /// `DestroyLayer`, `ActivateLayer`, `UnprepareLayer` and `DeactivateLayer`.
+    type FnLayerOp = unsafe extern "system" fn(*const DriverInfo, *const u16) -> Hresult;
+    type FnPrepareLayer = unsafe extern "system" fn(
+        *const DriverInfo,
+        *const u16,
+        *const LayerDescriptor,
+        u32,
+    ) -> Hresult;
+    type FnGetLayerMountPath =
+        unsafe extern "system" fn(*const DriverInfo, *const u16, *mut usize, *mut u16) -> Hresult;
 
     fn wide(text: &str) -> Vec<u16> {
         OsStr::new(text).encode_wide().chain(Some(0)).collect()
@@ -242,7 +251,12 @@ mod win {
         process_utility: FnProcessImage,
         import_layer: FnImportLayer,
         create_sandbox: FnCreateSandboxLayer,
-        destroy_layer: FnDestroyLayer,
+        destroy_layer: FnLayerOp,
+        activate_layer: FnLayerOp,
+        prepare_layer: FnPrepareLayer,
+        get_layer_mount_path: FnGetLayerMountPath,
+        unprepare_layer: FnLayerOp,
+        deactivate_layer: FnLayerOp,
     }
 
     impl VmComputeStorage {
@@ -274,6 +288,11 @@ mod win {
                     import_layer: sym(module, b"ImportLayer\0")?,
                     create_sandbox: sym(module, b"CreateSandboxLayer\0")?,
                     destroy_layer: sym(module, b"DestroyLayer\0")?,
+                    activate_layer: sym(module, b"ActivateLayer\0")?,
+                    prepare_layer: sym(module, b"PrepareLayer\0")?,
+                    get_layer_mount_path: sym(module, b"GetLayerMountPath\0")?,
+                    unprepare_layer: sym(module, b"UnprepareLayer\0")?,
+                    deactivate_layer: sym(module, b"DeactivateLayer\0")?,
                 })
             }
         }
@@ -752,6 +771,116 @@ mod win {
         Ok(())
     }
 
+    /// A sandbox layer activated and prepared over its parents, as hcsshim
+    /// mounts a process-isolated container's layers: its volume is the
+    /// container's root. Dropping it unprepares and deactivates the layer, so
+    /// it must outlive the compute system.
+    pub struct LayerMount {
+        api: VmComputeStorage,
+        home_w: Vec<u16>,
+        name_w: Vec<u16>,
+        prepared: bool,
+        volume: String,
+    }
+
+    impl LayerMount {
+        /// The `\\?\Volume{GUID}\` path the layers are mounted at.
+        pub fn volume_path(&self) -> &str {
+            &self.volume
+        }
+
+        fn driver_info(&self) -> DriverInfo {
+            DriverInfo {
+                flavour: DRIVER_FLAVOUR_FILTER,
+                home_dir: self.home_w.as_ptr(),
+            }
+        }
+
+        fn mount_path(&self) -> Result<String> {
+            let di = self.driver_info();
+            let get = self.api.get_layer_mount_path;
+            let mut len = 0usize;
+            let hr = unsafe { get(&di, self.name_w.as_ptr(), &mut len, ptr::null_mut()) };
+            ensure!(
+                hr >= 0 && len > 0,
+                "GetLayerMountPath failed (HRESULT 0x{:08x})",
+                hr as u32
+            );
+            let mut buf = vec![0u16; len];
+            let hr = unsafe { get(&di, self.name_w.as_ptr(), &mut len, buf.as_mut_ptr()) };
+            ensure!(
+                hr >= 0,
+                "GetLayerMountPath failed (HRESULT 0x{:08x})",
+                hr as u32
+            );
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            Ok(String::from_utf16_lossy(&buf[..end]))
+        }
+    }
+
+    impl Drop for LayerMount {
+        fn drop(&mut self) {
+            let di = self.driver_info();
+            unsafe {
+                if self.prepared {
+                    (self.api.unprepare_layer)(&di, self.name_w.as_ptr());
+                }
+                (self.api.deactivate_layer)(&di, self.name_w.as_ptr());
+            }
+        }
+    }
+
+    /// Mounts a process-isolated container's root: the sandbox layer
+    /// `sandbox_folder` over `parent_layers` (top first), whose IDs must be
+    /// the ones the layers were imported against.
+    pub fn mount_layers(sandbox_folder: &Path, parent_layers: &[PathBuf]) -> Result<LayerMount> {
+        let (home, name) = sandbox_folder
+            .parent()
+            .zip(sandbox_folder.file_name())
+            .with_context(|| format!("{} is not a layer folder", sandbox_folder.display()))?;
+        let api = VmComputeStorage::load()?;
+        let (home_w, name_w) = (wide_path(home), wide_path(Path::new(name)));
+        let di = DriverInfo {
+            flavour: DRIVER_FLAVOUR_FILTER,
+            home_dir: home_w.as_ptr(),
+        };
+        let hr = unsafe { (api.activate_layer)(&di, name_w.as_ptr()) };
+        if hr < 0 {
+            bail!(
+                "ActivateLayer({}) failed (HRESULT 0x{:08x})",
+                sandbox_folder.display(),
+                hr as u32
+            );
+        }
+        let mut mount = LayerMount {
+            api,
+            home_w,
+            name_w,
+            prepared: false,
+            volume: String::new(),
+        };
+        let (_keep, descs) = build_layer_descriptors(parent_layers);
+        let di = mount.driver_info();
+        let hr = unsafe {
+            (mount.api.prepare_layer)(
+                &di,
+                mount.name_w.as_ptr(),
+                descs.as_ptr(),
+                descs.len() as u32,
+            )
+        };
+        if hr < 0 {
+            bail!(
+                "PrepareLayer({}) failed (HRESULT 0x{:08x})",
+                sandbox_folder.display(),
+                hr as u32
+            );
+        }
+        mount.prepared = true;
+        mount.volume = mount.mount_path()?;
+        Ok(mount)
+    }
+
     pub fn destroy_layer(home_dir: &Path, layer_name: &str) -> Result<()> {
         let api = VmComputeStorage::load()?;
         let home_w = wide_path(home_dir);
@@ -774,10 +903,10 @@ mod win {
 
 #[cfg(windows)]
 pub use win::{
-    apply_extended_attributes, apply_file_attributes, apply_raw_security_descriptor,
+    LayerMount, apply_extended_attributes, apply_file_attributes, apply_raw_security_descriptor,
     apply_reparse_point, create_hardlink, create_sandbox_layer, create_symlink, delete_entry,
-    destroy_layer, enable_backup_restore_privileges, import_child_layer, process_base_layer,
-    sddl_to_security_descriptor,
+    destroy_layer, enable_backup_restore_privileges, import_child_layer, mount_layers,
+    process_base_layer, sddl_to_security_descriptor,
 };
 
 #[cfg(test)]

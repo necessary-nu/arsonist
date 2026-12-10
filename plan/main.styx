@@ -2849,6 +2849,29 @@ children (
                 id windows-kvm.process-isolation-volume
                 title "Give process-isolated containers a volume path and sandbox layer"
                 kind @fix
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T13:08:13.030443951Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T13:23:09.531753991Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Windows 11 26200 (jaheira-win11), elevated; images are ltsc2025 (26100), which this host runs process-isolated. Pattern from hcsshim internal/hcsoci/hcsdoc_wcow.go (v1 Argon: VolumePath = mounted root without the trailing backslash) and internal/layers (ActivateLayer, PrepareLayer, GetLayerMountPath; UnprepareLayer, DeactivateLayer on teardown), internal/wclayer/layerid.go (ID from the folder name). GUIDs mattered: c2 (nanoserver + synthetic child) imported under full-path IDs, then run through a junction to the same layers, failed HcsStartComputeSystem 0x80070287 under Hyper-V; with name-derived IDs the same junction run works under both isolations. Checks: clippy -D warnings clean with and without windows-vm-tests; cargo test -p arrowslit hcs_schema 6 ok, windows_kvm::uvm 2 ok, images::windows 9 ok. arrowslit with create_sandbox + process_isolated: nanoserver ltsc2025 single layer ran `ver` (2 s); synthetic child over nanoserver showed the child's files, the hard link and both whiteouts, via the import path and via a junction; the 6-layer mcr.microsoft.com/dotnet/runtime:10.0-nanoserver-ltsc2025 pulled with `arsonist images pull` ran `dotnet --list-runtimes` process-isolated and (via `arsonist run --direct`) under Hyper-V. UVM simulation: a 3 GB NTFS VHDX at E: reached through a junction, `arsonist images finalize-layers <junction> 6` on the dotnet blobs (49 s), then the VHDX remounted read-only at F: behind the same junction and run process-isolated with arrowslit making the sandbox itself: Microsoft.NETCore.App 10.0.16 listed. Not verified: an actual windows-kvm UVM boot on Linux/KVM (only its storage layout was simulated on this host)."
+                    }
+
+                    {
+                        at 2026-12-10T13:23:09.735611909Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

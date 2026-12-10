@@ -30,7 +30,9 @@ use crate::Config;
 use crate::confinement::apply_boot_dacl;
 use crate::hcs_schema::{
     build_compute_system_document, build_save_state_document, build_scsi_hot_attach_document,
+    set_volume_path,
 };
+use crate::layer::{LayerMount, create_sandbox_layer, mount_layers};
 
 type HcsOperation = *mut c_void;
 type HcsSystem = *mut c_void;
@@ -211,12 +213,28 @@ impl HcsApi {
 
     // [spec:ars:req:arrowslit.executor.process]
     pub fn create(&self, cfg: &Config) -> Result<ComputeSystem<'_>> {
-        let doc = build_compute_system_document(cfg)?;
+        let mut doc = build_compute_system_document(cfg)?;
+        let mut layers = None;
         if let Some(hv) = &cfg.hyperv {
             apply_boot_dacl(&hv.boot_vhdx, &cfg.vm_id)?;
         }
         if let Some(ctr) = &cfg.container {
+            if ctr.create_sandbox {
+                let (home, name) = ctr
+                    .sandbox_folder
+                    .parent()
+                    .zip(ctr.sandbox_folder.file_name())
+                    .context("sandbox_folder has no parent directory")?;
+                create_sandbox_layer(home, &name.to_string_lossy(), &ctr.layers)?;
+            }
             apply_boot_dacl(&ctr.sandbox_folder, &cfg.vm_id)?;
+            // hcsshim's v1 Argon containers run on their mounted sandbox
+            // volume; without VolumePath HCS finds no file system.
+            if ctr.process_isolated {
+                let mount = mount_layers(&ctr.sandbox_folder, &ctr.layers)?;
+                set_volume_path(&mut doc, mount.volume_path())?;
+                layers = Some(mount);
+            }
         }
         if let Some(cache) = &cfg.cache_vhdx {
             apply_boot_dacl(cache, &cfg.vm_id)?;
@@ -234,7 +252,11 @@ impl HcsApi {
         self.run_op("HcsCreateComputeSystem", 60_000, |op| unsafe {
             (self.create_system)(id_w.as_ptr(), doc_w.as_ptr(), op, ptr::null(), &mut handle)
         })?;
-        Ok(ComputeSystem { api: self, handle })
+        Ok(ComputeSystem {
+            api: self,
+            handle,
+            _layers: layers,
+        })
     }
 }
 
@@ -243,6 +265,8 @@ impl HcsApi {
 pub struct ComputeSystem<'a> {
     api: &'a HcsApi,
     handle: HcsSystem,
+    /// Dropped after `handle` is closed.
+    _layers: Option<LayerMount>,
 }
 
 impl ComputeSystem<'_> {
