@@ -359,6 +359,7 @@ derived_priorities (
     {id stacks.lock-release, priority 3, derived_at 2026-12-10T09:13:38.48583557Z}
     {id stacks.netns-test-cleanup, priority 1, derived_at 2026-12-10T12:35:38.701478651Z}
     {id stacks.network, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.network-paths, priority 3, derived_at 2026-12-10T17:59:41.233598976Z}
     {id stacks.ready-attempt, priority 5, derived_at 2026-12-10T11:14:10.359806027Z}
     {id stacks.spec, priority 0, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.store-name, priority 3, derived_at 2026-12-10T09:55:02.043264712Z}

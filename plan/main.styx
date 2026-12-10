@@ -3054,13 +3054,7 @@ children (
                 id stacks.network
                 title "Publish ports, allow links and isolate unit taps in the host firewall"
                 implements {
-                    main (
-                        [spec:ars:req:stack.network.isolation]
-                        [spec:ars:req:stack.network.modes]
-                        [spec:ars:req:stack.network.publish]
-                        [spec:ars:req:stack.network.links]
-                        [spec:ars:req:stack.network.rules]
-                    )
+                    main ([spec:ars:req:stack.network.publish] [spec:ars:req:stack.network.links] [spec:ars:req:stack.network.rules])
                 }
                 deps (stacks.file host.stack-taps)
                 log (
@@ -3420,6 +3414,16 @@ children (
                 id stacks.down-unloaded
                 title "Let stack down clean up a stack whose units were never written"
                 kind @fix
+            }
+
+            {
+                id stacks.network-paths
+                title "Admit network addresses and paths in the stack isolation rules"
+                kind @fix
+                implements {
+                    main ([spec:ars:req:stack.network.isolation] [spec:ars:req:stack.network.modes])
+                }
+                deps (networks.firewall)
             }
         )
     }
@@ -3873,6 +3877,13 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "mesh.relays is now version 1: add `[mesh] relay_ca` (a PEM CA certificate from OpenBao's PKI engine) to the config that networks.config parses, and build the iroh endpoint with CaTlsConfig::custom_roots from it alone, so relays are trusted against that CA and no public or system roots."
+                    }
+
+                    {
+                        at 2026-12-10T17:59:33.981512163Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From networks.firewall (3d99b11): ICMP the mesh writes into arsmesh0 (host unreachable, fragmentation needed) must carry a source inside a remote block of the same network, or the firewall's reverse-path and same-network rules drop it. ICMP the host itself generates while forwarding has a host source that the far mesh rejects, so the mesh should synthesise those answers itself. Traffic to an address in a network that no host's block covers is currently dropped silently; network.failure wants an immediate unreachable, so answer it too. Call network::table_present() under the StacksLock before creating arsmesh0, and networks::mesh_routes_up(config) once it is up. The directory must hand apply() a RemoteMembers (placeholder storage: state_dir/stacks/directory.json)."
                     }
                 )
             }
