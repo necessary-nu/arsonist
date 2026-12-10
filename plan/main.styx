@@ -2893,12 +2893,20 @@ children (
                 title "Tighten README Operating section into concise bullets and table"
                 kind @docs
                 deps (windows-kvm.readme-quickstart)
+                sealed true
                 log (
                     {
                         at 2026-12-09T00:13:26.958063981Z
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-10T19:04:48.534631309Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }

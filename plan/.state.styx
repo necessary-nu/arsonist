@@ -462,7 +462,7 @@ assertions (
     {id windows-kvm.portable-test-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-09T13:58:10.936428031Z}
     {id windows-kvm.process-isolation-volume, kind @complete, author "brendan@necessary.nu", at 2026-12-10T13:23:09.735611909Z}
     {id windows-kvm.readme-diagram, kind @complete, author "brendan@necessary.nu", at 2026-12-08T23:40:30.150297352Z}
-    {id windows-kvm.readme-operating, kind @doing, author "brendan@necessary.nu", at 2026-12-09T00:13:26.958063981Z}
+    {id windows-kvm.readme-operating, kind @complete, author "brendan@necessary.nu", at 2026-12-10T19:04:48.534631309Z}
     {id windows-kvm.readme-quickstart, kind @complete, author "brendan@necessary.nu", at 2026-12-09T00:13:16.773950614Z}
     {id windows-kvm.snapshot-settle-and-flush, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:54:32.193667588Z}
     {id windows-kvm.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-08T18:43:51.825776495Z}
