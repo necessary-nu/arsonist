@@ -25,6 +25,11 @@
 > configuration order. Its host UID is `uid_base + index`. A pool with count
 > zero contributes no slots.
 
+> [spec:ars:req:host.config.uid-accounts]
+> No VM process may run as root: UID 0 MUST NOT be the UID of a slot, sandbox
+> run or stack unit, on any backend. On Linux, loading the configuration MUST
+> also fail when such a UID names an account in the host's user database.
+
 > [spec:ars:req:host.config.capacity]
 > Loading the configuration MUST fail if the subnet has fewer /30 blocks than
 > configured slots or if the last slot's UID would exceed the unsigned 32-bit range.

@@ -83,6 +83,15 @@ children (
                     }
                 )
             }
+
+            {
+                id images.reference-record
+                title "Specify the recorded canonical reference in image.json"
+                kind @docs
+                implements {
+                    main ([spec:ars:def:images.versions.directory])
+                }
+            }
         )
     }
 
@@ -177,6 +186,15 @@ children (
                     }
                 )
             }
+
+            {
+                id host.uid-accounts
+                title "Refuse VM UIDs that are root or name a host account, and tighten owner parsing"
+                kind @fix
+                implements {
+                    main ([spec:ars:req:host.config.uid-accounts])
+                }
+            }
         )
     }
 
@@ -228,6 +246,15 @@ children (
                         text "Todo → Done (nplan complete)"
                     }
                 )
+            }
+
+            {
+                id security.ring-ban
+                title "Fail CI when ring enters the dependency graph"
+                kind @build
+                implements {
+                    main ([spec:ars:req:security.ring-ban])
+                }
             }
         )
     }
@@ -2810,7 +2837,7 @@ children (
                 id security-hardening.image-reference-identity
                 title "Make image generation directories collision-free and verify their identity"
                 implements {
-                    main ([spec:ars:req:images.versions.identity] [spec:ars:def:images.versions.directory])
+                    main ([spec:ars:req:images.versions.identity])
                 }
                 sealed true
                 log (

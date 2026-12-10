@@ -53,6 +53,7 @@ rule_versions (
     {id host.config.pool-table, version 2}
     {id host.config.slot-identity, version 0}
     {id host.config.ssh-agent, version 0}
+    {id host.config.uid-accounts, version 0}
     {id host.config.vm-size, version 0}
     {id host.network, version 0}
     {id host.network.destination-isolation, version 0}
@@ -90,7 +91,7 @@ rule_versions (
     {id images.registry.reference, version 0}
     {id images.registry.selector, version 0}
     {id images.versions, version 0}
-    {id images.versions.directory, version 2}
+    {id images.versions.directory, version 3}
     {id images.versions.environment, version 0}
     {id images.versions.export, version 0}
     {id images.versions.identity, version 0}
@@ -139,6 +140,7 @@ rule_versions (
     {id security.agent.refusals, version 0}
     {id security.agent.versioned-signing, version 0}
     {id security.dependencies, version 0}
+    {id security.ring-ban, version 0}
     {id security.transit, version 0}
     {id security.transit.address, version 1}
     {id security.transit.approle-lease, version 0}
@@ -223,8 +225,10 @@ derived_priorities (
     {id host.operations, priority 3, derived_at 2026-12-01T16:51:00.867298Z}
     {id host.stack-taps, priority 1, derived_at 2026-12-10T08:01:07.567393634Z}
     {id host.tap-source-check, priority 0, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id host.uid-accounts, priority 0, derived_at 2026-12-10T08:55:13.258655659Z}
     {id images.layers, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
     {id images.local, priority 10, derived_at 2026-12-09T14:13:11.623158726Z}
+    {id images.reference-record, priority 0, derived_at 2026-12-10T08:55:13.258655659Z}
     {id images.registry, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
     {id images.versions, priority 2, derived_at 2026-12-01T16:51:00.867298Z}
     {id ops.ci-macos, priority 0, derived_at 2026-12-05T14:56:54.8194Z}
@@ -261,6 +265,7 @@ derived_priorities (
     {id security-hardening.windows-kvm-privilege-drop, priority 0, derived_at 2026-12-10T08:14:16.67500573Z}
     {id security-hardening.windows-layer-extraction, priority 0, derived_at 2026-12-10T08:14:16.67500573Z}
     {id security.agent, priority 1, derived_at 2026-12-01T16:51:00.867298Z}
+    {id security.ring-ban, priority 0, derived_at 2026-12-10T08:55:13.258655659Z}
     {id security.rustls-provider, priority 1, derived_at 2026-12-08T18:15:46.804096833Z}
     {id security.transit, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
     {id snapshot.bench, priority 0, derived_at 2026-12-05T02:35:20.943309Z}
