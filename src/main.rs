@@ -153,6 +153,11 @@ enum ImagesCommand {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+    /// Inside a windows-kvm UVM's prep boot: unpack the container layer blobs
+    /// staged in DIR\blobs and finalize them into DIR\layers.
+    // Also built for tests everywhere, so they parse the prep job's argv.
+    #[cfg(any(windows, test))]
+    FinalizeLayers(arsonist::windows_kvm::uvm::FinalizeLayers),
 }
 
 #[derive(Subcommand)]
@@ -456,6 +461,11 @@ fn run_images(config_path: &Path, command: ImagesCommand) -> Result<()> {
             println!("{}", out.display());
             Ok(())
         }
+        #[cfg(any(windows, test))]
+        ImagesCommand::FinalizeLayers(finalize) => {
+            log::set_category("images");
+            finalize.run()
+        }
     }
 }
 
@@ -620,6 +630,58 @@ fn main() -> ExitCode {
         Err(e) => {
             error!("{e:#}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use arsonist::windows_kvm::uvm::{self, FinalizeLayers};
+
+    use super::*;
+
+    fn parse_finalize_layers(argv: &[&str]) -> Result<FinalizeLayers, clap::Error> {
+        let argv = ["arsonist", "images", "finalize-layers"].iter().chain(argv);
+        match Cli::try_parse_from(argv)?.command {
+            Command::Images(ImagesCommand::FinalizeLayers(finalize)) => Ok(finalize),
+            _ => panic!("images finalize-layers parsed as another command"),
+        }
+    }
+
+    // [spec:ars:req:windows-kvm.uvm.container/test]
+    #[test]
+    fn uvm_prep_job_runs_finalize_layers() {
+        let job = uvm::build_uvm_prep_job(3, 0).unwrap();
+        assert_eq!(job.command[0], uvm::ARSONIST_GUEST_EXE);
+        let Command::Images(ImagesCommand::FinalizeLayers(finalize)) =
+            Cli::try_parse_from(&job.command).unwrap().command
+        else {
+            panic!("the prep job does not run images finalize-layers");
+        };
+        assert_eq!(
+            finalize,
+            FinalizeLayers {
+                dir: uvm::LAYERS_MOUNT_PATH.into(),
+                count: 3,
+            }
+        );
+        assert_eq!(job.volumes[0].guest_path, uvm::LAYERS_MOUNT_PATH);
+    }
+
+    #[test]
+    fn finalize_layers_refuses_bad_arguments() {
+        let dir = r"C:\ProgramData\arsonist\uvm-layers";
+        assert_eq!(parse_finalize_layers(&[dir, "12"]).unwrap().count, 12);
+        for argv in [
+            &[][..],
+            &[dir],
+            &[dir, "0"],
+            &[dir, "-1"],
+            &[dir, "two"],
+            &[dir, "1.5"],
+            &[dir, "2", "3"],
+        ] {
+            assert!(parse_finalize_layers(argv).is_err(), "accepted {argv:?}");
         }
     }
 }

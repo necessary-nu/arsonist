@@ -6,13 +6,13 @@ use serde::{Deserialize, Serialize};
 
 mod bundle;
 
-#[cfg(windows)]
-pub use bundle::finalize_container_layers;
 pub use bundle::{
     BootClone, DISK_FILE, DISK_QCOW2_FILE, KVM_OVERLAY_FILE, LAYERCHAIN_FILE, OVMF_VARS_FILE,
     build_container, build_kvm, build_vm, create_qcow2_overlay, destroy_container_layers,
     kvm_base_disk, kvm_ovmf_vars, prepare_boot_clone, prepare_kvm_boot_overlay,
 };
+#[cfg(windows)]
+pub use bundle::{build_container_layers_in_place, finalize_container_layers};
 
 fn default_true() -> bool {
     true

@@ -2605,6 +2605,29 @@ children (
                 id windows-kvm.finalize-layers-command
                 title "Add the images finalize-layers command the UVM prep boot runs"
                 kind @fix
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T11:14:21.769304457Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T11:24:41.115967529Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Added `arsonist images finalize-layers DIR COUNT` (cfg(windows); also built under cfg(test) so Linux tests parse it). The prep job now execs C:\\Program Files\\Arsonist\\arsonist.exe with that argv directly instead of through powershell -Command. The New-Item step it dropped did nothing: the guest's volume mount script already makes the junction at LAYERS_MOUNT_PATH, and working_dir has to exist before the spawn anyway. The command refuses COUNT < 1 or a non-integer COUNT, a missing or extra argument, a relative DIR, an existing DIR\\layers, a DIR\\blobs whose entry count is not COUNT, and a missing blobs\\layer-NNN.blob. It unpacks the blobs (base first) into DIR\\layers\\layer-NNN with unpack_container_layers_with(stage_children=true), runs finalize_container_layers in place, then removes DIR\\blobs. Verified on Linux: the parser tests, a test that parses build_uvm_prep_job's argv with the real Cli (a renamed subcommand makes it fail), and the staged-layout validation tests. Type-checked only: cargo clippy --workspace --target x86_64-pc-windows-msvc --all-targets -D warnings, with the stub C compiler; the aarch64-apple-darwin clippy is also clean. NOT RUN ON WINDOWS: (1) the command itself, and the unpack plus vmcompute ProcessBaseImage/ProcessUtilityImage/ImportLayer inside the Server 2025 UVM. ProcessUtilityImage on a base layer's UtilityVM\\ may need Hyper-V pieces the UVM lacks. (2) The guest spawns jobs with env_clear() and the prep job's env is empty, so arsonist.exe runs with no environment variables. (3) LAYERS_MOUNT_PATH is a junction to the layer volume's drive-letter root. finalize_container_layers canonicalizes through it, so layerchain.json, the ImportLayer parent descriptors and their path-derived GUIDs record the drive letter from the prep boot (e.g. E:\\layers\\layer-000). The run job hands HCS C:\\ProgramData\\arsonist\\uvm-layers\\layers\\layer-NNN instead, and whether vmcompute/wcifs accept that mismatch is unverified. (4) The mount script assumes the mkfs.ntfs superfloppy layer disk gets a drive letter once onlined, and the disk is sized at blob_bytes*4 (min 2 GiB) while it holds blobs, unpacked and finalized layers together. Elsewhere: the build script installs arsonist.exe at the path the prep job uses, but the run job's arrowslit.exe only optionally."
+                    }
+
+                    {
+                        at 2026-12-10T11:24:42.959040538Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

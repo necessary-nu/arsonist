@@ -33,9 +33,15 @@ pub const SANDBOX_DISK_LABEL: &str = "arsonist-sbox";
 pub const LAYERS_MOUNT_PATH: &str = r"C:\ProgramData\arsonist\uvm-layers";
 pub const SANDBOX_MOUNT_PATH: &str = r"C:\ProgramData\arsonist\uvm-sandbox";
 pub const ARROWSLIT_GUEST_EXE: &str = r"C:\Program Files\Arsonist\arrowslit.exe";
+pub const ARSONIST_GUEST_EXE: &str = r"C:\Program Files\Arsonist\arsonist.exe";
 pub const UVM_VM_JSON_PATH: &str = r"C:\ProgramData\arsonist\uvm-sandbox\vm.json";
 const MIN_LAYERS_DISK_BYTES: u64 = 2 << 30;
 const DEFAULT_SANDBOX_DISK_BYTES: u64 = 4 << 30;
+const PREP_BLOBS_DIR: &str = "blobs";
+
+fn prep_blob_name(idx: usize) -> String {
+    format!("layer-{idx:03}.blob")
+}
 
 /// True when `image` is a standard `windows/amd64` OCI container image
 /// (staged OCI layers without `/disk.vhdx` or `/disk.qcow2`).
@@ -205,23 +211,19 @@ pub fn build_uvm_container_job(
 
 /// Build the prep-boot `Job` sent to a short-lived Server 2025 LTSC KVM UVM to
 /// unpack staged OCI blobs and finalize them with `vmcompute.dll` onto the
-/// cached NTFS layer disk (`layers.ntfs.img`).
+/// cached NTFS layer disk (`layers.ntfs.img`), by running [`FinalizeLayers`]
+/// as `arsonist.exe images finalize-layers`.
 // [spec:ars:req:windows-kvm.uvm.container]
 pub fn build_uvm_prep_job(layer_count: usize, tar_bytes: u64) -> Result<Job> {
     ensure!(layer_count > 0, "prep job requires at least one layer blob");
-    let script = format!(
-        "$layers = '{LAYERS_MOUNT_PATH}'; \
-         New-Item -ItemType Directory -Force -Path $layers | Out-Null; \
-         & 'C:\\Program Files\\Arsonist\\arsonist.exe' images finalize-layers $layers {layer_count}"
-    );
     Ok(Job {
         env: Vec::new(),
         command: vec![
-            "powershell.exe".into(),
-            "-NoProfile".into(),
-            "-NonInteractive".into(),
-            "-Command".into(),
-            script,
+            ARSONIST_GUEST_EXE.into(),
+            "images".into(),
+            "finalize-layers".into(),
+            LAYERS_MOUNT_PATH.into(),
+            layer_count.to_string(),
         ],
         working_dir: Some(LAYERS_MOUNT_PATH.into()),
         cache: None,
@@ -238,6 +240,73 @@ pub fn build_uvm_prep_job(layer_count: usize, tar_bytes: u64) -> Result<Job> {
         entropy_seed: Some(fresh_entropy_seed()?),
         utc_unix_secs: Some(now_utc_unix_secs()),
     })
+}
+
+/// `arsonist images finalize-layers DIR COUNT`, which the prep boot runs inside
+/// the UVM: unpack the `COUNT` layer blobs the host staged at
+/// `DIR\blobs\layer-NNN.blob` (base first) into `DIR\layers\layer-NNN`, the
+/// paths [`build_uvm_container_job`] hands HCS, and finalize them there with
+/// `vmcompute.dll`, which records those paths.
+// [spec:ars:req:windows-kvm.uvm.container]
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+pub struct FinalizeLayers {
+    /// The mounted layer disk, which must hold blobs\ and no layers\ yet.
+    pub dir: PathBuf,
+    /// How many layer blobs the host staged.
+    #[arg(value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+    pub count: usize,
+}
+
+impl FinalizeLayers {
+    // [spec:ars:req:windows-kvm.uvm.container]
+    pub fn run(&self) -> Result<()> {
+        let blobs = self.staged_blobs()?;
+        #[cfg(windows)]
+        {
+            win_images::build_container_layers_in_place(&blobs, &self.dir)?;
+            fs::remove_dir_all(self.dir.join(PREP_BLOBS_DIR))?;
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = blobs;
+            anyhow::bail!("finalize-layers needs vmcompute.dll: it runs inside the Windows UVM")
+        }
+    }
+
+    /// The staged blobs, base first, refusing a layout the host did not stage:
+    /// a count other than the blobs present, or layers already finalized.
+    fn staged_blobs(&self) -> Result<Vec<PathBuf>> {
+        let dir = &self.dir;
+        ensure!(dir.is_absolute(), "{} is not absolute", dir.display());
+        let layers = dir.join("layers");
+        ensure!(
+            !layers.exists(),
+            "{} already exists; finalize-layers wants a fresh layer disk",
+            layers.display()
+        );
+        let blob_dir = dir.join(PREP_BLOBS_DIR);
+        let staged = fs::read_dir(&blob_dir)
+            .with_context(|| format!("reading {}", blob_dir.display()))?
+            .count();
+        ensure!(
+            staged == self.count,
+            "{} holds {staged} entries, but {} layer blobs were given",
+            blob_dir.display(),
+            self.count
+        );
+        (0..self.count)
+            .map(|idx| {
+                let blob = blob_dir.join(prep_blob_name(idx));
+                ensure!(
+                    blob.is_file(),
+                    "staged layer blob missing at {}",
+                    blob.display()
+                );
+                Ok(blob)
+            })
+            .collect()
+    }
 }
 
 /// Ensure the finalized NTFS container layer disk (`<version_dir>/layers.ntfs.img`)
@@ -334,7 +403,10 @@ fn run_uvm_prep_boot(qemu_cfg: &QemuConfig, staged_blobs: &[PathBuf]) -> Result<
     for (idx, blob) in staged_blobs.iter().enumerate() {
         let bytes = fs::read(blob).with_context(|| format!("reading {}", blob.display()))?;
         entries.push((
-            format!(r"{LAYERS_MOUNT_PATH}\blobs\layer-{idx:03}.blob"),
+            format!(
+                r"{LAYERS_MOUNT_PATH}\{PREP_BLOBS_DIR}\{}",
+                prep_blob_name(idx)
+            ),
             bytes,
         ));
     }
@@ -528,5 +600,49 @@ memory = "2G"
         assert_eq!(prep.volumes.len(), 1);
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    // [spec:ars:req:windows-kvm.uvm.container/test]
+    #[test]
+    fn finalize_layers_takes_exactly_the_staged_blobs() {
+        let dir =
+            std::env::temp_dir().join(format!("arsonist-kvm-finalize-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let blob_dir = dir.join(PREP_BLOBS_DIR);
+        fs::create_dir_all(&blob_dir).unwrap();
+        for idx in 0..2 {
+            fs::write(blob_dir.join(prep_blob_name(idx)), b"blob").unwrap();
+        }
+        let finalize = |dir: &Path, count| FinalizeLayers {
+            dir: dir.to_path_buf(),
+            count,
+        };
+
+        assert_eq!(
+            finalize(&dir, 2).staged_blobs().unwrap(),
+            [
+                blob_dir.join("layer-000.blob"),
+                blob_dir.join("layer-001.blob")
+            ]
+        );
+        for count in [1, 3] {
+            let err = finalize(&dir, count).staged_blobs().unwrap_err();
+            assert!(err.to_string().contains("holds 2 entries"), "{err}");
+        }
+        assert!(finalize(Path::new("uvm-layers"), 2).staged_blobs().is_err());
+
+        fs::rename(
+            blob_dir.join("layer-001.blob"),
+            blob_dir.join("layer-002.blob"),
+        )
+        .unwrap();
+        let err = finalize(&dir, 2).staged_blobs().unwrap_err();
+        assert!(err.to_string().contains("layer-001.blob"), "{err}");
+
+        fs::create_dir(dir.join("layers")).unwrap();
+        let err = finalize(&dir, 2).staged_blobs().unwrap_err();
+        assert!(err.to_string().contains("fresh layer disk"), "{err}");
+
+        fs::remove_dir_all(dir).unwrap();
     }
 }

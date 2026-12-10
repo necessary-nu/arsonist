@@ -362,6 +362,14 @@ fn unpack_container_layers_with(
     })
 }
 
+/// Unpack `blobs` (base first) into `directory\layers\layer-NNN` and finalize
+/// them there, for a `directory` already at its permanent path.
+#[cfg(windows)]
+pub fn build_container_layers_in_place(blobs: &[PathBuf], directory: &Path) -> Result<()> {
+    let meta = unpack_container_layers_with(blobs, directory, true)?;
+    finalize_container_layers(directory, &meta)
+}
+
 /// Finalize Windows container layers at their permanent `version_dir` path
 /// (after renaming out of `.partial`) so `vmcompute.dll`'s differencing VHDX
 /// chains (`blank.vhdx`, `SystemTemplate.vhdx`) and `layerchain.json` record
