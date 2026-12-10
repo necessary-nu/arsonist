@@ -421,7 +421,6 @@ assertions (
     {id guest-init.release, kind @complete, author "brendan@necessary.nu", at 2026-12-10T17:28:14.437261734Z}
     {id host.uid-accounts-library, kind @complete, author "brendan@necessary.nu", at 2026-12-10T15:20:15.531742268Z}
     {id networks.benchmark, kind @complete, author "brendan@necessary.nu", at 2026-12-10T19:17:48.132472211Z}
-    {id networks.mesh, kind @doing, author "brendan@necessary.nu", at 2026-12-10T19:27:12.057165303Z}
     {id networks.same-host-acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-10T18:55:15.956844404Z}
     {id networks.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-10T16:44:59.649020733Z}
     {id ops.ci-macos, kind @complete, author "brendan@necessary.nu", at 2026-12-05T14:56:39.184258Z}
@@ -990,6 +989,37 @@ impl_evidence (
         {impl_name main, rule network.guest}
     ), rule_versions_seen (
         {id network.guest, version 0}
+    )}
+    {id networks.mesh, covered_rules (
+        mesh.key
+        mesh.membership
+        mesh.relays
+        network.agreement
+        network.carriage
+        network.failure
+        network.mtu
+        network.throughput
+        network.transport
+    ), covered_claims (
+        {impl_name main, rule mesh.key}
+        {impl_name main, rule mesh.membership}
+        {impl_name main, rule mesh.relays}
+        {impl_name main, rule network.agreement}
+        {impl_name main, rule network.carriage}
+        {impl_name main, rule network.failure}
+        {impl_name main, rule network.mtu}
+        {impl_name main, rule network.throughput}
+        {impl_name main, rule network.transport}
+    ), rule_versions_seen (
+        {id mesh.key, version 0}
+        {id mesh.membership, version 0}
+        {id mesh.relays, version 1}
+        {id network.agreement, version 0}
+        {id network.carriage, version 0}
+        {id network.failure, version 0}
+        {id network.mtu, version 0}
+        {id network.throughput, version 0}
+        {id network.transport, version 0}
     )}
     {id runner.oci-guest, covered_rules (
         runtime.guest.oci-config

@@ -1,0 +1,611 @@
+#!/usr/bin/env bash
+# Runs the real `arsonist mesh run` on three simulated hosts, each in its
+# own unprivileged network namespace with the real stack firewall
+# (`arsonist stack network up`) and a unit namespace standing in for one
+# member VM, and checks what the mesh carries, refuses and answers. A
+# rogue peer (examples/mesh_rogue.rs) sends what a well-behaved mesh never
+# would. Needs no root: unshare, nsenter, iproute2, nft and Python 3.12 or
+# later, as an ordinary user.
+#
+#   scripts/mesh-netns-test.sh [path/to/arsonist [path/to/mesh_rogue]]
+#
+# The defaults are target/release/arsonist (build it with --release for
+# the measurements) and target/debug/examples/mesh_rogue. MESH_NETNS_LOGS
+# prints the meshes' logs at the end even when every check passes.
+#
+# With MESH_NETNS_BENCH=path/to/mesh-carriage (bench/mesh-carriage, built
+# with --release), it also measures bulk TCP through the offloaded TUN on
+# the LAN, in turn with that tool's prototype of the carriage on an
+# identical veth pair, and fixed-rate UDP over the lossy WAN, with that
+# tool's load generator and link emulator, and compares the MTU the WAN
+# keeps under
+# the mesh's QUIC transport with and without its black-hole tuning
+# (examples/mesh_mtu_loss.rs, MESH_NETNS_MTU_LOSS, built with --release).
+# MESH_NETNS_REPS sets the runs of each lossy measurement (5).
+#
+# Like the other netns harnesses it runs as init of a PID namespace of its
+# own, so that however it ends, every process it started dies with it, and
+# the namespaces with them.
+#
+#   h1 arson-1 eth0 192.168.50.1 ==LAN veth, MTU 1500== 192.168.50.2 eth0 h2 arson-2
+#      eth1 192.168.51.1 -- r13 -- 192.168.53.3 eth1 (MTU 1300)       h3 arson-3
+#   h2 wan0 192.168.54.2 ==emulated WAN: 25 ms each way, 0.5% loss== wan0 192.168.54.3 h3
+#   uN: unit of host N on arsvc0, 172.31.0.2, member uN.arson-N of network fdb
+#   arson-4: listed by every host, run only by the rogue
+#
+#   fdb   10.77.0.0/24 direct: arson-1 .0/28, arson-2 .16/28, arson-3 .32/28, arson-4 .48/28
+#   spare 10.79.0.0/24 arson-1 .0/28 (direct), arson-3 .32/28 (any on h3: they disagree)
+#   logs  10.78.0.0/24 any: arson-2 .16/28, arson-4 .48/28
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+bin=$(realpath "${1:-$here/../target/release/arsonist}")
+rogue=$(realpath "${2:-$here/../target/debug/examples/mesh_rogue}")
+probe="$here/mesh-netns-probe.py"
+bench=${MESH_NETNS_BENCH:-}
+mtu_loss=${MESH_NETNS_MTU_LOSS:-$here/../target/release/examples/mesh_mtu_loss}
+reps=${MESH_NETNS_REPS:-5}
+export PATH="/usr/sbin:/sbin:$PATH"
+
+if [ "${MESH_NETNS_INNER:-}" != 1 ]; then
+    # --kill-child stops the script if unshare itself is killed.
+    exec env MESH_NETNS_INNER=1 unshare --user --map-root-user --net --pid --mount-proc \
+        --kill-child=TERM -- "$0" "$bin" "$rogue"
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+# As init, the shell would ignore any signal it does not trap.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+for c in all default; do echo 0 >"/proc/sys/net/ipv4/conf/$c/rp_filter"; done
+# newns VAR: a network namespace with a mount namespace of its own, whose
+# /sys shows its own devices, held open by a sleeping process.
+newns() {
+    unshare --net --mount sh -c 'mount -t sysfs sysfs /sys && exec sleep 1000000' \
+        </dev/null >/dev/null 2>&1 &
+    local pid=$!
+    while [ "$(readlink "/proc/$pid/ns/net")" = "$(readlink /proc/self/ns/net)" ] ||
+        ! grep -q ' /sys sysfs ' "/proc/$pid/mounts" 2>/dev/null; do
+        sleep 0.01
+    done
+    in_ns "$pid" sh -c 'for c in all default; do echo 0 >/proc/sys/net/ipv4/conf/$c/rp_filter; done; ip link set lo up'
+    eval "$1=$pid"
+}
+in_ns() {
+    local pid=$1
+    shift
+    nsenter --target "$pid" --net --mount -- "$@"
+}
+# pair NS_A DEV_A CIDR_A NS_B DEV_B CIDR_B [MTU]
+pair() {
+    ip link add tmp-a type veth peer name tmp-b
+    ip link set tmp-a netns "/proc/$1/ns/net"
+    ip link set tmp-b netns "/proc/$4/ns/net"
+    in_ns "$1" ip link set tmp-a name "$2" mtu "${7:-1500}" up
+    in_ns "$4" ip link set tmp-b name "$5" mtu "${7:-1500}" up
+    in_ns "$1" ip addr add "$3" dev "$2"
+    in_ns "$4" ip addr add "$6" dev "$5"
+}
+
+say() { printf '%-5s %s\n' "$1" "$2"; }
+passed=0
+failed=0
+check() {
+    if "$@"; then passed=$((passed + 1)); else failed=$((failed + 1)); fi
+}
+# expect DESCRIPTION PATTERN COMMAND...: COMMAND's output matches PATTERN.
+expect() {
+    local what=$1 pattern=$2 out
+    shift 2
+    out=$("$@" 2>&1) || true
+    if grep -qE -- "$pattern" <<<"$out"; then
+        say PASS "$what: $(tail -1 <<<"$out")"
+    else
+        say FAIL "$what: got $(tr '\n' ';' <<<"$out")" && return 1
+    fi
+}
+# wait_until SECONDS COMMAND...: retries COMMAND until it succeeds.
+wait_until() {
+    local deadline=$((SECONDS + $1))
+    shift
+    until "$@" >/dev/null 2>&1; do
+        [ "$SECONDS" -lt "$deadline" ] || return 1
+        sleep 0.2
+    done
+}
+# soon DESCRIPTION SECONDS COMMAND...: COMMAND succeeds within SECONDS.
+soon() {
+    local what=$1 start=$SECONDS
+    shift
+    if wait_until "$@"; then
+        say PASS "$what (after $((SECONDS - start)) s)"
+    else
+        say FAIL "$what: not within $1 s" && return 1
+    fi
+}
+
+newns h1
+newns h2
+newns h3
+newns r13
+newns u1
+newns u2
+newns u3
+hosts=("" "$h1" "$h2" "$h3")
+units=("" "$u1" "$u2" "$u3")
+
+pair "$h1" eth0 192.168.50.1/24 "$h2" eth0 192.168.50.2/24
+pair "$h1" eth1 192.168.51.1/24 "$r13" a 192.168.51.254/24
+pair "$r13" b 192.168.53.254/24 "$h3" eth1 192.168.53.3/24 1300
+in_ns "$r13" sh -c 'echo 1 >/proc/sys/net/ipv4/ip_forward'
+in_ns "$h1" ip route add 192.168.53.0/24 via 192.168.51.254
+in_ns "$h3" ip route add 192.168.51.0/24 via 192.168.53.254
+# Like real hosts, a default route out of the uplink, where the stack
+# firewall drops anything of a network.
+in_ns "$h1" ip route add default via 192.168.50.2
+in_ns "$h2" ip route add default via 192.168.50.1
+in_ns "$h3" ip route add default via 192.168.53.254
+# Hosts do not forward between their uplinks, so that each pair of hosts
+# has the one path the topology draws, and iroh finds no other.
+for h in "$h1" "$h2" "$h3"; do
+    in_ns "$h" nft -f - <<'EOF'
+table inet harness {
+  chain forward {
+    type filter hook forward priority -10; policy accept;
+    iifname { "eth0", "eth1", "wan0" } oifname { "eth0", "eth1", "wan0" } drop
+  }
+}
+EOF
+done
+for n in 1 2 3; do
+    pair "${hosts[n]}" arsvc0 172.31.0.1/30 "${units[n]}" eth0 172.31.0.2/30
+    in_ns "${units[n]}" ip route add default via 172.31.0.1
+done
+# The member addresses and routes a unit's guest carries (network.guest).
+member() {
+    in_ns "$1" ip addr add "$3/32" dev eth0
+    in_ns "$1" ip route add "$2" via 172.31.0.1 src "$3" mtu 1414
+}
+member "$u1" 10.77.0.0/24 10.77.0.2
+member "$u1" 10.79.0.0/24 10.79.0.2
+member "$u2" 10.77.0.0/24 10.77.0.18
+member "$u2" 10.78.0.0/24 10.78.0.18
+member "$u3" 10.77.0.0/24 10.77.0.34
+member "$u3" 10.79.0.0/24 10.79.0.34
+
+# The emulated WAN between h2 and h3, as the benchmark makes it.
+wan_ready=false
+if [ -n "$bench" ]; then
+    "$bench" wire --netns-a "/proc/$h2/ns/net" --netns-b "/proc/$h3/ns/net" --name wan0 \
+        --delay-ms 25 --loss 0.005 --ready-file "$work/wire.ready" 2>"$work/wire.log" &
+    wait_until 10 test -e "$work/wire.ready"
+    in_ns "$h2" sh -c 'ip addr add 192.168.54.2/24 dev wan0 && ip link set wan0 up'
+    in_ns "$h3" sh -c 'ip addr add 192.168.54.3/24 dev wan0 && ip link set wan0 up'
+    wan_ready=true
+fi
+
+digest=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+arsonist() {
+    local n=$1
+    shift
+    in_ns "${hosts[n]:-$h1}" "$bin" --config "$work/h$n.toml" "$@"
+}
+# The keys, made by `arsonist mesh init` from a first configuration.
+for n in 1 2 3 4; do
+    mkdir -p "$work/h$n/state"
+    cat >"$work/h$n.toml" <<EOF
+state_dir = "$work/h$n/state"
+[stacks]
+kernel = "example.org/kernel@$digest"
+[mesh]
+name = "arson-$n"
+key_file = "$work/h$n/mesh.key"
+EOF
+    arsonist "$n" mesh init >"$work/h$n/id"
+done
+id() { cat "$work/h$1/id"; }
+
+# [spec:ars:req:mesh.key/test]
+echo "== mesh.key"
+check expect "mesh init made a key only root may read" "^-rw------- 1 0 0 65 " ls -ln "$work/h1/mesh.key"
+check expect "mesh id prints the EndpointId mesh init printed" "^$(id 1)$" arsonist 1 mesh id
+check expect "mesh init never replaces a key" "already exists" arsonist 1 mesh init
+check expect "and left it as it was" "^$(id 1)$" arsonist 1 mesh id
+check expect "EndpointIds are 64 hex digits" "^[0-9a-f]{64}$" id 2
+
+# host N's configuration; EXTRA is appended.
+config() {
+    local n=$1 uplink=$2 addresses=$3 networks=$4
+    cat >"$work/h$n.toml" <<EOF
+state_dir = "$work/h$n/state"
+[network]
+subnet = "172.30.0.0/16"
+uplink = "$uplink"
+[stacks]
+kernel = "example.org/kernel@$digest"
+subnet = "172.31.0.0/24"
+[mesh]
+name = "arson-$n"
+key_file = "$work/h$n/mesh.key"
+[mesh.hosts]
+$(for m in 1 2 3 4; do [ "$m" = "$n" ] || echo "arson-$m = \"$(id "$m")\""; done)
+[mesh.addresses]
+$addresses
+[networks.fdb]
+subnet = "10.77.0.0/24"
+transport = "direct"
+hosts = { arson-1 = "10.77.0.0/28", arson-2 = "10.77.0.16/28", arson-3 = "10.77.0.32/28", arson-4 = "10.77.0.48/28" }
+$networks
+EOF
+}
+spare() {
+    printf '[networks.spare]\nsubnet = "10.79.0.0/24"\ntransport = "%s"\nhosts = { arson-1 = "10.79.0.0/28", arson-3 = "10.79.0.32/28" }\n' "$1"
+}
+logs='[networks.logs]
+subnet = "10.78.0.0/24"
+transport = "any"
+hosts = { arson-2 = "10.78.0.16/28", arson-4 = "10.78.0.48/28" }'
+config 1 eth0 'arson-2 = ["192.168.50.2:7843"]
+arson-3 = ["192.168.53.3:7843"]' "$(spare direct)"
+config 2 eth0 'arson-3 = ["192.168.54.3:7843"]' "$logs"
+config 3 "$($wan_ready && echo wan0 || echo eth1)" '' "$(spare any)"
+config 4 eth0 'arson-2 = ["192.168.50.2:7843"]' "$logs"
+
+# Registers unit uN on host N, as `stack up` would, and what the directory
+# would have told it of the other hosts' members.
+register() {
+    local n=$1 networks=$2 members=$3 directory=$4
+    mkdir -p "$work/h$n/state/stacks/s$n"
+    cat >"$work/h$n/state/stacks/s$n/stack.json" <<EOF
+{ "name": "s$n", "services": { "u$n": { "image": "example.org/u$n@$digest", "networks": { $networks } } } }
+EOF
+    cat >"$work/h$n/state/stacks/addresses.json" <<EOF
+{ "stacks": { "s$n": { "u$n": 0 } }, "members": { $members } }
+EOF
+    echo "{ $directory }" >"$work/h$n/state/stacks/directory.json"
+}
+ports='["5201/tcp", "5201/udp", "4500/tcp", "4500/udp"]'
+held() { echo "{ \"address\": \"$1\", \"stack\": \"s$2\", \"unit\": \"u$2\" }"; }
+register 1 "\"fdb\": { \"serve\": $ports, \"links\": { \"u2.arson-2\": $ports, \"u3.arson-3\": $ports } },
+    \"spare\": { \"links\": { \"u3.arson-3\": [\"4500/udp\"] } }" \
+    "\"fdb\": { \"u1\": $(held 10.77.0.2 1) }, \"spare\": { \"u1\": $(held 10.79.0.2 1) }" \
+    '"fdb": { "u2.arson-2": "10.77.0.18", "u3.arson-3": "10.77.0.34" }, "spare": { "u3.arson-3": "10.79.0.34" }'
+register 2 "\"fdb\": { \"serve\": $ports, \"links\": { \"u1.arson-1\": $ports, \"u3.arson-3\": $ports } },
+    \"logs\": { \"serve\": [\"4500/udp\"] }" \
+    "\"fdb\": { \"u2\": $(held 10.77.0.18 2) }, \"logs\": { \"u2\": $(held 10.78.0.18 2) }" \
+    '"fdb": { "u1.arson-1": "10.77.0.2", "u3.arson-3": "10.77.0.34" }'
+register 3 "\"fdb\": { \"serve\": $ports, \"links\": { \"u1.arson-1\": $ports, \"u2.arson-2\": $ports } },
+    \"spare\": { \"serve\": [\"4500/udp\"] }" \
+    "\"fdb\": { \"u3\": $(held 10.77.0.34 3) }, \"spare\": { \"u3\": $(held 10.79.0.34 3) }" \
+    '"fdb": { "u1.arson-1": "10.77.0.2", "u2.arson-2": "10.77.0.18" }'
+
+for n in 1 2 3; do
+    nsenter --target "${units[n]}" --net --mount -- python3 -I "$probe" serve "u$n" tcp:4500 udp:4500 \
+        >"$work/u$n.log" 2>&1 &
+done
+for n in 1 2 3; do wait_until 10 grep -q listening "$work/u$n.log"; done
+
+mesh_pids=("" "" "" "")
+# Started with nsenter itself, not a function, so that $! is the mesh:
+# a function would run in a subshell that a signal kills, orphaning it.
+start_mesh() {
+    local n=$1
+    nsenter --target "${hosts[n]}" --net --mount -- "$bin" --config "$work/h$n.toml" mesh run \
+        >>"$work/h$n/mesh.log" 2>&1 &
+    mesh_pids[n]=$!
+}
+stop_mesh() {
+    local n=$1 signal=${2:-TERM}
+    kill "-$signal" "${mesh_pids[n]}" 2>/dev/null || true
+    wait "${mesh_pids[n]}" 2>/dev/null || true
+}
+status() { cat "$work/h$1/state/mesh/status.json" 2>/dev/null; }
+# peer_field N PEER FIELD: a field of host N's status for PEER.
+peer_field() {
+    status "$1" | python3 -c "import json,sys; p=[p for p in json.load(sys.stdin)['peers'] if p['name']=='$2'][0]; print(json.dumps(p['$3']))"
+}
+connected() { [ "$(peer_field "$1" "$2" state)" = '"connected"' ]; }
+dropped() {
+    status "$1" | python3 -c "
+import json,sys
+s=json.load(sys.stdin)
+d=dict(s['dropped']) if '$2'=='-' else dict([p for p in s['peers'] if p['name']=='$2'][0]['dropped'])
+print(d.get('$3', 0))"
+}
+# counted N PEER REASON: host N's status, rewritten each second, counts a
+# REASON for PEER ("-": for no peer).
+counted() { [ "$(dropped "$@")" -gt 0 ] 2>/dev/null; }
+send() {
+    local n=$1
+    shift
+    in_ns "${units[n]}" python3 -I "$probe" send "$@"
+}
+
+# [spec:ars:req:network.throughput/test]
+echo "== the stack firewall and the routes"
+check expect "the mesh refuses to start without the stack firewall" "stack firewall is not loaded" \
+    arsonist 1 mesh run
+check expect "and made no device" "does not exist" in_ns "$h1" ip link show arsmesh0
+for n in 1 2 3; do
+    arsonist "$n" network up >/dev/null
+    arsonist "$n" stack network up >/dev/null
+    start_mesh "$n"
+done
+for n in 1 2 3; do wait_until 10 in_ns "${hosts[n]}" ip link show arsmesh0; done
+routes() { in_ns "$h1" ip -4 route show dev arsmesh0 | cut -d' ' -f1 | tr '\n' ' '; }
+check expect "mesh_routes_up routed the other hosts' blocks to arsmesh0" \
+    "^10.77.0.16/28 10.77.0.32/28 10.77.0.48/28 10.79.0.32/28 $" routes
+check expect "and none of this host's own" "^none$" \
+    sh -c "in_ns() { nsenter --target \"\$1\" --net --mount -- ip -4 route show dev arsmesh0; }; in_ns $h1 | grep -E '^10\.7[79]\.0\.0/' || echo none"
+check expect "arsmesh0 has the route MTU" "mtu 1414" in_ns "$h1" ip link show arsmesh0
+offloads() { in_ns "$h1" ethtool -k arsmesh0 | grep -E '^(tcp-segmentation-offload|tx-udp-segmentation|tx-checksumming):' | tr -s '\n ' ' '; }
+check expect "and TCP and UDP segmentation offload with checksums" \
+    "tx-checksumming: on .*tcp-segmentation-offload: on .*tx-udp-segmentation: on" offloads
+check expect "stack network down refuses while arsmesh0 exists" "mesh's device still exist" \
+    arsonist 1 stack network down
+
+# [spec:ars:req:mesh.membership/test]
+# [spec:ars:req:network.agreement/test]
+# [spec:ars:req:mesh.relays+1/test]
+echo "== mesh.membership and network.agreement"
+check soon "h1 connected to h2" 20 connected 1 arson-2
+check soon "h1 connected to h3" 20 connected 1 arson-3
+check soon "h3 connected to h1" 20 connected 3 arson-1
+check expect "with no relays listed, h1's path to h2 is direct" '^"direct"$' peer_field 1 arson-2 path
+check expect "and to h3" '^"direct"$' peer_field 1 arson-3 path
+check expect "h1 and h2 carry fdb" '^\["fdb"\]$' peer_field 1 arson-2 carried
+check expect "h1 and h3 carry fdb only" '^\["fdb"\]$' peer_field 1 arson-3 carried
+check expect "h1 refuses spare with h3 and reports it" 'spare.*differently' peer_field 1 arson-3 refused
+check expect "h3 refuses it too" 'spare.*differently' peer_field 3 arson-1 refused
+check expect "the refusal is logged" "network spare is not carried between this host and arson-3" \
+    cat "$work/h1/mesh.log"
+check expect "an EndpointId no host lists is refused" "^refused" \
+    in_ns "$h1" "$rogue" "$work/h4.toml" arson-2 192.168.50.2:7843 stranger
+check expect "and the refusal is logged" "refused a connection from [0-9a-f]{64}: it is not in \[mesh.hosts\]" \
+    cat "$work/h2/mesh.log"
+check expect "a host with no address for arson-4 waits for it" "no address or relay for arson-4" \
+    cat "$work/h1/mesh.log"
+
+# [spec:ars:req:network.carriage/test]
+echo "== network.carriage"
+check expect "u1 -> u2 over TCP" "^u2 saw 10.77.0.2$" send 1 tcp 10.77.0.18 4500 --tag carried
+check expect "u2 -> u1 over UDP" "^u1 saw 10.77.0.18$" send 2 udp 10.77.0.2 4500 --tag carried
+check expect "u1 -> u3 over UDP, through the narrow path" "^u3 saw 10.77.0.2$" send 1 udp 10.77.0.34 4500
+check expect "u3 -> u1 over TCP" "^u1 saw 10.77.0.34$" send 3 tcp 10.77.0.2 4500
+if $wan_ready; then
+    check soon "h2 connected to h3 over the WAN" 30 connected 2 arson-3
+    check expect "u3 -> u2 over TCP, through the WAN" "^u2 saw 10.77.0.34$" send 3 tcp 10.77.0.18 4500
+fi
+# The rogue speaks for arson-4, which h2 lists, but omits logs from its
+# hello, and sends what no checked sender would.
+in_ns "$h1" "$rogue" "$work/h4.toml" arson-2 192.168.50.2:7843 send --omit logs \
+    ipv6 \
+    udp:10.77.0.2:10.77.0.18:4500:foreign-source \
+    udp:10.77.0.200:10.77.0.18:4500:no-block-source \
+    udp:10.77.0.50:10.77.0.34:4500:outside-block \
+    udp:10.78.0.50:10.78.0.18:4500:not-carried \
+    udp:10.77.0.50:10.77.0.18:4500:admitted >"$work/rogue.out" 2>&1
+check expect "the rogue was heard" "^sent 6$" cat "$work/rogue.out"
+check soon "h2 counted what it dropped" 3 counted 2 arson-4 received_network_not_carried
+check expect "h2 refused logs with it, which it did not offer" 'logs' peer_field 2 arson-4 refused
+check expect "a well-formed datagram from the rogue reached u2" "from 10.77.0.50 len [0-9]+ tag admitted" cat "$work/u2.log"
+for reason in not_ipv4:1 source_outside_block:2 destination_outside_block:1 network_not_carried:1; do
+    check expect "h2 dropped on receipt: ${reason%:*}" "^${reason#*:}$" dropped 2 arson-4 "received_${reason%:*}"
+done
+check expect "none of them reached u2" "^0$" sh -c "grep -cE 'tag (foreign-source|no-block-source|outside-block|not-carried)' '$work/u2.log' || true"
+
+# [spec:ars:req:network.mtu/test]
+echo "== network.mtu, on the path to h3 that carries only 1300-byte packets"
+narrow() { [ "$(peer_field 1 arson-3 max_packet)" -gt 1162 ] 2>/dev/null; }
+check soon "MTU discovery found the narrow path's size" 20 narrow
+max13=$(peer_field 1 arson-3 max_packet)
+say INFO "the path from h1 to h3 carries packets of up to $max13 bytes; the route MTU is 1414"
+in_ns "$u1" ip route flush cache
+check expect "1328 bytes without DF are fragmented and arrive whole" "^u3 saw 10.77.0.2$" \
+    send 1 udp 10.77.0.34 4500 --size 1300 --no-df --tag whole
+check expect "u3 got all 1300 bytes in one datagram" "from 10.77.0.2 len 1300 tag whole" cat "$work/u3.log"
+check expect "1328 bytes with DF get fragmentation-needed with the size, from h3's block" \
+    "^unreachable [0-9.]+ from 10.77.0.32 code 4 mtu $max13$" send 1 udp 10.77.0.34 4500 --size 1300 --df
+in_ns "$u1" ip route flush cache
+check expect "TCP with DF is re-segmented to fit, and its sender told the size" \
+    "^unreachable [0-9.]+ from 10.77.0.32 code 4 mtu $max13$" send 1 tcp 10.77.0.34 4500 --size 1360 --tag resegmented
+check soon "and the segment arrived all the same" 3 grep -q "tcp 4500 from 10.77.0.2 len [0-9]* tag resegmented" "$work/u3.log"
+
+# [spec:ars:req:network.transport/test]
+# [spec:ars:req:network.failure/test]
+echo "== network.transport and network.failure"
+check expect "fdb is direct-only, and h1 sends on it only over the direct path" '^"direct"$' peer_field 1 arson-3 path
+check expect "spare, which h1 and h3 do not both carry: host unreachable at once from h3's block" \
+    "^unreachable [0-9.]+ from 10.79.0.32 code 1$" send 1 udp 10.79.0.34 4500
+check soon "and counted" 3 counted 1 arson-3 unreachable_not_carried
+stop_mesh 2
+lost() { ! connected "$@"; }
+check soon "h1 heard at once that h2 stopped" 2 lost 1 arson-2
+check expect "h2 stopped: a new TCP connection to u2 fails at once, from h2's block" \
+    "^unreachable [0-9.]+ from 10.77.0.16 code 1$" send 1 tcp 10.77.0.18 4500
+check expect "and UDP to u2" "^unreachable [0-9.]+ from 10.77.0.16 code 1$" \
+    send 1 udp 10.77.0.18 4500 --tag outage
+start_mesh 2
+check soon "h2 is back" 20 connected 1 arson-2
+check expect "h2 back: u1 -> u2 again" "^u2 saw 10.77.0.2$" send 1 udp 10.77.0.18 4500 --tag after
+check expect "nothing sent during the outage was queued and delivered" "^0$" \
+    sh -c "grep -c 'tag outage' '$work/u2.log' || true"
+stop_mesh 2 KILL
+killed_at=$SECONDS
+check expect "h2 killed: until h1 notices, packets go unanswered" "^silent$" \
+    send 1 udp 10.77.0.18 4500 --timeout 1
+check soon "h1 noticed h2 was gone" 15 lost 1 arson-2
+say INFO "h1 noticed h2 was gone after about $((SECONDS - killed_at)) s (the idle timeout is 6 s)"
+check expect "then answers at once" "^unreachable [0-9.]+ from 10.77.0.16 code 1$" send 1 udp 10.77.0.18 4500
+start_mesh 2
+check soon "h2 is back" 20 connected 1 arson-2
+# 10.77.0.200 is in fdb, in no host's block. The stack firewall drops a
+# member's packet to it, since no link can name it, before it is routed.
+check expect "an address no block covers: dropped by the stack firewall" "^silent$" \
+    send 1 udp 10.77.0.200 4500 --timeout 1
+in_ns "$h1" ip route add 10.77.0.200/32 dev arsmesh0
+in_ns "$h1" nft insert rule ip arsonist_stacks network_links ip daddr 10.77.0.200 accept
+check expect "one that reaches the mesh gets host unreachable at once, from a remote block" \
+    "^unreachable [0-9.]+ from 10.77.0.16 code 1$" send 1 udp 10.77.0.200 4500
+in_ns "$h1" sh -c 'nft -a list chain ip arsonist_stacks network_links | sed -n "s/.*10.77.0.200 accept # handle \([0-9]*\)$/\1/p" | xargs -r -n1 nft delete rule ip arsonist_stacks network_links handle'
+in_ns "$h1" ip route del 10.77.0.200/32 dev arsmesh0
+check soon "and counted" 3 counted 1 - unreachable_uncovered
+
+if [ -n "$bench" ]; then
+    # [spec:ars:req:network.throughput/test]
+    echo "== network.throughput: bulk TCP u1 -> u2 over the LAN veth, beside the prototype"
+    # The benchmark's prototype of this carriage on an identical veth pair,
+    # measured in turn with the mesh so that both see the same load on a
+    # shared host.
+    newns pa
+    newns pb
+    newns qa
+    newns qb
+    pair "$pa" eth0 192.168.60.1/24 "$pb" eth0 192.168.60.2/24
+    pair "$pa" ua 10.88.1.1/24 "$qa" eth0 10.88.1.2/24
+    pair "$pb" ub 10.88.2.1/24 "$qb" eth0 10.88.2.2/24
+    for h in "$pa" "$pb"; do in_ns "$h" sh -c 'echo 1 >/proc/sys/net/ipv4/ip_forward'; done
+    in_ns "$qa" ip route add default via 10.88.1.1
+    in_ns "$qb" ip route add default via 10.88.2.1
+    proto() {
+        nsenter --target "$1" --net --mount -- "$bench" carriage --listen "192.168.60.$2:7900" \
+            --peer "192.168.60.$3:7900" --seed "$2" --peer-seed "$3" --own-block "10.88.$2.0/24" \
+            --peer-block "10.88.$3.0/24" --icmp-src "10.88.$2.1" --ready-file "$work/proto-$2.ready" \
+            "${@:4}" >"$work/proto-$2.log" 2>&1 &
+    }
+    proto "$pb" 2 1
+    proto_b=$!
+    proto "$pa" 1 2 --connect
+    proto_a=$!
+    wait_until 30 test -e "$work/proto-1.ready"
+    wait_until 30 test -e "$work/proto-2.ready"
+    mds=$(python3 -c "import json; print(json.load(open('$work/proto-1.ready'))['max_datagram_size'])")
+    in_ns "$pa" sh -c "ip link set arsmesh0 mtu $mds up && ip route add 10.88.2.0/24 dev arsmesh0 && ip link set ua mtu $mds"
+    in_ns "$pb" sh -c "ip link set arsmesh0 mtu $mds up && ip route add 10.88.1.0/24 dev arsmesh0 && ip link set ub mtu $mds"
+    in_ns "$qa" ip link set eth0 mtu "$mds"
+    in_ns "$qb" ip link set eth0 mtu "$mds"
+    nsenter --target "$u2" --net --mount -- "$bench" server --bind 10.77.0.18:5201 \
+        >"$work/bench-server.log" 2>&1 &
+    nsenter --target "$qb" --net --mount -- "$bench" server --bind 10.88.2.2:5201 \
+        >"$work/bench-server-proto.log" 2>&1 &
+    sleep 0.5
+    # measure LABEL UNIT SERVER STREAMS PID_A PID_B: one 10 s bulk TCP
+    # measurement, with the CPU of the two carriage processes.
+    measure() {
+        local out
+        out=$(in_ns "$2" "$bench" client --to "$3" --mode tcp --streams "$4" --duration 10 --omit 2 \
+            --cpu "a=$5" --cpu "b=$6" 2>>"$work/bench-client.log") || out='{}'
+        python3 - "$1" "$4" "$out" >>"$work/throughput.tsv" <<'EOF'
+import json, sys
+label, streams, out = sys.argv[1], sys.argv[2], json.loads(sys.argv[3] or "{}")
+gbit = out.get("goodput_bps", 0) / 1e9
+cores = sum(v.get("cores", 0) for v in out.get("cpu", {}).values())
+print(f"{label}\t{streams}\t{gbit:.2f}\t{cores:.2f}")
+EOF
+        say INFO "$(tail -1 "$work/throughput.tsv" | awk -F'\t' '{ printf "%s, %s stream(s): %s Gbit/s, carriages %s cores (%.2f cores per Gbit/s)", $1, $2, $3, $4, ($3 > 0 ? $4 / $3 : 0) }')"
+    }
+    unfirewalled() {
+        for n in 1 2; do in_ns "${hosts[n]}" sh -c 'nft delete table ip arsonist_stacks; nft delete table ip6 arsonist_stacks' 2>/dev/null || true; done
+    }
+    refirewalled() {
+        for n in 1 2; do arsonist "$n" stack network up >/dev/null; done
+    }
+    for round in 1 2; do
+        for streams in 1 4; do
+            measure "mesh with the stack firewall" "$u1" 10.77.0.18:5201 "$streams" "${mesh_pids[1]}" "${mesh_pids[2]}"
+            unfirewalled
+            measure "mesh, firewall unloaded" "$u1" 10.77.0.18:5201 "$streams" "${mesh_pids[1]}" "${mesh_pids[2]}"
+            refirewalled
+            measure "prototype" "$qa" 10.88.2.2:5201 "$streams" "$proto_a" "$proto_b"
+        done
+    done
+    check expect "with the firewall out of the way, as the prototype has none, the mesh carries at least 70% of the prototype's bulk TCP" \
+        "^ok" python3 - "$work/throughput.tsv" <<'EOF'
+import sys
+rows = [l.rstrip("\n").split("\t") for l in open(sys.argv[1]) if l.strip()]
+def best(label, streams):
+    return max((float(r[2]) for r in rows if r[0] == label and r[1] == streams), default=0)
+ratios = {s: best("mesh, firewall unloaded", s) / max(best("prototype", s), 1e-9) for s in ("1", "4")}
+print(("ok " if min(ratios.values()) >= 0.7 else "no ") + ", ".join(f"{s} stream(s): {r:.0%}" for s, r in ratios.items()))
+EOF
+    check soon "the firewall is back and the mesh carries u1 -> u2" 5 sh -c "nsenter --target $u1 --net --mount -- python3 -I $probe send udp 10.77.0.18 4500 | grep -q 'u2 saw'"
+
+    # [spec:ars:req:network.mtu/test]
+    echo "== network.mtu under loss: 500 Mbit/s of UDP u2 -> u3 over the lossy WAN"
+    lossy() { [ "$(peer_field 2 arson-3 max_packet)" = 1414 ] 2>/dev/null; }
+    check soon "MTU discovery reached 1414 over the WAN" 30 lossy
+    nsenter --target "$u3" --net --mount -- "$bench" server --bind 10.77.0.34:5201 \
+        >"$work/bench-server3.log" 2>&1 &
+    sleep 0.5
+    drops_before=$(peer_field 2 arson-3 mtu_drops)
+    low_runs=0
+    recovered=0
+    for rep in $(seq "$reps"); do
+        : >"$work/mtu-$rep.log"
+        (while true; do peer_field 2 arson-3 max_packet >>"$work/mtu-$rep.log"; sleep 0.2; done) &
+        sampler=$!
+        out=$(in_ns "$u2" "$bench" client --to 10.77.0.34:5201 --mode udp --rate 500000000 \
+            --size 1372 --duration 10 --omit 2 2>>"$work/bench-client.log") || out="{}"
+        kill "$sampler" 2>/dev/null || true
+        wait "$sampler" 2>/dev/null || true
+        low=$(grep -cvx 1414 "$work/mtu-$rep.log" || true)
+        [ "$low" = 0 ] || low_runs=$((low_runs + 1))
+        ! wait_until 5 lossy || recovered=$((recovered + 1))
+        say INFO "UDP run $rep: $(python3 -c "
+import json,sys
+r=json.loads(sys.argv[1] or '{}')
+print(f\"{r.get('goodput_bps',0)/1e6:.0f} Mbit/s, loss {r.get('udp_loss_pct',float('nan')):.2f}%\")" "$out"), samples below 1414: $low of $(wc -l <"$work/mtu-$rep.log")"
+    done
+    drops=$(( $(peer_field 2 arson-3 mtu_drops) - drops_before ))
+    say INFO "the path MTU fell $drops time(s) in $reps runs; runs with any sample below 1414: $low_runs"
+    check expect "after every run the path carried 1414 bytes again within 5 s" "^$reps$" echo "$recovered"
+
+    echo "== black-hole tuning: 500 Mbit/s of 1400-byte datagrams over the lossy WAN, $reps runs each"
+    for rep in $(seq "$reps"); do
+        for cfg in default mesh; do
+            nsenter --target "$h3" --net --mount -- "$mtu_loss" listen 192.168.54.3:7901 "$cfg" \
+                >/dev/null 2>&1 &
+            listener=$!
+            sleep 0.3
+            in_ns "$h2" "$mtu_loss" send 192.168.54.2:7902 192.168.54.3:7901 "$cfg" 500 10 \
+                >>"$work/mtu-loss.jsonl" 2>>"$work/mtu-loss.log" || true
+            kill "$listener" 2>/dev/null || true
+            wait "$listener" 2>/dev/null || true
+        done
+    done
+    python3 - "$work/mtu-loss.jsonl" <<'EOF' | while read -r line; do say INFO "$line"; done
+import json, sys
+runs = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+for cfg in ("default", "mesh"):
+    r = [x for x in runs if x["config"] == cfg]
+    fell = [x for x in r if x["falls"]]
+    below = sorted(x["below_ms"] for x in fell)
+    ceiling = r[0]["ceiling"] if r else "?"
+    times = ", ".join(f"{b / 1000:.1f} s" for b in below) or "-"
+    lowest = min((x["lowest"] for x in r), default="-")
+    falls = sum(x["falls"] for x in r)
+    print(f"{cfg}: MTU fell {falls} time(s), in {len(fell)} of {len(r)} runs; below {ceiling} bytes for {times}; lowest {lowest}")
+EOF
+    check expect "with the mesh's tuning, every fall recovered within 2 s" "^ok$" python3 -c "
+import json
+r=[json.loads(l) for l in open('$work/mtu-loss.jsonl') if l.strip()]
+t=[x for x in r if x['config']=='mesh']
+print('ok' if t and all(x['below_ms']<=2000*max(x['falls'],1) for x in t) else 'no')"
+fi
+
+echo "== cleanup"
+for n in 1 2 3; do stop_mesh "$n"; done
+check expect "the device goes with the mesh" "does not exist" in_ns "$h1" ip link show arsmesh0
+check expect "and so does the status file" "^gone$" sh -c "[ -e '$work/h1/state/mesh/status.json' ] || echo gone"
+
+echo "$passed passed, $failed failed"
+if [ "$failed" != 0 ] || [ -n "${MESH_NETNS_LOGS:-}" ]; then
+    for n in 1 2 3; do
+        echo "--- h$n mesh log"
+        tail -40 "$work/h$n/mesh.log"
+    done
+fi
+[ "$failed" = 0 ]
