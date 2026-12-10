@@ -68,7 +68,7 @@ fn pipe_sddl_restricts_access_and_rejects_malformed_sids() {
     let custom = build_pipe_sddl(&["S-1-5-21-100-200-300-1001".into(), "NS".into()]).unwrap();
     assert_eq!(
         custom,
-        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;S-1-5-21-100-200-300-1001)(A;;GRGW;;;NS)"
+        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;S-1-5-21-100-200-300-1001)(A;;0x12019b;;;NS)"
     );
     for bad in ["", "S-1-", "S-1-5-abc", "BA)(A;;GA;;;WD", "Everyone", "wd"] {
         assert!(validate_sid(bad).is_err(), "expected {bad:?} to fail");
@@ -315,14 +315,8 @@ struct Daemon {
 #[cfg(windows)]
 impl Daemon {
     fn start(limits: Limits) -> Self {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let pipe = std::path::PathBuf::from(format!(
-            r"\\.\pipe\arsonist-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let shutdown = Arc::new(AtomicBool::new(false));
+        let pipe = unique_pipe();
+        let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let server = {
             let (pipe, shutdown) = (pipe.clone(), shutdown.clone());
             let access = Access {
@@ -356,12 +350,21 @@ impl Drop for Daemon {
     fn drop(&mut self) {
         self.shutdown
             .store(true, std::sync::atomic::Ordering::Release);
-        // The accepting thread looks at `shutdown` once a client arrives.
-        let _ = self.client().health();
         if let Some(server) = self.server.take() {
             let _ = server.join();
         }
     }
+}
+
+#[cfg(windows)]
+fn unique_pipe() -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    std::path::PathBuf::from(format!(
+        r"\\.\pipe\arsonist-test-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
 }
 
 #[cfg(windows)]
@@ -450,4 +453,69 @@ fn pipe_daemon_refuses_excess_connections_until_places_free() {
     eventually("admitting once the idle peer left", || {
         daemon.client().health().ok()
     });
+}
+
+// [spec:ars:req:sandbox.daemon.pipe-identity/test]
+#[cfg(windows)]
+#[test]
+fn pipe_daemon_refuses_a_name_already_taken() {
+    let pipe = unique_pipe();
+    let _squatter = arrowslit::pipe::PipeListener::bind(&pipe, "D:P(A;;GA;;;BA)").unwrap();
+    let access = Access {
+        allowed_sids: vec![],
+        trust: crate::config::DaemonTrust::PerPeer,
+    };
+    let limits = Limits {
+        requests: 1,
+        streams: 1,
+        request_timeout: Duration::from_secs(5),
+    };
+    let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let err = serve_until(&pipe, Arc::new(StubBackend), access, limits, shutdown).unwrap_err();
+    assert!(format!("{err:#}").contains("already exists"), "{err:#}");
+}
+
+// [spec:ars:req:sandbox.daemon.pipe-identity/test]
+#[cfg(windows)]
+#[test]
+fn pipe_daemon_stops_without_waiting_for_a_client() {
+    let daemon = Daemon::start(Limits {
+        requests: 1,
+        streams: 1,
+        request_timeout: Duration::from_secs(5),
+    });
+    let stopping = std::time::Instant::now();
+    drop(daemon);
+    assert!(
+        stopping.elapsed() < Duration::from_secs(2),
+        "stopping took {:?}",
+        stopping.elapsed()
+    );
+}
+
+// [spec:ars:req:sandbox.daemon.pipe-identity/test]
+#[cfg(windows)]
+#[test]
+fn pipe_client_gives_up_on_silent_servers() {
+    let pipe = unique_pipe();
+    let mut silent = arrowslit::pipe::PipeListener::bind(&pipe, "D:P(A;;GA;;;BA)").unwrap();
+    let client = Client {
+        socket: pipe,
+        answer_within: Duration::from_millis(300),
+    };
+    let asking = thread::spawn(move || {
+        let started = std::time::Instant::now();
+        (client.health(), started.elapsed())
+    });
+    let _held = silent
+        .accept(Some(Duration::from_secs(5)))
+        .unwrap()
+        .unwrap();
+    let (answer, waited) = asking.join().unwrap();
+    let err = answer.unwrap_err();
+    assert!(format!("{err:#}").contains("did not answer"), "{err:#}");
+    assert!(
+        waited < Duration::from_secs(3),
+        "the client waited {waited:?}"
+    );
 }

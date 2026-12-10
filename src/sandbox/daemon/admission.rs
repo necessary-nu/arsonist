@@ -153,6 +153,7 @@ impl ReadTimeout for arrowslit::pipe::OverlappedPipe {
 pub(crate) struct Deadline<R> {
     inner: R,
     until: Option<Instant>,
+    late: &'static str,
 }
 
 impl<R: ReadTimeout> Deadline<R> {
@@ -160,6 +161,16 @@ impl<R: ReadTimeout> Deadline<R> {
         Self {
             inner,
             until: Some(Instant::now() + within),
+            late: "the request did not arrive before its deadline",
+        }
+    }
+
+    /// A deadline on the daemon's answer, for its client.
+    #[cfg(windows)]
+    pub(crate) fn answer(inner: R, within: Duration) -> Self {
+        Self {
+            late: "the daemon did not answer before its deadline",
+            ..Self::new(inner, within)
         }
     }
 
@@ -177,7 +188,7 @@ impl<R: Read + ReadTimeout> Read for Deadline<R> {
         };
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(too_slow());
+            return Err(too_slow(self.late));
         }
         self.inner.set_read_timeout(Some(left))?;
         match self.inner.read(buf) {
@@ -187,18 +198,15 @@ impl<R: Read + ReadTimeout> Read for Deadline<R> {
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) =>
             {
-                Err(too_slow())
+                Err(too_slow(self.late))
             }
             read => read,
         }
     }
 }
 
-fn too_slow() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::TimedOut,
-        "the request did not arrive before its deadline",
-    )
+fn too_slow(late: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, late)
 }
 
 pub(crate) fn is_timeout(err: &anyhow::Error) -> bool {

@@ -1592,6 +1592,21 @@ children (
                     main ([spec:ars:req:sandbox.daemon.pipe-identity])
                 }
                 deps (sandbox.pipe-drain)
+                log (
+                    {
+                        at 2026-12-10T12:36:25.176984191Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T12:53:10.981353656Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Windows verification on jaheira-win11 (Windows 11 build 26200, elevated admin), base 451a218 plus this change. Native `cargo test --workspace --locked -- daemon pipe` passed 3 runs in a row (8 arrowslit pipe tests, 18 daemon tests), including the new ones: bind refuses a taken name; the name keeps a listening instance while clients are connected and after they close; accept times out and keeps listening; a client connects at SecurityIdentification and is still identified by SID; serve refuses a taken name; serve stops within 2 s without a client; the client gives up on a silent server. Native clippy -D warnings is clean except two dead-code errors in src/stack/config.rs (test constants unused on Windows since 6e038d5 on main, not this change). Live, comparing against a 451a218 build: a fake server impersonating the CLI got level=Impersonation from the old CLI and level=Identification from the new one. With a server that takes the request and never answers, the new CLI exited 1 after 60 s with `the daemon did not answer before its deadline` (it had hung 146 s). While a non-admin (arstest2) held \\\\.\\pipe\\arsonist-pipefix, old serve kept running and new serve exited 1 with `named pipe ... already exists: another process holds it`. With serve running, the allowed non-admin SID (arstest1) created its own listening instance under old serve; under new serve both it and a non-allowed non-admin get access denied, while arstest1's GENERIC_READ|GENERIC_WRITE client is still served (health 200). Clients over SMB loopback (\\\\localhost\\pipe\\, \\\\127.0.0.1\\pipe\\) got 200 from old serve and access denied from new serve; local clients are still served. The node 1 checks still pass on the new binary: health, runs and CLI round trips, anonymous 403, trickle 408 at 3.1 s, a non-reading peer freeing its place at 3.1 s, excess 503, per-peer volumes."
+                    }
+                )
             }
 
             {

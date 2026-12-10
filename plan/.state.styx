@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T12:48:18.374093586Z
+last_sync_at 2026-12-10T12:52:47.39766606Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -928,6 +928,13 @@ impl_evidence (
         {impl_name main, rule sandbox.network}
     ), rule_versions_seen (
         {id sandbox.network, version 0}
+    )}
+    {id sandbox.pipe-identity, covered_rules (
+        sandbox.daemon.pipe-identity
+    ), covered_claims (
+        {impl_name main, rule sandbox.daemon.pipe-identity}
+    ), rule_versions_seen (
+        {id sandbox.daemon.pipe-identity, version 0}
     )}
     {id sandbox.runtime, covered_rules (
         sandbox.run

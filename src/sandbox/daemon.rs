@@ -733,6 +733,9 @@ fn handle_framed_run<B: SandboxBackend>(
 #[derive(Debug, Clone)]
 pub struct Client {
     socket: PathBuf,
+    /// How long the daemon has to take a request and answer it.
+    #[cfg(windows)]
+    answer_within: std::time::Duration,
 }
 
 #[cfg(unix)]

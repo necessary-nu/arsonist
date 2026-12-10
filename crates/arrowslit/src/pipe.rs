@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED,
-    ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
-    INVALID_HANDLE_VALUE, LocalFree, WAIT_TIMEOUT,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_IO_PENDING,
+    ERROR_NO_DATA, ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ,
+    GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -28,15 +28,17 @@ use windows_sys::Win32::Security::{
     WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
+    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
+    PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, ImpersonateNamedPipeClient, PIPE_READMODE_BYTE,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, ImpersonateNamedPipeClient,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+    PIPE_WAIT, WaitNamedPipeW,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentThread, OpenThreadToken, WaitForSingleObject,
+    CreateEventW, GetCurrentThread, INFINITE, OpenThreadToken, WaitForSingleObject,
 };
 
 /// A finite wait in whole milliseconds: never 0, which would not wait at
@@ -332,39 +334,55 @@ impl PipeServerConn {
     }
 }
 
-/// Create one named-pipe instance secured by `sddl` and block until a client connects.
-pub fn accept_secure_pipe(pipe_path: &Path, sddl: &str) -> Result<PipeServerConn> {
-    let pipe_w: Vec<u16> = pipe_path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let sddl_w = wide(sddl);
+struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
 
-    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
-    // SAFETY: `sddl_w` is NUL-terminated UTF-16 and `sd` is released via `LocalFree`.
-    let ok = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl_w.as_ptr(),
-            SDDL_REVISION_1,
-            &mut sd,
-            ptr::null_mut(),
-        )
-    };
-    if ok == 0 {
-        bail!(
-            "ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {}",
-            io::Error::last_os_error()
-        );
+impl SecurityDescriptor {
+    fn from_sddl(sddl: &str) -> Result<Self> {
+        let sddl_w = wide(sddl);
+        let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+        // SAFETY: `sddl_w` is NUL-terminated UTF-16 and `sd` is released on drop.
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_w.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            bail!(
+                "ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {}",
+                io::Error::last_os_error()
+            );
+        }
+        Ok(Self(sd))
     }
+}
 
+impl Drop for SecurityDescriptor {
+    fn drop(&mut self) {
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+/// Create one instance of the pipe `name`, which only local clients may
+/// open. `first` fails when the name already has an instance.
+fn create_instance(name: &[u16], sd: &SecurityDescriptor, first: bool) -> io::Result<HANDLE> {
     let sa = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: sd,
+        lpSecurityDescriptor: sd.0,
         bInheritHandle: 0,
     };
-
+    let first = if first {
+        FILE_FLAG_FIRST_PIPE_INSTANCE
+    } else {
+        0
+    };
     let handle = unsafe {
         CreateNamedPipeW(
-            pipe_w.as_ptr(),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            name.as_ptr(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | first,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_UNLIMITED_INSTANCES,
             64 * 1024,
             64 * 1024,
@@ -372,57 +390,155 @@ pub fn accept_secure_pipe(pipe_path: &Path, sddl: &str) -> Result<PipeServerConn
             &sa,
         )
     };
-    unsafe { LocalFree(sd) };
-
     if handle == INVALID_HANDLE_VALUE {
-        bail!(
-            "CreateNamedPipeW({}) failed: {}",
-            pipe_path.display(),
-            io::Error::last_os_error()
-        );
+        return Err(io::Error::last_os_error());
+    }
+    Ok(handle)
+}
+
+/// A named pipe served by this process. It always has an instance of ours
+/// waiting for a client: a connected instance is handed out only once the
+/// next one exists.
+// [spec:ars:req:sandbox.daemon.pipe-identity]
+pub struct PipeListener {
+    name: Vec<u16>,
+    display: String,
+    sd: SecurityDescriptor,
+    instance: HANDLE,
+    event: HANDLE,
+    // Boxed: the kernel writes to it while a connect is pending.
+    ov: Box<OVERLAPPED>,
+    pending: bool,
+}
+
+// SAFETY: the handles may be used from any thread, and the OVERLAPPED is
+// only touched through `&mut self`.
+unsafe impl Send for PipeListener {}
+
+impl PipeListener {
+    /// Create the pipe as its first instance, so that serving fails when
+    /// another process already holds the name.
+    // [spec:ars:req:sandbox.daemon.pipe-identity]
+    pub fn bind(pipe_path: &Path, sddl: &str) -> Result<Self> {
+        Self::create(pipe_path, sddl, true)
     }
 
-    let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
-    if event.is_null() {
-        let err = io::Error::last_os_error();
-        unsafe { CloseHandle(handle) };
-        return Err(err).with_context(|| format!("CreateEventW({})", pipe_path.display()));
+    fn create(pipe_path: &Path, sddl: &str, first: bool) -> Result<Self> {
+        let name: Vec<u16> = pipe_path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let display = pipe_path.display().to_string();
+        let sd = SecurityDescriptor::from_sddl(sddl)?;
+        let instance = create_instance(&name, &sd, first).map_err(|err| {
+            if first && err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
+                anyhow::anyhow!("named pipe {display} already exists: another process holds it")
+            } else {
+                anyhow::anyhow!("CreateNamedPipeW({display}) failed: {err}")
+            }
+        })?;
+        let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+        if event.is_null() {
+            let err = io::Error::last_os_error();
+            unsafe { CloseHandle(instance) };
+            return Err(err).with_context(|| format!("CreateEventW({display})"));
+        }
+        Ok(Self {
+            name,
+            display,
+            sd,
+            instance,
+            event,
+            ov: Box::new(unsafe { std::mem::zeroed() }),
+            pending: false,
+        })
     }
-    let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
-    ov.hEvent = event;
-    let connected = unsafe { ConnectNamedPipe(handle, &mut ov) };
-    if connected == 0 {
-        let err = unsafe { GetLastError() };
-        if err == ERROR_IO_PENDING {
-            let mut dummy = 0u32;
-            let wait_ok = unsafe { GetOverlappedResult(handle, &ov, &mut dummy, 1) };
-            if wait_ok == 0 {
-                let wait_err = io::Error::last_os_error();
-                unsafe {
-                    CloseHandle(event);
-                    CloseHandle(handle);
+
+    /// Wait up to `timeout` (`None`: as long as it takes) for a client.
+    /// `Ok(None)` when none has connected, or one came and went.
+    // [spec:ars:req:sandbox.daemon.pipe-identity]
+    pub fn accept(&mut self, timeout: Option<Duration>) -> Result<Option<PipeServerConn>> {
+        if !self.listen()? {
+            let wait = timeout.map_or(INFINITE, wait_millis);
+            if unsafe { WaitForSingleObject(self.event, wait) } == WAIT_TIMEOUT {
+                return Ok(None);
+            }
+            self.pending = false;
+            let mut transferred = 0u32;
+            if unsafe { GetOverlappedResult(self.instance, &*self.ov, &mut transferred, 0) } == 0 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(ERROR_NO_DATA as i32) {
+                    unsafe { DisconnectNamedPipe(self.instance) };
+                    return Ok(None);
                 }
-                return Err(wait_err)
-                    .with_context(|| format!("ConnectNamedPipe({})", pipe_path.display()));
+                return Err(err).with_context(|| format!("ConnectNamedPipe({})", self.display));
             }
-        } else if err != ERROR_PIPE_CONNECTED {
-            unsafe {
-                CloseHandle(event);
-                CloseHandle(handle);
+        }
+        let next = create_instance(&self.name, &self.sd, false)
+            .with_context(|| format!("CreateNamedPipeW({})", self.display))?;
+        let connected = std::mem::replace(&mut self.instance, next);
+        Ok(Some(PipeServerConn {
+            pipe: OverlappedPipe::new(connected),
+        }))
+    }
+
+    /// Have the instance wait for a client, unless it already is: true once
+    /// one has connected.
+    fn listen(&mut self) -> Result<bool> {
+        if self.pending {
+            return Ok(false);
+        }
+        loop {
+            *self.ov = unsafe { std::mem::zeroed() };
+            self.ov.hEvent = self.event;
+            if unsafe { ConnectNamedPipe(self.instance, &mut *self.ov) } != 0 {
+                return Ok(true);
             }
-            return Err(io::Error::from_raw_os_error(err as i32))
-                .with_context(|| format!("ConnectNamedPipe({})", pipe_path.display()));
+            match unsafe { GetLastError() } {
+                ERROR_IO_PENDING => {
+                    self.pending = true;
+                    return Ok(false);
+                }
+                ERROR_PIPE_CONNECTED => return Ok(true),
+                // A client connected and closed before we listened.
+                ERROR_NO_DATA => unsafe {
+                    DisconnectNamedPipe(self.instance);
+                },
+                err => {
+                    return Err(io::Error::from_raw_os_error(err as i32))
+                        .with_context(|| format!("ConnectNamedPipe({})", self.display));
+                }
+            }
         }
     }
-    unsafe { CloseHandle(event) };
+}
 
-    Ok(PipeServerConn {
-        pipe: OverlappedPipe::new(handle),
-    })
+impl Drop for PipeListener {
+    fn drop(&mut self) {
+        unsafe {
+            if self.pending {
+                CancelIoEx(self.instance, &*self.ov);
+                // The kernel owns `ov` until the cancelled connect completes.
+                let mut transferred = 0u32;
+                GetOverlappedResult(self.instance, &*self.ov, &mut transferred, 1);
+            }
+            CloseHandle(self.instance);
+            CloseHandle(self.event);
+        }
+    }
+}
+
+/// Create one named-pipe instance secured by `sddl` and block until a client connects.
+pub fn accept_secure_pipe(pipe_path: &Path, sddl: &str) -> Result<PipeServerConn> {
+    let mut listener = PipeListener::create(pipe_path, sddl, false)?;
+    loop {
+        if let Some(conn) = listener.accept(None)? {
+            return Ok(conn);
+        }
+    }
 }
 
 /// Connect to a Windows named pipe in overlapped full-duplex mode, retrying
-/// briefly when all instances are busy.
+/// briefly when all instances are busy. The server may identify the client
+/// but not act as it.
+// [spec:ars:req:sandbox.daemon.pipe-identity]
 pub fn open_pipe(pipe_path: &Path, wait_ms: u32) -> Result<OverlappedPipe> {
     let pipe_w: Vec<u16> = pipe_path.as_os_str().encode_wide().chain(Some(0)).collect();
     loop {
@@ -433,7 +549,7 @@ pub fn open_pipe(pipe_path: &Path, wait_ms: u32) -> Result<OverlappedPipe> {
                 0,
                 ptr::null(),
                 OPEN_EXISTING,
-                FILE_FLAG_OVERLAPPED,
+                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
                 ptr::null_mut(),
             )
         };
@@ -460,6 +576,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
     use std::time::Instant;
+
+    use windows_sys::Win32::Security::{
+        SECURITY_IMPERSONATION_LEVEL, SecurityIdentification, TokenImpersonationLevel,
+    };
 
     use super::*;
 
@@ -503,6 +623,100 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         server.join().unwrap()
+    }
+
+    /// How far the server of `pipe` may act as its client, from its token.
+    fn impersonation_level(pipe: &OverlappedPipe) -> SECURITY_IMPERSONATION_LEVEL {
+        assert_ne!(unsafe { ImpersonateNamedPipeClient(pipe.inner.0) }, 0);
+        let _revert = Revert;
+        let mut token: HANDLE = ptr::null_mut();
+        assert_ne!(
+            unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) },
+            0
+        );
+        let token = Token(token);
+        let mut level: SECURITY_IMPERSONATION_LEVEL = 0;
+        let mut len = 0u32;
+        assert_ne!(
+            unsafe {
+                GetTokenInformation(
+                    token.0,
+                    TokenImpersonationLevel,
+                    (&mut level as *mut SECURITY_IMPERSONATION_LEVEL).cast(),
+                    std::mem::size_of::<SECURITY_IMPERSONATION_LEVEL>() as u32,
+                    &mut len,
+                )
+            },
+            0
+        );
+        level
+    }
+
+    // [spec:ars:req:sandbox.daemon.pipe-identity/test]
+    #[test]
+    fn binding_refuses_a_name_already_taken() {
+        let path = unique_pipe();
+        let _held = PipeListener::bind(&path, SDDL).unwrap();
+        let err = PipeListener::bind(&path, SDDL).err().unwrap();
+        assert!(format!("{err:#}").contains("already exists"), "{err:#}");
+    }
+
+    // [spec:ars:req:sandbox.daemon.pipe-identity/test]
+    #[test]
+    fn the_name_always_has_a_listening_instance() {
+        let path = unique_pipe();
+        let mut listener = PipeListener::bind(&path, SDDL).unwrap();
+        let first = open_pipe(&path, 1_000).unwrap();
+        let served = listener.accept(Some(Duration::from_secs(5))).unwrap();
+        // With the first client still connected, the next finds an instance
+        // waiting at once, and no one else can create the pipe anew.
+        let second = open_pipe(&path, 1).unwrap();
+        assert!(PipeListener::bind(&path, SDDL).is_err());
+        drop((first, served));
+        assert!(
+            listener
+                .accept(Some(Duration::from_secs(5)))
+                .unwrap()
+                .is_some()
+        );
+        let third = open_pipe(&path, 1).unwrap();
+        assert!(PipeListener::bind(&path, SDDL).is_err());
+        drop((second, third));
+    }
+
+    #[test]
+    fn accept_times_out_and_keeps_listening() {
+        let path = unique_pipe();
+        let mut listener = PipeListener::bind(&path, SDDL).unwrap();
+        let started = Instant::now();
+        assert!(
+            listener
+                .accept(Some(Duration::from_millis(100)))
+                .unwrap()
+                .is_none()
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let _client = open_pipe(&path, 1_000).unwrap();
+        assert!(
+            listener
+                .accept(Some(Duration::from_secs(5)))
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    // [spec:ars:req:sandbox.daemon.pipe-identity/test]
+    #[test]
+    fn clients_connect_at_identification_level() {
+        let (mut client, server) = serve(|mut pipe| {
+            pipe.read_exact(&mut [0u8; 1]).unwrap();
+            let level = impersonation_level(&pipe);
+            (level, pipe.client_identity().map(|id| id.sid))
+        });
+        client.write_all(b"x").unwrap();
+        let (level, sid) = finished(server);
+        assert_eq!(level, SecurityIdentification);
+        assert!(sid.unwrap().starts_with("S-1-"));
     }
 
     #[test]

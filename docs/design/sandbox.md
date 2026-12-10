@@ -155,6 +155,20 @@ full-duplex named pipe on Windows (default `\\.\pipe\arsonist`, allowing
 - `DELETE /v1/volumes/{name}` — removes an unlocked volume (`409 Conflict`
   if held by an active run).
 
+Whoever creates a pipe name first serves it, and a server can act as any
+client that lets it. So the daemon creates its pipe as the first instance
+(`FILE_FLAG_FIRST_PIPE_INSTANCE`) and refuses to start when the name is
+already taken. It creates each next instance before handing out a connected
+one, so the name always has a listening instance of the daemon's own. It
+grants allowed SIDs `0x12019b`, read and write without
+`FILE_CREATE_PIPE_INSTANCE`, so that they cannot add instances of their own,
+and it rejects remote clients (`PIPE_REJECT_REMOTE_CLIENTS`). The CLI opens
+the pipe at identification level (`SECURITY_SQOS_PRESENT |
+SECURITY_IDENTIFICATION`): that is enough for the daemon to read its token's
+SID, but no server can act as it. It gives the daemon 60 seconds to take a
+request and answer it, which for a framed run means until the run has
+started.
+
 Authorization follows `[sandbox] trust`. With `per-peer` (the default),
 every run, volume and mutating operation is bound to the authenticated peer:
 the UID from `SO_PEERCRED` / `getpeereid`, or the user SID of the pipe

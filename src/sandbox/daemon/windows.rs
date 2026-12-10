@@ -72,13 +72,16 @@ pub fn validate_sid(sid: &str) -> Result<()> {
 }
 
 /// Build a protected DACL granting full control to SYSTEM and Administrators
-/// plus read/write access to each explicitly configured client SID.
+/// plus read/write access to each explicitly configured client SID. That is
+/// 0x12019b, FILE_GENERIC_READ and FILE_GENERIC_WRITE without
+/// FILE_CREATE_PIPE_INSTANCE, which would let a client serve the pipe too.
 // [spec:ars:req:arrowslit.sandbox.daemon]
+// [spec:ars:req:sandbox.daemon.pipe-identity]
 pub fn build_pipe_sddl(allowed_sids: &[String]) -> Result<String> {
     let mut sddl = String::from("D:P(A;;GA;;;SY)(A;;GA;;;BA)");
     for sid in allowed_sids {
         validate_sid(sid)?;
-        sddl.push_str(&format!("(A;;GRGW;;;{sid})"));
+        sddl.push_str(&format!("(A;;0x12019b;;;{sid})"));
     }
     Ok(sddl)
 }
@@ -461,7 +464,7 @@ fn write_err<W: Write>(writer: &mut W, status: u16, reason: &str, message: &str)
 
 /// Send a request. A daemon that refuses a connection may answer and close
 /// before taking all of it; its answer is still there to read.
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn send_request<W: Write>(pipe: &mut W, head: &str, body: &[u8]) -> Result<()> {
     let sent = pipe
         .write_all(head.as_bytes())
@@ -475,7 +478,7 @@ fn send_request<W: Write>(pipe: &mut W, head: &str, body: &[u8]) -> Result<()> {
 }
 
 /// A response's status, run id and Content-Length.
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn read_head<R: BufRead>(br: &mut R) -> Result<(u16, Option<String>, Option<usize>)> {
     let mut line = String::new();
     ensure!(br.read_line(&mut line)? > 0, "empty HTTP response");
@@ -510,7 +513,7 @@ fn read_head<R: BufRead>(br: &mut R) -> Result<(u16, Option<String>, Option<usiz
     Ok((status, run_id, content_len))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn read_body<R: BufRead>(br: &mut R, content_len: Option<usize>) -> Result<Vec<u8>> {
     if let Some(len) = content_len {
         let mut buf = vec![0u8; len];
@@ -530,6 +533,7 @@ fn read_body<R: BufRead>(br: &mut R, content_len: Option<usize>) -> Result<Vec<u
 
 // [spec:ars:req:sandbox.daemon.admission]
 // [spec:ars:req:sandbox.daemon.trust-domain]
+// [spec:ars:req:sandbox.daemon.pipe-identity]
 #[cfg(windows)]
 fn serve_pipe_loop<B: SandboxBackend>(
     socket_path: &Path,
@@ -543,12 +547,13 @@ fn serve_pipe_loop<B: SandboxBackend>(
     validate_pipe_path(socket_path)?;
     let sddl = build_pipe_sddl(&access.allowed_sids)?;
     let admission = Admission::new(limits);
+    let mut listener = arrowslit::pipe::PipeListener::bind(socket_path, &sddl)?;
+    crate::info!("sandbox daemon listening at {}", socket_path.display());
 
     while !shutdown.load(Ordering::Acquire) {
-        let conn = match arrowslit::pipe::accept_secure_pipe(socket_path, &sddl) {
-            Ok(c) => c,
-            Err(_) if shutdown.load(Ordering::Acquire) => break,
-            Err(err) => return Err(err),
+        // Short waits, so that a shutdown needs no client to be noticed.
+        let Some(conn) = listener.accept(Some(Duration::from_millis(200)))? else {
+            continue;
         };
         let pipe = conn.into_pipe();
         let Some(admitted) = admission.requests.try_acquire() else {
@@ -628,29 +633,48 @@ pub fn serve_until<B: SandboxBackend>(
     }
 }
 
-#[cfg(not(unix))]
+/// How long the CLI gives the daemon to take a request and answer it, or
+/// to start a run.
+#[cfg(windows)]
+const ANSWER_WITHIN: Duration = Duration::from_secs(60);
+
+#[cfg(windows)]
 impl Client {
     pub fn new(socket: PathBuf) -> Self {
-        Self { socket }
+        Self {
+            socket,
+            answer_within: ANSWER_WITHIN,
+        }
+    }
+
+    /// Connect at identification level, so that whoever serves the pipe
+    /// cannot act as this caller, and bound how long a write waits for it.
+    // [spec:ars:req:sandbox.daemon.pipe-identity]
+    fn connect(&self) -> Result<arrowslit::pipe::OverlappedPipe> {
+        validate_pipe_path(&self.socket)?;
+        let mut pipe = arrowslit::pipe::open_pipe(&self.socket, 5_000)?;
+        pipe.set_write_timeout(Some(self.answer_within));
+        Ok(pipe)
+    }
+
+    /// Read the daemon's answer, giving up once `answer_within` has passed.
+    // [spec:ars:req:sandbox.daemon.pipe-identity]
+    fn answer(
+        &self,
+        pipe: arrowslit::pipe::OverlappedPipe,
+    ) -> BufReader<Deadline<arrowslit::pipe::OverlappedPipe>> {
+        BufReader::new(Deadline::answer(pipe, self.answer_within))
     }
 
     fn send_json(&self, method: &str, target: &str, body: Option<&[u8]>) -> Result<(u16, String)> {
-        validate_pipe_path(&self.socket)?;
-        #[cfg(windows)]
-        let mut pipe = arrowslit::pipe::open_pipe(&self.socket, 5_000)?;
-        #[cfg(not(windows))]
-        let mut pipe = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&self.socket)
-            .with_context(|| format!("connecting to named pipe {}", self.socket.display()))?;
+        let mut pipe = self.connect()?;
         let payload = body.unwrap_or(&[]);
         let head = format!(
             "{method} {target} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             payload.len()
         );
         send_request(&mut pipe, &head, payload)?;
-        let mut br = BufReader::new(pipe);
+        let mut br = self.answer(pipe);
         let (status, _, content_len) = read_head(&mut br)?;
         let resp = read_body(&mut br, content_len)?;
         Ok((status, String::from_utf8_lossy(&resp).into_owned()))
@@ -712,15 +736,7 @@ impl Client {
         mut io: RunIo,
         on_started: impl FnOnce(&str),
     ) -> Result<(String, i32)> {
-        validate_pipe_path(&self.socket)?;
-        #[cfg(windows)]
-        let mut pipe = arrowslit::pipe::open_pipe(&self.socket, 5_000)?;
-        #[cfg(not(windows))]
-        let mut pipe = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&self.socket)
-            .with_context(|| format!("connecting to named pipe {}", self.socket.display()))?;
+        let mut pipe = self.connect()?;
         let payload = serde_json::to_vec(request)?;
         let head = format!(
             "POST /v1/runs?stream=framed HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nUpgrade: arsonist-stdio\r\nConnection: Upgrade\r\n\r\n",
@@ -728,6 +744,8 @@ impl Client {
         );
         send_request(&mut pipe, &head, &payload)?;
         let mut pipe_w = pipe.try_clone()?;
+        // The run takes its stdin when it is ready to.
+        pipe_w.set_write_timeout(None);
         let stdin_rx = io.stdin.take();
         std::thread::spawn(move || {
             if let Some(rx) = stdin_rx {
@@ -748,7 +766,7 @@ impl Client {
             let _ = write_frame(&mut pipe_w, &StdioFrame::StdinEof);
         });
 
-        let mut br = BufReader::new(pipe);
+        let mut br = self.answer(pipe);
         let (status, run_id, content_len) = read_head(&mut br)?;
         if status != 101 {
             let body = read_body(&mut br, content_len)?;
@@ -757,6 +775,8 @@ impl Client {
                 String::from_utf8_lossy(&body).trim()
             );
         }
+        // A started run's output may pause for as long as the run does.
+        br.get_mut().lift()?;
         let run_id = run_id.unwrap_or_default();
         on_started(&run_id);
         let mut exit_code = None;
