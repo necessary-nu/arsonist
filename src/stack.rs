@@ -9,7 +9,9 @@ pub mod grants;
 pub mod guest;
 pub mod host;
 pub mod images;
+pub mod network;
 pub mod port;
+pub mod registration;
 #[cfg(unix)]
 pub mod volumes;
 

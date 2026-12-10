@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T09:28:57.162460448Z
+last_sync_at 2026-12-10T09:51:16.656791121Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -1046,6 +1046,25 @@ impl_evidence (
         {impl_name main, rule stack.images}
     ), rule_versions_seen (
         {id stack.images, version 0}
+    )}
+    {id stacks.network, covered_rules (
+        stack.network.isolation
+        stack.network.links
+        stack.network.modes
+        stack.network.publish
+        stack.network.rules
+    ), covered_claims (
+        {impl_name main, rule stack.network.isolation}
+        {impl_name main, rule stack.network.links}
+        {impl_name main, rule stack.network.modes}
+        {impl_name main, rule stack.network.publish}
+        {impl_name main, rule stack.network.rules}
+    ), rule_versions_seen (
+        {id stack.network.isolation, version 0}
+        {id stack.network.links, version 0}
+        {id stack.network.modes, version 1}
+        {id stack.network.publish, version 0}
+        {id stack.network.rules, version 0}
     )}
     {id stacks.volumes, covered_rules (
         stack.volumes

@@ -259,9 +259,22 @@ enum SnapshotCommand {
 #[cfg(unix)]
 #[derive(Subcommand)]
 enum StackCommand {
+    /// The stack firewall, which every unit needs before it boots.
+    #[command(subcommand)]
+    Network(StackNetworkCommand),
     /// List, export, import or remove a stack's volumes.
     #[command(subcommand)]
     Volume(StackVolumeCommand),
+}
+
+#[cfg(unix)]
+#[derive(Subcommand)]
+enum StackNetworkCommand {
+    /// Load the stack firewall for every registered unit and enable
+    /// forwarding.
+    Up,
+    /// Remove the stack firewall; refused while any unit's tap exists.
+    Down,
 }
 
 #[cfg(unix)]
@@ -290,12 +303,23 @@ enum StackVolumeCommand {
     Rm { stack: String, volume: String },
 }
 
-// [spec:ars:req:stack.volumes.transfer]
 #[cfg(unix)]
 fn run_stack(config_path: &Path, command: StackCommand) -> Result<()> {
+    use arsonist::stack::network;
+    match command {
+        StackCommand::Network(StackNetworkCommand::Up) => network::up(&Config::load(config_path)?),
+        StackCommand::Network(StackNetworkCommand::Down) => {
+            network::down(&Config::load(config_path)?)
+        }
+        StackCommand::Volume(command) => run_stack_volume(config_path, command),
+    }
+}
+
+// [spec:ars:req:stack.volumes.transfer]
+#[cfg(unix)]
+fn run_stack_volume(config_path: &Path, command: StackVolumeCommand) -> Result<()> {
     use arsonist::stack::{Endpoint, StackVolumes};
     use std::os::fd::AsFd;
-    let StackCommand::Volume(command) = command;
     let state_dir = Config::load(config_path)?.state_dir;
     match command {
         StackVolumeCommand::Ls { stack } => {

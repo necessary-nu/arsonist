@@ -1,0 +1,988 @@
+//! The stack firewall: the `ip arsonist_stacks` table, which publishes
+//! services' ports, opens links and confines every unit's tap. Only stack
+//! commands write it, each replacing it whole; it never touches the slot
+//! table, `ip arsonist`.
+//!
+//! Every base chain on a hook sees every packet and a drop anywhere is
+//! final, so this table drops whatever it does not accept to or from an
+//! `arsvc` tap, whatever other tables accept.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv4Addr;
+
+use anyhow::{Context, Result, bail};
+
+use super::address::{Assignments, TAP_PREFIX, unit_address};
+use super::config::Stacks;
+use super::file::{NetworkMode, Stack, UnitKind};
+use super::port::{PortProto, Protocol, Publish};
+use super::{StacksLock, registration};
+use crate::cmd::Cmd;
+use crate::config::Config;
+use crate::info;
+use crate::net::{self, DeniedDestinations, Subnet};
+use crate::sandbox::network::Ipv4Cidr;
+
+/// The name of the stack table in both the `ip` and `ip6` families.
+pub const TABLE: &str = "arsonist_stacks";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitRules {
+    /// `stack:unit`, for messages.
+    pub name: String,
+    pub tap: String,
+    pub guest: Ipv4Addr,
+    pub network: NetworkMode,
+    pub publish: Vec<Publish>,
+    pub links: Vec<LinkRules>,
+}
+
+/// The ports one unit may open on a linked service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkRules {
+    pub tap: String,
+    pub guest: Ipv4Addr,
+    pub ports: Vec<PortProto>,
+}
+
+/// Each host port and protocol the stacks publish, with the unit that does.
+/// Two units publishing the same one, or one unit publishing it twice, is
+/// an error that names the later.
+// [spec:ars:req:stack.network.publish]
+fn published<'a>(stacks: impl IntoIterator<Item = &'a Stack>) -> Result<()> {
+    let mut owners = BTreeMap::new();
+    for stack in stacks {
+        for (name, kind, unit) in stack.units() {
+            for publish in unit.publish() {
+                let owner = format!("{}:{name}", stack.name);
+                if let Some(other) = owners.insert(publish.host(), owner) {
+                    bail!(
+                        "{}.{name}.publish: host port {} is already published by {other}",
+                        kind.table(),
+                        publish.host()
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses to register `candidate` when one of its units publishes a host
+/// port and protocol that another unit on the host publishes. `registered`
+/// is every registered stack; an earlier registration of the candidate is
+/// the one it replaces, so it does not count.
+// [spec:ars:req:stack.network.publish]
+pub fn check_published(candidate: &Stack, registered: &[Stack]) -> Result<()> {
+    let others = registered.iter().filter(|s| s.name != candidate.name);
+    published(others.chain([candidate])).with_context(|| format!("stack {}", candidate.name))
+}
+
+fn address_of(
+    stacks: &Stacks,
+    assignments: &Assignments,
+    stack: &str,
+    unit: &str,
+) -> Result<(String, Ipv4Addr)> {
+    let block = assignments
+        .block(stack, unit)
+        .with_context(|| format!("{stack}:{unit} has no address; run stack up again"))?;
+    let link = unit_address(stacks, block)?.link;
+    Ok((link.tap, link.guest_ip))
+}
+
+/// The links of `unit`, which must each name a service of its own stack.
+// [spec:ars:req:stack.network.links]
+fn link_rules(
+    stacks: &Stacks,
+    assignments: &Assignments,
+    stack: &Stack,
+    unit: &str,
+) -> Result<Vec<LinkRules>> {
+    let (_, definition) = stack.unit(unit).context("no such unit")?;
+    let mut links = vec![];
+    for (target, link) in &definition.links {
+        if !matches!(stack.unit(target), Some((UnitKind::Service, _))) || target == unit {
+            bail!(
+                "{}:{unit} links to {target}, which is not another service of its stack",
+                stack.name
+            );
+        }
+        let (tap, guest) = address_of(stacks, assignments, &stack.name, target)?;
+        links.push(LinkRules {
+            tap,
+            guest,
+            ports: link.ports.clone(),
+        });
+    }
+    Ok(links)
+}
+
+/// Every registered unit as the firewall sees it. Refuses registrations
+/// whose units lack an address or share one, link outside their stack, or
+/// publish the same host port, rather than load rules that would be wrong.
+// [spec:ars:req:stack.network.rules]
+pub fn unit_rules(
+    stacks: &Stacks,
+    registered: &[Stack],
+    assignments: &Assignments,
+) -> Result<Vec<UnitRules>> {
+    published(registered)?;
+    let mut taps = BTreeSet::new();
+    let mut units = vec![];
+    for stack in registered {
+        for (name, _, unit) in stack.units() {
+            let (tap, guest) = address_of(stacks, assignments, &stack.name, name)?;
+            if !taps.insert(tap.clone()) {
+                bail!("{}:{name} shares {tap} with another unit", stack.name);
+            }
+            units.push(UnitRules {
+                name: format!("{}:{name}", stack.name),
+                tap,
+                guest,
+                network: unit.network,
+                publish: unit.publish().to_vec(),
+                links: link_rules(stacks, assignments, stack, name)?,
+            });
+        }
+    }
+    Ok(units)
+}
+
+/// An nft match on one value or a set of them.
+fn one_or_set(items: &[String]) -> String {
+    match items {
+        [one] => one.clone(),
+        _ => format!("{{ {} }}", items.join(", ")),
+    }
+}
+
+fn quoted(names: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
+    names
+        .into_iter()
+        .map(|name| format!("\"{}\"", name.as_ref()))
+        .collect()
+}
+
+/// `tcp dport ...` and `udp dport ...` for the ports of each protocol.
+fn port_matches(ports: impl IntoIterator<Item = PortProto>) -> Vec<String> {
+    let mut by_proto: BTreeMap<Protocol, BTreeSet<u16>> = BTreeMap::new();
+    for port in ports {
+        by_proto.entry(port.proto).or_default().insert(port.port);
+    }
+    by_proto
+        .into_iter()
+        .map(|(proto, ports)| {
+            let ports: Vec<String> = ports.iter().map(u16::to_string).collect();
+            format!("{proto} dport {}", one_or_set(&ports))
+        })
+        .collect()
+}
+
+fn egress(units: &[UnitRules]) -> impl Iterator<Item = &UnitRules> {
+    units.iter().filter(|u| u.network == NetworkMode::Egress)
+}
+
+/// Before conntrack sees it, drops whatever a unit sends under a source
+/// other than its own guest address. The slot table's reverse-path check
+/// and mask cover any `arsvc` tap; the set binds each registered unit's tap
+/// to its address, so a tap no registered unit owns sends nothing at all.
+// [spec:ars:req:stack.network.isolation]
+fn source_check_rules(units: &[UnitRules]) -> String {
+    if units.is_empty() {
+        return format!("    iifname \"{TAP_PREFIX}*\" drop\n");
+    }
+    let owners: Vec<String> = units
+        .iter()
+        .map(|u| format!("\"{}\" . {}", u.tap, u.guest))
+        .collect();
+    format!(
+        "{}    iifname \"{TAP_PREFIX}*\" iifname . ip saddr != {{ {} }} drop\n",
+        net::source_check_rules(TAP_PREFIX),
+        owners.join(", ")
+    )
+}
+
+/// Translates a new connection to a published host port on any of the
+/// host's own addresses to the service. Where it may come from is the
+/// forward chain's to decide, so this matches every unit's tap.
+// [spec:ars:req:stack.network.publish]
+fn publish_rules(uplink: &str, units: &[UnitRules]) -> String {
+    let slot_taps = format!("{}*", net::TAP_PREFIX);
+    let unit_taps = format!("{TAP_PREFIX}*");
+    let sources = quoted([uplink, slot_taps.as_str(), unit_taps.as_str()]);
+    let mut rules = String::new();
+    for unit in units {
+        for p in &unit.publish {
+            rules += &format!(
+                "    iifname {} fib daddr type local {} dport {} dnat to {}:{}\n",
+                one_or_set(&sources),
+                p.proto,
+                p.host_port,
+                unit.guest,
+                p.port
+            );
+        }
+    }
+    rules
+}
+
+// [spec:ars:req:stack.network.links]
+fn link_forward_rules(units: &[UnitRules]) -> String {
+    let mut rules = String::new();
+    for unit in units {
+        for link in &unit.links {
+            for ports in port_matches(link.ports.iter().copied()) {
+                rules += &format!(
+                    "    iifname \"{}\" oifname \"{}\" ip daddr {} {ports} ct state new accept\n",
+                    unit.tap, link.tap, link.guest
+                );
+            }
+        }
+    }
+    rules
+}
+
+/// Connections the publish chain translated, to the service's published
+/// guest ports, from the uplink, a slot or sandbox run's tap, or a unit in
+/// `egress` mode.
+// [spec:ars:req:stack.network.publish]
+// [spec:ars:req:stack.network.modes+1]
+fn published_forward_rules(uplink: &str, units: &[UnitRules]) -> String {
+    let slot_taps = format!("{}*", net::TAP_PREFIX);
+    let sources = quoted(
+        [uplink, slot_taps.as_str()]
+            .into_iter()
+            .chain(egress(units).map(|u| u.tap.as_str())),
+    );
+    let mut rules = String::new();
+    for unit in units {
+        let ports = unit.publish.iter().map(|p| PortProto {
+            port: p.port,
+            proto: p.proto,
+        });
+        for ports in port_matches(ports) {
+            rules += &format!(
+                "    iifname {} oifname \"{}\" ip daddr {} {ports} ct status dnat accept\n",
+                one_or_set(&sources),
+                unit.tap,
+                unit.guest
+            );
+        }
+    }
+    rules
+}
+
+/// Units in `egress` mode out of the uplink, to public unicast destinations
+/// only: the special and private sets the slot table keeps builders from,
+/// this table's own subnet, and the uplink's directly connected networks
+/// are dropped first.
+// [spec:ars:req:stack.network.modes+1]
+fn egress_rules(
+    subnet: Subnet,
+    uplink: &str,
+    uplink_networks: &[Ipv4Cidr],
+    units: &[UnitRules],
+) -> String {
+    let denied = DeniedDestinations::new(subnet, uplink_networks);
+    let mut rules = format!(
+        "    iifname \"{TAP_PREFIX}*\" ip daddr {{ {} }} drop\n    iifname \"{TAP_PREFIX}*\" ip daddr {{ {} }} drop\n",
+        denied.special, denied.private
+    );
+    let taps = quoted(egress(units).map(|u| u.tap.as_str()));
+    if !taps.is_empty() {
+        rules += &format!(
+            "    iifname {} oifname \"{uplink}\" ct state new accept\n",
+            one_or_set(&taps)
+        );
+    }
+    rules
+}
+
+/// The forward chain. Its first three rules hold for every packet,
+/// established or not: a source in the stacks subnet comes from a unit's
+/// tap, a destination in it leaves through one (so a connection translated
+/// to a unit whose tap is down is not routed out of the uplink), and
+/// anything a unit receives comes in where its source routes back to, so
+/// that no one outside can inject into a unit's connections under a unit's,
+/// slot's or client's address. Then replies, links and published ports;
+/// then egress; then nothing else to or from a unit's tap.
+// [spec:ars:req:stack.network.isolation]
+fn forward_rules(
+    subnet: Subnet,
+    uplink: &str,
+    uplink_networks: &[Ipv4Cidr],
+    units: &[UnitRules],
+) -> String {
+    format!(
+        r#"    ip saddr {subnet} iifname != "{TAP_PREFIX}*" drop
+    ip daddr {subnet} oifname != "{TAP_PREFIX}*" drop
+    oifname "{TAP_PREFIX}*" fib saddr . iif oif missing drop
+    iifname "{TAP_PREFIX}*" ct state established,related accept
+    oifname "{TAP_PREFIX}*" ct state established,related accept
+{}{}{}    iifname "{TAP_PREFIX}*" drop
+    oifname "{TAP_PREFIX}*" drop
+"#,
+        link_forward_rules(units),
+        published_forward_rules(uplink, units),
+        egress_rules(subnet, uplink, uplink_networks, units),
+    )
+}
+
+/// Masquerades units in `egress` mode out of the uplink; nothing else from
+/// a unit leaves through it as a new connection, and replies to clients of
+/// published ports keep the client's address.
+// [spec:ars:req:stack.network.modes+1]
+fn masquerade_rules(uplink: &str, units: &[UnitRules]) -> String {
+    let guests: Vec<String> = egress(units).map(|u| u.guest.to_string()).collect();
+    if guests.is_empty() {
+        return String::new();
+    }
+    format!(
+        "    oifname \"{uplink}\" ip saddr {} masquerade\n",
+        one_or_set(&guests)
+    )
+}
+
+/// The stack table for `units`, replacing any earlier one in the same
+/// transaction, which keeps conntrack and so established connections. The
+/// host itself answers a unit only on connections it opened.
+// [spec:ars:req:stack.network.rules]
+// [spec:ars:req:stack.network.isolation]
+pub fn stack_ruleset(
+    subnet: Subnet,
+    uplink: &str,
+    uplink_networks: &[Ipv4Cidr],
+    units: &[UnitRules],
+) -> String {
+    format!(
+        r#"table ip {TABLE}
+delete table ip {TABLE}
+table ip {TABLE} {{
+  chain sources {{
+    type filter hook prerouting priority raw; policy accept;
+{}  }}
+  chain publish {{
+    type nat hook prerouting priority dstnat; policy accept;
+{}  }}
+  chain forward {{
+    type filter hook forward priority filter; policy accept;
+{}  }}
+  chain input {{
+    type filter hook input priority filter; policy accept;
+    iifname "{TAP_PREFIX}*" ct state established,related accept
+    iifname "{TAP_PREFIX}*" drop
+  }}
+  chain postrouting {{
+    type nat hook postrouting priority srcnat; policy accept;
+{}  }}
+}}
+"#,
+        source_check_rules(units),
+        publish_rules(uplink, units),
+        forward_rules(subnet, uplink, uplink_networks, units),
+        masquerade_rules(uplink, units),
+    )
+}
+
+// [spec:ars:req:stack.network.modes+1]
+pub fn stack_ipv6_ruleset() -> String {
+    net::ipv6_drop_ruleset(TABLE, TAP_PREFIX)
+}
+
+/// The uplink's name goes into the rules as a string. Refuses one that a
+/// tap pattern would also match, or that holds anything but the characters
+/// interface names are made of.
+fn check_uplink(uplink: &str) -> Result<()> {
+    let plain = !uplink.is_empty()
+        && uplink.len() <= 15
+        && uplink
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    if !plain {
+        bail!("{uplink:?} is not an interface name the stack firewall can match");
+    }
+    if uplink.starts_with(TAP_PREFIX) || uplink.starts_with(net::TAP_PREFIX) {
+        bail!("the uplink {uplink} is named like a VM tap");
+    }
+    Ok(())
+}
+
+/// Replaces the stack table with the rules for every registered unit.
+/// `stack up` and `stack down` call it while still holding the lock they
+/// changed the registrations under.
+// [spec:ars:req:stack.network.rules]
+pub fn apply(lock: &StacksLock, config: &Config) -> Result<()> {
+    crate::backend::Backend::Firecracker.check_host()?;
+    let stacks = config.stacks()?;
+    let uplink = net::uplink(config.network.uplink.as_deref())?;
+    check_uplink(&uplink)?;
+    let registered = registration::load_all(lock)?;
+    let units = unit_rules(stacks, &registered, &Assignments::load(lock)?)?;
+    let mut rules = stack_ruleset(
+        stacks.subnet,
+        &uplink,
+        &net::uplink_networks(&uplink)?,
+        &units,
+    );
+    if net::host_has_ipv6() {
+        rules.push_str(&stack_ipv6_ruleset());
+    }
+    Cmd::new("nft").args(["-f", "-"]).stdin(rules).run()?;
+    info!(
+        "stack firewall loaded for {} unit(s), out through {uplink}",
+        units.len()
+    );
+    Ok(())
+}
+
+/// `stack network up`. Forwarding comes on only once the table is loaded,
+/// so that nothing is forwarded to or from a unit's tap unchecked.
+// [spec:ars:req:stack.network.rules]
+pub fn up(config: &Config) -> Result<()> {
+    let lock = StacksLock::acquire(&config.state_dir)?;
+    apply(&lock, config)?;
+    net::enable_ipv4_forwarding()
+}
+
+fn stack_taps(links: &str) -> Vec<String> {
+    links
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .map(|name| name.trim_end_matches(':'))
+        .map(|name| name.split('@').next().unwrap_or(name))
+        .filter(|name| super::host::is_stack_tap(name))
+        .map(String::from)
+        .collect()
+}
+
+/// `stack network down`: removes the stack table. Without it a unit's tap
+/// would reach the host, other units and the uplink unchecked, so it
+/// refuses while any unit's tap exists.
+// [spec:ars:req:stack.network.rules]
+// [spec:ars:req:stack.network.isolation]
+pub fn down(config: &Config) -> Result<()> {
+    crate::backend::Backend::Firecracker.check_host()?;
+    let _lock = StacksLock::acquire(&config.state_dir)?;
+    let links = Cmd::new("ip").args(["-o", "link", "show"]).run()?.stdout;
+    let taps = stack_taps(&links);
+    if !taps.is_empty() {
+        bail!(
+            "stack units still have taps ({}); stop them before removing the stack firewall",
+            taps.join(", ")
+        );
+    }
+    for family in ["ip", "ip6"] {
+        Cmd::new("nft")
+            .args(["delete", "table", family, TABLE])
+            .ok_codes(&[1])
+            .run()?;
+    }
+    Ok(())
+}
+
+/// Whether the stack table is loaded, with its IPv6 counterpart on a host
+/// with IPv6. A unit must not boot without it; anything `nft` cannot
+/// confirm counts as absent. `down` checks for taps and removes the table
+/// under the [`StacksLock`], so a unit must hold that lock from this check
+/// until its tap is up, or the table may go between the two.
+// [spec:ars:req:stack.network.rules]
+pub fn table_present() -> Result<bool> {
+    let families: &[&str] = if net::host_has_ipv6() {
+        &["ip", "ip6"]
+    } else {
+        &["ip"]
+    };
+    for family in families {
+        let listed = Cmd::new("nft")
+            .args(["list", "table", family, TABLE])
+            .ok_codes(&[1])
+            .run()?;
+        if listed.code != 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::stack::testing::{DIGEST, Rng, cicada};
+
+    fn host() -> Stacks {
+        let text = format!("[stacks]\nkernel = \"kernel@{DIGEST}\"\n");
+        Config::parse(&text, Path::new("c.toml"), 16)
+            .unwrap()
+            .stacks
+            .unwrap()
+    }
+
+    fn parse(text: &str) -> Stack {
+        Stack::parse(text, Path::new("/srv/s/stack.toml")).unwrap()
+    }
+
+    /// Registers `stacks` in order, as `stack up` would.
+    fn register(stacks: &[Stack]) -> Vec<UnitRules> {
+        let mut assignments = Assignments::default();
+        for stack in stacks {
+            assignments.register(stack, host().subnet).unwrap();
+        }
+        unit_rules(&host(), stacks, &assignments).unwrap()
+    }
+
+    fn ruleset(units: &[UnitRules]) -> String {
+        let uplink_networks = ["144.76.103.128/26".parse().unwrap()];
+        stack_ruleset(host().subnet, "vmbr0", &uplink_networks, units)
+    }
+
+    fn chain<'a>(rules: &'a str, name: &str) -> Vec<&'a str> {
+        rules
+            .split_once(&format!("chain {name} {{"))
+            .and_then(|(_, rest)| rest.split_once("\n  }"))
+            .map(|(chain, _)| chain)
+            .unwrap_or_else(|| panic!("no {name} chain in {rules}"))
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("type "))
+            .collect()
+    }
+
+    fn one_service(name: &str, fields: &str) -> Stack {
+        parse(&format!(
+            "name = \"{name}\"\n[services.a]\nimage = \"x@{DIGEST}\"\n{fields}\n"
+        ))
+    }
+
+    // [spec:ars:req:stack.network.rules/test]
+    // [spec:ars:req:stack.network.links/test]
+    // [spec:ars:req:stack.network.publish/test]
+    #[test]
+    fn the_design_stack_gets_the_designed_rules() {
+        let rules = ruleset(&register(&[parse(&cicada())]));
+        assert!(rules.starts_with(
+            "table ip arsonist_stacks\ndelete table ip arsonist_stacks\ntable ip arsonist_stacks {\n"
+        ));
+        let denied =
+            DeniedDestinations::new(host().subnet, &["144.76.103.128/26".parse().unwrap()]);
+        let special = format!(r#"iifname "arsvc*" ip daddr {{ {} }} drop"#, denied.special);
+        let private = format!(r#"iifname "arsvc*" ip daddr {{ {} }} drop"#, denied.private);
+        let published = r#"iifname { "vmbr0", "arsonist*", "arsvc2" }"#;
+        assert_eq!(
+            chain(&rules, "forward"),
+            [
+                r#"ip saddr 172.31.0.0/24 iifname != "arsvc*" drop"#,
+                r#"ip daddr 172.31.0.0/24 oifname != "arsvc*" drop"#,
+                r#"oifname "arsvc*" fib saddr . iif oif missing drop"#,
+                r#"iifname "arsvc*" ct state established,related accept"#,
+                r#"oifname "arsvc*" ct state established,related accept"#,
+                r#"iifname "arsvc2" oifname "arsvc0" ip daddr 172.31.0.2 tcp dport 4500 ct state new accept"#,
+                r#"iifname "arsvc2" oifname "arsvc1" ip daddr 172.31.0.6 tcp dport { 3900, 3903 } ct state new accept"#,
+                r#"iifname "arsvc3" oifname "arsvc2" ip daddr 172.31.0.10 tcp dport 8433 ct state new accept"#,
+                r#"iifname "arsvc4" oifname "arsvc1" ip daddr 172.31.0.6 tcp dport 3901 ct state new accept"#,
+                &format!(
+                    r#"{published} oifname "arsvc2" ip daddr 172.31.0.10 tcp dport {{ 80, 8433 }} ct status dnat accept"#
+                ),
+                &format!(
+                    r#"{published} oifname "arsvc2" ip daddr 172.31.0.10 udp dport {{ 4433, 4434 }} ct status dnat accept"#
+                ),
+                &format!(
+                    r#"{published} oifname "arsvc3" ip daddr 172.31.0.14 tcp dport 443 ct status dnat accept"#
+                ),
+                &special,
+                &private,
+                r#"iifname "arsvc2" oifname "vmbr0" ct state new accept"#,
+                r#"iifname "arsvc*" drop"#,
+                r#"oifname "arsvc*" drop"#,
+            ]
+        );
+        let local = r#"iifname { "vmbr0", "arsonist*", "arsvc*" } fib daddr type local"#;
+        assert_eq!(
+            chain(&rules, "publish"),
+            [
+                format!("{local} tcp dport 80 dnat to 172.31.0.10:80"),
+                format!("{local} tcp dport 8433 dnat to 172.31.0.10:8433"),
+                format!("{local} udp dport 4433 dnat to 172.31.0.10:4433"),
+                format!("{local} udp dport 4434 dnat to 172.31.0.10:4434"),
+                format!("{local} tcp dport 443 dnat to 172.31.0.14:443"),
+            ]
+        );
+        assert_eq!(
+            chain(&rules, "postrouting"),
+            [r#"oifname "vmbr0" ip saddr 172.31.0.10 masquerade"#]
+        );
+        assert!(rules.contains("chain publish {\n    type nat hook prerouting priority dstnat;"));
+        assert!(
+            rules.contains("chain postrouting {\n    type nat hook postrouting priority srcnat;")
+        );
+    }
+
+    // [spec:ars:req:stack.network.isolation/test]
+    #[test]
+    fn units_send_only_from_their_own_address() {
+        let rules = ruleset(&register(&[parse(&cicada())]));
+        assert!(rules.contains("chain sources {\n    type filter hook prerouting priority raw;"));
+        assert_eq!(
+            chain(&rules, "sources"),
+            [
+                r#"iifname "arsvc*" fib saddr . iif oif missing drop"#,
+                r#"iifname "arsvc*" ip saddr & 0.0.0.3 != 0.0.0.2 drop"#,
+                r#"iifname "arsvc*" iifname . ip saddr != { "arsvc0" . 172.31.0.2, "arsvc1" . 172.31.0.6, "arsvc2" . 172.31.0.10, "arsvc3" . 172.31.0.14, "arsvc4" . 172.31.0.18 } drop"#,
+            ]
+        );
+        assert_eq!(
+            chain(&rules, "input"),
+            [
+                r#"iifname "arsvc*" ct state established,related accept"#,
+                r#"iifname "arsvc*" drop"#,
+            ]
+        );
+
+        // With nothing registered, no unit's tap sends or receives anything
+        // but replies to connections the host opened.
+        let empty = ruleset(&[]);
+        assert_eq!(chain(&empty, "sources"), [r#"iifname "arsvc*" drop"#]);
+        assert!(chain(&empty, "publish").is_empty());
+        assert!(chain(&empty, "postrouting").is_empty());
+        let forward = chain(&empty, "forward");
+        assert!(
+            forward
+                .iter()
+                .all(|r| r.ends_with("drop") || r.contains("established")),
+            "{forward:?}"
+        );
+    }
+
+    // [spec:ars:req:stack.network.isolation/test]
+    #[test]
+    fn nothing_reaches_a_unit_after_the_drops() {
+        let mut rng = Rng::new(41);
+        for _ in 0..200 {
+            let units = register(&random_stacks(&mut rng));
+            let forward = chain_owned(&ruleset(&units), "forward");
+            let drops = forward
+                .iter()
+                .position(|r| r == r#"iifname "arsvc*" drop"#)
+                .unwrap();
+            assert_eq!(forward[drops + 1..], [r#"oifname "arsvc*" drop"#]);
+            let replies = forward
+                .iter()
+                .position(|r| r.contains("established"))
+                .unwrap();
+            // Before the replies, only drops; after them, every accept a
+            // new connection can meet names the tap it leaves by or, for
+            // egress, the uplink.
+            assert!(forward[..replies].iter().all(|r| r.ends_with(" drop")));
+            for rule in forward[replies + 2..drops]
+                .iter()
+                .filter(|r| r.ends_with("accept"))
+            {
+                assert!(
+                    rule.contains("ct state new") || rule.contains("ct status dnat"),
+                    "{rule}"
+                );
+                assert!(rule.contains(r#"oifname ""#), "{rule}");
+                assert!(!rule.contains(r#"oifname "arsvc*""#), "{rule}");
+            }
+        }
+    }
+
+    fn chain_owned(rules: &str, name: &str) -> Vec<String> {
+        chain(rules, name).into_iter().map(String::from).collect()
+    }
+
+    /// Up to three stacks of up to five units with random modes, published
+    /// ports (each host port once on the host) and links.
+    fn random_stacks(rng: &mut Rng) -> Vec<Stack> {
+        let mut host_ports = BTreeSet::new();
+        let mut stacks = vec![];
+        for s in 0..1 + rng.below(3) {
+            let mut text = format!("name = \"s{s}\"\n");
+            let count = 1 + rng.below(5);
+            for u in 0..count {
+                text += &format!("[services.u{u}]\nimage = \"x@{DIGEST}\"\n");
+                if rng.chance(40) {
+                    text += "network = \"egress\"\n";
+                }
+                let mut publish = vec![];
+                for _ in 0..rng.below(3) {
+                    let host_port = 1 + rng.below(40) as u16;
+                    let proto = if rng.chance(50) { "tcp" } else { "udp" };
+                    if host_ports.insert((host_port, proto)) {
+                        publish.push(format!("\"{host_port}:{}/{proto}\"", 1 + rng.below(9)));
+                    }
+                }
+                text += &format!("publish = [{}]\n", publish.join(", "));
+                let mut links = vec![];
+                for t in (0..count).filter(|t| *t != u) {
+                    if rng.chance(40) {
+                        let ports: Vec<String> = (0..1 + rng.below(3))
+                            .map(|_| {
+                                format!(
+                                    "\"{}/{}\"",
+                                    1 + rng.below(9),
+                                    if rng.chance(50) { "tcp" } else { "udp" }
+                                )
+                            })
+                            .collect();
+                        links.push(format!("u{t} = [{}]", ports.join(", ")));
+                    }
+                }
+                text += &format!("links = {{ {} }}\n", links.join(", "));
+            }
+            stacks.push(parse(&text));
+        }
+        stacks
+    }
+
+    /// The (from tap, to tap, guest, protocol, port) tuples the link rules
+    /// accept, read back from the rule text.
+    fn accepted_links(rules: &str) -> BTreeSet<(String, String, String, String, u16)> {
+        let mut found = BTreeSet::new();
+        for rule in chain(rules, "forward") {
+            let Some(rest) = rule.strip_suffix(" ct state new accept") else {
+                continue;
+            };
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            if words.first() != Some(&"iifname") || words.get(4) != Some(&"ip") {
+                continue;
+            }
+            let (from, to, guest, proto) = (words[1], words[3], words[6], words[7]);
+            let ports = words[9..]
+                .iter()
+                .map(|w| w.trim_matches(|c| c == '{' || c == '}' || c == ','));
+            for port in ports.filter(|p| !p.is_empty()) {
+                found.insert((
+                    from.into(),
+                    to.into(),
+                    guest.into(),
+                    proto.into(),
+                    port.parse().unwrap(),
+                ));
+            }
+        }
+        found
+    }
+
+    // [spec:ars:req:stack.network.links/test]
+    #[test]
+    fn links_open_exactly_their_ports() {
+        let mut rng = Rng::new(43);
+        for _ in 0..300 {
+            let stacks = random_stacks(&mut rng);
+            let units = register(&stacks);
+            let mut expected = BTreeSet::new();
+            for unit in &units {
+                let (stack, name) = unit.name.split_once(':').unwrap();
+                let stack = stacks.iter().find(|s| s.name == stack).unwrap();
+                for (target, link) in &stack.unit(name).unwrap().1.links {
+                    let target = units
+                        .iter()
+                        .find(|u| u.name == format!("{}:{target}", stack.name))
+                        .unwrap();
+                    for port in &link.ports {
+                        expected.insert((
+                            format!("\"{}\"", unit.tap),
+                            format!("\"{}\"", target.tap),
+                            target.guest.to_string(),
+                            port.proto.to_string(),
+                            port.port,
+                        ));
+                    }
+                }
+            }
+            assert_eq!(accepted_links(&ruleset(&units)), expected);
+        }
+
+        // A link to a job, or out of the stack, is refused even if a
+        // registration slipped past validation.
+        let mut stack = parse(&format!(
+            "name = \"s\"\n[services.a]\nimage = \"x@{DIGEST}\"\nlinks = {{ b = [\"80/tcp\"] }}\n[services.b]\nimage = \"x@{DIGEST}\"\n[jobs.j]\nimage = \"x@{DIGEST}\"\n"
+        ));
+        let mut assignments = Assignments::default();
+        assignments.register(&stack, host().subnet).unwrap();
+        let link = stack.services["a"].links["b"].clone();
+        stack.services["a"].links.insert("j".into(), link.clone());
+        let e = format!(
+            "{:#}",
+            unit_rules(&host(), std::slice::from_ref(&stack), &assignments).unwrap_err()
+        );
+        assert!(e.contains("s:a links to j"), "{e}");
+        stack.services["a"].links.shift_remove("j");
+        stack.services["a"].links.insert("elsewhere".into(), link);
+        assert!(unit_rules(&host(), &[stack], &assignments).is_err());
+    }
+
+    // [spec:ars:req:stack.network.publish/test]
+    #[test]
+    fn published_ports_translate_to_the_guest_port() {
+        let units = register(&[one_service("s", "publish = [\"8080:80/tcp\", \"53/udp\"]")]);
+        let rules = ruleset(&units);
+        let publish = chain(&rules, "publish");
+        assert!(publish[0].ends_with("fib daddr type local tcp dport 8080 dnat to 172.31.0.2:80"));
+        assert!(publish[1].ends_with("fib daddr type local udp dport 53 dnat to 172.31.0.2:53"));
+        let forward = chain(&rules, "forward");
+        assert!(forward.contains(&r#"iifname { "vmbr0", "arsonist*" } oifname "arsvc0" ip daddr 172.31.0.2 tcp dport 80 ct status dnat accept"#));
+        assert!(!forward.iter().any(|r| r.contains("dport 8080")));
+    }
+
+    // [spec:ars:req:stack.network.publish/test]
+    #[test]
+    fn a_host_port_is_published_once_per_host() {
+        let web = one_service("web", "publish = [\"80/tcp\", \"443/tcp\"]");
+        let other = one_service("other", "publish = [\"8080:80/tcp\"]");
+        let udp = one_service("dns", "publish = [\"80/udp\", \"443:8443/udp\"]");
+        check_published(&web, &[]).unwrap();
+        check_published(&udp, std::slice::from_ref(&web)).unwrap();
+        check_published(&other, &[web.clone(), udp.clone()]).unwrap();
+        // Registering a stack again replaces its earlier registration.
+        check_published(&web, &[web.clone(), other.clone()]).unwrap();
+
+        let clash = one_service("clash", "publish = [\"443:8443/tcp\"]");
+        let e = format!(
+            "{:#}",
+            check_published(&clash, &[udp.clone(), web.clone()]).unwrap_err()
+        );
+        assert!(
+            e.contains(
+                "stack clash: services.a.publish: host port 443/tcp is already published by web:a"
+            ),
+            "{e}"
+        );
+        let twice = parse(&format!(
+            "name = \"twice\"\n[services.a]\nimage = \"x@{DIGEST}\"\npublish = [\"81/tcp\"]\n[services.b]\nimage = \"x@{DIGEST}\"\npublish = [\"81:82/tcp\"]\n"
+        ));
+        let e = format!("{:#}", check_published(&twice, &[]).unwrap_err());
+        assert!(
+            e.contains("services.b.publish: host port 81/tcp is already published by twice:a"),
+            "{e}"
+        );
+        let same_unit = one_service("same", "publish = [\"90/tcp\", \"90:91/tcp\"]");
+        assert!(check_published(&same_unit, &[]).is_err());
+
+        // The firewall refuses to load a host's registrations that clash.
+        let mut assignments = Assignments::default();
+        for s in [&web, &clash] {
+            assignments.register(s, host().subnet).unwrap();
+        }
+        assert!(unit_rules(&host(), &[web, clash], &assignments).is_err());
+    }
+
+    // [spec:ars:req:stack.network.modes+1/test]
+    #[test]
+    fn only_egress_units_leave_or_use_published_ports() {
+        let none = one_service("quiet", "publish = [\"80/tcp\"]");
+        let rules = ruleset(&register(&[none]));
+        let forward = chain(&rules, "forward");
+        assert!(forward.contains(&r#"iifname { "vmbr0", "arsonist*" } oifname "arsvc0" ip daddr 172.31.0.2 tcp dport 80 ct status dnat accept"#));
+        assert!(
+            !forward.iter().any(|r| r.contains(r#"oifname "vmbr0""#)),
+            "{forward:?}"
+        );
+        assert!(chain(&rules, "postrouting").is_empty());
+
+        let mixed = parse(&format!(
+            "name = \"m\"\n[services.a]\nimage = \"x@{DIGEST}\"\nnetwork = \"egress\"\n[services.b]\nimage = \"x@{DIGEST}\"\npublish = [\"80/tcp\"]\n[jobs.c]\nimage = \"x@{DIGEST}\"\nnetwork = \"egress\"\n"
+        ));
+        let rules = ruleset(&register(&[mixed]));
+        let forward = chain(&rules, "forward");
+        let egress = r#"iifname { "arsvc0", "arsvc2" } oifname "vmbr0" ct state new accept"#;
+        let at = forward.iter().position(|r| *r == egress).unwrap();
+        assert!(forward.contains(&r#"iifname { "vmbr0", "arsonist*", "arsvc0", "arsvc2" } oifname "arsvc1" ip daddr 172.31.0.6 tcp dport 80 ct status dnat accept"#));
+        assert_eq!(
+            chain(&rules, "postrouting"),
+            [r#"oifname "vmbr0" ip saddr { 172.31.0.2, 172.31.0.10 } masquerade"#]
+        );
+        let denied: Vec<&str> = forward[..at]
+            .iter()
+            .filter(|r| r.starts_with(r#"iifname "arsvc*" ip daddr {"#))
+            .copied()
+            .collect();
+        assert_eq!(denied.len(), 2);
+        for cidr in [
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "224.0.0.0/4",
+            "172.31.0.0/24",
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "144.76.103.128/26",
+        ] {
+            assert!(
+                denied.iter().any(|r| r.contains(&format!(" {cidr}"))),
+                "{cidr}"
+            );
+        }
+
+        let v6 = stack_ipv6_ruleset();
+        assert!(v6.starts_with("table ip6 arsonist_stacks\ndelete table ip6 arsonist_stacks\n"));
+        assert_eq!(chain(&v6, "input"), [r#"iifname "arsvc*" drop"#]);
+        assert_eq!(
+            chain(&v6, "forward"),
+            [r#"iifname "arsvc*" drop"#, r#"oifname "arsvc*" drop"#]
+        );
+    }
+
+    // [spec:ars:req:stack.network.rules/test]
+    #[test]
+    fn stack_rules_never_name_the_slot_table() {
+        let rules = ruleset(&register(&[parse(&cicada())]));
+        for line in rules.lines().filter(|l| l.contains("table")) {
+            assert!(
+                line.ends_with("ip arsonist_stacks") || line.ends_with("ip arsonist_stacks {"),
+                "{line}"
+            );
+        }
+
+        let stack = parse(&cicada());
+        let mut assignments = Assignments::default();
+        let e = format!(
+            "{:#}",
+            unit_rules(&host(), std::slice::from_ref(&stack), &assignments).unwrap_err()
+        );
+        assert!(e.contains("cicada:fdb has no address"), "{e}");
+        assignments.register(&stack, host().subnet).unwrap();
+        let mut copy = stack.clone();
+        copy.name = "copy".into();
+        let shared = r#"{"stacks":{"cicada":{"fdb":0},"copy":{"fdb":0}}}"#;
+        let shared: Assignments = serde_json::from_str(shared).unwrap();
+        let only_fdb = |s: &Stack| {
+            let mut s = s.clone();
+            s.services.retain(|n, _| n == "fdb");
+            s.jobs.clear();
+            s
+        };
+        let e = format!(
+            "{:#}",
+            unit_rules(&host(), &[only_fdb(&stack), only_fdb(&copy)], &shared).unwrap_err()
+        );
+        assert!(
+            e.contains("copy:fdb shares arsvc0 with another unit"),
+            "{e}"
+        );
+
+        for good in ["vmbr0", "eth0", "enp3s0f1", "bond0.100", "br-1a2b"] {
+            check_uplink(good).unwrap();
+        }
+        for bad in [
+            "",
+            "arsvc0",
+            "arsonist",
+            "a\"b",
+            "has space",
+            "sixteen-chars-xx",
+        ] {
+            assert!(check_uplink(bad).is_err(), "{bad:?}");
+        }
+
+        let links = "1: lo: <LOOPBACK,UP> mtu 65536\n\
+                     2: vmbr0: <BROADCAST,UP> mtu 1500\n\
+                     7: arsvc0@if6: <BROADCAST,UP> mtu 1500\n\
+                     9: arsvc12: <NO-CARRIER,BROADCAST,UP> mtu 1500\n\
+                     10: arsvcx: <BROADCAST> mtu 1500\n\
+                     11: arsonist3: <BROADCAST> mtu 1500\n";
+        assert_eq!(stack_taps(links), ["arsvc0", "arsvc12"]);
+    }
+}

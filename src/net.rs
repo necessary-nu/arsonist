@@ -134,7 +134,7 @@ impl Subnet {
 /// guest but replies. Replaced whole every time, so it never accumulates.
 // [spec:ars:req:host.network.forwarding]
 pub fn nft_ruleset(subnet: Subnet, uplink: &str, uplink_networks: &[Ipv4Cidr]) -> String {
-    let source_check = source_check_rules();
+    let source_check = source_check_rules(TAP_PREFIX);
     let mark_reset = allowed_mark_reset();
     let destinations = destination_rules(subnet, uplink_networks);
     let stack_taps = stack_tap_rules();
@@ -173,11 +173,13 @@ table ip {NFT_TABLE} {{
 /// guest on `.2`, so the mask rejects the block's other two addresses.
 /// Neither rule needs to know which taps exist, so they cover sandbox runs
 /// whose taps another Arsonist configuration on the same host brought up.
+/// The stack table applies the same rules to `arsvc` taps, whose blocks
+/// have the same shape.
 // [spec:ars:req:host.network.source-check]
-fn source_check_rules() -> String {
+pub(crate) fn source_check_rules(tap_prefix: &str) -> String {
     format!(
-        r#"    iifname "{TAP_PREFIX}*" fib saddr . iif oif missing drop
-    iifname "{TAP_PREFIX}*" ip saddr & 0.0.0.3 != 0.0.0.2 drop
+        r#"    iifname "{tap_prefix}*" fib saddr . iif oif missing drop
+    iifname "{tap_prefix}*" ip saddr & 0.0.0.3 != 0.0.0.2 drop
 "#
     )
 }
@@ -242,38 +244,56 @@ fn allowed_mark_reset() -> String {
 }
 
 /// Forward rules confining a guest to public unicast destinations. The
-/// guest subnet joins the special destinations, and the uplink's directly
-/// connected networks join the private ones, which a packet carrying
-/// [`ALLOWED_MARK`] may still reach. Traffic to the host itself is the
-/// input chain's to drop.
+/// private drop spares a packet carrying [`ALLOWED_MARK`]. Traffic to the
+/// host itself is the input chain's to drop.
 // [spec:ars:req:host.network.destination-isolation]
 fn destination_rules(subnet: Subnet, uplink_networks: &[Ipv4Cidr]) -> String {
-    let set = |cidrs: Vec<Ipv4Cidr>| {
-        let listed: Vec<String> = disjoint(cidrs).iter().map(ToString::to_string).collect();
-        listed.join(", ")
-    };
-    let parse = |cidrs: &[&str]| -> Vec<Ipv4Cidr> {
-        cidrs
-            .iter()
-            .map(|cidr| cidr.parse().expect("a valid built-in CIDR"))
-            .collect()
-    };
-    let mut special = parse(&SPECIAL_DESTINATIONS);
-    special.push(
-        subnet
-            .to_string()
-            .parse()
-            .expect("a subnet is a valid CIDR"),
-    );
-    let mut private = parse(&PRIVATE_DESTINATIONS);
-    private.extend_from_slice(uplink_networks);
+    let denied = DeniedDestinations::new(subnet, uplink_networks);
     format!(
         r#"    iifname "{TAP_PREFIX}*" ip daddr {{ {} }} drop
     iifname "{TAP_PREFIX}*" meta mark & {ALLOWED_MARK:#010x} == 0 ip daddr {{ {} }} drop
 "#,
-        set(special),
-        set(private),
+        denied.special, denied.private,
     )
+}
+
+/// The destinations a guest's traffic must not reach, as the elements of an
+/// nft set. `special` holds the special destinations and the guests' own
+/// subnet; `private` holds private and shared address space and the
+/// uplink's directly connected networks.
+// [spec:ars:req:host.network.destination-isolation]
+pub(crate) struct DeniedDestinations {
+    pub special: String,
+    pub private: String,
+}
+
+impl DeniedDestinations {
+    // [spec:ars:req:host.network.destination-isolation]
+    pub(crate) fn new(guest_subnet: Subnet, uplink_networks: &[Ipv4Cidr]) -> DeniedDestinations {
+        let set = |cidrs: Vec<Ipv4Cidr>| {
+            let listed: Vec<String> = disjoint(cidrs).iter().map(ToString::to_string).collect();
+            listed.join(", ")
+        };
+        let parse = |cidrs: &[&str]| -> Vec<Ipv4Cidr> {
+            cidrs
+                .iter()
+                .map(|cidr| cidr.parse().expect("a valid built-in CIDR"))
+                .collect()
+        };
+        let mut special = parse(&SPECIAL_DESTINATIONS);
+        special.push(
+            guest_subnet
+                .to_string()
+                .parse()
+                .expect("a subnet is a valid CIDR"),
+        );
+        let mut private = parse(&PRIVATE_DESTINATIONS);
+        private.extend_from_slice(uplink_networks);
+        DeniedDestinations {
+            special: set(special),
+            private: set(private),
+        }
+    }
 }
 
 /// `cidrs` less every entry another one covers: nft releases differ on
@@ -296,18 +316,25 @@ fn disjoint(mut cidrs: Vec<Ipv4Cidr>) -> Vec<Ipv4Cidr> {
 /// revision of Arsonist on the same host brought up without that.
 // [spec:ars:req:host.network.destination-isolation]
 pub fn nft_ipv6_ruleset() -> String {
+    ipv6_drop_ruleset(NFT_TABLE, TAP_PREFIX)
+}
+
+/// The `ip6` table `table`, dropping all IPv6 into the host from taps named
+/// `tap_prefix*` and all IPv6 forwarded from or to them.
+// [spec:ars:req:host.network.destination-isolation]
+pub(crate) fn ipv6_drop_ruleset(table: &str, tap_prefix: &str) -> String {
     format!(
-        r#"table ip6 {NFT_TABLE}
-delete table ip6 {NFT_TABLE}
-table ip6 {NFT_TABLE} {{
+        r#"table ip6 {table}
+delete table ip6 {table}
+table ip6 {table} {{
   chain input {{
     type filter hook input priority filter; policy accept;
-    iifname "{TAP_PREFIX}*" drop
+    iifname "{tap_prefix}*" drop
   }}
   chain forward {{
     type filter hook forward priority filter; policy accept;
-    iifname "{TAP_PREFIX}*" drop
-    oifname "{TAP_PREFIX}*" drop
+    iifname "{tap_prefix}*" drop
+    oifname "{tap_prefix}*" drop
   }}
 }}
 "#
@@ -327,7 +354,7 @@ fn link_networks(routes: &str) -> Vec<Ipv4Cidr> {
 }
 
 // [spec:ars:req:host.network.destination-isolation]
-fn uplink_networks(uplink: &str) -> Result<Vec<Ipv4Cidr>> {
+pub(crate) fn uplink_networks(uplink: &str) -> Result<Vec<Ipv4Cidr>> {
     let routes = Cmd::new("ip")
         .args(["-4", "route", "show", "dev", uplink, "scope", "link"])
         .run()?
@@ -337,7 +364,7 @@ fn uplink_networks(uplink: &str) -> Result<Vec<Ipv4Cidr>> {
 
 /// Whether the host has an IPv6 stack; booted with `ipv6.disable=1`, it
 /// has none to filter.
-fn host_has_ipv6() -> bool {
+pub(crate) fn host_has_ipv6() -> bool {
     Path::new("/proc/sys/net/ipv6").exists()
 }
 
@@ -396,7 +423,7 @@ fn has_docker_user_chain() -> bool {
 pub fn network_up(subnet: Subnet, configured_uplink: Option<&str>) -> Result<()> {
     crate::backend::Backend::Firecracker.check_host()?;
     let uplink = uplink(configured_uplink)?;
-    std::fs::write("/proc/sys/net/ipv4/ip_forward", "1\n").context("enabling IPv4 forwarding")?;
+    enable_ipv4_forwarding()?;
     let mut rules = nft_ruleset(subnet, &uplink, &uplink_networks(&uplink)?);
     if host_has_ipv6() {
         rules.push_str(&nft_ipv6_ruleset());
@@ -419,6 +446,11 @@ pub fn network_up(subnet: Subnet, configured_uplink: Option<&str>) -> Result<()>
     }
     info!("host networking is up for {subnet}, out through {uplink}");
     Ok(())
+}
+
+// [spec:ars:req:host.network.rule-lifecycle]
+pub(crate) fn enable_ipv4_forwarding() -> Result<()> {
+    std::fs::write("/proc/sys/net/ipv4/ip_forward", "1\n").context("enabling IPv4 forwarding")
 }
 
 // [spec:ars:req:host.network.rule-lifecycle]

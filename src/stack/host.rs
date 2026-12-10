@@ -107,7 +107,7 @@ pub fn parse_routes(text: &str) -> Vec<HostRoute> {
     found
 }
 
-fn is_stack_tap(dev: &str) -> bool {
+pub(crate) fn is_stack_tap(dev: &str) -> bool {
     dev.strip_prefix(TAP_PREFIX)
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }

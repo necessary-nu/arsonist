@@ -2697,6 +2697,14 @@ children (
                     )
                 }
                 deps (stacks.file host.stack-taps)
+                log (
+                    {
+                        at 2026-12-10T08:57:32.070075874Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {

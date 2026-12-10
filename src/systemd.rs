@@ -15,6 +15,7 @@ const NETWORK_UNIT: &str = "arsonist-network.service";
 const IMAGES_UNIT: &str = "arsonist-images.service";
 const IMAGES_TIMER: &str = "arsonist-images.timer";
 const SERVE_UNIT: &str = "arsonist-serve.service";
+pub const STACK_NETWORK_UNIT: &str = "arsonist-stack-network.service";
 
 pub fn slot_unit(slot: &str) -> String {
     format!("arsonist@{slot}.service")
@@ -132,6 +133,37 @@ WantedBy=multi-user.target
     units
 }
 
+/// The unit that loads the stack firewall, which every stack unit requires
+/// and starts after. Stopping it stops them first; its stop command still
+/// refuses while any unit's tap exists.
+// [spec:ars:req:stack.network.rules]
+pub fn render_stack_network_unit(exe: &Path, config: &Path) -> (&'static str, String) {
+    let run = |args: &str| format!("{} --config {} {args}", exe.display(), config.display());
+    (
+        STACK_NETWORK_UNIT,
+        format!(
+            "# Written by `arsonist stack up`.
+
+[Unit]
+Description=arsonist: firewall for stack units
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart={}
+ExecStop={}
+
+[Install]
+WantedBy=multi-user.target
+",
+            run("stack network up"),
+            run("stack network down")
+        ),
+    )
+}
+
 fn enabled_slots() -> Result<Vec<String>> {
     let mut slots = vec![];
     let entries = match fs::read_dir(WANTS_DIR) {
@@ -238,5 +270,23 @@ mod tests {
         );
         assert_eq!(with_serve.last().unwrap().0, SERVE_UNIT);
         assert!(with_serve.last().unwrap().1.contains(" serve\n"));
+    }
+
+    // [spec:ars:req:stack.network.rules/test]
+    #[test]
+    fn stack_network_unit_runs_network_up_and_down() {
+        let (name, unit) = render_stack_network_unit(
+            Path::new("/usr/local/bin/arsonist"),
+            Path::new("/etc/arsonist/config.toml"),
+        );
+        assert_eq!(name, "arsonist-stack-network.service");
+        let run = "/usr/local/bin/arsonist --config /etc/arsonist/config.toml";
+        assert!(unit.contains(&format!("\nExecStart={run} stack network up\n")));
+        assert!(unit.contains(&format!("\nExecStop={run} stack network down\n")));
+        assert!(unit.contains("\nType=oneshot\nRemainAfterExit=yes\n"));
+        assert!(
+            !unit.contains(NETWORK_UNIT),
+            "independent of the slot network"
+        );
     }
 }

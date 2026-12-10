@@ -150,23 +150,32 @@ uplink `vmbr0`:
 
 ```text
 table ip arsonist_stacks
-chain prerouting {            # type nat hook prerouting priority dstnat
+chain sources {               # type filter hook prerouting priority raw
+  iifname "arsvc*" fib saddr . iif oif missing drop
+  iifname "arsvc*" ip saddr & 0.0.0.3 != 0.0.0.2 drop
+  iifname "arsvc*" iifname . ip saddr != { "arsvc0" . 172.31.0.2, ... } drop
+}
+chain publish {               # type nat hook prerouting priority dstnat
   iifname { "vmbr0", "arsonist*", "arsvc*" } fib daddr type local
-    tcp dport { 80, 8433 } dnat to 172.31.0.10      # server
-  ... udp dport { 4433, 4434 } dnat to 172.31.0.10
-  ... tcp dport 443 dnat to 172.31.0.14             # ui
+    tcp dport 80 dnat to 172.31.0.10:80             # server
+  ... udp dport 4433 dnat to 172.31.0.10:4433
+  ... tcp dport 443 dnat to 172.31.0.14:443         # ui
 }
 chain forward {               # type filter hook forward priority filter
-  iifname "arsvc2" ip saddr != 172.31.0.10 drop     # one per unit
+  ip saddr 172.31.0.0/24 iifname != "arsvc*" drop
+  ip daddr 172.31.0.0/24 oifname != "arsvc*" drop
+  oifname "arsvc*" fib saddr . iif oif missing drop
   iifname "arsvc*" ct state established,related accept
   oifname "arsvc*" ct state established,related accept
-  iifname "arsvc2" oifname "arsvc0" ip daddr 172.31.0.2 tcp dport 4500 accept
-  iifname "arsvc2" oifname "arsvc1" ip daddr 172.31.0.6 tcp dport { 3900, 3903 } accept
-  iifname "arsvc3" oifname "arsvc2" ip daddr 172.31.0.10 tcp dport 8433 accept
-  iifname != { "arsvc0", "arsvc1", "arsvc3" } oifname "arsvc2"   # none-mode units excluded
-    ct status dnat ip daddr 172.31.0.10 tcp dport { 80, 8433 } accept
+  iifname "arsvc2" oifname "arsvc0" ip daddr 172.31.0.2 tcp dport 4500 ct state new accept
+  iifname "arsvc2" oifname "arsvc1" ip daddr 172.31.0.6 tcp dport { 3900, 3903 } ct state new accept
+  iifname "arsvc3" oifname "arsvc2" ip daddr 172.31.0.10 tcp dport 8433 ct state new accept
+  iifname { "vmbr0", "arsonist*", "arsvc2" } oifname "arsvc2"   # egress units only
+    ip daddr 172.31.0.10 tcp dport { 80, 8433 } ct status dnat accept
   ...
-  iifname "arsvc2" oifname "vmbr0" accept           # server: egress
+  iifname "arsvc*" ip daddr { <special>, 172.31.0.0/24 } drop
+  iifname "arsvc*" ip daddr { <private>, <uplink networks> } drop
+  iifname "arsvc2" oifname "vmbr0" ct state new accept   # server: egress
   iifname "arsvc*" drop
   oifname "arsvc*" drop
 }
@@ -175,9 +184,23 @@ chain input {
   iifname "arsvc*" drop
 }
 chain postrouting {
-  ip saddr 172.31.0.0/24 oifname "vmbr0" masquerade
+  oifname "vmbr0" ip saddr 172.31.0.10 masquerade   # egress units only
 }
 ```
+
+The source check runs before conntrack, as the slot table's does, and
+also binds each registered unit's tap to its guest address, so a tap that
+no registered unit owns sends nothing. The forward chain's first three
+rules apply to every packet, established or not: a source in the stacks
+subnet must come from a unit's tap, a destination in it must leave through
+one, so that a connection translated to a unit whose tap is down is not
+routed out of the uplink, and whatever a unit receives must arrive where
+its source routes back to. Without the last, anyone who can put packets on
+the uplink could send to a published port under a unit's or a slot's
+address, and the service's answers would reach that unit or slot as
+replies. `stack network down` refuses while any `arsvc` tap exists, since
+without the table a unit would reach the host, other units and the uplink
+unchecked.
 
 Published ports match only the host's own addresses arriving on the uplink
 or a tap, so a builder slot that dials the control plane's public name is
