@@ -3415,6 +3415,12 @@ children (
                     }
                 )
             }
+
+            {
+                id stacks.down-unloaded
+                title "Let stack down clean up a stack whose units were never written"
+                kind @fix
+            }
         )
     }
 
