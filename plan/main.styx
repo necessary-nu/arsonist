@@ -376,6 +376,22 @@ children (
                 id runtime.wind-down-early
                 title "End guest wind-down as soon as no process is left"
                 kind @perf
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T12:22:28.071474957Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T12:27:11.422115339Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

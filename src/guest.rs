@@ -65,6 +65,9 @@ const FAIL_DELAY: Duration = Duration::from_secs(60);
 const DRIVE_WAIT: Duration = Duration::from_secs(10);
 const DOCKERD_WAIT: Duration = Duration::from_secs(60);
 const DOCKERD_STOP_WAIT: Duration = Duration::from_secs(20);
+/// How long the processes left once the agent exits get to end on SIGTERM.
+const TERM_GRACE: Duration = Duration::from_secs(2);
+const KILL_WAIT: Duration = Duration::from_secs(5);
 
 // [spec:ars:sem:runtime.guest.reset]
 // [spec:ars:req:stack.guest]
@@ -708,22 +711,41 @@ fn find_on_path(program: &str, env: &HashMap<String, String>) -> Option<PathBuf>
         .find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
 }
 
-#[derive(Default)]
 struct Children {
+    /// The processes init reaps and winds down, as `waitpid` and `kill`
+    /// read a PID: -1, every one but init.
+    scope: Pid,
     agent: Option<Pid>,
     agent_status: Option<WaitStatus>,
     dockerd: Option<Pid>,
     /// Set once init has told dockerd to stop, so its exit is expected.
     dockerd_stopping: bool,
+    /// As of the last reap.
     none_left: bool,
+}
+
+impl Default for Children {
+    fn default() -> Children {
+        Children {
+            scope: Pid::from_raw(-1),
+            agent: None,
+            agent_status: None,
+            dockerd: None,
+            dockerd_stopping: false,
+            none_left: false,
+        }
+    }
 }
 
 impl Children {
     /// Collect every exited child, as PID 1 has to for orphans too.
     fn reap(&mut self) {
         loop {
-            match waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)) {
-                Ok(WaitStatus::StillAlive) => return,
+            match waitpid(self.scope, Some(WaitPidFlag::WNOHANG)) {
+                Ok(WaitStatus::StillAlive) => {
+                    self.none_left = false;
+                    return;
+                }
                 Err(e) => {
                     self.none_left = e == Errno::ECHILD;
                     return;
@@ -815,6 +837,22 @@ fn start_dockerd(
     Ok(())
 }
 
+/// SIGTERM to every process in scope, then SIGKILL to any still there
+/// after `grace`, waiting only while some are.
+// [spec:ars:sem:runtime.guest.reset]
+fn stop_the_rest(
+    signals: &Signals,
+    children: &mut Children,
+    stopping: &mut bool,
+    grace: Duration,
+) -> Result<()> {
+    let _ = kill(children.scope, Signal::SIGTERM);
+    wait_until(signals, children, stopping, grace, |c| c.none_left)?;
+    let _ = kill(children.scope, Signal::SIGKILL);
+    wait_until(signals, children, stopping, KILL_WAIT, |c| c.none_left)?;
+    Ok(())
+}
+
 /// Stop everything left, so the cache disk can be put away cleanly.
 // [spec:ars:sem:runtime.guest.reset]
 fn wind_down(
@@ -831,15 +869,7 @@ fn wind_down(
             c.dockerd.is_none()
         })?;
     }
-    // Every process but PID 1.
-    let _ = kill(Pid::from_raw(-1), Signal::SIGTERM);
-    wait_until(signals, children, stopping, Duration::from_secs(2), |_| {
-        false
-    })?;
-    let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
-    wait_until(signals, children, stopping, Duration::from_secs(5), |c| {
-        c.none_left
-    })?;
+    stop_the_rest(signals, children, stopping, TERM_GRACE)?;
     sync();
     if has_cache
         && let Err(e) = mount(
@@ -1311,5 +1341,52 @@ mod tests {
         };
         assert!(set_volume_roots(&volumes[2..], &mounts[2..], Some(&unchanged)).is_err());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn wind_down_waits_only_while_processes_are_left() {
+        let signals = Signals::block(&[Signal::SIGCHLD]).unwrap();
+        for ignore_term in [false, true] {
+            // Two `sleep`s in a process group of their own, as init's scope:
+            // wind-down's `kill(-1)` would reach every process of the user.
+            let mut group = 0;
+            for _ in 0..2 {
+                let mut cmd = Command::new("sleep");
+                cmd.arg("30").process_group(group);
+                if ignore_term {
+                    // SAFETY: signal is async-signal-safe, so fine between
+                    // fork and exec.
+                    unsafe {
+                        cmd.pre_exec(|| {
+                            libc::signal(libc::SIGTERM, libc::SIG_IGN);
+                            Ok(())
+                        });
+                    }
+                }
+                // The test reaps it, as init would.
+                let pid = signals::unblocked(&mut cmd).spawn().unwrap().id();
+                if group == 0 {
+                    group = pid as i32;
+                }
+            }
+            let mut children = Children {
+                scope: Pid::from_raw(-group),
+                ..Children::default()
+            };
+            let grace = if ignore_term {
+                Duration::from_millis(300)
+            } else {
+                Duration::from_secs(30)
+            };
+            let start = Instant::now();
+            stop_the_rest(&signals, &mut children, &mut false, grace).unwrap();
+            let took = start.elapsed();
+            assert!(children.none_left);
+            if ignore_term {
+                assert!(took >= grace, "SIGKILL came early, after {took:?}");
+            } else {
+                assert!(took < Duration::from_secs(10), "took {took:?}");
+            }
+        }
     }
 }
