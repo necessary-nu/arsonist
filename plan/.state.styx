@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T09:03:47.999601683Z
+last_sync_at 2026-12-10T09:08:02.273492101Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -1013,6 +1013,13 @@ impl_evidence (
         {impl_name main, rule stack.files}
     ), rule_versions_seen (
         {id stack.files, version 0}
+    )}
+    {id stacks.images, covered_rules (
+        stack.images
+    ), covered_claims (
+        {impl_name main, rule stack.images}
+    ), rule_versions_seen (
+        {id stack.images, version 0}
     )}
     {id windows-kvm.config, covered_rules (
         windows-kvm.host.platform

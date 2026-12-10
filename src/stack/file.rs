@@ -15,8 +15,8 @@ use crate::config::{
     validate_vm_vcpus,
 };
 use crate::protocol::FileOwner;
-use crate::registry::Reference;
 
+use super::images::check_pinned;
 use super::port::{PortProto, Publish};
 
 pub const DEFAULT_STACK_FILE: &str = "stack.toml";
@@ -399,8 +399,9 @@ impl Stack {
         self.check_after_cycles()
     }
 
+    // [spec:ars:req:stack.images]
     fn validate_unit(&self, name: &str, kind: UnitKind, unit: &Unit, field: &str) -> Result<()> {
-        Reference::parse(&unit.image).with_context(|| format!("{field}.image"))?;
+        check_pinned(&unit.image).with_context(|| format!("{field}.image"))?;
         validate_vm_vcpus(Backend::Firecracker, Some(unit.vcpus), 0, field)?;
         validate_vm_memory_mib(Backend::Firecracker, unit.memory.0 >> 20, field)?;
         if kind == UnitKind::Job {

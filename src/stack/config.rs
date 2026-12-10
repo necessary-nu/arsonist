@@ -8,11 +8,11 @@ use anyhow::{Context, Result, bail};
 use indexmap::IndexMap;
 use serde::Deserialize;
 
+use super::images::check_pinned;
 use super::port::PortProto;
 use crate::backend::Backend;
 use crate::config::{MAX_POOL_NAME, Size, valid_pool_name};
 use crate::net::Subnet;
-use crate::registry::Reference;
 
 /// Long-lived service VMs from stack files.
 // [spec:ars:req:stack.host]
@@ -78,6 +78,7 @@ impl Stacks {
 
     // [spec:ars:req:stack.host]
     // [spec:ars:req:stack.grants]
+    // [spec:ars:req:stack.images]
     pub(crate) fn validate(
         &self,
         backend: Backend,
@@ -87,14 +88,7 @@ impl Stacks {
         if backend != Backend::Firecracker {
             bail!("stacks: stacks need the firecracker backend, not {backend:?}");
         }
-        let kernel = Reference::parse(&self.kernel).context("stacks.kernel")?;
-        if kernel.digest.is_none() {
-            bail!(
-                "stacks.kernel: {:?} must name the kernel by digest, as in {}@sha256:<64 hex digits>",
-                self.kernel,
-                kernel.name()
-            );
-        }
+        check_pinned(&self.kernel).context("stacks.kernel")?;
         if self.subnet.overlaps(&network) {
             bail!(
                 "stacks.subnet: {} overlaps network.subnet {network}",

@@ -21,7 +21,7 @@ use crate::{error, info};
 
 /// The current version and the one before it.
 const VERSIONS_KEPT: usize = 2;
-const META: &str = "image.json";
+pub(crate) const META: &str = "image.json";
 pub mod macos;
 pub mod windows;
 pub use macos::import;
@@ -129,7 +129,8 @@ const KEY_HINT_LEN: usize = 48;
 /// valid, so it cannot collide with one, and nothing is converted for it.
 // [spec:ars:def:images.versions.directory+3]
 // [spec:ars:req:images.versions.identity]
-fn ref_key(image: &str) -> String {
+// [spec:ars:req:stack.images]
+pub(crate) fn ref_key(image: &str) -> String {
     let canonical = canonical_reference(image).unwrap_or_else(|_| image.to_string());
     let hint: String = canonical
         .split('@')
@@ -403,53 +404,71 @@ pub(crate) fn publish(
     reference: &str,
     build: &mut dyn FnMut(&Path) -> Result<Meta>,
 ) -> Result<bool> {
+    let converted = complete(dir, name, pinned, reference, build)?;
     let version_dir = dir.join(name);
-    // A complete generation pinned to the same manifest is its conversion
-    // whichever reference selected it, so it is recorded for this one rather
-    // than converted again. Any other record is rebuilt, never selected.
-    let complete = read_meta(&version_dir).filter(|meta| meta.image == pinned);
-    if let Some(mut meta) = complete {
-        if meta.reference.as_deref() != Some(reference) {
-            meta.reference = Some(reference.to_string());
-            write_meta(&version_dir, &meta)?;
-        }
-        if read_current(dir)?.is_some_and(|current| dir.join(current) == version_dir) {
-            return Ok(false);
-        }
-    } else {
-        fs::create_dir_all(dir)?;
-        if version_dir.exists() {
-            windows::destroy_container_layers(&version_dir);
-            let _ = fs::remove_dir_all(&version_dir);
-        }
-        let partial = dir.join(format!("{name}.partial"));
-        windows::destroy_container_layers(&partial);
-        let _ = fs::remove_dir_all(&partial);
-        fs::create_dir_all(&partial)?;
-        info!("converting {pinned}");
-        let started = Instant::now();
-        let mut meta = match build(&partial) {
-            Ok(meta) => meta,
-            Err(e) => {
-                windows::destroy_container_layers(&partial);
-                let _ = fs::remove_dir_all(&partial);
-                return Err(e);
-            }
-        };
-        fs::rename(&partial, &version_dir)?;
-        #[cfg(windows)]
-        if let Some(win_meta) = &meta.windows
-            && !win_meta.layers.is_empty()
-        {
-            windows::finalize_container_layers(&version_dir, win_meta)?;
-        }
-        meta.reference = Some(reference.to_string());
-        write_meta(&version_dir, &meta)?;
-        info!("converted {pinned} in {}s", started.elapsed().as_secs());
+    if !converted && read_current(dir)?.is_some_and(|current| dir.join(current) == version_dir) {
+        return Ok(false);
     }
     set_current(dir, name)?;
     info!("{}: current is now {pinned}", dir.display());
     prune(dir)?;
+    Ok(true)
+}
+
+/// Make `dir/name` a complete generation of `pinned` recorded for
+/// `reference`, building it in a staging directory first unless it already
+/// is one. Until `image.json` is written, the directory is not complete. A
+/// failed build removes its staging directory. Returns whether it built.
+// [spec:ars:req:images.versions]
+// [spec:ars:req:images.versions.identity]
+// [spec:ars:req:stack.images]
+pub(crate) fn complete(
+    dir: &Path,
+    name: &str,
+    pinned: &str,
+    reference: &str,
+    build: &mut dyn FnMut(&Path) -> Result<Meta>,
+) -> Result<bool> {
+    let version_dir = dir.join(name);
+    // A complete generation pinned to the same manifest is its conversion
+    // whichever reference selected it, so it is recorded for this one rather
+    // than converted again. Any other record is rebuilt, never selected.
+    if let Some(mut meta) = read_meta(&version_dir).filter(|meta| meta.image == pinned) {
+        if meta.reference.as_deref() != Some(reference) {
+            meta.reference = Some(reference.to_string());
+            write_meta(&version_dir, &meta)?;
+        }
+        return Ok(false);
+    }
+    fs::create_dir_all(dir)?;
+    if version_dir.exists() {
+        windows::destroy_container_layers(&version_dir);
+        let _ = fs::remove_dir_all(&version_dir);
+    }
+    let partial = dir.join(format!("{name}.partial"));
+    windows::destroy_container_layers(&partial);
+    let _ = fs::remove_dir_all(&partial);
+    fs::create_dir_all(&partial)?;
+    info!("converting {pinned}");
+    let started = Instant::now();
+    let mut meta = match build(&partial) {
+        Ok(meta) => meta,
+        Err(e) => {
+            windows::destroy_container_layers(&partial);
+            let _ = fs::remove_dir_all(&partial);
+            return Err(e);
+        }
+    };
+    fs::rename(&partial, &version_dir)?;
+    #[cfg(windows)]
+    if let Some(win_meta) = &meta.windows
+        && !win_meta.layers.is_empty()
+    {
+        windows::finalize_container_layers(&version_dir, win_meta)?;
+    }
+    meta.reference = Some(reference.to_string());
+    write_meta(&version_dir, &meta)?;
+    info!("converted {pinned} in {}s", started.elapsed().as_secs());
     Ok(true)
 }
 
@@ -488,7 +507,7 @@ pub fn parse_env(entries: &[String]) -> Vec<(String, String)> {
 }
 
 // [spec:ars:req:images.versions.kernel]
-fn build_kernel(
+pub(crate) fn build_kernel(
     client: &mut Client,
     r: &Reference,
     resolved: &Resolved,
@@ -547,7 +566,7 @@ pub fn make_erofs(
 }
 
 // [spec:ars:req:images.versions.rootfs+1]
-fn build_image(
+pub(crate) fn build_image(
     client: &mut Client,
     r: &Reference,
     resolved: &Resolved,

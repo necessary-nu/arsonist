@@ -6,6 +6,7 @@ pub mod config;
 pub mod file;
 pub mod grants;
 pub mod host;
+pub mod images;
 pub mod port;
 
 use std::fs;
@@ -20,6 +21,7 @@ pub use config::{StackGrant, Stacks};
 pub use file::{Link, NetworkMode, Ready, ReadyCheck, Stack, Unit, UnitFile, UnitKind, Volume};
 pub use grants::{check_grant, granted_path};
 pub use host::check_subnet_unused;
+pub use images::{StoreLock, check_pinned, prune_store, pull_stack, stack_kernel, unit_image};
 pub use port::{PortProto, Protocol, Publish};
 
 /// Where stacks keep everything, apart from what slots and sandbox runs
@@ -41,23 +43,28 @@ impl StacksLock {
     /// may enter, if it is missing.
     pub fn acquire(state_dir: &Path) -> Result<StacksLock> {
         let dir = stacks_dir(state_dir);
-        create_private_dir(&dir)?;
-        let path = dir.join("stacks.lock");
-        let mut open = fs::OpenOptions::new();
-        open.create(true).truncate(false).read(true).write(true);
-        #[cfg(unix)]
-        open.mode(0o600);
-        let file = open
-            .open(&path)
-            .with_context(|| format!("opening {}", path.display()))?;
-        file.lock()
-            .with_context(|| format!("locking {}", path.display()))?;
+        let file = lock_file(&dir, "stacks.lock")?;
         Ok(StacksLock { dir, _file: file })
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
     }
+}
+
+fn lock_file(dir: &Path, name: &str) -> Result<fs::File> {
+    create_private_dir(dir)?;
+    let path = dir.join(name);
+    let mut open = fs::OpenOptions::new();
+    open.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    open.mode(0o600);
+    let file = open
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    file.lock()
+        .with_context(|| format!("locking {}", path.display()))?;
+    Ok(file)
 }
 
 fn create_private_dir(dir: &Path) -> Result<()> {
