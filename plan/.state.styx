@@ -280,6 +280,7 @@ derived_priorities (
     {id networks.firewall, priority 2, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.guest, priority 5, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.mesh, priority 3, derived_at 2026-12-10T16:45:04.082126956Z}
+    {id networks.same-host-acceptance, priority 4, derived_at 2026-12-10T16:47:36.257051512Z}
     {id networks.spec, priority 0, derived_at 2026-12-10T16:45:04.082126956Z}
     {id ops.ci-macos, priority 0, derived_at 2026-12-05T14:56:54.8194Z}
     {id ops.daemon-ops, priority 0, derived_at 2026-12-05T14:56:54.8194Z}

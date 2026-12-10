@@ -3740,20 +3740,20 @@ children (
 
             {
                 id networks.directory
-                title "Announce, check and cache each host's network members"
+                title "Announce, check and cache members so links resolve across hosts"
                 implements {
                     main ([spec:ars:req:network.directory])
                 }
-                deps (networks.mesh)
+                deps (networks.mesh networks.guest)
             }
 
             {
                 id networks.guest
-                title "Give members their network address, route and names, and wait for links"
+                title "Give members their network address, route and local names, and wait for links"
                 implements {
                     main ([spec:ars:req:network.guest])
                 }
-                deps (networks.directory networks.firewall guest-init.binary)
+                deps (networks.config networks.firewall guest-init.binary)
             }
 
             {
@@ -3769,7 +3769,14 @@ children (
                 id networks.acceptance
                 title "Verify networks across simulated hosts, NATs and a relay"
                 kind @test
-                deps (networks.guest networks.cli)
+                deps (networks.directory networks.cli networks.same-host-acceptance)
+            }
+
+            {
+                id networks.same-host-acceptance
+                title "Verify networks between stacks on one host with real VMs"
+                kind @test
+                deps (networks.guest networks.firewall guest-init.release)
             }
         )
     }
