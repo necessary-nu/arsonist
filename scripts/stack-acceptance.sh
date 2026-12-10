@@ -3,8 +3,10 @@
 # cicada's control plane (FoundationDB and Garage from their upstream
 # images, stand-ins for the server and ui, a one-shot job and a probe job)
 # beside one builder, a sandbox run in egress mode, plus a second stack for
-# stop behaviour and two open questions. Run it as root on a Linux host
-# with /dev/kvm, from a checkout, with a static arsonist built:
+# stop behaviour, volume locks outliving a killed supervisor, readiness,
+# the after gate, commands that cannot start and init's wind-down. Run it
+# as root on a Linux host with /dev/kvm, from a checkout, with a static
+# arsonist built:
 #
 #   cargo build --release --target x86_64-unknown-linux-musl   (or -gnu with
 #       RUSTFLAGS="-C target-feature=+crt-static")
@@ -34,8 +36,10 @@
 #
 # Either mode keeps its state, configuration, binaries and logs under
 # ACC_ROOT (/var/tmp/arsonist-acc), writes unit files to
-# /etc/systemd/system through `stack up`, and removes all of it at cleanup;
-# set ACC_SAVE to a directory to keep the logs and results.
+# /etc/systemd/system through `stack up`, and removes all of it at cleanup,
+# which fails if any process it started is left; set ACC_SAVE to a
+# directory to keep the logs and results. SIGINT, SIGTERM or SIGHUP stop
+# the test running and everything it started, then clean up.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -111,6 +115,8 @@ in_host_job() {
     if [ "$mode" = confined ]; then exec nsenter --net="/run/netns/$NS" -- "$@"; else exec "$@"; fi
 }
 ars() { in_host "$bin" --config "$config" "$@"; }
+# What the tests measure and read on the host side.
+host_py() { python3 -I "$here/stack-acceptance-host.py" "$@"; }
 # Pulls reach the registries from the host's own namespace.
 ars_pull() { "$bin" --config "$config" "$@"; }
 inst() { echo "arsonist-stack@$1:$2.service"; }
@@ -143,13 +149,17 @@ check() {
     detail=
 }
 
-# jlog STACK UNIT SINCE: the instance's journal messages since SINCE.
+# jlog STACK UNIT SINCE: the instance's journal messages since SINCE. Init
+# logs the command it starts, so a pattern for a guest's own line must be
+# anchored, or it matches that.
 jlog() { journalctl --no-pager -q -o cat -u "$(inst "$1" "$2")" --since "@$3"; }
 # wait_log STACK UNIT SINCE PATTERN SECONDS
 wait_log() {
     local deadline=$((SECONDS + $5))
     while ((SECONDS < deadline)); do
-        jlog "$1" "$2" "$3" | grep -q -- "$4" && return 0
+        # Not grep -q: under pipefail journalctl, cut off by an early match,
+        # would fail the pipeline.
+        jlog "$1" "$2" "$3" | grep -- "$4" >/dev/null && return 0
         sleep 1
     done
     return 1
@@ -257,7 +267,7 @@ volumes = "8G"
 
 [stacks.grants.accx]
 paths = ["$stackdir"]
-vcpus = 12
+vcpus = 24
 memory = "4G"
 volumes = "1G"
 EOF
@@ -378,6 +388,51 @@ image = "$BUSYBOX"
 memory = "256M"
 command = ["sh", "-c", "echo ACC waiter started; exec sleep 100000"]
 after = ["notready"]
+
+# Its ready command hangs until the process makes /tmp/ready, 10 s in, so
+# the first attempts overrun attempt_secs. Each attempt records when it
+# began; once one succeeds the process prints them, and how many sleeps
+# of killed attempts are left.
+[services.slowready]
+image = "$BUSYBOX"
+memory = "256M"
+vcpus = 1
+command = ["sh", "-c", "echo ACC slowready up; sleep 10; touch /tmp/ready; while [ ! -e /tmp/seen ]; do sleep 0.2; done; sleep 1; echo ACC slowready ATTEMPTS \$(cat /tmp/attempts); echo ACC slowready HUNG-LEFT \$(pidof sleep | wc -w); exec sleep 100000"]
+ready = { command = ["sh", "-c", "cut -d' ' -f1 /proc/uptime >>/tmp/attempts; if [ -e /tmp/ready ]; then touch /tmp/seen; exit 0; fi; exec sleep 999"], interval_secs = 1, attempt_secs = 3, timeout_secs = 90 }
+
+[services.gated]
+image = "$BUSYBOX"
+memory = "256M"
+vcpus = 1
+command = ["sh", "-c", "echo ACC gated started; exec sleep 100000"]
+after = ["slowready"]
+
+[services.hung]
+image = "$BUSYBOX"
+memory = "256M"
+vcpus = 1
+command = ["sh", "-c", "echo ACC hung up; exec sleep 100000"]
+ready = { command = ["sleep", "999"], interval_secs = 1, attempt_secs = 2, timeout_secs = 10 }
+
+[jobs.nocmd]
+image = "$BUSYBOX"
+memory = "256M"
+vcpus = 1
+command = ["no-such-command", "--flag"]
+
+# Time init's wind-down after the process exits: with nothing left it
+# ends at once, a process that ignores SIGTERM holds it for the grace.
+[jobs.quick]
+image = "$BUSYBOX"
+memory = "256M"
+vcpus = 1
+command = ["sh", "-c", "echo ACC quick done; exit 0"]
+
+[jobs.lingering]
+image = "$BUSYBOX"
+memory = "256M"
+vcpus = 1
+command = ["sh", "-c", "(trap '' TERM; exec sleep 600) </dev/null >/dev/null 2>&1 & echo ACC lingering done; exit 0"]
 EOF
 }
 
@@ -702,46 +757,8 @@ test_up() {
     detail="$(cat "$work/ls.txt")"
     check "stack ls lists acc" grep -q '^acc ' "$work/ls.txt"
     # Readiness and completion order from the supervisors' own lines.
-    journalctl --no-pager -q -o json -u 'arsonist-stack@acc:*' --since "@$t0" >"$work/up.journal.json"
-    python3 -I - "$work/up.journal.json" "$t1" <<'EOF' | tee "$work/order.txt"
-import json, re, sys
-events = {}
-for line in open(sys.argv[1]):
-    e = json.loads(line)
-    msg = e.get("MESSAGE")
-    if not isinstance(msg, str):
-        continue
-    t = int(e["__REALTIME_TIMESTAMP"]) / 1e6
-    m = re.search(r"\bacc:([a-z-]+): (booting|ready|exiting (\d+))", msg)
-    if m:
-        what = m.group(2).split()[0]
-        events.setdefault((m.group(1), what), t)
-returned = float(sys.argv[2])
-def at(unit, what):
-    return events.get((unit, what))
-checks = [
-    ("fdb ready before fdb-init boots", "fdb", "ready", "fdb-init", "booting"),
-    ("fdb ready before server boots", "fdb", "ready", "server", "booting"),
-    ("garage ready before server boots", "garage", "ready", "server", "booting"),
-    ("fdb-init completed before server boots", "fdb-init", "exiting", "server", "booting"),
-    ("server ready before ui boots", "server", "ready", "ui", "booting"),
-    ("server ready before probe boots", "server", "ready", "probe", "booting"),
-]
-for name, u1, w1, u2, w2 in checks:
-    a, b = at(u1, w1), at(u2, w2)
-    ok = a is not None and b is not None and a <= b
-    print(("ORDER-PASS" if ok else "ORDER-FAIL"), name, f"{u1} {w1} {a} / {u2} {w2} {b}")
-last = max([t for (u, w), t in events.items() if w in ("ready", "exiting")] or [0])
-print("ORDER-PASS" if last <= returned else "ORDER-FAIL",
-      "stack up --wait returned after every ready and job exit",
-      f"last {last:.3f} returned {returned:.3f}")
-EOF
-    while read -r verdict rest; do
-        case "$verdict" in
-        ORDER-PASS) pass "$rest" ;;
-        ORDER-FAIL) fail "order" "$rest" ;;
-        esac
-    done <"$work/order.txt"
+    journalctl --no-pager -q -o json -u 'arsonist-stack@acc:*' --since "@$t0" | host_py events >"$work/up.events"
+    check_events order "$work/up.events" "$t1"
     # Addresses: fixed ones where the file says, the lowest free blocks otherwise.
     local addrs
     addrs=$(awk '$1 ~ /^acc:/ {print $1, $5}' "$work/ps.txt")
@@ -1047,6 +1064,8 @@ test_volumes() {
     ars stack stop acc server
     t1=$(date +%s.%N)
     elapsed=$(python3 -I -c "import sys; print(round(float(sys.argv[2]) - float(sys.argv[1]), 1))" "$t0" "$t1")
+    # journald may take the supervisor's last lines after systemd's stop.
+    wait_log acc server "$since" 'acc:server: exiting' 10 || true
     out=$(jlog acc server "$since")
     echo "$out" >"$work/server.stop.log"
     detail="$(g -E 'SIGTERM|exiting|stopping' <<<"$out")"
@@ -1102,6 +1121,7 @@ test_stops() {
     ars stack stop accx stubborn
     t1=$(date +%s.%N)
     elapsed=$(python3 -I -c "import sys; print(round(float(sys.argv[2]) - float(sys.argv[1]), 1))" "$t0" "$t1")
+    wait_log accx stubborn "$since" 'accx:stubborn: exiting' 10 || true
     out=$(jlog accx stubborn "$since")
     echo "$out" >"$work/stubborn.stop.log"
     detail="$(g -E 'SIGTERM|forcing|exiting' <<<"$out")"
@@ -1149,128 +1169,92 @@ firecracker_of() {
     done
 }
 
-# measure_lock_window RUNLOCK PID UNIT: SIGKILLs UNIT's supervisor, then
-# times when its run lock frees and when Firecracker PID is gone. The
-# supervisor hands the run lock to Firecracker, so it should free only
-# once Firecracker is gone.
-measure_lock_window() {
-    python3 -I - "$@" <<'EOF'
-import fcntl, os, subprocess, sys, time
-lock_path, fc, unit = sys.argv[1], sys.argv[2], sys.argv[3]
-def alive():
-    try:
-        with open(f"/proc/{fc}/stat") as f:
-            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
-        return False
-fd = os.open(lock_path, os.O_RDONLY)
-try:
-    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-    print("A-UNEXPECTED the run lock was free before the kill")
-    sys.exit(0)
-except BlockingIOError:
-    pass
-print(f"A firecracker pid {fc}, alive {alive()}")
-t0 = time.monotonic()
-subprocess.run(["systemctl", "kill", "--kill-whom=main", "--signal=SIGKILL", unit], check=True)
-lock_free = fc_gone = None
-alive_at_lock = None
-while time.monotonic() - t0 < 60 and (lock_free is None or fc_gone is None):
-    if lock_free is None:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            lock_free = time.monotonic() - t0
-            alive_at_lock = alive()
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        except BlockingIOError:
-            pass
-    if fc_gone is None and not alive():
-        fc_gone = time.monotonic() - t0
-    time.sleep(0.0002)
-fmt = lambda t: "never" if t is None else f"{t * 1000:.1f}ms"
-print(f"A run lock free after {fmt(lock_free)}, firecracker gone after {fmt(fc_gone)}, "
-      f"firecracker alive when the run lock freed: {alive_at_lock}")
-EOF
-}
+# measure_lock_window RUNLOCK PID UNIT, measure_taker IMAGE PID HOLDER
+# TAKER JAIL, measure_held_lock RUNLOCK PID HOLDER TAKER JAIL IMAGE
+# BOOT_ID: see stack-acceptance-host.py.
+measure_lock_window() { host_py lock-window "$@"; }
+measure_taker() { host_py taker "$@"; }
+measure_held_lock() { host_py held-lock "$@"; }
 
-# measure_taker IMAGE PID HOLDER TAKER JAIL: SIGKILLs HOLDER's supervisor
-# and starts TAKER at once, then times when HOLDER's Firecracker PID is
-# gone and when TAKER attaches the volume IMAGE: when TAKER's jail JAIL
-# holds a link to it.
-measure_taker() {
-    python3 -I - "$@" <<'EOF'
-import os, subprocess, sys, time
-image, fc, holder, taker, jail = sys.argv[1:6]
-ino = os.stat(image).st_ino
-def alive():
-    try:
-        with open(f"/proc/{fc}/stat") as f:
-            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
-        return False
-def attached():
-    try:
-        return os.stat(os.path.join(jail, "vol-00.img")).st_ino == ino
-    except OSError:
-        return False
-t0 = time.monotonic()
-subprocess.run(["systemctl", "kill", "--kill-whom=main", "--signal=SIGKILL", holder], check=True)
-subprocess.run(["systemctl", "start", "--no-block", taker], check=True)
-fc_gone = taken = None
-while time.monotonic() - t0 < 60 and (fc_gone is None or taken is None):
-    if fc_gone is None and not alive():
-        fc_gone = time.monotonic() - t0
-    if taken is None and attached():
-        taken = time.monotonic() - t0
-    time.sleep(0.0005)
-fmt = lambda t: "never" if t is None else f"{t * 1000:.1f}ms"
-print(f"B with taker started at the kill: holder's firecracker gone after {fmt(fc_gone)}, "
-      f"taker attached the volume after {fmt(taken)}")
-print("B taker attached the volume while holder's Firecracker ran:",
-      taken is not None and (fc_gone is None or taken < fc_gone))
-EOF
+start_holder() {
+    ars stack stop accx taker
+    # A manual start each time: systemd's own restart delay grows.
+    systemctl reset-failed "$(inst accx holder)" "$(inst accx taker)" 2>/dev/null || true
+    ars stack start accx holder
+    wait_state accx holder 120 active
+    sleep 3
 }
 
 # Decision (a): a supervisor killed outright leaves its Firecracker to
-# systemd. Its run lock must outlive that Firecracker, and another unit
-# must not attach the volume they share until the Firecracker is gone.
+# systemd. Its run lock must outlive that Firecracker, and neither another
+# unit nor a second supervisor of its own may take the volume they share
+# until the Firecracker is gone.
 test_supervisor_kill() {
     log "decision (a): SIGKILL a supervisor that holds a shared volume"
-    local fc out run since runlock image
+    local fc out run since runlock image jail
     runlock=$state/stacks/accx/units/holder/run.lock
     image=$state/stacks/accx/volumes/shared.img
+    jail=$state/stacks/accx/jail/firecracker/taker/root
     : >"$work/decision-a.txt"
-    for run in 1 2 3 4; do
-        # A manual start each time: systemd's own restart delay grows.
-        systemctl reset-failed "$(inst accx holder)" 2>/dev/null || true
-        ars stack start accx holder
-        wait_state accx holder 120 active
-        sleep 3
+    for run in 1 2 3; do
+        start_holder
         fc=$(firecracker_of accx holder)
-        if [ "$run" -lt 4 ]; then
-            measure_lock_window "$runlock" "$fc" "$(inst accx holder)" | tee -a "$work/decision-a.txt"
-            wait_state accx holder 30 activating failed inactive || true
-            continue
-        fi
-        since=$(now)
-        measure_taker "$image" "$fc" "$(inst accx holder)" "$(inst accx taker)" \
-            "$state/stacks/accx/jail/firecracker/taker/root" | tee -a "$work/decision-a.txt"
+        measure_lock_window "$runlock" "$fc" "$(inst accx holder)" | tee -a "$work/decision-a.txt"
+        wait_state accx holder 30 activating failed inactive || true
     done
-    wait_log accx taker "$since" 'ACC taker attached\|accx:taker: exiting' 60 || true
-    out=$(jlog accx taker "$since")
-    echo "$out" >"$work/taker.log"
-    detail=$(g -m1 'ACC taker attached' <<<"$out")
-    check "taker booted on the volume once holder's supervisor was killed" test -n "$detail"
+    for run in 1 2 3; do
+        start_holder
+        fc=$(firecracker_of accx holder)
+        since=$(now)
+        measure_taker "$image" "$fc" "$(inst accx holder)" "$(inst accx taker)" "$jail" |
+            tee -a "$work/decision-a.txt"
+        wait_log accx taker "$since" '^ACC taker attached\|accx:taker: exiting' 60 || true
+        jlog accx taker "$since" >"$work/taker.$run.log"
+    done
+    detail=$(g -c '^ACC taker attached' "$work"/taker.[123].log | tr '\n' ' ')
+    check "taker booted on the volume once holder's supervisor was killed, every run" \
+        test "$(cat "$work"/taker.[123].log | g -c '^ACC taker attached')" -eq 3
     while read -r line; do finding "decision (a): ${line#[AB] }"; done < <(grep '^[AB] ' "$work/decision-a.txt")
+    detail=$(g 'standard input' "$work/decision-a.txt" | tr '\n' ';')
+    check "lock lifetime: Firecracker's standard input is the unit's run lock, every run" \
+        test "$(g -c 'its standard input is the run lock: True' "$work/decision-a.txt")" -eq 3
     detail=$(g 'run lock free after' "$work/decision-a.txt" | tr '\n' ';')
     check "lock lifetime: the killed supervisor's run lock freed only once its Firecracker was gone, every run" \
         test "$(g -c 'firecracker alive when the run lock freed: False' "$work/decision-a.txt")" -eq 3
     detail=$(g '^B ' "$work/decision-a.txt" | tr '\n' ';')
-    check "lock lifetime: taker attached the shared volume only once holder's Firecracker was gone" \
-        grep -q "taker attached the volume while holder's Firecracker ran: False" "$work/decision-a.txt"
-    detail=$(g -m1 'waiting for the VM of an earlier boot' <<<"$out")
+    check "lock lifetime: taker attached the shared volume only once holder's Firecracker was gone, every run" \
+        test "$(g -c "taker attached the volume while holder's Firecracker ran: False" "$work/decision-a.txt")" -eq 3
+    detail=$(cat "$work"/taker.[123].log | g -m1 'waiting for the VM of an earlier boot')
     [ -n "$detail" ] || detail="no: the VM of holder was gone before taker looked"
     finding "lock lifetime: taker waited for the VM of holder: $detail"
+
+    log "lock lifetime: the run lock held past its Firecracker"
+    start_holder
+    fc=$(firecracker_of accx holder)
+    since=$(now)
+    measure_held_lock "$runlock" "$fc" "$(inst accx holder)" "$(inst accx taker)" "$jail" "$image" \
+        "$state/stacks/accx/units/holder/boot.id" | tee "$work/held-lock.txt"
+    wait_log accx taker "$since" '^ACC taker attached' 30 || true
+    while read -r line; do finding "held lock: ${line#C }"; done < <(grep '^C' "$work/held-lock.txt")
+    detail=$(g '^C' "$work/held-lock.txt" | tr '\n' ';')
+    check "held lock: the copy of Firecracker's standard input holds the run lock once Firecracker is gone" \
+        grep -q 'the run lock still held, by the copy alone: True' "$work/held-lock.txt"
+    check "held lock: for 10 s neither did taker attach the volume nor holder boot again" \
+        grep -q 'taker attached: False, holder booted again: False' "$work/held-lock.txt"
+    out=$(jlog accx holder "$since")
+    echo "$out" >"$work/holder.held.log"
+    detail=$(g -m1 'earlier one still runs\|booting' <<<"$out")
+    check "held lock: holder's second supervisor refused to start while its earlier VM's lock was held" \
+        grep -q "another \`stack run accx:holder\` supervises this unit, or the VM of an earlier one still runs" <<<"$out"
+    check "held lock: holder never booted while it was held" test -z "$(g 'accx:holder: booting' <<<"$out")"
+    out=$(jlog accx taker "$since")
+    echo "$out" >"$work/taker.held.log"
+    detail=$(g -m1 'waiting for the VM\|^ACC taker attached' <<<"$out")
+    check "held lock: taker waited for the VM of holder's earlier boot" \
+        grep -q 'accx:taker: waiting for the VM of an earlier boot of accx:holder to stop writing volume shared' <<<"$out"
+    detail=$(g 'once the copy let go' "$work/held-lock.txt")
+    check "held lock: taker attached the volume once the lock was let go" \
+        grep -q 'once the copy let go, taker attached: True' "$work/held-lock.txt"
     detail=
     ars stack stop accx taker holder || true
     systemctl reset-failed "$(inst accx taker)" "$(inst accx holder)" 2>/dev/null || true
@@ -1339,11 +1323,188 @@ test_after_gate() {
     detail="waiter booted ${booted}x"
     check "after gate: waiter does not boot while notready is inactive" test "$booted" -eq 0
     ars stack stop accx waiter || true
+    wait_log accx waiter "$since" 'accx:waiter: stopped before it booted' 10 || true
     out=$(jlog accx waiter "$since")
     detail=$(tail -3 <<<"$out" | tr '\n' ';')
     check "after gate: a stop request ends the wait" \
         grep -q 'accx:waiter: stopped before it booted' <<<"$out"
     systemctl reset-failed "$(inst accx waiter)" 2>/dev/null || true
+}
+
+# jevents STACK SINCE UNIT...: "UNIT EPOCH MESSAGE" for each journal line of
+# the units since SINCE, systemd's own about them included.
+jevents() {
+    local stack=$1 since=$2 u args=()
+    shift 2
+    for u in "$@"; do args+=(-u "$(inst "$stack" "$u")"); done
+    journalctl --no-pager -q -o json "${args[@]}" --since "@$since" | host_py events
+}
+
+# verdicts FILE: the lines "PASS WHAT", "FAIL WHAT :: DETAIL" and "NOTE TEXT"
+# a check script wrote, as results.
+verdicts() {
+    local verdict rest
+    while read -r verdict rest; do
+        case "$verdict" in
+        PASS) pass "$rest" ;;
+        FAIL) fail "${rest%% :: *}" "${rest#* :: }" ;;
+        NOTE) finding "$rest" ;;
+        esac
+    done <"$1"
+}
+
+# check_events CHECK EVENTS [ARG...]: stack-acceptance-host.py's CHECK over
+# the events jevents wrote to EVENTS, as results.
+check_events() {
+    host_py check "$@" >"$2.verdicts"
+    verdicts "$2.verdicts"
+}
+
+# A ready command attempt that hangs is killed after attempt_secs and the
+# next one starts, until one succeeds or timeout_secs runs out. gated,
+# started ignoring its dependencies before slowready is even started,
+# boots only once slowready is ready.
+test_ready_attempts() {
+    log "ready attempts, and the after gate until a service is ready"
+    local since
+    since=$(now)
+    systemctl start --no-block --job-mode=ignore-dependencies "$(inst accx gated)"
+    wait_log accx gated "$since" 'accx:gated: waiting to boot\|accx:gated: booting' 60 || true
+    sleep 2
+    ars stack start accx slowready
+    wait_log accx slowready "$since" '^ACC slowready HUNG-LEFT\|accx:slowready: exiting' 120 || true
+    wait_log accx gated "$since" 'accx:gated: booting' 10 || true
+    jevents accx "$since" slowready gated >"$work/slowready.events"
+    check_events slowready "$work/slowready.events"
+
+    since=$(now)
+    ars stack start accx hung
+    wait_log accx hung "$since" 'accx:hung: exiting' 60 || true
+    jevents accx "$since" hung >"$work/hung.events"
+    check_events hung "$work/hung.events"
+    ars stack stop accx gated slowready hung || true
+    systemctl reset-failed "$(inst accx gated)" "$(inst accx slowready)" "$(inst accx hung)" 2>/dev/null || true
+}
+
+# sandbox_run NAME ARG...: `arsonist run --direct` of the python image
+# with ARG as its command; prints its exit status and seconds taken, and
+# keeps its output in $work/run-NAME.out and .err.
+sandbox_run() {
+    local name=$1 t0 t1 rc=0
+    shift
+    t0=$(now)
+    in_host "$bin" --config "$config" run --direct --image "$PY" --network none --memory-mib 256 -- "$@" \
+        >"$work/run-$name.out" 2>"$work/run-$name.err" </dev/null || rc=$?
+    t1=$(now)
+    echo "$rc $(python3 -I -c 'import sys; print(f"{float(sys.argv[2]) - float(sys.argv[1]):.2f}")' "$t0" "$t1")"
+}
+
+# A process that never starts fails a sandbox run or a stack unit as a
+# shell would report it, at once.
+test_unreported_exits() {
+    log "unreported exits: a command that cannot start"
+    local rc secs true_secs nocmd noexec exit3
+    read -r rc true_secs < <(sandbox_run true true)
+    detail="exit $rc, $(tail -2 "$work/run-true.err" | tr '\n' ';')"
+    check "sandbox run of true exits 0 (${true_secs}s)" test "$rc" = 0
+    read -r rc secs < <(sandbox_run exit3 sh -c 'exit 3')
+    detail="exit $rc"
+    check "sandbox run that exits 3 exits 3 (${secs}s)" test "$rc" = 3
+    read -r rc secs < <(sandbox_run nocmd no-such-command --flag)
+    nocmd="exit $rc in ${secs}s; stderr: $(tr '\n' ';' <"$work/run-nocmd.err")"
+    finding "sandbox run of a command not on PATH: $nocmd"
+    detail=$nocmd
+    check "sandbox run of a command not on PATH exits 127" test "$rc" = 127
+    check "sandbox run of a command not on PATH gives the reason on stderr" \
+        grep -q "arsonist init: no-such-command is not on the image's PATH" "$work/run-nocmd.err"
+    check "sandbox run of a command not on PATH fails promptly, within 5 s of a run of true" \
+        python3 -I -c 'import sys; sys.exit(not float(sys.argv[1]) < float(sys.argv[2]) + 5)' "$secs" "$true_secs"
+    read -r rc secs < <(sandbox_run noexec /etc/passwd)
+    noexec="exit $rc in ${secs}s; stderr: $(tr '\n' ';' <"$work/run-noexec.err")"
+    finding "sandbox run of a file that is not executable: $noexec"
+    detail=$noexec
+    check "sandbox run of a file that is not executable exits 126, saying why" \
+        sh -c "test '$rc' = 126 && grep -q 'arsonist init: starting /etc/passwd' '$work/run-noexec.err'"
+
+    local since out
+    since=$(now)
+    ars stack start accx nocmd
+    wait_log accx nocmd "$since" 'accx:nocmd: exiting' 60 || true
+    sleep 1
+    jevents accx "$since" nocmd >"$work/nocmd.events"
+    check_events nocmd "$work/nocmd.events"
+    detail="$(unit_prop accx nocmd Result) $(unit_prop accx nocmd ExecMainStatus)"
+    check "stack job whose command is not on PATH is a failure to systemd (exit-code 127)" \
+        test "$detail" = "exit-code 127"
+    systemctl reset-failed "$(inst accx nocmd)" 2>/dev/null || true
+}
+
+# After the process exits, init stops what it left and resets the VM as
+# soon as nothing is left, waiting the 2 s grace only for a process that
+# outlives SIGTERM.
+test_wind_down() {
+    log "wind-down: no fixed 2 s after the process exits"
+    local since rc secs true_secs
+    since=$(now)
+    ars stack start accx quick lingering
+    wait_log accx quick "$since" 'accx:quick: exiting' 60 || true
+    wait_log accx lingering "$since" 'accx:lingering: exiting' 60 || true
+    jevents accx "$since" quick lingering >"$work/wind-down.events"
+    check_events wind-down "$work/wind-down.events"
+    read -r rc true_secs < <(sandbox_run true2 true)
+    read -r rc secs < <(sandbox_run lingering sh -c "(trap '' TERM; exec sleep 600) </dev/null >/dev/null 2>&1 & exit 0")
+    detail="exit $rc"
+    check "sandbox run leaving a process that ignores SIGTERM exits 0" test "$rc" = 0
+    finding "wind-down: sandbox run of true ${true_secs}s; leaving a process that ignores SIGTERM ${secs}s"
+    detail="true ${true_secs}s, lingering ${secs}s"
+    check "wind-down: a sandbox run pays the 2 s grace only when a process is left" \
+        python3 -I -c 'import sys; d = float(sys.argv[1]) - float(sys.argv[2]); sys.exit(not 1.5 <= d < 3.5)' \
+        "$secs" "$true_secs"
+    ars stack stop accx quick lingering || true
+    systemctl reset-failed "$(inst accx quick)" "$(inst accx lingering)" 2>/dev/null || true
+}
+
+# Guest init's own lines reach the journal as text with no priority prefix
+# of their own; only the server's deliberate <0> line keeps one.
+test_init_lines() {
+    log "guest init lines in the journal"
+    local since all
+    since=$(cat "$work/up.since")
+    all=$(journalctl --no-pager -q -o cat -u 'arsonist-stack@*' --since "@$since")
+    detail=$(g -m3 -E '^started .* as [a-z0-9-]+$' <<<"$all" | tr '\n' ';')
+    check "init's lines reach the journal ('started ... as UNIT')" test -n "$detail"
+    detail=$(g -E '^<[0-7]>' <<<"$all" | g -v 'ACC server EMERG' | sort | uniq -c | sort -rn | head -5)
+    check "no journal line of a stack unit starts with a literal <N> but the guest's deliberate one" \
+        test -z "$detail"
+    detail=$(g -m1 '^warning: ready command' <<<"$all")
+    check "init's warnings say 'warning:' in words" test -n "$detail"
+}
+
+# netns_inodes: the inodes of the harness's network namespaces, those that
+# exist, joined by commas.
+netns_inodes() {
+    [ "$mode" = confined ] || return 0
+    local ns
+    for ns in "$NS" "$INET_NS" "$CLIENT_NS"; do
+        stat -L -c %i "/run/netns/$ns" 2>/dev/null || true
+    done | paste -sd, -
+}
+
+# harness_processes: every process still running that the harness may
+# have started, as stack-acceptance-host.py finds them, by network
+# namespace among others: those in $namespaces once they are deleted.
+harness_processes() {
+    host_py processes "$ACC_ROOT" "$here/netns-probe.py" "${namespaces:-$(netns_inodes)}"
+}
+
+# Once the stacks are down, the harness runs nothing but its listeners.
+test_leftovers() {
+    log "processes left after the tests"
+    local listeners left
+    listeners="$(cat "$work/inet.pid" 2>/dev/null) $(cat "$work/host.pid" 2>/dev/null)"
+    left=$(harness_processes | awk -v keep=" $listeners " 'index(keep, " " $1 " ") == 0')
+    detail=$left
+    check "after the tests the harness runs nothing but its two listeners" test -z "$left"
 }
 
 test_down() {
@@ -1374,7 +1535,11 @@ test_down() {
     check "stack down acc --volumes removed its volumes" test ! -e "$state/stacks/acc/volumes/server-state.img"
 }
 
-ACC_TESTS=${ACC_TESTS:-versions test_up test_logs_and_guest test_jails test_outside test_builder_and_units test_volumes test_stops test_supervisor_kill test_exit_69 test_after_gate test_down}
+ACC_TESTS=${ACC_TESTS:-versions test_up test_logs_and_guest test_jails test_outside test_builder_and_units test_volumes test_stops test_supervisor_kill test_exit_69 test_after_gate test_ready_attempts test_unreported_exits test_wind_down test_init_lines test_down test_leftovers}
+
+# The test running, if any. It runs in the background, since bash would
+# run a trap only once a command in the foreground has ended.
+test_pid=
 
 # Each test runs in a subshell under errexit, so one that stops short is a
 # failure and the rest still run; the tally comes from the results file.
@@ -1387,8 +1552,11 @@ phase_test() {
         (
             set -e
             "$t"
-        )
+        ) &
+        test_pid=$!
+        wait "$test_pid"
         rc=$?
+        test_pid=
         set -e
         [ "$rc" = 0 ] || fail "$t" "stopped short (exit $rc)"
     done
@@ -1401,7 +1569,10 @@ phase_test() {
 }
 
 phase_cleanup() {
+    cleaned=1
     log "cleanup"
+    # Kept for the check at the end, once the namespaces are gone.
+    namespaces=$(netns_inodes)
     local stack
     for stack in acc accx; do
         if [ -x "$bin" ] && [ -f "$config" ]; then
@@ -1430,16 +1601,22 @@ phase_cleanup() {
     if [ "$mode" = host ] && [ -x "$bin" ]; then
         "$bin" --config "$config" network down 2>/dev/null || true
     fi
+    # The listeners, whatever else runs in the namespaces, such as a
+    # builder an interrupted test left, and anything else of the harness.
+    local pids=() ns f
     for f in "$work/inet.pid" "$work/host.pid"; do
-        [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null || true
+        [ -f "$f" ] && pids+=("$(cat "$f")")
     done
     if [ "$mode" = confined ]; then
-        local ns
         for ns in "$CLIENT_NS" "$INET_NS" "$NS"; do
-            if ip netns list | grep -q "^$ns\b"; then
-                ip netns pids "$ns" | xargs -r kill 2>/dev/null || true
-                ip netns del "$ns"
-            fi
+            ip netns list | grep -q "^$ns\b" && pids+=($(ip netns pids "$ns"))
+        done
+    fi
+    pids+=($(harness_processes | awk '{print $1}'))
+    stop_pids "${pids[@]}"
+    if [ "$mode" = confined ]; then
+        for ns in "$CLIENT_NS" "$INET_NS" "$NS"; do
+            if ip netns list | grep -q "^$ns\b"; then ip netns del "$ns"; fi
         done
     fi
     if [ -n "${ACC_SAVE:-}" ] && [ -d "$work" ]; then
@@ -1449,21 +1626,67 @@ phase_cleanup() {
     if [ "$keep" = 0 ]; then
         rm -rf "$ACC_ROOT"
     fi
+    local left
+    left=$(harness_processes)
+    if [ -n "$left" ]; then
+        printf 'cleanup: still running:\n%s\n' "$left" >&2
+        return 1
+    fi
+    echo "cleanup: no process of the harness is left"
 }
 
+# running PID: whether PID is a process, not yet a zombie.
+running() {
+    local state
+    state=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f1) && [ -n "$state" ] && [ "$state" != Z ]
+}
+
+# stop_pids PID...: SIGTERM, then SIGKILL to those still running 15 s on.
+stop_pids() {
+    [ $# -gt 0 ] || return 0
+    kill "$@" 2>/dev/null || true
+    local deadline=$((SECONDS + 15)) p left
+    while :; do
+        left=()
+        for p in "$@"; do running "$p" && left+=("$p"); done
+        [ ${#left[@]} -gt 0 ] || return 0
+        ((SECONDS < deadline)) || break
+        sleep 0.2
+    done
+    echo "cleanup: killing ${left[*]}, still running 15 s after SIGTERM" >&2
+    kill -KILL "${left[@]}" 2>/dev/null || true
+    sleep 1
+}
+
+cleaned=0
 on_exit() {
     local code=$?
-    if [ "$code" != 0 ] && [ "$keep" = 0 ] && [[ " ${phases[*]} " == *" cleanup "* ]]; then
+    if [ "$code" != 0 ] && [ "$keep" = 0 ] && [ "$cleaned" = 0 ] &&
+        [[ " ${phases[*]} " == *" cleanup "* ]]; then
         phase_cleanup || true
     fi
     exit "$code"
 }
+
+# descendants PID: every process under PID.
+descendants() { host_py descendants "$1"; }
+
+# interrupted CODE: stops the test running and all it started, which
+# ignore SIGINT as background jobs, then exits CODE, 128 plus the signal,
+# so that the EXIT trap does not see 0 and skip the cleanup.
+interrupted() {
+    trap '' HUP INT TERM
+    if [ -n "$test_pid" ]; then
+        echo "interrupted; stopping $test_pid, the test running, and all it started" >&2
+        # shellcheck disable=SC2046
+        stop_pids "$test_pid" $(descendants "$test_pid")
+    fi
+    exit "$1"
+}
 trap on_exit EXIT
-# Without these the EXIT trap would see $? 0 after a signal, and skip the
-# cleanup.
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'interrupted 129' HUP
+trap 'interrupted 130' INT
+trap 'interrupted 143' TERM
 
 for phase in "${phases[@]}"; do
     case "$phase" in

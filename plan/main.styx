@@ -3345,6 +3345,37 @@ children (
                     sandbox.unreported-exit
                     stacks.netns-test-cleanup
                 )
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T12:58:19.569997972Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T14:04:51.442314705Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Stack acceptance rerun on real Firecracker, confined mode (private netns arsonist-acc/-inet/-client, NetworkNamespacePath drop-ins, scratch under /var/tmp/arsonist-acc). Versions: arsonist 0.1.0 built static (gnu, +crt-static) from 8d79ca0 (sha256 prefix ca9d4e9aebe23fe8); Firecracker and jailer v1.17.0, tarball SHA-256 06094a11...e558 verified against src/firecracker.rs; kernel ghcr.io/necessary-nu/arsonist-kernel@sha256:32225371...ac82; FoundationDB 7.4.11 and Garage v2.6.0 at cicada's digests; busybox 1.37.0 and python 3.13/3.12-alpine by digest; host 6.12.121+deb13-amd64, systemd 257.13, nftables 1.1.3, erofs-utils 1.8.6.\n\nFinal run (script as committed): 200 passed, 0 failed, 0 skipped, 5m33s. Full runs with earlier script revisions: 200/0 three times; the others failed only on script bugs fixed below. Every check of the first run passes again (stack up/ps/ls, readiness and completion order, addresses, logs/identity/files/env/volumes, all network probes, published ports, builder, volume export/import, digest change, graceful and forced stops, decision (b), stack down).\n\n1. After gate: waiter (after = [notready]) never boots while notready fails readiness, logs 'waiting to boot until accx:notready to be ready'; started with --job-mode=ignore-dependencies it waits and a stop ends the wait ('stopped before it booted'). New: gated (after = [slowready]) started ignoring dependencies before slowready was started waits '(inactive/dead)', then boots 0.6-0.9 s after slowready's ready (ready 12.09 s, gated booting 12.94 s), never before.\n2. Volume lock lifetime, SIGKILL of holder's supervisor, 3 runs each: Firecracker's stdin is the unit's run lock (3/3); the run lock freed 6.7-76.5 ms after the kill, never while a Firecracker thread held its descriptors (3/3; it often frees ~55 ms after the last such thread, while the kernel tears the VM down, and KVM's kvm-nx-lpage-recovery worker, a descriptor-less thread of Firecracker, may outlive it); taker started at the kill attached the shared volume (hard link in its jail) 85-370 ms after the kill, Firecracker gone at 11-63 ms (3/3). One run measured a Firecracker taking 535 ms to die, lock freed at 537.6 ms; in another taker logged 'waiting for the VM of an earlier boot of accx:holder to stop writing volume shared'. Held-lock check (a copy of Firecracker's stdin via pidfd_getfd kept 10 s past its exit): holder's second supervisor refused ('another `stack run accx:holder` supervises this unit, or the VM of an earlier one still runs'), holder never booted, taker waited and did not attach, then attached 76-160 ms after the copy was closed.\n3. Unreported exits: arsonist run --direct of no-such-command exits 127 in 0.6 s (true: 0.66 s), stderr 'arsonist init: no-such-command is not on the image's PATH'; /etc/passwd exits 126 'starting /etc/passwd: Permission denied (os error 13)'; sh -c 'exit 3' exits 3. Stack job nocmd exits 127 0.3 s after booting, reason in its journal, systemd Result=exit-code status 127.\n4. Ready attempts: slowready (attempt_secs 3, ready file 10 s in): init killed attempts at 3.0/6.0/9.0/12.0 s ('warning: ready command: still running after 3s; killing it'), attempts began 3.0 s apart, ready at 12.1 s, no process of a killed attempt left. hung (attempt_secs 2, timeout_secs 10): 4 attempts killed at 2/4/6/8 s, not ready in time at 9.8 s, exit 69.\n5. No journal line of any stack unit starts with a literal <N> except the server's deliberate <0> test line; init's lines read 'started ... as UNIT', warnings 'warning: ...'. Wind-down: job leaving nothing 0.16-0.24 s from its last line to its supervisor exiting, job leaving a SIGTERM-ignoring process 2.2-2.5 s; sandbox run of true 0.66 s vs 2.61 s with such a process.\n6. After the tests only the two listeners run; cleanup checks that no process of the harness (by network namespace, executable under ACC_ROOT, or probe listener) is left. Interrupted runs (setup, stack up, builder VM running): SIGINT to the process group, as Ctrl-C, exits 130 in 3-4 s; SIGTERM to the main process alone exits 143 in 3 s; each left no process, namespace, unit, unit file or scratch state.\n\nScript fixes: wait_log used grep -q under pipefail, so journalctl's SIGPIPE turned matches into timeouts (decision (b) took 3 min); patterns for guest output were unanchored and matched init's 'started <command>' line (taker count, slowready wait); Firecracker liveness used the leader's state only; a stop was read from the journal before journald took the supervisor's last line; signal traps ran only once the foreground test ended, so tests now run in the background and a signal stops the test's whole process tree; cleanup waits for namespace processes, stops anything of the harness left, and fails if any survives. No product bug found.\n\nHost: nft ruleset (counters aside), ip_forward 1 / ipv6 forwarding 0, routes, links, addresses, netns list, /etc/systemd/system (tree, hashes, links), arsonist units, processes and /var/tmp all identical to the pre-run snapshot after every run."
+                    }
+
+                    {
+                        at 2026-12-10T14:04:53.573798191Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+
+                    {
+                        at 2026-12-10T14:15:31.085431463Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "The Python the script embedded (the lock measurements, the journal checks, the harness's process search) moved to scripts/stack-acceptance-host.py, keeping stack-acceptance.sh under the file-size gate (1445 LOC). The files as committed: full run 200 passed, 0 failed, 5m34s (run lock freed 6.2-73.5 ms after the kill, Firecracker's descriptors gone 5.2-8.0 ms; taker attached 90-100 ms after the kill, Firecracker gone 11-13 ms; held lock: no attach, no reboot for 10 s, taker attached 107 ms after release; ready attempts killed at 3.0/6.0/9.0/12.0 s, ready 12.10 s, gated booting 12.96 s; nocmd 127 in 0.26 s; wind-down quick 0.20 s, lingering 2.21 s). Interrupted runs of them: SIGINT to the group exits 130 in 3 s, SIGTERM to the main process exits 143 in 3 s, nothing left either time. Host identical to the pre-run snapshot afterwards; nplan check clean."
+                        after_done true
+                    }
+                )
             }
         )
     }
