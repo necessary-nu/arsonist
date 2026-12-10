@@ -270,6 +270,7 @@ derived_priorities (
     {id daemon-api.health, priority 4, derived_at 2026-12-10T17:06:16.748620824Z}
     {id daemon-api.images, priority 6, derived_at 2026-12-10T17:06:16.748620824Z}
     {id daemon-api.runs, priority 5, derived_at 2026-12-10T17:06:16.748620824Z}
+    {id guest-init.acceptance, priority 4, derived_at 2026-12-10T17:31:39.240272659Z}
     {id guest-init.binary, priority 1, derived_at 2026-12-10T16:45:04.082126956Z}
     {id guest-init.host, priority 2, derived_at 2026-12-10T16:45:04.082126956Z}
     {id guest-init.protocol, priority 0, derived_at 2026-12-10T16:45:04.082126956Z}

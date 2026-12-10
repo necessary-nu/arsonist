@@ -271,11 +271,15 @@ by reason.
 Builder nodes are often outbound only, on unrelated private networks.
 Every mesh connection is opened outward, so they need no inbound ports:
 
-1. Each host keeps an outbound connection to the self-hosted iroh relay,
-   which must run somewhere publicly reachable. ci-vmhost can host it as a
-   stack unit publishing 443/tcp and the relay's UDP address-discovery
-   port. The relay tells each host its public address and passes the
-   opening messages of each pair.
+1. Each host keeps an outbound connection to the mesh's self-hosted iroh
+   relay, which must run somewhere publicly reachable. The mesh relay is its
+   own: it is not shared with any application's relay (cicada runs one for
+   its own endpoints, on public certificates), and it runs outside every
+   stack that joins a network, as a host service or a stack of its own that
+   only publishes ports (443/tcp and the relay's UDP address-discovery
+   port). Otherwise the mesh would depend on a stack that depends on the
+   mesh. The relay tells each host its public address and passes the opening
+   messages of each pair.
 2. Both hosts of a pair then send UDP to each other's public address at
    once, so each NAT sees outbound traffic and admits the reply. This
    succeeds when at least one side's NAT keeps one public port whatever the

@@ -3730,6 +3730,13 @@ children (
                     }
                 )
             }
+
+            {
+                id guest-init.acceptance
+                title "Boot real VMs with the separate arsonist-init"
+                kind @test
+                deps (guest-init.release)
+            }
         )
     }
 
