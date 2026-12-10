@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::cmd::Cmd;
+use crate::net::ALLOWED_MARK;
 
 // [spec:ars:req:sandbox.network]
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +47,14 @@ impl Ipv4Cidr {
 
     pub fn contains(&self, ip: Ipv4Addr) -> bool {
         (u32::from(ip) & self.mask) == self.network
+    }
+
+    pub fn prefix(&self) -> u8 {
+        self.prefix
+    }
+
+    pub fn covers(&self, other: &Ipv4Cidr) -> bool {
+        self.prefix <= other.prefix && self.contains(Ipv4Addr::from(other.network))
     }
 }
 
@@ -165,10 +174,15 @@ fn slot_table_name(tap: &str) -> String {
 }
 
 /// Per-slot nftables ruleset enforcing an IPv4 allowlist on `tap` ahead of the
-/// global `arsonist` forward table.
+/// global `arsonist` forward table. Traffic to a listed destination, and every
+/// packet of a connection already let through, carries [`ALLOWED_MARK`],
+/// without which the global table drops private destinations. A resolver the
+/// run did not list therefore has to be public, as it does for `egress`.
 // [spec:ars:req:sandbox.network]
+// [spec:ars:req:host.network.destination-isolation]
 pub fn slot_allowlist_ruleset(tap: &str, allowed: &[Ipv4Cidr], dns: &[Ipv4Addr]) -> String {
     let table = slot_table_name(tap);
+    let allowed_mark = format!("meta mark set meta mark | {ALLOWED_MARK:#010x}");
     let cidrs: Vec<String> = allowed.iter().map(ToString::to_string).collect();
     let dns_rules = if dns.is_empty() {
         String::new()
@@ -188,9 +202,9 @@ delete table ip {table}
 table ip {table} {{
     chain forward {{
         type filter hook forward priority -1; policy accept;
-        iifname \"{tap}\" ct state established,related accept
-{dns_rules}        iifname \"{tap}\" ip daddr {{ {} }} accept
-        iifname \"{tap}\" drop
+        iifname \"{tap}\" ct state established,related {allowed_mark} accept
+        iifname \"{tap}\" ip daddr {{ {} }} {allowed_mark} accept
+{dns_rules}        iifname \"{tap}\" drop
     }}
 }}
 ",
@@ -272,5 +286,23 @@ mod tests {
         assert!(rules.contains("93.184.216.34/32"));
         assert!(rules.contains("udp dport 53 accept"));
         assert!(rules.contains("iifname \"arsonist9\" drop"));
+    }
+
+    // [spec:ars:req:host.network.destination-isolation/test]
+    #[test]
+    fn only_listed_destinations_carry_the_allowed_mark() {
+        let listed = ["10.1.0.0/16".parse().unwrap()];
+        let rules = slot_allowlist_ruleset("arsonist9", &listed, &[Ipv4Addr::new(192, 168, 1, 1)]);
+        let mark = "meta mark set meta mark | 0x10000000 accept";
+        assert!(rules.contains(&format!(
+            "iifname \"arsonist9\" ct state established,related {mark}"
+        )));
+        assert!(rules.contains(&format!(
+            "iifname \"arsonist9\" ip daddr {{ 10.1.0.0/16 }} {mark}"
+        )));
+        let resolvers: Vec<&str> = rules.lines().filter(|l| l.contains("dport 53")).collect();
+        assert_eq!(resolvers.len(), 2);
+        assert!(resolvers.iter().all(|line| !line.contains("mark")));
+        assert!(rules.find("10.1.0.0/16").unwrap() < rules.find("dport 53").unwrap());
     }
 }

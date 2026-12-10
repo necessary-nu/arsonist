@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T08:38:32.330284259Z
+last_sync_at 2026-12-10T08:47:41.445089045Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -888,6 +888,13 @@ impl_evidence (
     ), rule_versions_seen (
         {id images.versions.directory, version 2}
         {id images.versions.identity, version 0}
+    )}
+    {id security-hardening.linux-network-isolation, covered_rules (
+        host.network.destination-isolation
+    ), covered_claims (
+        {impl_name main, rule host.network.destination-isolation}
+    ), rule_versions_seen (
+        {id host.network.destination-isolation, version 0}
     )}
     {id security-hardening.openbao-origin, covered_rules (
         security.transit.address

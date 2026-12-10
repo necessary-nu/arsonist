@@ -26,9 +26,10 @@ env_files = { BUILDKITE_AGENT_TOKEN = "/etc/arsonist/agent-token" }
 [network]
 # Each slot takes a /30 of this: host .1, guest .2.
 # subnet = "172.30.0.0/16"
-# Unset: the host's own upstream resolvers, leaving out ones a guest cannot
-# reach, such as Tailscale's MagicDNS.
-# dns = ["192.168.1.1"]
+# Guests reach public addresses only, so name public resolvers here.
+# Unset: the host's own upstream resolvers, less loopback, link-local and
+# shared ones such as Tailscale's MagicDNS.
+# dns = ["9.9.9.9", "149.112.112.112"]
 # The only interface guests may reach. Unset: the default route's.
 # uplink = "vmbr0"
 
