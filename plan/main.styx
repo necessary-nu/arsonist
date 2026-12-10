@@ -144,6 +144,33 @@ children (
                     host.network
                 )
             }
+
+            {
+                id host.tap-source-check
+                title "Drop slot and sandbox traffic whose source is not the tap's guest address"
+                kind @fix
+                implements {
+                    main ([spec:ars:req:host.network.source-check])
+                }
+            }
+
+            {
+                id host.stack-taps
+                title "Leave traffic between slot taps and stack taps to the stack table"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:host.network.stack-taps])
+                }
+                deps (host.tap-source-check)
+                log (
+                    {
+                        at 2026-12-10T08:00:41.416653146Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "cicada pins the arsonist revision its provisioner embeds. That revision must include this node, and host.tap-source-check before it, before builders on ci-vmhost can reach the control-plane stack through its published ports. Tell the cicada session the commit when it lands."
+                    }
+                )
+            }
         )
     }
 
@@ -1384,6 +1411,15 @@ children (
                     }
                 )
             }
+
+            {
+                id sandbox.jail-names
+                title "Keep sandbox run jails apart from slot jails whatever the pool names"
+                kind @fix
+                implements {
+                    main ([spec:ars:req:sandbox.jails])
+                }
+            }
         )
     }
 
@@ -2472,6 +2508,159 @@ children (
                         author "brendan@necessary.nu"
                         kind @status
                         text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+        )
+    }
+
+    {
+        id stacks
+        title "Long-lived service VMs from app-shipped stack files"
+        kind @feat
+        children (
+            {
+                id stacks.spec
+                title "Record stack and service VM decisions and author their spec rules"
+                kind @docs
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T07:40:30.694415788Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-10T08:00:53.162743817Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id stacks.file
+                title "Parse stack files, validate host grants and assign unit addresses"
+                implements {
+                    main (
+                        [spec:ars:def:stack.file]
+                        [spec:ars:syn:stack.file.syntax]
+                        [spec:ars:req:stack.host]
+                        [spec:ars:req:stack.address]
+                    )
+                }
+                deps (stacks.spec)
+                log (
+                    {
+                        at 2026-12-10T07:47:08.949786075Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "host.config.pool-table moved to version 2 (a host with [stacks] needs no pools), which leaves host.config stale. Allowing zero pools in Config::validate belongs here; update the four +1 annotations in src/config.rs to +2 when it lands so host.config returns to done."
+                    }
+
+                    {
+                        at 2026-12-10T08:00:38.354719151Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Correction to the earlier note: host.config.pool-table stays at version 1 in the spec commit. Bumping it there flagged 33 unrelated delivered nodes for review in an audit, cause unexplained. Bump it to version 2 here, together with the Config::validate change that lets a host with [stacks] have no pools, and the annotation updates in src/config.rs. ci-vmhost needs this: its host config has no pools because cicada's provisioner runs the builders."
+                    }
+                )
+            }
+
+            {
+                id stacks.files
+                title "Copy unit files into guest memory with owner and mode, bound read-only"
+                implements {
+                    main ([spec:ars:req:stack.files])
+                }
+                deps (stacks.spec)
+            }
+
+            {
+                id stacks.images
+                title "Convert and boot digest-pinned unit images without moving current"
+                implements {
+                    main ([spec:ars:req:stack.images])
+                }
+                deps (stacks.file)
+            }
+
+            {
+                id stacks.network
+                title "Publish ports, allow links and isolate unit taps in the host firewall"
+                implements {
+                    main (
+                        [spec:ars:req:stack.network.isolation]
+                        [spec:ars:req:stack.network.modes]
+                        [spec:ars:req:stack.network.publish]
+                        [spec:ars:req:stack.network.links]
+                        [spec:ars:req:stack.network.rules]
+                    )
+                }
+                deps (stacks.file host.stack-taps)
+            }
+
+            {
+                id stacks.volumes
+                title "Keep stack volumes private and lock, export, import and remove them"
+                implements {
+                    main ([spec:ars:req:stack.volumes] [spec:ars:req:stack.volumes.transfer])
+                }
+                deps (stacks.file)
+            }
+
+            {
+                id stacks.guest
+                title "Run stack units in guest init with their own identity and hosts"
+                implements {
+                    main ([spec:ars:def:stack.identity] [spec:ars:req:stack.guest])
+                }
+                deps (stacks.files stacks.volumes)
+            }
+
+            {
+                id stacks.supervisor
+                title "Boot and supervise one unit VM with readiness, logs and graceful stop"
+                implements {
+                    main (
+                        [spec:ars:req:stack.file.command]
+                        [spec:ars:req:stack.files.at-rest]
+                        [spec:ars:req:stack.lifecycle]
+                        [spec:ars:req:stack.ready]
+                        [spec:ars:req:stack.logs]
+                    )
+                }
+                deps (stacks.images stacks.network stacks.guest)
+            }
+
+            {
+                id stacks.systemd
+                title "Install stack units in systemd and provide the stack CLI"
+                implements {
+                    main (
+                        [spec:ars:def:stack.units]
+                        [spec:ars:req:stack.cli.up]
+                        [spec:ars:req:stack.cli.down]
+                        [spec:ars:req:stack.cli.ops]
+                    )
+                }
+                deps (stacks.supervisor)
+            }
+
+            {
+                id stacks.acceptance
+                title "Verify a cicada-shaped stack end to end on local Firecracker"
+                kind @test
+                deps (stacks.systemd)
+                log (
+                    {
+                        at 2026-12-10T07:47:06.897245062Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Scope: on a local Linux host with /dev/kvm, register a stack shaped like cicada's control plane (FoundationDB and Garage from their upstream images, two small services standing in for cicada-server and cicada-ui) alongside one builder slot. Check: published TCP and UDP ports from outside and from the slot through the host's address; links allowed and every other edge dropped (slot to guest address, unit to unit, unit to host, spoofed source); readiness ordering and stack up --wait; file owner, mode and read-only binding; initramfs removed from the host after boot; volume contents surviving restart, an image digest change and stack down; export, stop, import, start round trip; graceful stop within stop_timeout_secs and forced stop after it; logs in the unit's journal."
                     }
                 )
             }

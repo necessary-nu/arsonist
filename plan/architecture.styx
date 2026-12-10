@@ -167,4 +167,25 @@ elements (
         depends_on ([arch:ars:control] [arch:ars:configuration] [arch:ars:images] [arch:ars:network] [arch:ars:signing] [arch:ars:windows-guest] [arch:ars:arrowslit])
         decisions ([dec:ars:windows-kvm])
     }
+    {
+        id [arch:ars:stacks]
+        name "Stack units: service VMs and jobs"
+        kind @subsystem
+        lifecycle @provisional
+        exposes (src/stack.rs src/stack/)
+        owns (
+            [spec:ars:req:stack.host]
+            [spec:ars:req:stack.address]
+            [spec:ars:req:stack.network.isolation]
+            [spec:ars:req:stack.network.publish]
+            [spec:ars:req:stack.network.links]
+            [spec:ars:req:stack.files]
+            [spec:ars:req:stack.volumes]
+            [spec:ars:req:stack.images]
+            [spec:ars:req:stack.lifecycle]
+            [spec:ars:req:stack.cli.up]
+        )
+        depends_on ([arch:ars:configuration] [arch:ars:network] [arch:ars:linux-runtime] [arch:ars:images] [arch:ars:control])
+        decisions ([dec:ars:service-vms] [dec:ars:stacks])
+    }
 )

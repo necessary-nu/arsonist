@@ -1,0 +1,238 @@
+# Stacks
+
+A stack is a set of long-lived service VMs and one-shot jobs that an
+application ships in one file, such as a control plane with its database
+and object store. Arsonist runs each unit of a stack as its own
+Firecracker VM, supervised by systemd, reachable only through the ports it
+publishes and the links other units declare. The
+[design](../design/stacks.md) describes the mechanics, and the
+[service VM](../../plan/decisions/service-vms.md) and
+[stack](../../plan/decisions/stacks.md) decisions record why.
+
+## Stack files
+
+> [spec:ars:def:stack.file]
+> A stack is a named set of units that an application ships in one TOML
+> file. A unit is either a service, which runs until stopped and restarts
+> whenever it exits, or a job, which runs once to completion. Stack names
+> and unit names follow the pool name syntax, and services and jobs share
+> one namespace within their stack.
+
+> [spec:ars:syn:stack.file.syntax]
+> A stack file has a top-level `name` and at least one `[services.<name>]`
+> or `[jobs.<name>]` table. Every unit sets `image` and may set `address`,
+> `command`, `args`, `env`, `env_files`, `files`, `volumes`, `network`,
+> `links`, `after`, `vcpus`, `memory` and `scratch`. A service may also set
+> `publish`, `ready` and `stop_timeout_secs`. `vcpus`, `memory` and
+> `scratch` default to 2, 1 GiB and 4 GiB and are validated as a Linux
+> pool's are. Unknown fields are errors. Relative host paths in `files` and
+> `env_files` resolve against the stack file's directory. Values are
+> literal: a stack file has no variable interpolation.
+
+> [spec:ars:req:stack.file.command]
+> A unit's argument list MUST be its `command` when set, and otherwise the
+> image's OCI entrypoint followed by `args` when set or the image's OCI
+> `cmd` when not. Its environment MUST be the image's entries, then `env`,
+> then `env_files`, each file read fresh at every boot and trimmed of
+> surrounding whitespace. Preparation MUST fail when the argument list is
+> empty or an environment file is unreadable or empty.
+
+> [spec:ars:req:stack.host]
+> A host runs stacks only with the Firecracker backend and a `[stacks]`
+> table in its configuration. The table's `kernel` names the stack kernel
+> image by `sha256` digest. Its `subnet`, `172.31.0.0/24` by default, MUST
+> be aligned to a prefix length from 8 through 30 and MUST NOT overlap
+> `network.subnet`. Its `uid_base`, 800000 by default, MUST leave one UID
+> for each /30 block of the subnet without overlapping the UIDs of slots
+> and sandbox runs. Loading the configuration MUST fail otherwise. Because
+> another program may run slots or sandbox runs on the same host from its
+> own configuration, `stack up` MUST also refuse a subnet that overlaps an
+> IPv4 address or route the host has outside stack taps.
+
+> [spec:ars:req:stack.address]
+> Each unit occupies one /30 block of `stacks.subnet`, with the host on the
+> first usable address and the guest on the second, the tap
+> `arsvc<block>` and the host UID `stacks.uid_base + block`. A unit that
+> sets `address` MUST receive the block whose guest address it names; any
+> other unit MUST receive the lowest free block when first registered.
+> Arsonist MUST record each assignment in its state directory and keep it
+> for as long as the unit stays registered, across restarts, image changes
+> and edits to the stack. Registration MUST fail when an explicit address
+> is not a guest address in the subnet or belongs to another unit.
+
+## Network
+
+> [spec:ars:req:stack.network.isolation]
+> Arsonist MUST drop forwarded traffic between a unit's tap and any other
+> tap, and traffic from a unit's tap to the host, unless a published port,
+> a link or the unit's network mode allows it or it belongs to an
+> established or related connection. It MUST drop traffic from a unit's
+> tap whose IPv4 source is not the unit's guest address. Slots and sandbox
+> runs MUST NOT reach a unit's guest address directly.
+
+> [spec:ars:req:stack.network.modes]
+> A unit's `network` is `none` by default, which lets it open connections
+> only along its links. With `egress` it may also open connections out of
+> the uplink, masqueraded, and to published ports through the host's own
+> addresses.
+
+> [spec:ars:req:stack.network.publish]
+> A service's `publish` entries have the form `[HOSTPORT:]PORT/PROTO`, with
+> protocol `tcp` or `udp`; an omitted host port equals the guest port.
+> Arsonist MUST forward a new connection addressed to a local address of
+> the host on a published host port to the service's guest address and
+> port, keeping the client's source address, when it arrives on the
+> uplink, from a slot or sandbox run's tap, or from a unit in `egress`
+> mode. Registration MUST fail when two units on the host publish the same
+> host port and protocol.
+
+> [spec:ars:req:stack.network.links]
+> A unit's `links` table is keyed by services of the same stack. Each
+> entry lists ports as `PORT/PROTO`, either directly or as `ports` beside
+> optional host `names`. Arsonist MUST allow new connections from the
+> unit's tap to the linked service's guest address on exactly the listed
+> ports and protocols. Registration MUST fail when a link names a job or a
+> unit outside the stack.
+
+> [spec:ars:req:stack.network.rules]
+> `stack network up` MUST enable IPv4 forwarding and generate the address
+> translation, forwarding and source checks for every registered unit in
+> the `ip arsonist_stacks` table, which only stack commands write. It MUST
+> NOT read or write the slot table. `stack up` and `stack down` MUST
+> replace the stack table whenever they change the registered units,
+> published ports or links, leaving established connections in place. A
+> unit MUST NOT boot while the stack table is absent.
+
+## Guest
+
+> [spec:ars:def:stack.identity]
+> A unit's guest hostname is its unit name. Its `/etc/hosts` maps that name
+> to the unit's own guest address, and maps each linked service's name and
+> each of that link's `names` to the linked service's guest address. Its
+> `/run/arsonist/vm.json` records the stack, unit, host, pinned image and
+> kernel references and the Arsonist version. A unit in `egress` mode uses
+> the host's resolvers; a unit in `none` mode has no nameserver.
+
+> [spec:ars:req:stack.guest]
+> Init in a unit MUST NOT start `dockerd` and MUST NOT expect a cache disk.
+> It MUST run the unit's argument list as the image's OCI user in the
+> image's working directory, deliver one SIGTERM to it on the first stop
+> request, and reset the VM without the failure delay once it exits. A
+> unit MUST NOT receive the host configuration's `[runner]` settings,
+> shared `files`, cache paths or SSH agent.
+
+## Files and volumes
+
+> [spec:ars:req:stack.files]
+> Each `files` entry copies a host file or directory, read fresh at every
+> boot, into the unit's guest memory and binds it read-only at its guest
+> path. Every copied entry MUST belong to the entry's `owner`, written
+> `UID:GID` and `0:0` by default. A file MUST have the entry's `mode` when
+> set and the host file's permission bits otherwise; entries copied from a
+> directory keep their host permission bits. Preparation MUST fail when a
+> host path is missing.
+
+> [spec:ars:req:stack.files.at-rest]
+> The host copy of a unit's initramfs, which carries its files and
+> environment, MUST belong to the unit's UID with mode 0400, and the
+> supervisor MUST remove it once Firecracker reports the instance running.
+
+> [spec:ars:req:stack.volumes]
+> A unit's `volumes` entries name volumes of its own stack, stored as ext4
+> images under the stack's state directory, apart from sandbox volumes and
+> other stacks' volumes. Arsonist MUST create a missing volume at the
+> entry's `size`, 1 GiB by default, and MUST hold an exclusive lock on each
+> volume for the whole of a boot, so that no two VMs attach it at once.
+> Init MUST give the volume's root directory the entry's `owner`, by
+> default the image's OCI user, and `mode`, 0700 by default. A volume's
+> contents MUST persist across restarts, image changes and `stack down`
+> without `--volumes`.
+
+> [spec:ars:req:stack.volumes.transfer]
+> `stack volume export` MUST write a volume's raw image to a file or
+> standard output. `stack volume import` MUST replace a volume from a raw
+> image through a sibling temporary file with mode 0600 renamed into
+> place. `stack volume rm` deletes a volume. All three MUST refuse while a
+> boot holds the volume's lock. After creating a volume, the host MUST NOT
+> mount, check or otherwise parse its filesystem.
+
+## Images
+
+> [spec:ars:req:stack.images]
+> Every unit's `image` MUST name a `sha256` digest. Stacks MUST keep their
+> converted images and kernels in their own store under the stacks state
+> directory, under their own lock, apart from the images that pools and
+> sandbox runs use. They MUST pull with the registry credentials in the
+> host configuration's `images.auth_file`. Registration and `stack pull`
+> MUST convert each pinned digest, and the `stacks.kernel` digest, that has
+> no completed generation. A unit MUST boot the generations its image
+> digest and the kernel digest name, and the store MUST keep exactly the
+> generations that registered units and the kernel pin name.
+
+## Lifecycle
+
+> [spec:ars:def:stack.units]
+> Each unit runs as the systemd instance
+> `arsonist-stack@<stack>:<unit>.service`, whose start command runs
+> `stack run <stack>:<unit>` and which requires and starts after
+> `arsonist-stack-network.service`, the unit that runs `stack network up`. A
+> service's instance always restarts, five seconds after its first exit and
+> backing off to five minutes. A job's instance is a oneshot that stays
+> active after a successful exit and never restarts. A unit's `after` list
+> names units of its stack that it starts after: a service once it is
+> ready, a job once it has completed successfully.
+
+> [spec:ars:req:stack.lifecycle]
+> `stack run` MUST boot one VM for the unit from fresh scratch over its
+> pinned image, supervise it, and exit when the VM exits, reporting the
+> guest process's exit status. On SIGTERM or SIGINT it MUST ask the guest
+> to stop and, if the VM still runs after the service's
+> `stop_timeout_secs` (30 by default), stop it by force. It MUST then
+> remove the VM's tap, jail and volume locks before exiting. Unit jails
+> MUST live under their own jailer base directory, and a unit MUST NOT boot
+> while any process runs under its UID. While a VM runs, the
+> supervisor MUST record its pinned image, kernel and unit definition, and
+> it MUST remove the record on exit.
+
+> [spec:ars:req:stack.ready]
+> A service with `ready = { tcp = PORT }` is ready once the host can open a
+> TCP connection to its guest address on that port. With
+> `ready = { command = [...] }`, init runs the command as the unit's user
+> every `interval_secs` (2 by default) until it exits zero, and the
+> service is ready once it has. A service without `ready` is ready once
+> its VM has started. A service that is not ready within `timeout_secs`
+> (300 by default) MUST be stopped as a failed start.
+
+> [spec:ars:req:stack.logs]
+> The guest process's standard output and standard error MUST reach the
+> unit's journal through the boot-private vsock stdio channel, each stream
+> in order. Its standard input is empty.
+
+## Commands
+
+> [spec:ars:req:stack.cli.up]
+> `stack up` MUST read a stack file, `stack.toml` in the working directory
+> unless `-f` names another, validate it against the host, record its
+> resolved definition as the stack's registration, convert its pinned
+> images, assign addresses, replace the firewall table and write the
+> units. It MUST start every unit that is not running, restart every
+> service whose resolved definition changed, and leave other running units
+> alone. Units read only the registration, so edits to the file take
+> effect at the next `stack up`. With `--wait` it MUST return only once
+> every service is ready and every job has completed, and fail if a job
+> fails or a service does not become ready.
+
+> [spec:ars:req:stack.cli.down]
+> `stack down` MUST stop a stack's units, each before the units in its
+> `after` list, then remove their systemd units, firewall rules, address
+> assignments and the stack's registration. It MUST keep the stack's
+> volumes unless given `--volumes`.
+
+> [spec:ars:req:stack.cli.ops]
+> `stack ls` MUST list registered stacks. `stack ps` MUST show each unit's
+> kind, systemd state, readiness, guest address, published ports and
+> pinned image, and the image it runs when that differs. `stack logs`,
+> `stack start`, `stack stop` and `stack restart` act on a stack's units
+> through systemd. `stack pull` converts a stack file's images and
+> `stack config` prints its resolved definition. `stack volume ls` MUST
+> list a stack's volumes with their size and whether a boot holds them.

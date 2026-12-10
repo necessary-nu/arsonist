@@ -66,6 +66,17 @@
 > established or related connection. The host input chain MUST drop traffic
 > from a tap unless it belongs to an established or related connection.
 
+> [spec:ars:req:host.network.source-check]
+> The forwarding rules MUST drop traffic from a slot or sandbox run's tap
+> whose IPv4 source is not the guest address of that tap's block, so that a
+> guest cannot send packets out of the uplink under another source.
+
+> [spec:ars:req:host.network.stack-taps]
+> As the one exception to the restrictions on slot traffic, the slot rules
+> MUST NOT drop traffic between a slot or sandbox run's tap and a stack
+> unit's `arsvc` tap, in either direction. The stack table, which another
+> Arsonist revision may own, decides that traffic.
+
 > [spec:ars:sem:host.network.uplink]
 > An explicit `network.uplink` selects the named interface. Otherwise the host
 > takes the device from the first default IPv4 route that supplies one.

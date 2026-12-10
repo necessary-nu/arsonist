@@ -1,0 +1,362 @@
+# Stacks: design
+
+The [spec](../spec/stacks.md) defines the contract. This describes how the
+Linux host implements it on Firecracker, reusing the slot boot path, the
+sandbox's vsock stdio and the image store.
+
+## Architecture
+
+```text
+stack file (shipped by the application)
+  │  arsonist stack up -f stack.toml
+  ▼
+registration  state_dir/stacks/<stack>/stack.json   (resolved, absolute paths)
+  ├─ address assignments   state_dir/stacks/addresses.json  (host-wide)
+  ├─ images and kernel     state_dir/stacks/images/          (stacks' own store)
+  ├─ nftables              ip arsonist_stacks table, stacks only
+  └─ systemd               arsonist-stack-network.service
+                           arsonist-stack@<stack>:<unit>.service + drop-in
+                             └─ arsonist stack run <stack>:<unit>
+                                  ├─ waits for the pinned generation
+                                  ├─ locks the unit's volumes
+                                  ├─ jail, scratch, initramfs, tap arsvc<block>
+                                  ├─ Firecracker via the jailer, as the unit's UID
+                                  ├─ vsock: guest stdout/stderr → journal,
+                                  │         readiness, exit status
+                                  └─ on exit: tap, jail, locks removed;
+                                       systemd restarts services
+```
+
+A unit is a slot-shaped boot with a different source of settings: the
+registration instead of a pool, its own address space instead of
+`network.subnet`, and one boot per supervisor process instead of a loop.
+systemd does the restarting and the backoff, so a unit's journal shows
+every boot and every exit.
+
+## Host configuration
+
+```toml
+# /etc/arsonist/config.toml
+[stacks]
+kernel = "ghcr.io/necessary-nu/arsonist-kernel@sha256:…"
+subnet = "172.31.0.0/24"   # 64 units; must not overlap network.subnet
+uid_base = 800000          # 800000..800063 for this subnet
+
+[images]
+auth_file = "/etc/arsonist/auth.json"   # the default; pools use it too
+```
+
+A host with a `[stacks]` table needs no pools. Stacks need the Firecracker
+backend. The kernel is pinned like unit images, so a stack's kernel changes
+only when its pin does, whatever kernel the host's slots boot.
+
+Private images pull with the credentials in `images.auth_file`, a Docker
+`config.json`. `arsonist auth login ghcr.io -u USER` adds an entry, reading
+the token from standard input and writing the file with mode 0600.
+
+## A stack file
+
+cicada's control plane, as its bundle would ship it:
+
+```toml
+name = "cicada"
+
+[services.fdb]
+image = "docker.io/foundationdb/foundationdb:7.4.8@sha256:35659bf5…"
+address = "172.31.0.2"           # fixed: cluster files name it
+memory = "4G"
+env = { FDB_NETWORKING_MODE = "container", FDB_PORT = "4500" }
+volumes = [{ name = "fdb-data", guest = "/var/fdb/data", size = "50G" }]
+ready = { tcp = 4500 }
+
+[services.garage]
+image = "docker.io/dxflrs/garage:v2.1.0@sha256:…"
+command = ["/garage", "-c", "/etc/garage.toml", "server"]
+files = [{ host = "garage.toml", guest = "/etc/garage.toml", mode = 0o400 }]
+volumes = [
+  { name = "garage-meta", guest = "/var/lib/garage/meta", size = "4G" },
+  { name = "garage-data", guest = "/var/lib/garage/data", size = "100G" },
+]
+ready = { tcp = 3903 }
+
+[services.server]
+image = "ghcr.io/divvun/cicada-server@sha256:…"
+network = "egress"
+vcpus = 4
+memory = "4G"
+publish = ["80/tcp", "8433/tcp", "4433/udp", "4434/udp"]
+links = { fdb = ["4500/tcp"], garage = ["3900/tcp", "3903/tcp"] }
+after = ["fdb", "garage"]
+files = [
+  { host = "/etc/cicada/secrets/admin_token", guest = "/run/secrets/admin_token", owner = "10001:10001", mode = 0o400 },
+]
+volumes = [{ name = "server-state", guest = "/var/lib/cicada", owner = "10001:10001" }]
+ready = { tcp = 8433 }
+stop_timeout_secs = 60
+
+[services.ui]
+image = "ghcr.io/divvun/cicada-ui@sha256:…"
+publish = ["443/tcp"]
+links = { server = { ports = ["8433/tcp"], names = ["ci.example.org"] } }
+after = ["server"]
+```
+
+Relative host paths (`garage.toml`) resolve against the stack file's
+directory when `stack up` registers it. The registration records absolute
+paths; the files themselves are read at every boot, so replacing a secret
+and restarting the unit rotates it.
+
+TOML's `0o400` is an integer literal, so modes are written in octal without
+quoting.
+
+## Addresses
+
+Every unit, job or service, gets one /30 of `stacks.subnet`: the host on
+`.1`, the guest on `.2` of the block, tap `arsvc<block>`, host UID
+`uid_base + block`. Blocks are assigned on first registration and kept in
+`state_dir/stacks/addresses.json` under the stacks lock, so editing a stack
+or adding units never moves an existing unit. `address` pins a unit to a
+block explicitly, for addresses that other configuration names, such as a
+FoundationDB cluster file.
+
+A guest's `/etc/hosts` maps its own unit name to its own address (Docker's
+convention, which FoundationDB's image relies on through `hostname -i`) and
+each linked service's name and extra `names` to that service's address.
+Nothing else resolves: a unit cannot look up a service it has no link to.
+
+## Firewall
+
+Stack rules live in their own table, `ip arsonist_stacks`, which only
+`stack network up`, `stack up` and `stack down` write, each replacing it
+whole. Replacing the table keeps conntrack, so established connections
+survive. The slot table, `ip arsonist`, belongs to whatever runs the slots,
+and stack commands never touch it. Sketch, for the stack above with the
+uplink `vmbr0`:
+
+```text
+table ip arsonist_stacks
+chain prerouting {            # type nat hook prerouting priority dstnat
+  iifname { "vmbr0", "arsonist*", "arsvc*" } fib daddr type local
+    tcp dport { 80, 8433 } dnat to 172.31.0.10      # server
+  ... udp dport { 4433, 4434 } dnat to 172.31.0.10
+  ... tcp dport 443 dnat to 172.31.0.14             # ui
+}
+chain forward {               # type filter hook forward priority filter
+  iifname "arsvc2" ip saddr != 172.31.0.10 drop     # one per unit
+  iifname "arsvc*" ct state established,related accept
+  oifname "arsvc*" ct state established,related accept
+  iifname "arsvc2" oifname "arsvc0" ip daddr 172.31.0.2 tcp dport 4500 accept
+  iifname "arsvc2" oifname "arsvc1" ip daddr 172.31.0.6 tcp dport { 3900, 3903 } accept
+  iifname "arsvc3" oifname "arsvc2" ip daddr 172.31.0.10 tcp dport 8433 accept
+  iifname != { "arsvc0", "arsvc1", "arsvc3" } oifname "arsvc2"   # none-mode units excluded
+    ct status dnat ip daddr 172.31.0.10 tcp dport { 80, 8433 } accept
+  ...
+  iifname "arsvc2" oifname "vmbr0" accept           # server: egress
+  iifname "arsvc*" drop
+  oifname "arsvc*" drop
+}
+chain input {
+  iifname "arsvc*" ct state established,related accept
+  iifname "arsvc*" drop
+}
+chain postrouting {
+  ip saddr 172.31.0.0/24 oifname "vmbr0" masquerade
+}
+```
+
+Published ports match only the host's own addresses arriving on the uplink
+or a tap, so a builder slot that dials the control plane's public name is
+translated to the service like an outside client. The host routes both
+sides, so no source translation is needed for that hairpin, and the
+service sees the slot's own address. A builder that dials the service's
+guest address directly, as iroh may try among an endpoint's local
+addresses, is dropped and falls back to the public one.
+
+Every base chain on a hook sees every packet, and a drop in any table is
+final, while an accept only ends its own chain. So the slot table must not
+drop traffic between slot taps and `arsvc*` taps, or the hairpin dies
+there whatever the stack table says:
+
+```text
+table ip arsonist   # the slot table
+  iifname "arsonist*" oifname != "vmbr0" oifname != "arsvc*" drop
+  oifname "arsonist*" iifname != "vmbr0" iifname != "arsvc*" drop
+```
+
+The stack table then decides that traffic: DNAT'd connections to published
+ports and their replies pass, and everything else between slot and stack
+taps is dropped. A unit refuses to boot while the stack table is absent,
+so an `arsvc` tap never exists without the rules that confine it.
+
+Published ports are IPv4 only. The host itself reaches units at their guest
+addresses; DNAT does not apply to traffic the host originates.
+
+## Sharing a host with another Arsonist
+
+On ci-vmhost, cicada's provisioner runs its builders as sandbox runs
+through Arsonist built in as a library, from its own configuration and at
+whatever revision cicada pins, while the host's `arsonist` binary runs the
+control plane's stack. The two share a kernel, a state directory and
+nftables, so each keeps to its own:
+
+| Resource | Slots and sandbox runs | Stacks |
+|---|---|---|
+| nftables | `ip arsonist`, `arsonist_slot_*` | `ip arsonist_stacks` |
+| taps | `arsonist<n>` | `arsvc<n>` |
+| subnet (default) | 172.30.0.0/16 | 172.31.0.0/24 |
+| host UIDs (default) | 900000 up | 800000 up |
+| images and kernel | `state_dir/images`, `state_dir/kernel`, `images.lock` | `state_dir/stacks/images`, its own lock |
+| jails | `state_dir/jail/` | `state_dir/stacks/<stack>/jail/` |
+| volumes | `state_dir/volumes/` | `state_dir/stacks/<stack>/volumes/` |
+
+Neither side's conversion, `current` links or retention can reach the
+other's images, so a revision that knows nothing of stacks cannot prune
+one. The slot side needs one change, the tap exception above, before
+builders can reach a stack on the same host through its published ports;
+from that revision on, the two can be upgraded independently.
+
+The host binary cannot read the provisioner's configuration, so it cannot
+check the other side's ranges when it loads its own. Instead `stack up`
+refuses a stack subnet that overlaps any address or route the host already
+has outside stack taps, and a unit refuses to boot while any process runs
+under its UID.
+
+## Systemd units
+
+`stack up` writes one template and a drop-in per unit:
+
+```ini
+# arsonist-stack@.service
+[Unit]
+Description=arsonist: stack unit %i
+Requires=arsonist-stack-network.service
+After=arsonist-stack-network.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/local/bin/arsonist --config /etc/arsonist/config.toml stack run %i
+Restart=always
+RestartSec=5
+RestartSteps=6
+RestartMaxDelaySec=300
+KillMode=mixed
+TimeoutStartSec=infinity
+
+# arsonist-stack@cicada:server.service.d/stack.conf
+[Unit]
+Wants=arsonist-stack@cicada:fdb.service arsonist-stack@cicada:garage.service
+After=arsonist-stack@cicada:fdb.service arsonist-stack@cicada:garage.service
+
+[Service]
+TimeoutStopSec=90
+```
+
+A job's drop-in sets `Type=oneshot`, `RemainAfterExit=yes` and
+`Restart=no`; units that list it in `after` get `Requires=` as well as
+`After=`, so they start only once it has succeeded. A service in `after`
+gets `Wants=` and `After=`: because services are `Type=notify` and the
+supervisor sends `READY=1` only when the service is ready, `After=` waits
+for readiness, and a dependent keeps running while its dependency
+restarts. systemd stops units in reverse `After=` order, so stopping a
+stack stops the server before the database.
+
+`TimeoutStopSec` is `stop_timeout_secs` plus 30 seconds: the supervisor
+forces the VM off at the unit's timeout and still has time to dispose of
+it before systemd's own SIGKILL.
+
+## Boot and lifecycle
+
+`stack run <stack>:<unit>` reads the registration, never the stack file:
+
+1. Check that the stack table exists and no process runs under the unit's
+   UID. Wait, interruptibly, for the generations the unit's image digest
+   and the kernel pin name in the stacks' own store.
+2. Lock each volume, creating a missing one at its size.
+3. Build a jail under `state_dir/stacks/<stack>/jail/` with the kernel,
+   rootfs and volumes hard-linked in and a fresh scratch disk; write the
+   initramfs, owned by the unit's UID, mode 0400.
+4. Bring up `arsvc<block>`, start the jailer as the unit's UID, and once
+   the Firecracker API reports the instance running, unlink the
+   initramfs.
+5. Accept the guest's stdio connection on vsock and copy stdout and stderr
+   to the supervisor's own, which is the unit's journal. Write
+   `state_dir/stacks/<stack>/units/<unit>/running.json` with the pinned
+   image, kernel and definition hash.
+6. Probe readiness, then `READY=1` to systemd.
+7. On SIGTERM: Ctrl-Alt-Del through the API, which init turns into one
+   SIGTERM to the main process. At `stop_timeout_secs`, kill Firecracker.
+8. On VM exit: remove the tap, jail, running record and locks, and exit
+   with the guest process's status.
+
+Guest init runs the unit's process without dockerd or a cache disk, binds
+the files read-only from `/run/arsonist/files` (tmpfs), sets each
+volume's root to its owner and mode, and resets the VM as soon as the
+process exits: systemd's backoff, not a guest delay, paces restarts.
+
+## Readiness
+
+`ready = { tcp = PORT }` is probed by the supervisor connecting to the
+guest address. `ready = { command = [...] }` is run by init inside the
+guest as the unit's user, every `interval_secs`; init reports success over
+a vsock port, so the command needs no network path to the host. A service
+that is not ready within `timeout_secs` is stopped as a failed start, and
+systemd restarts it.
+
+## Images
+
+Stack images and the stack kernel name digests and live in the stacks'
+own store, `state_dir/stacks/images/<ref>/<hex>/`, converted under the
+stacks' own lock by the same conversion code pools use. There is no
+`current` link: a unit boots the generation its digest names and nothing
+else, so an image changes only when `stack up` registers a new digest.
+The store keeps exactly the generations registered units and the kernel
+pin name; a running boot's hard links keep its files alive after its
+generation is removed.
+
+## Volumes and backup
+
+Stack volumes live in `state_dir/stacks/<stack>/volumes/<name>.img`, with a
+lock file beside each, both mode 0600, under directories only root can
+traverse. The sandbox daemon's volume API cannot name them.
+
+A cold backup:
+
+```sh
+arsonist stack stop cicada
+arsonist stack volume export cicada fdb-data | age -r "$RECIPIENT" > fdb-data.img.age
+arsonist stack volume export cicada garage-meta | age -r "$RECIPIENT" > garage-meta.img.age
+...
+arsonist stack start cicada
+```
+
+Export writes the raw ext4 image: sparse when written to a file, every
+byte when written to a pipe. Import reads one back into a temporary file
+and renames it into place. Neither mounts or checks the filesystem, so the
+host kernel and host tools never parse what a guest wrote; only the next
+guest kernel does.
+
+## Compared with docker compose
+
+| Compose | Stack file |
+|---|---|
+| `image: name:tag@sha256:…` | `image`, digest required |
+| `build:` | none; images come from a registry |
+| `environment`, `env_file` | `env`, `env_files` (one variable per file) |
+| `secrets`, read-only bind mounts | `files`, with `owner` and `mode` |
+| named volumes | `volumes`, private to the stack, one VM at a time |
+| `ports` | `publish` |
+| networks, service DNS | `links`, `/etc/hosts` for linked services only |
+| `depends_on` with conditions | `after`: services ready, jobs completed |
+| `healthcheck`, `up --wait` | `ready`, `stack up --wait` |
+| `restart: unless-stopped` | services always restart; jobs never |
+| one-shot containers | `[jobs.<name>]` |
+| `${VAR:-default}` | none |
+| `exec` | none |
+| a volume two running containers share | none |
+
+## Not covered
+
+IPv6, growing a volume in place, restarting a service that stops answering
+its readiness check, links between hosts, running a command in a running
+unit, and stacks on macOS ([dec:ars:macos-linux-guests]).

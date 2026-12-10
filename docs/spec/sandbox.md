@@ -18,6 +18,10 @@ describes the wire protocols and backend mechanics.
 > and dispose of the VM, network, bridges, volume locks and boot directory
 > before releasing the slot lease.
 
+> [spec:ars:req:sandbox.jails]
+> A sandbox run's jail MUST NOT share a path with any slot's jail,
+> whatever names the configured pools have.
+
 ## Streaming stdio
 
 > [spec:ars:req:sandbox.stdio]

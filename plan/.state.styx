@@ -58,6 +58,8 @@ rule_versions (
     {id host.network.host-resolvers, version 0}
     {id host.network.rule-lifecycle, version 0}
     {id host.network.slot-link, version 0}
+    {id host.network.source-check, version 0}
+    {id host.network.stack-taps, version 0}
     {id host.network.uplink, version 0}
     {id host.operations, version 0}
     {id host.operations.image-timer, version 0}
@@ -121,6 +123,7 @@ rule_versions (
     {id runtime.slots.stop, version 0}
     {id sandbox.bridges, version 0}
     {id sandbox.daemon, version 0}
+    {id sandbox.jails, version 0}
     {id sandbox.network, version 0}
     {id sandbox.run, version 0}
     {id sandbox.stdio, version 0}
@@ -136,6 +139,30 @@ rule_versions (
     {id security.transit.platform-trust, version 0}
     {id security.transit.refused-token, version 0}
     {id security.transit.transit-key, version 0}
+    {id stack.address, version 0}
+    {id stack.cli.down, version 0}
+    {id stack.cli.ops, version 0}
+    {id stack.cli.up, version 0}
+    {id stack.file, version 0}
+    {id stack.file.command, version 0}
+    {id stack.file.syntax, version 0}
+    {id stack.files, version 0}
+    {id stack.files.at-rest, version 0}
+    {id stack.guest, version 0}
+    {id stack.host, version 0}
+    {id stack.identity, version 0}
+    {id stack.images, version 0}
+    {id stack.lifecycle, version 0}
+    {id stack.logs, version 0}
+    {id stack.network.isolation, version 0}
+    {id stack.network.links, version 0}
+    {id stack.network.modes, version 0}
+    {id stack.network.publish, version 0}
+    {id stack.network.rules, version 0}
+    {id stack.ready, version 0}
+    {id stack.units, version 0}
+    {id stack.volumes, version 0}
+    {id stack.volumes.transfer, version 0}
     {id windows-kvm.executor.qmp, version 0}
     {id windows-kvm.guest.viosock, version 0}
     {id windows-kvm.host.platform, version 0}
@@ -185,6 +212,8 @@ derived_priorities (
     {id host.config, priority 1, derived_at 2026-12-01T16:51:00.867298Z}
     {id host.network, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
     {id host.operations, priority 3, derived_at 2026-12-01T16:51:00.867298Z}
+    {id host.stack-taps, priority 1, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id host.tap-source-check, priority 0, derived_at 2026-12-10T08:01:07.567393634Z}
     {id images.layers, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
     {id images.local, priority 10, derived_at 2026-12-09T14:13:11.623158726Z}
     {id images.registry, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
@@ -209,6 +238,7 @@ derived_priorities (
     {id sandbox.daemon, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.daemon-close, priority 0, derived_at 2026-12-05T13:01:48.764055Z}
     {id sandbox.io, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
+    {id sandbox.jail-names, priority 0, derived_at 2026-12-10T08:01:07.567393634Z}
     {id sandbox.network, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.runtime, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.spec, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
@@ -221,6 +251,16 @@ derived_priorities (
     {id snapshot.hardening, priority 0, derived_at 2026-12-05T03:20:35.40956Z}
     {id snapshot.host, priority 0, derived_at 2026-12-05T02:35:20.943309Z}
     {id snapshot.spec, priority 0, derived_at 2026-12-05T02:35:20.943309Z}
+    {id stacks.acceptance, priority 6, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.file, priority 1, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.files, priority 1, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.guest, priority 3, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.images, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.network, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.spec, priority 0, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.supervisor, priority 4, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.systemd, priority 5, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.volumes, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
     {id windows-kvm.acceptance, priority 7, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.config, priority 1, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.docs-update, priority 12, derived_at 2026-12-08T22:55:11.864681338Z}
@@ -290,6 +330,7 @@ assertions (
     {id crabapple.sandbox-test-ssh-agent, kind @complete, author "brendan@necessary.nu", at 2026-12-09T13:50:33.686287147Z}
     {id windows-kvm.portable-test-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-09T13:58:10.936428031Z}
     {id crabapple.prepare-posix-guest-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-09T15:07:46.902032932Z}
+    {id stacks.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-10T08:00:53.162743817Z}
 )
 
 impl_evidence (
