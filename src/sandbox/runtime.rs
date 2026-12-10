@@ -991,6 +991,7 @@ fn run_firecracker(
             kernel: kernel.meta.image.clone(),
             arsonist: env!("CARGO_PKG_VERSION").into(),
         },
+        unit: None,
     };
 
     let initrd = in_jail(jail::INITRD);

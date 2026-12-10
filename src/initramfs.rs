@@ -402,6 +402,7 @@ mod tests {
                 kernel: "kernel".into(),
                 arsonist: "0".into(),
             },
+            unit: None,
         }
     }
 

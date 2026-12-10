@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T09:22:02.864086843Z
+last_sync_at 2026-12-10T09:28:57.162460448Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -1029,6 +1029,16 @@ impl_evidence (
         {impl_name main, rule stack.files}
     ), rule_versions_seen (
         {id stack.files, version 0}
+    )}
+    {id stacks.guest, covered_rules (
+        stack.guest
+        stack.identity
+    ), covered_claims (
+        {impl_name main, rule stack.guest}
+        {impl_name main, rule stack.identity}
+    ), rule_versions_seen (
+        {id stack.guest, version 0}
+        {id stack.identity, version 0}
     )}
     {id stacks.images, covered_rules (
         stack.images

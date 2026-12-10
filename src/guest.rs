@@ -16,6 +16,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, lchown, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
@@ -32,6 +33,7 @@ use nix::sys::socket::{
 };
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, chdir, chroot, sethostname, sync};
+use serde::Serialize;
 
 use crate::images::DEFAULT_PATH;
 use crate::protocol::{
@@ -63,21 +65,36 @@ const DOCKERD_WAIT: Duration = Duration::from_secs(60);
 const DOCKERD_STOP_WAIT: Duration = Duration::from_secs(20);
 
 // [spec:ars:sem:runtime.guest.reset]
+// [spec:ars:req:stack.guest]
 pub fn main() -> ! {
     log::init_guest();
-    match std::panic::catch_unwind(run) {
+    // Until the config says otherwise: a failure to read it delays too.
+    let mut delay = FAIL_DELAY;
+    match std::panic::catch_unwind(AssertUnwindSafe(|| run(&mut delay))) {
         Ok(Ok(())) => info!("done, resetting"),
-        Ok(Err(e)) => fail(&format!("{e:#}")),
-        Err(_) => fail("init panicked"),
+        Ok(Err(e)) => fail(&format!("{e:#}"), delay),
+        Err(_) => fail("init panicked", delay),
     }
     reset()
 }
 
 /// A broken image or a bad token would otherwise have the host boot VMs in
 /// a tight loop.
-fn fail(why: &str) {
-    error!("{why}; resetting in {}s", FAIL_DELAY.as_secs());
-    std::thread::sleep(FAIL_DELAY);
+fn fail(why: &str, delay: Duration) {
+    error!("{why}; resetting in {}s", delay.as_secs());
+    std::thread::sleep(delay);
+}
+
+/// How long a failed boot waits before it resets. systemd already backs a
+/// unit's restarts off, and a stop request could not end the wait.
+// [spec:ars:sem:runtime.guest.reset]
+// [spec:ars:req:stack.guest]
+fn fail_delay(config: &GuestConfig) -> Duration {
+    if config.unit.is_some() {
+        Duration::ZERO
+    } else {
+        FAIL_DELAY
+    }
 }
 
 fn reset() -> ! {
@@ -346,25 +363,76 @@ fn set_up_system(config: &GuestConfig) -> Result<()> {
 
     sethostname(&config.hostname)?;
     mkdir("/etc")?;
-    // An image may ship these as symlinks into /run, a fresh tmpfs here.
-    for f in ["/etc/hostname", "/etc/hosts", "/etc/resolv.conf"] {
-        let _ = fs::remove_file(f);
+    for (path, contents) in identity_files(config) {
+        // An image may ship these as symlinks into /run, a fresh tmpfs here.
+        let _ = fs::remove_file(path);
+        fs::write(path, contents).with_context(|| format!("writing {path}"))?;
     }
-    fs::write("/etc/hostname", format!("{}\n", config.hostname))?;
-    fs::write(
-        "/etc/hosts",
-        format!(
-            "127.0.0.1 localhost\n::1 localhost\n127.0.1.1 {}\n",
-            config.hostname
-        ),
-    )?;
-    let resolv: String = config
+    Ok(())
+}
+
+/// `/etc/hostname`, `/etc/hosts` and `/etc/resolv.conf`. No `dns`, as a
+/// unit without egress has, leaves the resolver file empty.
+// [spec:ars:def:runtime.guest.identity]
+// [spec:ars:def:stack.identity]
+fn identity_files(config: &GuestConfig) -> [(&'static str, String); 3] {
+    let resolv = config
         .dns
         .iter()
         .map(|d| format!("nameserver {d}\n"))
         .collect();
-    fs::write("/etc/resolv.conf", resolv)?;
-    Ok(())
+    [
+        ("/etc/hostname", format!("{}\n", config.hostname)),
+        ("/etc/hosts", etc_hosts(config)),
+        ("/etc/resolv.conf", resolv),
+    ]
+}
+
+/// A slot's hostname resolves to 127.0.1.1. A unit's resolves to its own
+/// guest address, as in a Docker container: `hostname -i` reports it, and
+/// FoundationDB's image advertises what that reports. Each link's names
+/// resolve to the linked service's address.
+// [spec:ars:def:runtime.guest.identity]
+// [spec:ars:def:stack.identity]
+fn etc_hosts(config: &GuestConfig) -> String {
+    let mut hosts = String::from("127.0.0.1 localhost\n::1 localhost\n");
+    let Some(unit) = &config.unit else {
+        hosts += &format!("127.0.1.1 {}\n", config.hostname);
+        return hosts;
+    };
+    hosts += &format!("{} {}\n", unit.address, config.hostname);
+    for link in unit.links.iter().filter(|link| !link.names.is_empty()) {
+        hosts += &format!("{} {}\n", link.address, link.names.join(" "));
+    }
+    hosts
+}
+
+/// What `/run/arsonist/vm.json` records. A unit is no slot, so it records
+/// its stack and unit in place of a slot name.
+// [spec:ars:def:runtime.guest.identity]
+// [spec:ars:def:stack.identity]
+fn vm_info(config: &GuestConfig) -> serde_json::Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct UnitVmInfo<'a> {
+        stack: &'a str,
+        unit: &'a str,
+        host: &'a str,
+        image: &'a str,
+        kernel: &'a str,
+        arsonist: &'a str,
+    }
+    let info = &config.info;
+    let Some(unit) = &config.unit else {
+        return serde_json::to_vec_pretty(info);
+    };
+    serde_json::to_vec_pretty(&UnitVmInfo {
+        stack: &unit.stack,
+        unit: &unit.unit,
+        host: &info.host,
+        image: &info.image,
+        kernel: &info.kernel,
+        arsonist: &info.arsonist,
+    })
 }
 
 // [spec:ars:sem:runtime.guest.bindings]
@@ -590,6 +658,24 @@ fn environment(config: &GuestConfig, identity: Option<&GuestIdentity>) -> HashMa
     env
 }
 
+/// The image's dockerd, if it has one. A unit runs its own process alone,
+/// even from an image that ships Docker.
+// [spec:ars:req:runtime.guest]
+// [spec:ars:req:stack.guest]
+fn dockerd_to_start(config: &GuestConfig, env: &HashMap<String, String>) -> Option<PathBuf> {
+    if config.unit.is_some() {
+        return None;
+    }
+    find_on_path("dockerd", env)
+}
+
+/// A unit never waits for a cache disk, whatever its config says.
+// [spec:ars:req:runtime.guest.drive-discovery]
+// [spec:ars:req:stack.guest]
+fn expects_cache(config: &GuestConfig) -> bool {
+    config.cache_drive && config.unit.is_none()
+}
+
 fn find_on_path(program: &str, env: &HashMap<String, String>) -> Option<PathBuf> {
     if program.contains('/') {
         return Some(PathBuf::from(program));
@@ -758,10 +844,14 @@ fn wind_down(
     Ok(())
 }
 
+/// `fail_after` is how long a failure here delays the reset, as the boot's
+/// config sets it once read.
 // [spec:ars:req:runtime.guest]
 // [spec:ars:req:runtime.guest.drain]
 // [spec:ars:def:runtime.guest.identity]
-fn run() -> Result<()> {
+// [spec:ars:req:stack.guest]
+// [spec:ars:def:stack.identity]
+fn run(fail_after: &mut Duration) -> Result<()> {
     // Without this Ctrl-Alt-Del resets the VM on the spot, killing the job,
     // instead of reaching PID 1 as SIGINT.
     set_cad_enabled(false).context("routing Ctrl-Alt-Del to init")?;
@@ -782,13 +872,14 @@ fn run() -> Result<()> {
     let config_path = Path::new("/").join(INITRAMFS_CONFIG);
     let config: GuestConfig =
         serde_json::from_slice(&fs::read(&config_path)?).context("reading the boot's config")?;
-    let drives = find_drives(config.cache_drive, &config.volumes)?;
+    *fail_after = fail_delay(&config);
+    let drives = find_drives(expects_cache(&config), &config.volumes)?;
     enter_root(&config, &drives)?;
     set_up_system(&config)?;
     mount_cache(&config, &drives)?;
     let volume_mounts = mount_volumes(&config, &drives)?;
     bind_files(&config)?;
-    fs::write(VM_INFO_PATH, serde_json::to_vec_pretty(&config.info)?)?;
+    fs::write(VM_INFO_PATH, vm_info(&config)?)?;
     fs::set_permissions(VM_INFO_PATH, fs::Permissions::from_mode(0o644))?;
     // Docker's default for containers; the 1024 PID 1 starts with is too few
     // for some builds.
@@ -816,7 +907,7 @@ fn run() -> Result<()> {
     let mut children = Children::default();
     let mut stopping = false;
 
-    if let Some(dockerd) = find_on_path("dockerd", &env) {
+    if let Some(dockerd) = dockerd_to_start(&config, &env) {
         start_dockerd(&dockerd, &env, &signals, &mut children, &mut stopping)?;
     }
 
@@ -925,7 +1016,10 @@ fn run() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
     use super::*;
+    use crate::protocol::{HostsEntry, UnitGuest, VmInfo};
 
     fn scratch_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("arsonist-{name}-{}", std::process::id()));
@@ -937,6 +1031,134 @@ mod tests {
     fn put(path: &Path, data: &str, mode: u32) {
         fs::write(path, data).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn slot_config() -> GuestConfig {
+        GuestConfig {
+            hostname: "ci-linux-1".into(),
+            dns: vec![Ipv4Addr::new(9, 9, 9, 9), Ipv4Addr::new(1, 1, 1, 1)],
+            env: vec![],
+            agent: vec!["buildkite-agent".into(), "start".into()],
+            cache_paths: vec!["/var/lib/docker".into()],
+            cache_drive: true,
+            files: vec![],
+            discard: true,
+            ssh_agent: false,
+            user: None,
+            working_dir: None,
+            stdio: false,
+            bridges: vec![],
+            volumes: vec![],
+            info: VmInfo {
+                slot: "linux-1".into(),
+                host: "ci-vmhost".into(),
+                image: "ghcr.io/a/app@sha256:1".into(),
+                kernel: "ghcr.io/a/kernel@sha256:2".into(),
+                arsonist: "1.2.3".into(),
+            },
+            unit: None,
+        }
+    }
+
+    /// The design's ui service: no egress, linked to the server under an
+    /// extra name.
+    fn unit_config() -> GuestConfig {
+        let link = |address: [u8; 4], names: &[&str]| HostsEntry {
+            address: address.into(),
+            names: names.iter().map(|n| n.to_string()).collect(),
+        };
+        GuestConfig {
+            hostname: "ui".into(),
+            dns: vec![],
+            cache_paths: vec![],
+            cache_drive: false,
+            stdio: true,
+            unit: Some(UnitGuest {
+                stack: "cicada".into(),
+                unit: "ui".into(),
+                address: Ipv4Addr::new(172, 31, 0, 14),
+                links: vec![
+                    link([172, 31, 0, 10], &["server", "ci.example.org"]),
+                    link([172, 31, 0, 2], &[]),
+                ],
+            }),
+            ..slot_config()
+        }
+    }
+
+    // [spec:ars:def:stack.identity/test]
+    // [spec:ars:def:runtime.guest.identity/test]
+    #[test]
+    fn hostnames_resolve_as_slots_and_units_expect() {
+        let files = |config| identity_files(&config).map(|(path, text)| format!("{path}:{text}"));
+        assert_eq!(
+            files(unit_config()),
+            [
+                "/etc/hostname:ui\n",
+                "/etc/hosts:127.0.0.1 localhost\n::1 localhost\n172.31.0.14 ui\n\
+                 172.31.0.10 server ci.example.org\n",
+                "/etc/resolv.conf:",
+            ]
+        );
+        assert_eq!(
+            files(slot_config()),
+            [
+                "/etc/hostname:ci-linux-1\n",
+                "/etc/hosts:127.0.0.1 localhost\n::1 localhost\n127.0.1.1 ci-linux-1\n",
+                "/etc/resolv.conf:nameserver 9.9.9.9\nnameserver 1.1.1.1\n",
+            ]
+        );
+    }
+
+    // [spec:ars:def:stack.identity/test]
+    // [spec:ars:def:runtime.guest.identity/test]
+    #[test]
+    fn unit_vm_info_names_stack_and_unit() {
+        let json = |config| -> serde_json::Value {
+            serde_json::from_slice(&vm_info(&config).unwrap()).unwrap()
+        };
+        assert_eq!(
+            json(unit_config()),
+            serde_json::json!({
+                "stack": "cicada",
+                "unit": "ui",
+                "host": "ci-vmhost",
+                "image": "ghcr.io/a/app@sha256:1",
+                "kernel": "ghcr.io/a/kernel@sha256:2",
+                "arsonist": "1.2.3",
+            })
+        );
+        assert_eq!(
+            json(slot_config()),
+            serde_json::to_value(slot_config().info).unwrap()
+        );
+    }
+
+    // [spec:ars:req:stack.guest/test]
+    #[test]
+    fn units_skip_dockerd_cache_disk_and_delay() {
+        let dir = scratch_dir("guest-dockerd");
+        put(&dir.join("dockerd"), "#!/bin/sh\n", 0o755);
+        let env = HashMap::from([("PATH".to_string(), dir.display().to_string())]);
+        let (slot, unit) = (slot_config(), unit_config());
+        assert_eq!(dockerd_to_start(&slot, &env), Some(dir.join("dockerd")));
+        assert_eq!(dockerd_to_start(&unit, &env), None);
+
+        let sandbox = GuestConfig {
+            cache_drive: false,
+            stdio: true,
+            ..slot_config()
+        };
+        let told_of_a_cache = GuestConfig {
+            cache_drive: true,
+            ..unit_config()
+        };
+        assert!(expects_cache(&slot));
+        assert!(!expects_cache(&sandbox) && !expects_cache(&told_of_a_cache));
+        assert_eq!(fail_delay(&slot), FAIL_DELAY);
+        assert_eq!(fail_delay(&sandbox), FAIL_DELAY);
+        assert_eq!(fail_delay(&unit), Duration::ZERO);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     fn owner_and_mode(path: &Path) -> (u32, u32, u32) {

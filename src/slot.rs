@@ -372,6 +372,7 @@ fn guest_config(
             kernel: kernel.meta.image.clone(),
             arsonist: env!("CARGO_PKG_VERSION").into(),
         },
+        unit: None,
     })
 }
 

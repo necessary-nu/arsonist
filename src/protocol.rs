@@ -57,10 +57,31 @@ pub struct GuestConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<GuestVolume>,
     pub info: VmInfo,
+    /// Set only for a stack unit, which init then runs as one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<UnitGuest>,
 }
 
 fn default_true() -> bool {
     true
+}
+
+/// Which stack unit a boot is, and the names that resolve in it.
+// [spec:ars:def:stack.identity]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitGuest {
+    pub stack: String,
+    pub unit: String,
+    /// The unit's own guest address, which its hostname resolves to.
+    pub address: Ipv4Addr,
+    pub links: Vec<HostsEntry>,
+}
+
+/// An `/etc/hosts` line: names that resolve to `address`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostsEntry {
+    pub address: Ipv4Addr,
+    pub names: Vec<String>,
 }
 
 /// Where one of the boot's files goes in the guest, and how init leaves it.
@@ -558,6 +579,31 @@ staff:x:50:node
         for bad in ["4294967295:0", "0:4294967295", "root", "images"] {
             assert!(bad.parse::<VolumeOwner>().is_err(), "{bad}");
         }
+    }
+
+    // [spec:ars:def:stack.identity/test]
+    #[test]
+    fn slot_configs_serialize_without_a_unit() {
+        let json = r#"{"hostname":"h","dns":[],"env":[],"agent":["a"],"cache_paths":[],"files":[],"discard":false,"ssh_agent":false,"info":{"slot":"s","host":"h","image":"i","kernel":"k","arsonist":"0"}}"#;
+        let slot: GuestConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(slot.unit, None);
+        assert!(!serde_json::to_string(&slot).unwrap().contains(r#""unit""#));
+
+        let unit = GuestConfig {
+            unit: Some(UnitGuest {
+                stack: "cicada".into(),
+                unit: "ui".into(),
+                address: Ipv4Addr::new(172, 31, 0, 14),
+                links: vec![HostsEntry {
+                    address: Ipv4Addr::new(172, 31, 0, 10),
+                    names: vec!["server".into(), "ci.example.org".into()],
+                }],
+            }),
+            ..slot
+        };
+        let json = serde_json::to_string(&unit).unwrap();
+        assert!(json.contains(r#""unit":{"stack":"cicada","unit":"ui","address":"172.31.0.14","links":[{"address":"172.31.0.10","names":["server","ci.example.org"]}]}"#), "{json}");
+        assert_eq!(serde_json::from_str::<GuestConfig>(&json).unwrap(), unit);
     }
 
     // [spec:ars:req:stack.volumes/test]

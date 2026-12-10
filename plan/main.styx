@@ -2723,6 +2723,14 @@ children (
                     main ([spec:ars:def:stack.identity] [spec:ars:req:stack.guest])
                 }
                 deps (stacks.files stacks.volumes)
+                log (
+                    {
+                        at 2026-12-10T09:17:12.828528597Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {

@@ -5,6 +5,8 @@ pub mod address;
 pub mod config;
 pub mod file;
 pub mod grants;
+#[cfg(unix)]
+pub mod guest;
 pub mod host;
 pub mod images;
 pub mod port;
@@ -124,6 +126,7 @@ fn write_private_file(path: &Path, contents: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 pub(crate) mod testing {
+    #[cfg(unix)]
     use std::path::PathBuf;
 
     /// xorshift64*: deterministic, so a failing case reproduces.
