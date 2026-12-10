@@ -16,6 +16,7 @@ pub mod job;
 pub mod layer;
 #[cfg(windows)]
 pub mod pipe;
+pub mod staging;
 pub mod viosock;
 
 use std::path::PathBuf;

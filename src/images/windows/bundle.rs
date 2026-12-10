@@ -1,10 +1,11 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Seek, SeekFrom, Write},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use arrowslit::staging::{self, EntryKind, StagingTree};
 
 use super::Metadata;
 use crate::{
@@ -345,7 +346,7 @@ fn unpack_container_layers_with(
             fs::create_dir_all(&layer_dir)?;
             unpack_layer_tar(blob, &layer_dir)?;
             let chain_json = serde_json::to_vec_pretty(&parent_chain)?;
-            fs::write(layer_dir.join(LAYERCHAIN_FILE), chain_json)?;
+            staging::create_file(&layer_dir.join(LAYERCHAIN_FILE))?.write_all(&chain_json)?;
             let abs =
                 strip_verbatim(&fs::canonicalize(&layer_dir).unwrap_or_else(|_| layer_dir.clone()));
             parent_chain.insert(0, abs.to_string_lossy().into_owned());
@@ -494,6 +495,10 @@ fn apply_win_entry_meta(target: &Path, meta: &WinEntryMeta) {
 #[cfg(not(windows))]
 fn apply_win_entry_meta(_target: &Path, _meta: &WinEntryMeta) {}
 
+/// Unpacks one untrusted layer archive into `dest`. Every entry is admitted
+/// to a [`StagingTree`] before anything is written, and every write goes
+/// through the `staging` helpers, which refuse to traverse links on disk.
+// [spec:ars:req:arrowslit.images.extraction-confinement]
 fn unpack_layer_tar(blob: &Path, dest: &Path) -> Result<()> {
     #[cfg(windows)]
     let dest = PathBuf::from(arrowslit::layer::extended_length_path(dest));
@@ -501,85 +506,100 @@ fn unpack_layer_tar(blob: &Path, dest: &Path) -> Result<()> {
     let dest = dest.to_path_buf();
     let reader = layers::open_layer(blob)?;
     let mut archive = tar::Archive::new(reader);
-    let mut deferred_dirs: Vec<(PathBuf, WinEntryMeta)> = Vec::new();
-    let mut deferred_hardlinks: Vec<(PathBuf, PathBuf, WinEntryMeta)> = Vec::new();
+    let mut tree = StagingTree::default();
+    tree.reserve(LAYERCHAIN_FILE);
+    let mut deferred_dirs: Vec<(Vec<String>, WinEntryMeta)> = Vec::new();
+    let mut deferred_hardlinks: Vec<(Vec<String>, String, WinEntryMeta)> = Vec::new();
 
     for entry in archive.entries()? {
         let mut entry = entry?;
-        let rel = safe_relative_path(&entry.path()?)?;
-        if rel.as_os_str().is_empty() {
-            continue;
-        }
-        let target = dest.join(&rel);
+        let name = utf8_name(&entry.path_bytes())?;
         let entry_type = entry.header().entry_type();
-        let meta = parse_win_pax_meta(&mut entry)?;
-
-        if entry_type.is_dir() {
-            fs::create_dir_all(&target)?;
-            deferred_dirs.push((target, meta));
+        let kind = if entry_type.is_dir() {
+            EntryKind::Directory
         } else if entry_type.is_file() {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            {
-                let mut out = File::create(&target)?;
-                io::copy(&mut entry, &mut out)?;
-            }
-            apply_win_entry_meta(&target, &meta);
+            EntryKind::File
         } else if entry_type.is_symlink() {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
+            EntryKind::Symlink
+        } else if entry_type.is_hard_link() {
+            EntryKind::HardLink
+        } else {
+            continue;
+        };
+        let meta = parse_win_pax_meta(&mut entry)?;
+        let Some(components) = tree.admit(&name, kind, meta.reparse.is_some())? else {
+            continue;
+        };
+        let Some((file_name, parents)) = components.split_last() else {
+            continue;
+        };
+
+        match kind {
+            EntryKind::Directory => {
+                staging::create_dirs(&dest, &components)?;
+                deferred_dirs.push((components, meta));
             }
-            #[cfg(windows)]
-            if let Some(link) = entry.link_name()? {
-                let is_dir = meta.mount_point || meta.file_attr.is_some_and(|a| (a & 0x10) != 0);
-                let _ = fs::remove_file(&target);
-                let _ = fs::remove_dir(&target);
-                let link_str = link.to_string_lossy();
-                let _ = arrowslit::layer::create_symlink(&target, &link_str, is_dir);
+            EntryKind::File => {
+                let target = staging::create_dirs(&dest, parents)?.join(file_name);
+                io::copy(&mut entry, &mut staging::create_file(&target)?)?;
                 apply_win_entry_meta(&target, &meta);
             }
-        } else if entry_type.is_hard_link() {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
+            EntryKind::Symlink => {
+                let target = staging::create_dirs(&dest, parents)?.join(file_name);
+                // The link target is stored as the link's payload and never
+                // resolved here.
+                #[cfg(windows)]
+                if let Some(link) = entry.link_name_bytes() {
+                    let is_dir =
+                        meta.mount_point || meta.file_attr.is_some_and(|a| (a & 0x10) != 0);
+                    let link = String::from_utf8_lossy(&link);
+                    let _ = arrowslit::layer::create_symlink(&target, &link, is_dir);
+                    apply_win_entry_meta(&target, &meta);
+                }
+                #[cfg(not(windows))]
+                let _ = target;
             }
-            if let Some(link) = entry.link_name()? {
-                let existing = dest.join(safe_relative_path(&link)?);
-                deferred_hardlinks.push((target, existing, meta));
+            EntryKind::HardLink => {
+                staging::create_dirs(&dest, parents)?;
+                if let Some(link) = entry.link_name_bytes() {
+                    deferred_hardlinks.push((components, utf8_name(&link)?, meta));
+                }
             }
         }
     }
 
-    #[cfg(windows)]
-    for (target, existing, meta) in deferred_hardlinks {
-        if existing.exists() {
-            let _ = fs::remove_file(&target);
+    // Sources may follow their links in the archive, so they are resolved
+    // only once the whole tree is known.
+    for (components, source, meta) in deferred_hardlinks {
+        let source = tree.hard_link_source(&source)?;
+        #[cfg(windows)]
+        if let Some((file_name, parents)) = components.split_last() {
+            let existing = staging::existing_file(&dest, &source)?;
+            let target = staging::existing_dirs(&dest, parents)?.join(file_name);
             arrowslit::layer::create_hardlink(&target, &existing)?;
             apply_win_entry_meta(&target, &meta);
         }
+        #[cfg(not(windows))]
+        let _ = (components, source, meta);
     }
-    #[cfg(not(windows))]
-    let _ = deferred_hardlinks;
 
     // Apply directory metadata deepest-first so restrictive Windows DACLs on
     // ancestor directories never block child extraction or metadata updates.
-    deferred_dirs.sort_by_key(|(p, _)| std::cmp::Reverse(p.components().count()));
-    for (dir, meta) in deferred_dirs {
+    deferred_dirs.sort_by_key(|(components, _)| std::cmp::Reverse(components.len()));
+    for (components, meta) in deferred_dirs {
+        let dir = staging::existing_dirs(&dest, &components)?;
         apply_win_entry_meta(&dir, &meta);
     }
     Ok(())
 }
 
-fn safe_relative_path(raw: &Path) -> Result<PathBuf> {
-    let mut out = PathBuf::new();
-    for component in raw.components() {
-        match component {
-            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
-            Component::Normal(part) => out.push(part),
-            Component::ParentDir => bail!("layer path {:?} escapes target directory", raw),
-        }
-    }
-    Ok(out)
+fn utf8_name(raw: &[u8]) -> Result<String> {
+    String::from_utf8(raw.to_vec()).with_context(|| {
+        format!(
+            "layer entry name {:?} is not UTF-8",
+            String::from_utf8_lossy(raw)
+        )
+    })
 }
 
 /// Prepare a private writable boot clone without modifying `version_dir`.
@@ -931,5 +951,292 @@ mod tests {
             BootClone::Hyperv { .. } => panic!("expected container clone"),
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// One raw archive entry; names are written verbatim, bypassing the
+    /// checks `tar::Builder` applies, as a hostile archive would.
+    enum Raw<'a> {
+        File(&'a str, &'a [u8]),
+        Dir(&'a str),
+        Symlink(&'a str, String),
+        HardLink(&'a str, String),
+        /// A PAX record for the next entry.
+        Pax(&'a str, String),
+    }
+
+    fn write_raw_tar(path: &Path, entries: &[Raw<'_>]) {
+        let mut builder = tar::Builder::new(File::create(path).unwrap());
+        for entry in entries {
+            let (kind, name, link, data): (_, &str, &str, &[u8]) = match entry {
+                Raw::File(name, data) => (tar::EntryType::Regular, name, "", data),
+                Raw::Dir(name) => (tar::EntryType::Directory, name, "", &[]),
+                Raw::Symlink(name, link) => (tar::EntryType::Symlink, name, link, &[]),
+                Raw::HardLink(name, link) => (tar::EntryType::Link, name, link, &[]),
+                Raw::Pax(key, value) => {
+                    builder
+                        .append_pax_extensions([(*key, value.as_bytes())])
+                        .unwrap();
+                    continue;
+                }
+            };
+            let mut hdr = tar::Header::new_ustar();
+            hdr.set_entry_type(kind);
+            hdr.set_size(data.len() as u64);
+            hdr.set_mode(0o644);
+            let old = hdr.as_old_mut();
+            old.name[..name.len()].copy_from_slice(name.as_bytes());
+            old.linkname[..link.len()].copy_from_slice(link.as_bytes());
+            hdr.set_cksum();
+            builder.append(&hdr, data).unwrap();
+        }
+        builder.finish().unwrap();
+    }
+
+    /// An `MSWINDOWS.reparsepoint` record: base64 `IO_REPARSE_TAG_MOUNT_POINT`
+    /// data naming `target`.
+    fn junction_record(target: &str) -> Raw<'static> {
+        use base64::Engine;
+        let wide = |s: &str| -> Vec<u8> {
+            s.encode_utf16()
+                .chain(Some(0))
+                .flat_map(u16::to_le_bytes)
+                .collect()
+        };
+        let (substitute, print) = (wide(&format!(r"\??\{target}")), wide(target));
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&0xA000_0003u32.to_le_bytes());
+        buf.extend_from_slice(&((8 + substitute.len() + print.len()) as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        for field in [0, substitute.len() - 2, substitute.len(), print.len() - 2] {
+            buf.extend_from_slice(&(field as u16).to_le_bytes());
+        }
+        buf.extend_from_slice(&substitute);
+        buf.extend_from_slice(&print);
+        let value = base64::engine::general_purpose::STANDARD.encode(buf);
+        Raw::Pax("MSWINDOWS.reparsepoint", value)
+    }
+
+    /// Every archive the converter must refuse, each aimed at `outside`.
+    fn adversarial_layers(outside: &Path) -> Vec<(&'static str, Vec<Raw<'static>>)> {
+        let out = outside.to_string_lossy().into_owned();
+        let secret = outside.join("secret").to_string_lossy().into_owned();
+        vec![
+            (
+                "absolute link, then a file beneath it",
+                vec![
+                    Raw::Symlink("Files/abs", out.clone()),
+                    Raw::File("Files/abs/evil.dll", b"evil"),
+                ],
+            ),
+            (
+                "relative link, then a file beneath it",
+                vec![
+                    Raw::Symlink("Files/rel", "../../outside".into()),
+                    Raw::File("Files/rel/evil.dll", b"evil"),
+                ],
+            ),
+            (
+                "relative link, then a directory beneath it in another case",
+                vec![
+                    Raw::Symlink("Files/rel", r"..\..\outside".into()),
+                    Raw::Dir("FILES/REL/sub/"),
+                ],
+            ),
+            (
+                "link followed by a regular file at the same path",
+                vec![
+                    Raw::Symlink("Files/f", secret.clone()),
+                    Raw::File("Files/f", b"overwritten"),
+                ],
+            ),
+            (
+                "reparse metadata on a file, then a file beneath it",
+                vec![
+                    junction_record(&out),
+                    Raw::File("Files/r", b""),
+                    Raw::File("Files/r/evil.dll", b"evil"),
+                ],
+            ),
+            (
+                "reparse metadata on a directory, then a file beneath it",
+                vec![
+                    junction_record(&out),
+                    Raw::Dir("Files/j/"),
+                    Raw::File("Files/j/evil.dll", b"evil"),
+                ],
+            ),
+            (
+                "parent link in the entry name",
+                vec![Raw::File("Files/../../outside/evil.dll", b"evil")],
+            ),
+            (
+                "drive-qualified entry name",
+                vec![Raw::File(r"C:\outside\evil.dll", b"evil")],
+            ),
+            (
+                "alternate data stream",
+                vec![
+                    Raw::File("Files/a.txt", b"a"),
+                    Raw::File("Files/a.txt:evil", b"evil"),
+                ],
+            ),
+            (
+                "hard link to a relative path outside",
+                vec![Raw::HardLink("Files/h", "../outside/secret".into())],
+            ),
+            (
+                "hard link to an absolute path",
+                vec![Raw::HardLink("Files/h", secret)],
+            ),
+            (
+                "hard link through a link",
+                vec![
+                    Raw::Symlink("Files/l", out),
+                    Raw::HardLink("Files/h", "Files/l/secret".into()),
+                ],
+            ),
+            (
+                "duplicate regular file",
+                vec![
+                    Raw::File("Files/a", b"first"),
+                    Raw::File("Files/A", b"second"),
+                ],
+            ),
+            (
+                "entry over the converter's layer chain",
+                vec![Raw::File("layerchain.json", b"[]")],
+            ),
+        ]
+    }
+
+    fn outside_untouched(outside: &Path) -> bool {
+        let names: Vec<_> = fs::read_dir(outside)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names == ["secret"]
+            && fs::read(outside.join("secret")).unwrap() == b"secret"
+            && !fs::metadata(outside.join("secret"))
+                .unwrap()
+                .permissions()
+                .readonly()
+    }
+
+    // [spec:ars:req:arrowslit.images.extraction-confinement/test]
+    #[test]
+    fn adversarial_layers_are_refused_without_escaping() {
+        for idx in 0..adversarial_layers(Path::new("outside")).len() {
+            let root = temp_dir("arsonist-win-adversarial");
+            let outside = root.join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(outside.join("secret"), b"secret").unwrap();
+            let (case, entries) = adversarial_layers(&outside).swap_remove(idx);
+            let blob = root.join("layer.tar");
+            write_raw_tar(&blob, &entries);
+            let dest = root.join("dest");
+            fs::create_dir_all(&dest).unwrap();
+            assert!(unpack_layer_tar(&blob, &dest).is_err(), "{case}: accepted");
+            assert!(outside_untouched(&outside), "{case}: escaped");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    // [spec:ars:req:arrowslit.images.extraction-confinement/test]
+    #[cfg(unix)]
+    #[test]
+    fn planted_link_in_staging_is_never_traversed() {
+        let root = temp_dir("arsonist-win-planted");
+        let (outside, dest) = (root.join("outside"), root.join("dest"));
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(outside.join("secret"), b"secret").unwrap();
+        std::os::unix::fs::symlink(&outside, dest.join("Files")).unwrap();
+        let blob = root.join("layer.tar");
+        write_raw_tar(&blob, &[Raw::File("Files/evil.dll", b"evil")]);
+        assert!(unpack_layer_tar(&blob, &dest).is_err());
+        assert!(outside_untouched(&outside));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Live NTFS checks: links, junctions and reparse data are really created
+    /// here, so these need a privileged Windows host
+    /// (`cargo test --features windows-vm-tests images::windows`).
+    #[cfg(all(windows, feature = "windows-vm-tests"))]
+    mod ntfs {
+        use super::*;
+
+        // [spec:ars:req:arrowslit.images.extraction-confinement/test]
+        #[test]
+        fn planted_junction_in_staging_is_never_traversed() {
+            let root = temp_dir("arsonist-ntfs-junction");
+            let (outside, dest) = (root.join("outside"), root.join("dest"));
+            fs::create_dir_all(&outside).unwrap();
+            fs::create_dir_all(&dest).unwrap();
+            fs::write(outside.join("secret"), b"secret").unwrap();
+            let made = std::process::Command::new("cmd")
+                .arg("/C")
+                .arg("mklink")
+                .arg("/J")
+                .arg(dest.join("Files"))
+                .arg(&outside)
+                .status()
+                .unwrap();
+            assert!(made.success());
+            for entries in [
+                vec![Raw::File("Files/evil.dll", b"evil")],
+                vec![Raw::Dir("files/sub/")],
+                vec![Raw::Symlink("Files/l", "C:\\".into())],
+            ] {
+                let blob = root.join("layer.tar");
+                write_raw_tar(&blob, &entries);
+                assert!(unpack_layer_tar(&blob, &dest).is_err());
+                assert!(outside_untouched(&outside));
+            }
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        // [spec:ars:req:arrowslit.images.extraction-confinement/test]
+        #[test]
+        fn links_are_created_without_touching_their_targets() {
+            let root = temp_dir("arsonist-ntfs-links");
+            let (outside, dest) = (root.join("outside"), root.join("dest"));
+            fs::create_dir_all(&outside).unwrap();
+            fs::create_dir_all(&dest).unwrap();
+            fs::write(outside.join("secret"), b"secret").unwrap();
+            let secret = outside.join("secret").to_string_lossy().into_owned();
+            let blob = root.join("layer.tar");
+            write_raw_tar(
+                &blob,
+                &[
+                    Raw::File("Files/a.dll", b"payload"),
+                    Raw::HardLink("Files/b.dll", "Files/a.dll".into()),
+                    Raw::Symlink("Files/abs", secret.clone()),
+                    Raw::Symlink("Files/rel", r"..\..\outside\secret".into()),
+                    junction_record(&secret),
+                    Raw::Dir("Files/mount/"),
+                ],
+            );
+            unpack_layer_tar(&blob, &dest).unwrap();
+            assert_eq!(fs::read(dest.join("Files/b.dll")).unwrap(), b"payload");
+            for link in ["Files/abs", "Files/rel"] {
+                assert!(fs::symlink_metadata(dest.join(link)).unwrap().is_symlink());
+            }
+            assert!(outside_untouched(&outside));
+
+            // Attributes meant for a link must land on the link.
+            let attr_blob = root.join("attrs.tar");
+            let attr_dest = root.join("attrs");
+            fs::create_dir_all(&attr_dest).unwrap();
+            write_raw_tar(
+                &attr_blob,
+                &[
+                    Raw::Pax("MSWINDOWS.fileattr", "3".into()),
+                    Raw::Symlink("Files/abs", secret),
+                ],
+            );
+            unpack_layer_tar(&attr_blob, &attr_dest).unwrap();
+            assert!(outside_untouched(&outside));
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 }

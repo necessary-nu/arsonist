@@ -94,10 +94,11 @@ mod win {
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, CreateHardLinkW, CreateSymbolicLinkW, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, OPEN_EXISTING, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE,
-        SYMBOLIC_LINK_FLAG_DIRECTORY, SetFileAttributesW,
+        FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FileBasicInfo,
+        OPEN_EXISTING, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE, SYMBOLIC_LINK_FLAG_DIRECTORY,
+        SetFileInformationByHandle,
     };
     use windows_sys::Win32::System::IO::DeviceIoControl;
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -462,6 +463,9 @@ mod win {
         res
     }
 
+    /// Sets attributes through a handle opened on `path` itself: on a link they
+    /// land on the link, never on what it names.
+    // [spec:ars:req:arrowslit.images.extraction-confinement]
     pub fn apply_file_attributes(path: &Path, attrs: u32) -> Result<()> {
         let cleaned = attrs & !(FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT);
         let value = if cleaned == 0 {
@@ -470,12 +474,46 @@ mod win {
             cleaned
         };
         let path_w = wide(&extended_length_path(path));
-        let ok = unsafe { SetFileAttributesW(path_w.as_ptr(), value) };
-        if ok == 0 {
+        let handle = unsafe {
+            CreateFileW(
+                path_w.as_ptr(),
+                FILE_WRITE_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
             bail!(
-                "SetFileAttributesW({}, 0x{value:x}) failed: {}",
+                "CreateFileW({}, attributes) failed: {}",
                 path.display(),
                 io::Error::last_os_error()
+            );
+        }
+        // Zero timestamps leave the existing ones in place.
+        let info = FILE_BASIC_INFO {
+            CreationTime: 0,
+            LastAccessTime: 0,
+            LastWriteTime: 0,
+            ChangeTime: 0,
+            FileAttributes: value,
+        };
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                handle,
+                FileBasicInfo,
+                (&info as *const FILE_BASIC_INFO).cast(),
+                std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+            )
+        };
+        let err = (ok == 0).then(io::Error::last_os_error);
+        unsafe { CloseHandle(handle) };
+        if let Some(err) = err {
+            bail!(
+                "SetFileInformationByHandle({}, 0x{value:x}) failed: {err}",
+                path.display()
             );
         }
         Ok(())

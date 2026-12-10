@@ -922,6 +922,13 @@ impl_evidence (
     ), rule_versions_seen (
         {id windows-kvm.executor.privilege-drop, version 0}
     )}
+    {id security-hardening.windows-layer-extraction, covered_rules (
+        arrowslit.images.extraction-confinement
+    ), covered_claims (
+        {impl_name main, rule arrowslit.images.extraction-confinement}
+    ), rule_versions_seen (
+        {id arrowslit.images.extraction-confinement, version 0}
+    )}
     {id security.agent, covered_rules (
         security.agent
         security.agent.identity

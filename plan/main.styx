@@ -2750,6 +2750,20 @@ children (
                         kind @note
                         text "sealed — decomposition asserted complete (nplan seal)"
                     }
+
+                    {
+                        at 2026-12-10T08:33:48.260257302Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T08:52:31.660785329Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Implemented and verified on Linux only. Portable checks (arrowslit::staging name validation, StagingTree, no-follow walk/create helpers) and 14 adversarial archives through unpack_layer_tar pass on Linux; those tests are ungated, so the CI test-windows job will also run them on NTFS. NOT run on Windows: the NTFS-specific tests in src/images/windows/bundle.rs `tests::ntfs` (planted junction via mklink /J; real symlink, hard link and reparse creation; MSWINDOWS.fileattr on a link not reaching its target), gated by --features windows-vm-tests and needing a privileged Windows host. Windows code (handle-based apply_file_attributes, FILE_FLAG_OPEN_REPARSE_POINT create_new, symlink/hard link creation after walks) was only type-checked: cargo clippy --workspace --target x86_64-pc-windows-msvc --all-targets [--features windows-vm-tests] -D warnings, with a stub C compiler so aws-lc-sys's build script runs. Not covered: vmcompute.dll ProcessBaseImage/ImportLayer reading the staged tree (Microsoft code). Separate finding: build_uvm_prep_job runs `arsonist images finalize-layers`, which no CLI command implements."
+                    }
                 )
             }
 
