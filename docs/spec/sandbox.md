@@ -107,3 +107,10 @@ describes the wire protocols and backend mechanics.
 > one, and MUST reject remote clients. The CLI MUST connect at
 > identification level, so that a server cannot act as the caller, and
 > MUST give up on a response that does not arrive within a bounded time.
+
+> [spec:ars:req:sandbox.daemon.server-identity]
+> Before it sends any part of a request, the CLI MUST verify that the
+> daemon end of the connection belongs to the daemon's account, and MUST
+> refuse to send otherwise. On Windows the pipe's server process MUST run
+> as LocalSystem or as an elevated administrator; on Unix the socket's
+> peer MUST be root or the user the daemon is configured to run as.

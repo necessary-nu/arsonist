@@ -1272,6 +1272,12 @@ children (
                     }
                 )
             }
+
+            {
+                id crabapple.start-failure-reason
+                title "Report why a macOS guest could not start its command"
+                kind @fix
+            }
         )
     }
 
@@ -1647,6 +1653,15 @@ children (
                         text "Todo → Doing (nplan worktree)"
                     }
                 )
+            }
+
+            {
+                id sandbox.server-identity
+                title "Check the daemon's identity before the CLI sends a request"
+                kind @fix
+                implements {
+                    main ([spec:ars:req:sandbox.daemon.server-identity])
+                }
             }
         )
     }
@@ -2358,6 +2373,13 @@ children (
                 title "Import Windows child layers in the layout vmcompute expects"
                 kind @fix
                 deps (arrowslit.hard-link-chains)
+            }
+
+            {
+                id arrowslit.unreported-exit
+                title "Fail Windows sandbox runs whose process never reports an exit"
+                kind @fix
+                deps (sandbox.server-identity)
             }
         )
     }
