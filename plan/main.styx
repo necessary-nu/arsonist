@@ -1559,6 +1559,29 @@ children (
                 id sandbox.pipe-drain
                 title "Free a pipe daemon place when the client never reads its response"
                 kind @fix
+                sealed true
+                log (
+                    {
+                        at 2026-12-10T12:19:26.834720522Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T12:33:22.119317331Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Windows verification on jaheira-win11 (Windows 11 build 26200, elevated admin), branch base 21326a4 plus this change: native `cargo clippy --workspace --locked --all-targets -- -D warnings` clean; `cargo test --workspace --locked -- daemon pipe` passed 3 runs in a row (4 arrowslit pipe tests, 15 daemon tests). New native tests: closing a server pipe leaves the answer for a client that reads after the close and does not wait for it; writes and reads give up at their timeouts; a peer that stalls mid-request and never reads gives its place back; excess connections get 503 (health and framed runs); a framed run streams over the real pipe. With FlushFileBuffers put back into the handle's drop, pipe_daemon_frees_the_places_of_peers_that_never_read fails. Live `arsonist serve` (max_requests=1, request_timeout_secs=3): a peer sent `GET /v1/hea` and never read; the first health try got 503 and health answered 200 after 3127 ms, then again 6 s and 16 s later; the stalled peer later read its 408. With an idle peer holding the only place, a raw health request got 503 in 2 ms, `arsonist sandbox list` said `daemon returned HTTP 503: ...` (it used to say `empty HTTP response`), and a refused peer that sent nothing still read its 503. The earlier checks still pass: identification and impersonation clients are served, anonymous clients get 403, a trickling peer gets 408 at about 3.1 s, and per-peer volumes are kept apart between two non-admin SIDs and the admin."
+                    }
+
+                    {
+                        at 2026-12-10T12:33:24.798419279Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

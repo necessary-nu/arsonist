@@ -162,11 +162,13 @@ A peer's volumes already in the shared directory stay there; move them into
 
 Admission is bounded by two gates. A connection takes a place among
 `max_requests` (32 by default) on the accepting thread, before any thread is
-started for it; with none free, a Unix-socket peer gets `503` and a pipe
-client is closed unanswered, because closing a pipe after writing to it waits
-for the client to read. The place covers reading the request, which must
-arrive within `request_timeout_secs` (10 by default; `408` otherwise) however
-slowly its bytes trickle in, and answering it. A run exchanges it for one of
+started for it; with none free, the peer gets `503`. The place covers reading
+the request, which must arrive within `request_timeout_secs` (10 by default;
+`408` otherwise) however slowly its bytes trickle in, and answering it. An
+answer is left for the peer to read: the daemon closes a pipe without flushing
+it, which would wait for the client to read, and gives up on a pipe answer
+too large for the pipe's buffer that the client has not taken within
+`request_timeout_secs`. A run exchanges it for one of
 `max_streams` places (twice `max_concurrent` by default), or gets `503`, so
 streams never crowd out cancellation and listing requests. Each place is held
 by its handler thread and given back however the thread ends. A streaming run

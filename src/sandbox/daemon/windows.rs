@@ -95,6 +95,18 @@ impl Hangup for arrowslit::pipe::OverlappedPipe {
     }
 }
 
+/// Bounds how long a write waits for the peer to read.
+pub(crate) trait WriteTimeout {
+    fn set_write_timeout(&mut self, timeout: Option<Duration>);
+}
+
+#[cfg(windows)]
+impl WriteTimeout for arrowslit::pipe::OverlappedPipe {
+    fn set_write_timeout(&mut self, timeout: Option<Duration>) {
+        arrowslit::pipe::OverlappedPipe::set_write_timeout(self, timeout);
+    }
+}
+
 struct PipeRequest {
     method: String,
     path: String,
@@ -161,8 +173,11 @@ pub(crate) fn handle_stream_request<B, R, W>(
 where
     B: SandboxBackend,
     R: Read + ReadTimeout + Send + 'static,
-    W: Write + Hangup + Send + 'static,
+    W: Write + WriteTimeout + Hangup + Send + 'static,
 {
+    // A peer that does not read its answer gives up its place when the
+    // answer outgrows the pipe's buffer and the deadline passes.
+    writer.set_write_timeout(Some(admission.request_timeout));
     let mut br = BufReader::new(Deadline::new(reader, admission.request_timeout));
     let req = match read_pipe_request(&mut br) {
         Ok(Some(req)) => req,
@@ -267,6 +282,8 @@ where
             }
             let framed = req.query.split('&').any(|kv| kv == "stream=framed");
             if framed {
+                // A stream's output waits for its caller to read: backpressure.
+                writer.set_write_timeout(None);
                 watch_caller(backend, &scope, |caller| {
                     handle_framed_pipe(br, writer, backend, &scope, &request, caller)
                 })
@@ -442,9 +459,24 @@ fn write_err<W: Write>(writer: &mut W, status: u16, reason: &str, message: &str)
     write_http(writer, status, reason, body.as_bytes())
 }
 
+/// Send a request. A daemon that refuses a connection may answer and close
+/// before taking all of it; its answer is still there to read.
 #[cfg(not(unix))]
-fn parse_http_response<R: Read>(reader: R) -> Result<(u16, Option<String>, Vec<u8>)> {
-    let mut br = BufReader::new(reader);
+fn send_request<W: Write>(pipe: &mut W, head: &str, body: &[u8]) -> Result<()> {
+    let sent = pipe
+        .write_all(head.as_bytes())
+        .and_then(|()| pipe.write_all(body))
+        .and_then(|()| pipe.flush());
+    match sent {
+        // ERROR_BROKEN_PIPE and ERROR_NO_DATA: the daemon closed its end.
+        Err(err) if !matches!(err.raw_os_error(), Some(109 | 232)) => Err(err.into()),
+        _ => Ok(()),
+    }
+}
+
+/// A response's status, run id and Content-Length.
+#[cfg(not(unix))]
+fn read_head<R: BufRead>(br: &mut R) -> Result<(u16, Option<String>, Option<usize>)> {
     let mut line = String::new();
     ensure!(br.read_line(&mut line)? > 0, "empty HTTP response");
     let status: u16 = line
@@ -475,22 +507,25 @@ fn parse_http_response<R: Read>(reader: R) -> Result<(u16, Option<String>, Vec<u
             }
         }
     }
-    let body = if let Some(len) = content_len {
+    Ok((status, run_id, content_len))
+}
+
+#[cfg(not(unix))]
+fn read_body<R: BufRead>(br: &mut R, content_len: Option<usize>) -> Result<Vec<u8>> {
+    if let Some(len) = content_len {
         let mut buf = vec![0u8; len];
         if len > 0 {
             br.read_exact(&mut buf)?;
         }
-        buf
-    } else {
-        let mut buf = Vec::new();
-        match br.read_to_end(&mut buf) {
-            Ok(_) => {}
-            Err(err) if matches!(err.raw_os_error(), Some(109 | 233)) => {}
-            Err(err) => return Err(err.into()),
-        }
-        buf
-    };
-    Ok((status, run_id, body))
+        return Ok(buf);
+    }
+    let mut buf = Vec::new();
+    match br.read_to_end(&mut buf) {
+        Ok(_) => {}
+        Err(err) if matches!(err.raw_os_error(), Some(109 | 233)) => {}
+        Err(err) => return Err(err.into()),
+    }
+    Ok(buf)
 }
 
 // [spec:ars:req:sandbox.daemon.admission]
@@ -517,9 +552,7 @@ fn serve_pipe_loop<B: SandboxBackend>(
         };
         let pipe = conn.into_pipe();
         let Some(admitted) = admission.requests.try_acquire() else {
-            // Closed unanswered: closing a server pipe waits for the peer to
-            // read what it was sent, which must not happen on this thread.
-            drop(pipe);
+            refuse(pipe);
             continue;
         };
         let backend = backend.clone();
@@ -547,11 +580,10 @@ fn serve_pipe_loop<B: SandboxBackend>(
                     identify,
                 );
                 pipe.cancel_io();
-                // Dropping the last handle waits for the peer to read the
-                // answer; the place is held until then, so the gates count
-                // threads.
-                drop(pipe);
-                drop(admitted);
+                // Held until the thread ends, so the gates count threads.
+                // Closing leaves the answer for the peer without waiting for
+                // it to be read.
+                drop((pipe, admitted));
             });
         if let Err(err) = spawned {
             crate::warn!("daemon could not start a connection handler: {err}");
@@ -559,6 +591,21 @@ fn serve_pipe_loop<B: SandboxBackend>(
     }
     backend.cancel_all(false);
     Ok(())
+}
+
+/// Turn a connection away on the accepting thread. The answer fits the new
+/// instance's empty buffer, so writing it does not wait for the client (the
+/// timeout makes sure), and closing leaves it there for the client to read.
+// [spec:ars:req:sandbox.daemon.admission]
+#[cfg(windows)]
+fn refuse(mut pipe: arrowslit::pipe::OverlappedPipe) {
+    pipe.set_write_timeout(Some(Duration::from_millis(100)));
+    let _ = write_err(
+        &mut pipe,
+        503,
+        "Service Unavailable",
+        "the daemon is handling as many requests as it admits",
+    );
 }
 
 // [spec:ars:req:arrowslit.sandbox.daemon]
@@ -598,16 +645,14 @@ impl Client {
             .open(&self.socket)
             .with_context(|| format!("connecting to named pipe {}", self.socket.display()))?;
         let payload = body.unwrap_or(&[]);
-        write!(
-            pipe,
+        let head = format!(
             "{method} {target} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             payload.len()
-        )?;
-        if !payload.is_empty() {
-            pipe.write_all(payload)?;
-        }
-        pipe.flush()?;
-        let (status, _id, resp) = parse_http_response(pipe)?;
+        );
+        send_request(&mut pipe, &head, payload)?;
+        let mut br = BufReader::new(pipe);
+        let (status, _, content_len) = read_head(&mut br)?;
+        let resp = read_body(&mut br, content_len)?;
         Ok((status, String::from_utf8_lossy(&resp).into_owned()))
     }
 
@@ -677,13 +722,11 @@ impl Client {
             .open(&self.socket)
             .with_context(|| format!("connecting to named pipe {}", self.socket.display()))?;
         let payload = serde_json::to_vec(request)?;
-        write!(
-            pipe,
+        let head = format!(
             "POST /v1/runs?stream=framed HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nUpgrade: arsonist-stdio\r\nConnection: Upgrade\r\n\r\n",
             payload.len()
-        )?;
-        pipe.write_all(&payload)?;
-        pipe.flush()?;
+        );
+        send_request(&mut pipe, &head, &payload)?;
         let mut pipe_w = pipe.try_clone()?;
         let stdin_rx = io.stdin.take();
         std::thread::spawn(move || {
@@ -706,23 +749,15 @@ impl Client {
         });
 
         let mut br = BufReader::new(pipe);
-        let mut line = String::new();
-        ensure!(br.read_line(&mut line)? > 0, "empty framed response");
-        ensure!(line.contains(" 101 "), "expected 101 upgrade, got {line:?}");
-        let mut run_id = String::new();
-        loop {
-            let mut hdr = String::new();
-            ensure!(br.read_line(&mut hdr)? > 0, "EOF in upgrade headers");
-            let t = hdr.trim_end_matches(['\r', '\n']);
-            if t.is_empty() {
-                break;
-            }
-            if let Some((k, v)) = t.split_once(':')
-                && k.trim().eq_ignore_ascii_case("x-arsonist-run-id")
-            {
-                run_id = v.trim().to_owned();
-            }
+        let (status, run_id, content_len) = read_head(&mut br)?;
+        if status != 101 {
+            let body = read_body(&mut br, content_len)?;
+            bail!(
+                "daemon returned HTTP {status}: {}",
+                String::from_utf8_lossy(&body).trim()
+            );
         }
+        let run_id = run_id.unwrap_or_default();
         on_started(&run_id);
         let mut exit_code = None;
         while let Some(frame) = read_frame(&mut br)? {
@@ -741,333 +776,4 @@ impl Client {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::io::Cursor;
-
-    use super::*;
-    use crate::sandbox::daemon::Limits;
-    use crate::sandbox::{
-        network::NetworkMode,
-        runtime::{ActiveRunInfo, RunOutcome},
-        volumes::VolumeInfo,
-    };
-
-    struct StubBackend;
-
-    impl SandboxBackend for StubBackend {
-        fn run(
-            &self,
-            _scope: &Scope,
-            _request: &RunRequest,
-            mut io: RunIo,
-            on_started: Box<dyn FnOnce(&str) + Send>,
-        ) -> Result<RunOutcome> {
-            on_started("run-win-1");
-            if let Some(rx) = io.stdin.take()
-                && let Ok(StdinInput::Data(b)) = rx.recv()
-            {
-                (io.on_stdout)(&b);
-            }
-            Ok(RunOutcome {
-                exit_code: 7,
-                timed_out: false,
-                cancelled: false,
-            })
-        }
-        fn cancel(&self, scope: &Scope, id: &str, _force: bool) -> bool {
-            id == "run-win-1" && scope.reaches(None)
-        }
-        fn cancel_all(&self, _force: bool) {}
-        fn list_runs(&self, scope: &Scope) -> Vec<ActiveRunInfo> {
-            let run = ActiveRunInfo {
-                id: "run-win-1".into(),
-                image: "mcr.microsoft.com/windows/servercore:ltsc2025".into(),
-                slot: "sandbox-1".into(),
-                started_at_unix: 1,
-                owner: None,
-            };
-            scope.reaches(None).then_some(run).into_iter().collect()
-        }
-        fn list_volumes(&self, _scope: &Scope) -> Result<Vec<VolumeInfo>> {
-            Ok(vec![])
-        }
-        fn delete_volume(&self, _scope: &Scope, _name: &str) -> Result<bool> {
-            Ok(false)
-        }
-    }
-
-    // [spec:ars:req:arrowslit.sandbox.daemon/test]
-    #[test]
-    fn named_pipe_paths_validate_prefix_and_single_segment() {
-        assert!(validate_pipe_path(Path::new(DEFAULT_PIPE)).is_ok());
-        assert!(validate_pipe_path(Path::new(r"\\.\pipe\arsonist-dev")).is_ok());
-        assert!(validate_pipe_path(Path::new(r"\\.\pipe\")).is_err());
-        assert!(validate_pipe_path(Path::new(r"\\.\pipe\nested\name")).is_err());
-        assert!(validate_pipe_path(Path::new("/run/arsonist/daemon.sock")).is_err());
-    }
-
-    // [spec:ars:req:arrowslit.sandbox.daemon/test]
-    #[test]
-    fn pipe_sddl_restricts_access_and_rejects_malformed_sids() {
-        assert_eq!(build_pipe_sddl(&[]).unwrap(), "D:P(A;;GA;;;SY)(A;;GA;;;BA)");
-        let custom = build_pipe_sddl(&["S-1-5-21-100-200-300-1001".into(), "NS".into()]).unwrap();
-        assert_eq!(
-            custom,
-            "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;S-1-5-21-100-200-300-1001)(A;;GRGW;;;NS)"
-        );
-        for bad in ["", "S-1-", "S-1-5-abc", "BA)(A;;GA;;;WD", "Everyone", "wd"] {
-            assert!(validate_sid(bad).is_err(), "expected {bad:?} to fail");
-            assert!(build_pipe_sddl(&[bad.into()]).is_err());
-        }
-    }
-
-    #[derive(Clone, Default)]
-    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for SharedBuf {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl SharedBuf {
-        fn text(&self) -> String {
-            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-        }
-    }
-
-    impl Hangup for SharedBuf {
-        fn hang_up(&self) {}
-    }
-
-    impl<T> ReadTimeout for Cursor<T> {
-        fn set_read_timeout(&mut self, _: Option<Duration>) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// A peer sending one byte every 20 ms: every read succeeds well within
-    /// any per-read timeout.
-    struct Trickle(Cursor<Vec<u8>>);
-
-    impl Read for Trickle {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            thread::sleep(Duration::from_millis(20));
-            let end = buf.len().min(1);
-            self.0.read(&mut buf[..end])
-        }
-    }
-
-    impl ReadTimeout for Trickle {
-        fn set_read_timeout(&mut self, _: Option<Duration>) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    fn admission(streams: usize, request_timeout: Duration) -> Admission {
-        Admission::new(Limits {
-            requests: 4,
-            streams,
-            request_timeout,
-        })
-    }
-
-    fn serve<R: Read + ReadTimeout + Send + 'static>(
-        admission: &Admission,
-        request: R,
-    ) -> (Result<()>, SharedBuf) {
-        let out = SharedBuf::default();
-        let mut admitted = admission.requests.try_acquire().unwrap();
-        let res = handle_stream_request(
-            request,
-            out.clone(),
-            &StubBackend,
-            admission,
-            &mut admitted,
-            || Ok(Scope::All),
-        );
-        (res, out)
-    }
-
-    // [spec:ars:req:arrowslit.sandbox.daemon/test]
-    #[test]
-    fn pipe_http_handler_serves_health_and_framed_runs() {
-        let admission = admission(4, Duration::from_secs(5));
-        let resp_buf = SharedBuf::default();
-        let mut admitted = admission.requests.try_acquire().unwrap();
-        handle_stream_request(
-            Cursor::new(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n"),
-            resp_buf.clone(),
-            &StubBackend,
-            &admission,
-            &mut admitted,
-            || Ok(Scope::All),
-        )
-        .unwrap();
-        drop(admitted);
-        let text = String::from_utf8(resp_buf.0.lock().unwrap().clone()).unwrap();
-        assert!(text.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(text.contains("\"active_runs\":1"));
-
-        let req = RunRequest {
-            image: "img".into(),
-            command: Some(vec!["cmd.exe".into()]),
-            env: Default::default(),
-            files: vec![],
-            volumes: vec![],
-            bridges: vec![],
-            network: NetworkMode::None,
-            stdio: true,
-            vcpus: None,
-            memory_mib: None,
-            timeout_secs: None,
-        };
-        let body = serde_json::to_vec(&req).unwrap();
-        let mut framed_req = format!(
-            "POST /v1/runs?stream=framed HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
-            body.len()
-        )
-        .into_bytes();
-        framed_req.extend_from_slice(&body);
-        write_frame(&mut framed_req, &StdioFrame::Stdin(b"ping".to_vec())).unwrap();
-        write_frame(&mut framed_req, &StdioFrame::StdinEof).unwrap();
-
-        let framed_buf = SharedBuf::default();
-        let mut admitted = admission.requests.try_acquire().unwrap();
-        handle_stream_request(
-            Cursor::new(framed_req),
-            framed_buf.clone(),
-            &StubBackend,
-            &admission,
-            &mut admitted,
-            || Ok(Scope::All),
-        )
-        .unwrap();
-        drop(admitted);
-        assert_eq!(admission.streams.held(), 0);
-        assert_eq!(admission.requests.held(), 0);
-        let framed_resp = framed_buf.0.lock().unwrap().clone();
-        let split = framed_resp
-            .windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .unwrap()
-            + 4;
-        let head = std::str::from_utf8(&framed_resp[..split]).unwrap();
-        assert!(head.contains("101 Switching Protocols"));
-        assert!(head.contains("X-Arsonist-Run-Id: run-win-1"));
-        let mut cursor = &framed_resp[split..];
-        assert_eq!(
-            read_frame(&mut cursor).unwrap(),
-            Some(StdioFrame::Stdout(b"ping".to_vec()))
-        );
-        assert_eq!(read_frame(&mut cursor).unwrap(), Some(StdioFrame::Exit(7)));
-    }
-
-    fn run_request(framed: bool) -> Vec<u8> {
-        let req = RunRequest {
-            image: "img".into(),
-            command: Some(vec!["cmd.exe".into()]),
-            env: Default::default(),
-            files: vec![],
-            volumes: vec![],
-            bridges: vec![],
-            network: NetworkMode::None,
-            stdio: true,
-            vcpus: None,
-            memory_mib: None,
-            timeout_secs: None,
-        };
-        let body = serde_json::to_vec(&req).unwrap();
-        let target = if framed {
-            "/v1/runs?stream=framed"
-        } else {
-            "/v1/runs"
-        };
-        let mut bytes = format!(
-            "POST {target} HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
-            body.len()
-        )
-        .into_bytes();
-        bytes.extend_from_slice(&body);
-        bytes
-    }
-
-    // [spec:ars:req:sandbox.daemon.admission/test]
-    #[test]
-    fn pipe_handler_gives_slow_requests_a_deadline() {
-        let admission = admission(4, Duration::from_millis(200));
-        let mut slow = b"GET /v1/health".to_vec();
-        slow.extend(std::iter::repeat_n(b'x', 1000));
-        let started = std::time::Instant::now();
-        let (res, out) = serve(&admission, Trickle(Cursor::new(slow)));
-        assert!(res.is_err());
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "a trickling peer held the handler for {:?}",
-            started.elapsed()
-        );
-        assert!(out.text().starts_with("HTTP/1.1 408 "), "{}", out.text());
-        assert_eq!(admission.requests.held(), 0);
-    }
-
-    // [spec:ars:req:sandbox.daemon.admission/test]
-    #[test]
-    fn pipe_handler_bounds_streams_and_frees_them() {
-        let admission = admission(1, Duration::from_secs(5));
-        let busy = admission.streams.try_acquire().unwrap();
-        let (res, out) = serve(&admission, Cursor::new(run_request(true)));
-        res.unwrap();
-        assert!(out.text().starts_with("HTTP/1.1 503 "), "{}", out.text());
-        assert_eq!(admission.requests.held(), 0);
-
-        drop(busy);
-        let mut framed = run_request(true);
-        write_frame(&mut framed, &StdioFrame::StdinEof).unwrap();
-        let (res, out) = serve(&admission, Cursor::new(framed));
-        res.unwrap();
-        assert!(out.text().starts_with("HTTP/1.1 101 "), "{}", out.text());
-        assert_eq!(admission.streams.held(), 0);
-
-        let (res, out) = serve(&admission, Cursor::new(run_request(false)));
-        res.unwrap();
-        assert!(out.text().contains("\"exited\""), "{}", out.text());
-        assert_eq!(
-            (admission.requests.held(), admission.streams.held()),
-            (0, 0)
-        );
-    }
-
-    // [spec:ars:req:sandbox.daemon.trust-domain/test]
-    #[test]
-    fn pipe_handler_binds_requests_to_the_client() {
-        let admission = admission(4, Duration::from_secs(5));
-        let sid = "S-1-5-21-100-200-300-1001".to_owned();
-        let peer = Scope::Tenant(crate::sandbox::trust::Tenant::try_from(sid).unwrap());
-        let ask = |request: &[u8], scope: Result<Scope>| {
-            let out = SharedBuf::default();
-            let mut admitted = admission.requests.try_acquire().unwrap();
-            let res = handle_stream_request(
-                Cursor::new(request.to_vec()),
-                out.clone(),
-                &StubBackend,
-                &admission,
-                &mut admitted,
-                move || scope,
-            );
-            (res, out.text())
-        };
-        let runs = b"GET /v1/runs HTTP/1.1\r\n\r\n";
-        assert!(ask(runs, Ok(Scope::All)).1.contains("run-win-1"));
-        let (_, own) = ask(runs, Ok(peer.clone()));
-        assert!(own.ends_with("[]"), "{own}");
-        let (_, cancel) = ask(b"POST /v1/runs/run-win-1/cancel HTTP/1.1\r\n\r\n", Ok(peer));
-        assert!(cancel.starts_with("HTTP/1.1 404 "), "{cancel}");
-        let (res, anonymous) = ask(runs, Err(anyhow::anyhow!("anonymous client")));
-        assert!(res.is_err());
-        assert!(anonymous.starts_with("HTTP/1.1 403 "), "{anonymous}");
-    }
-}
+mod tests;

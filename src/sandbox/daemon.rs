@@ -1000,8 +1000,9 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sandbox::network::NetworkMode;
     #[cfg(unix)]
-    use crate::sandbox::{network::NetworkMode, volumes::VolumeStore};
+    use crate::sandbox::volumes::VolumeStore;
 
     #[cfg(unix)]
     struct MockBackend {
@@ -1104,8 +1105,7 @@ mod tests {
         panic!("daemon socket did not appear at {}", path.display());
     }
 
-    #[cfg(unix)]
-    fn sample_request() -> RunRequest {
+    pub(super) fn sample_request() -> RunRequest {
         RunRequest {
             image: "ghcr.io/example/acp:latest".into(),
             command: Some(vec!["/bin/sh".into()]),

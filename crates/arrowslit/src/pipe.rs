@@ -28,8 +28,7 @@ use windows_sys::Win32::Security::{
     WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_OVERLAPPED, FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
-    ReadFile, WriteFile,
+    CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
@@ -50,10 +49,7 @@ fn wide(text: &str) -> Vec<u16> {
     OsStr::new(text).encode_wide().chain(Some(0)).collect()
 }
 
-struct OwnedPipeHandle {
-    handle: HANDLE,
-    is_server: bool,
-}
+struct OwnedPipeHandle(HANDLE);
 
 // SAFETY: Win32 overlapped pipe handles can be shared across threads for
 // concurrent overlapped ReadFile / WriteFile operations.
@@ -62,31 +58,33 @@ unsafe impl Sync for OwnedPipeHandle {}
 
 impl Drop for OwnedPipeHandle {
     fn drop(&mut self) {
-        if !self.handle.is_null() && self.handle != INVALID_HANDLE_VALUE {
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            // Closing a server end leaves what it wrote for the client to
+            // read; only DisconnectNamedPipe discards it. FlushFileBuffers
+            // would wait for the client to read, however long it takes.
             unsafe {
-                if self.is_server {
-                    FlushFileBuffers(self.handle);
-                }
-                CancelIoEx(self.handle, ptr::null());
-                CloseHandle(self.handle);
+                CancelIoEx(self.0, ptr::null());
+                CloseHandle(self.0);
             }
         }
     }
 }
 
 /// Cloneable full-duplex Win32 overlapped named-pipe stream. Each clone keeps
-/// its own read timeout.
+/// its own read and write timeouts.
 #[derive(Clone)]
 pub struct OverlappedPipe {
     inner: Arc<OwnedPipeHandle>,
     read_timeout: Option<Duration>,
+    write_timeout: Option<Duration>,
 }
 
 impl OverlappedPipe {
-    fn new(handle: HANDLE, is_server: bool) -> Self {
+    fn new(handle: HANDLE) -> Self {
         Self {
-            inner: Arc::new(OwnedPipeHandle { handle, is_server }),
+            inner: Arc::new(OwnedPipeHandle(handle)),
             read_timeout: None,
+            write_timeout: None,
         }
     }
 
@@ -96,17 +94,29 @@ impl OverlappedPipe {
         self.read_timeout = timeout;
     }
 
-    fn wait_read(&self, ov: &mut OVERLAPPED) -> io::Result<u32> {
-        if let Some(timeout) = self.read_timeout
+    /// Bound how long each `write` on this clone waits for the peer to make
+    /// room by reading; `None` waits forever. A write that times out fails
+    /// with `io::ErrorKind::TimedOut`, and part of it may have been sent.
+    pub fn set_write_timeout(&mut self, timeout: Option<Duration>) {
+        self.write_timeout = timeout;
+    }
+
+    fn wait_io(
+        &self,
+        ov: &mut OVERLAPPED,
+        timeout: Option<Duration>,
+        what: &'static str,
+    ) -> io::Result<u32> {
+        if let Some(timeout) = timeout
             && unsafe { WaitForSingleObject(ov.hEvent, wait_millis(timeout)) } == WAIT_TIMEOUT
         {
-            unsafe { CancelIoEx(self.inner.handle, ov) };
-            // The kernel owns `ov` and the buffer until the cancelled read
+            unsafe { CancelIoEx(self.inner.0, ov) };
+            // The kernel owns `ov` and the buffer until the cancelled I/O
             // completes, so wait for it before returning.
             return match self.wait_overlapped(ov) {
-                Err(e) if e.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32) => Err(
-                    io::Error::new(io::ErrorKind::TimedOut, "named pipe read timed out"),
-                ),
+                Err(e) if e.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32) => {
+                    Err(io::Error::new(io::ErrorKind::TimedOut, what))
+                }
                 other => other,
             };
         }
@@ -120,7 +130,7 @@ impl OverlappedPipe {
     /// Identify the client of a server pipe by impersonating it. The client
     /// must have written to the pipe first.
     pub fn client_identity(&self) -> io::Result<ClientIdentity> {
-        if unsafe { ImpersonateNamedPipeClient(self.inner.handle) } == 0 {
+        if unsafe { ImpersonateNamedPipeClient(self.inner.0) } == 0 {
             return Err(io::Error::last_os_error());
         }
         let _revert = Revert;
@@ -151,13 +161,13 @@ impl OverlappedPipe {
     /// stdin reader thread when the run completes).
     pub fn cancel_io(&self) {
         unsafe {
-            CancelIoEx(self.inner.handle, ptr::null());
+            CancelIoEx(self.inner.0, ptr::null());
         }
     }
 
     fn wait_overlapped(&self, ov: &mut OVERLAPPED) -> io::Result<u32> {
         let mut transferred = 0u32;
-        let ok = unsafe { GetOverlappedResult(self.inner.handle, ov, &mut transferred, 1) };
+        let ok = unsafe { GetOverlappedResult(self.inner.0, ov, &mut transferred, 1) };
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -180,7 +190,7 @@ impl Read for OverlappedPipe {
         let len = buf.len().min(u32::MAX as usize) as u32;
         let ok = unsafe {
             ReadFile(
-                self.inner.handle,
+                self.inner.0,
                 buf.as_mut_ptr(),
                 len,
                 &mut read_bytes,
@@ -192,7 +202,7 @@ impl Read for OverlappedPipe {
         } else {
             let err = unsafe { GetLastError() };
             if err == ERROR_IO_PENDING {
-                match self.wait_read(&mut ov) {
+                match self.wait_io(&mut ov, self.read_timeout, "named pipe read timed out") {
                     Ok(n) => Ok(n as usize),
                     Err(e)
                         if matches!(
@@ -228,13 +238,14 @@ impl Write for OverlappedPipe {
         ov.hEvent = event;
         let mut written = 0u32;
         let len = buf.len().min(u32::MAX as usize) as u32;
-        let ok = unsafe { WriteFile(self.inner.handle, buf.as_ptr(), len, &mut written, &mut ov) };
+        let ok = unsafe { WriteFile(self.inner.0, buf.as_ptr(), len, &mut written, &mut ov) };
         let res = if ok != 0 {
             Ok(written as usize)
         } else {
             let err = unsafe { GetLastError() };
             if err == ERROR_IO_PENDING {
-                self.wait_overlapped(&mut ov).map(|n| n as usize)
+                self.wait_io(&mut ov, self.write_timeout, "named pipe write timed out")
+                    .map(|n| n as usize)
             } else {
                 Err(io::Error::from_raw_os_error(err as i32))
             }
@@ -302,7 +313,7 @@ fn is_member(token: &Token, group: WELL_KNOWN_SID_TYPE) -> io::Result<bool> {
     Ok(member != 0)
 }
 
-/// Owned connected server-side named-pipe instance; flushes on final drop.
+/// Owned connected server-side named-pipe instance.
 pub struct PipeServerConn {
     pipe: OverlappedPipe,
 }
@@ -406,7 +417,7 @@ pub fn accept_secure_pipe(pipe_path: &Path, sddl: &str) -> Result<PipeServerConn
     unsafe { CloseHandle(event) };
 
     Ok(PipeServerConn {
-        pipe: OverlappedPipe::new(handle, true),
+        pipe: OverlappedPipe::new(handle),
     })
 }
 
@@ -427,7 +438,7 @@ pub fn open_pipe(pipe_path: &Path, wait_ms: u32) -> Result<OverlappedPipe> {
             )
         };
         if handle != INVALID_HANDLE_VALUE {
-            return Ok(OverlappedPipe::new(handle, false));
+            return Ok(OverlappedPipe::new(handle));
         }
         let err = unsafe { GetLastError() };
         if err == ERROR_PIPE_BUSY {
@@ -445,7 +456,54 @@ pub fn open_pipe(pipe_path: &Path, wait_ms: u32) -> Result<OverlappedPipe> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+    use std::time::Instant;
+
     use super::*;
+
+    const SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)";
+
+    fn unique_pipe() -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        PathBuf::from(format!(
+            r"\\.\pipe\arrowslit-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    /// Serve one client on a thread of its own, once it is listening.
+    fn serve<T: Send + 'static>(
+        f: impl FnOnce(OverlappedPipe) -> T + Send + 'static,
+    ) -> (OverlappedPipe, thread::JoinHandle<T>) {
+        let path = unique_pipe();
+        let server = {
+            let path = path.clone();
+            thread::spawn(move || f(accept_secure_pipe(&path, SDDL).unwrap().into_pipe()))
+        };
+        for _ in 0..250 {
+            if let Ok(client) = open_pipe(&path, 1_000) {
+                return (client, server);
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("{} never listened", path.display());
+    }
+
+    /// Join a server thread that must end without the client's help.
+    fn finished<T>(server: thread::JoinHandle<T>) -> T {
+        let started = Instant::now();
+        while !server.is_finished() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "the server is waiting on its client"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        server.join().unwrap()
+    }
 
     #[test]
     fn finite_timeouts_stay_finite_and_nonzero() {
@@ -453,5 +511,58 @@ mod tests {
         assert_eq!(wait_millis(Duration::from_micros(10)), 1);
         assert_eq!(wait_millis(Duration::from_millis(1500)), 1500);
         assert_eq!(wait_millis(Duration::from_secs(u64::MAX)), u32::MAX - 1);
+    }
+
+    #[test]
+    fn closing_does_not_wait_and_keeps_the_answer() {
+        let answer: Vec<u8> = (0..16 * 1024).map(|i| (i % 251) as u8).collect();
+        let sent = answer.clone();
+        let (mut client, server) = serve(move |mut pipe| {
+            let mut request = [0u8; 4];
+            pipe.read_exact(&mut request).unwrap();
+            pipe.write_all(&sent[..100]).unwrap();
+            pipe.write_all(&sent[100..]).unwrap();
+            let closing = Instant::now();
+            drop(pipe);
+            closing.elapsed()
+        });
+        client.write_all(b"ping").unwrap();
+        let closing = finished(server);
+        assert!(closing < Duration::from_secs(1), "closing took {closing:?}");
+        let mut got = Vec::new();
+        client.read_to_end(&mut got).unwrap();
+        assert!(
+            got == answer,
+            "read {} of {} bytes",
+            got.len(),
+            answer.len()
+        );
+    }
+
+    #[test]
+    fn writes_time_out_when_the_client_never_reads() {
+        let (client, server) = serve(|mut pipe| {
+            pipe.set_write_timeout(Some(Duration::from_millis(200)));
+            let started = Instant::now();
+            let err = pipe.write_all(&vec![0u8; 1 << 20]).unwrap_err();
+            (err.kind(), started.elapsed())
+        });
+        let (kind, waited) = finished(server);
+        assert_eq!(kind, io::ErrorKind::TimedOut);
+        assert!(
+            waited < Duration::from_secs(2),
+            "the write waited {waited:?}"
+        );
+        drop(client);
+    }
+
+    #[test]
+    fn reads_time_out_when_the_client_never_writes() {
+        let (client, server) = serve(|mut pipe| {
+            pipe.set_read_timeout(Some(Duration::from_millis(200)));
+            pipe.read(&mut [0u8; 16]).unwrap_err().kind()
+        });
+        assert_eq!(finished(server), io::ErrorKind::TimedOut);
+        drop(client);
     }
 }
