@@ -175,7 +175,9 @@ Add a `[sandbox]` block to your config:
 socket = "/run/arsonist/daemon.sock"   # or \\.\pipe\arsonist with allowed_sids on Windows
 max_concurrent = 4
 allowed_uids = [1000]                  # each peer sees only its own runs and volumes
-memory = "2G"
+memory = "2G"                          # a run's memory unless it asks for other
+max_memory = "8G"                      # the most a run may ask for (default: memory)
+max_vcpus = 8                          # likewise for vcpus
 timeout_secs = 1800
 
 [sandbox.bridges.mcp]
@@ -208,7 +210,7 @@ arsonist volume delete tenant_a
 
 | Endpoint | Behaviour |
 | --- | --- |
-| `GET /v1/health` | Daemon readiness, Arsonist version, and active run count |
+| `GET /v1/health` | API version (`api_version`, `min_client_api_version`), whether a run can boot (`ready`, named `problems`: host, kernel, init, capacity), the kernel and init a run would boot, and capacity (`max_concurrent`, active runs, per-run `max_vcpus`, `max_memory_mib`, `max_scratch_mib`) |
 | `GET /v1/runs` | Active sandbox runs (`id`, `image`, `slot`, `started_at_unix`) |
 | `POST /v1/runs` | Streams NDJSON events (`started`, `stdout`, `stderr`, `exited`, `error`) |
 | `POST /v1/runs?stream=framed` | Upgrades (`101`) with `X-Arsonist-Run-Id` to full-duplex framed stdio |

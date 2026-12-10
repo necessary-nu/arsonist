@@ -263,11 +263,12 @@ pub fn validate_windows_kvm_prereqs(prereqs: &WindowsKvmPrereqs) -> Result<()> {
     Ok(())
 }
 
+/// What this host has of what `windows-kvm` needs.
 // [spec:ars:req:windows-kvm.host.platform]
-pub fn check_windows_kvm_prerequisites(config: &Config) -> Result<()> {
+pub fn windows_kvm_prereqs(config: &Config) -> WindowsKvmPrereqs {
     let kvm = &config.windows_kvm;
     let ovmf = resolve_ovmf_pair(kvm.ovmf_code.as_deref(), kvm.ovmf_vars.as_deref());
-    let prereqs = WindowsKvmPrereqs {
+    WindowsKvmPrereqs {
         kvm_device: Path::new("/dev/kvm").exists(),
         vhost_vsock_device: Path::new("/dev/vhost-vsock").exists(),
         qemu: kvm.qemu.is_file(),
@@ -276,12 +277,40 @@ pub fn check_windows_kvm_prerequisites(config: &Config) -> Result<()> {
         ovmf_vars: ovmf.is_ok(),
         swtpm: kvm.swtpm.is_file(),
         mkfs_ntfs: kvm.mkfs_ntfs.is_file(),
-    };
-    validate_windows_kvm_prereqs(&prereqs)?;
+    }
+}
+
+// [spec:ars:req:windows-kvm.host.platform]
+pub fn check_windows_kvm_prerequisites(config: &Config) -> Result<()> {
+    validate_windows_kvm_prereqs(&windows_kvm_prereqs(config))?;
     info!(
         "verified windows-kvm host prerequisites (KVM, vhost-vsock, QEMU, OVMF, swtpm, mkfs.ntfs)"
     );
     Ok(())
+}
+
+/// How `status` names the sandbox daemon: stopped, or running with its
+/// readiness, or running an API this arsonist does not support.
+// [spec:ars:req:sandbox.daemon.readiness]
+fn describe_daemon(health: Result<arsonist_client::HealthStatus>) -> String {
+    match health {
+        Ok(h) if h.ready => format!("running ({} active), ready", h.active_runs),
+        Ok(h) => {
+            let problems: Vec<String> = h.problems.iter().map(|p| p.to_string()).collect();
+            format!(
+                "running ({} active), not ready: {}",
+                h.active_runs,
+                problems.join("; ")
+            )
+        }
+        Err(err) => match err.downcast_ref::<arsonist_client::UnsupportedDaemon>() {
+            Some(old) => format!(
+                "running arsonist {} with API {}, which this arsonist does not support",
+                old.health.version, old.health.api_version
+            ),
+            None => "stopped".into(),
+        },
+    }
 }
 
 /// Verify Crabapple's codesign XML grants only App Sandbox and Virtualization.
@@ -472,10 +501,8 @@ pub fn status(config: &Config) -> Result<()> {
     }
     if let Some(sb) = &config.sandbox {
         println!();
-        let daemon = match crate::sandbox::daemon::Client::new(sb.socket.clone()).health() {
-            Ok(h) => format!("running ({} active)", h.active_runs),
-            Err(_) => "stopped".into(),
-        };
+        let daemon =
+            describe_daemon(crate::sandbox::daemon::Client::new(sb.socket.clone()).health());
         let volumes = crate::sandbox::volumes::VolumeStore::new(&config.state_dir).list()?;
         let vol_mib: u64 = volumes.iter().map(|v| v.bytes >> 20).sum();
         println!(

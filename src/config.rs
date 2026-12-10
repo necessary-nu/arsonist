@@ -3,7 +3,7 @@
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -318,8 +318,13 @@ pub struct Sandbox {
     /// named-pipe listener.
     pub allowed_sids: Vec<String>,
     pub bridges: IndexMap<String, crate::sandbox::io::HostEndpoint>,
+    /// A run's vCPUs and memory unless it asks for others.
     pub vcpus: Option<u32>,
     pub memory: Option<Size>,
+    /// The most vCPUs and memory a run may ask for; `vcpus` and `memory`
+    /// unless set.
+    pub max_vcpus: Option<u32>,
+    pub max_memory: Option<Size>,
     pub scratch: Size,
     pub io_engine: IoEngine,
     pub timeout_secs: u64,
@@ -348,6 +353,8 @@ impl Default for Sandbox {
             bridges: IndexMap::new(),
             vcpus: None,
             memory: None,
+            max_vcpus: None,
+            max_memory: None,
             scratch: Size(16 << 30),
             io_engine: IoEngine::Sync,
             timeout_secs: 1800,
@@ -366,6 +373,16 @@ impl Sandbox {
 
     pub fn memory_mib(&self) -> u64 {
         self.memory.expect("filled in by Config::parse").0 >> 20
+    }
+
+    // [spec:ars:req:sandbox.daemon.readiness]
+    pub fn max_vcpus(&self) -> u32 {
+        self.max_vcpus.expect("filled in by Config::parse")
+    }
+
+    // [spec:ars:req:sandbox.daemon.readiness]
+    pub fn max_memory_mib(&self) -> u64 {
+        self.max_memory.expect("filled in by Config::parse").0 >> 20
     }
 }
 
@@ -740,6 +757,23 @@ impl Config {
             let memory = sandbox.memory.unwrap_or(default_mem);
             validate_vm_memory_mib(self.backend, memory.0 >> 20, "sandbox")?;
             sandbox.memory = Some(memory);
+            // [spec:ars:req:sandbox.daemon.readiness]
+            let max_vcpus = match sandbox.max_vcpus {
+                Some(max) => validate_vm_vcpus(self.backend, Some(max), host_cpus, "sandbox.max")?,
+                None => sandbox.vcpus(),
+            };
+            ensure!(
+                max_vcpus >= sandbox.vcpus(),
+                "sandbox.max_vcpus: {max_vcpus} is fewer than sandbox.vcpus, {}",
+                sandbox.vcpus()
+            );
+            sandbox.max_vcpus = Some(max_vcpus);
+            let max_memory = sandbox.max_memory.unwrap_or(memory);
+            ensure!(
+                max_memory.0 >= memory.0,
+                "sandbox.max_memory: less than sandbox.memory"
+            );
+            sandbox.max_memory = Some(max_memory);
             for (name, endpoint) in &sandbox.bridges {
                 crate::sandbox::io::validate_host_endpoint(name, endpoint)?;
             }

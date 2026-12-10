@@ -34,6 +34,9 @@ allowed_sids = []
 # administrator of every run and the shared volumes.
 trust = "per-peer"
 memory = "2G"
+# The most a run may ask for; memory and vcpus unless set.
+# max_memory = "8G"
+# max_vcpus = 8
 timeout_secs = 1800
 # The daemon serves at most max_requests pipe connections at once and streams
 # at most max_streams runs (twice max_concurrent by default); more are closed

@@ -1,10 +1,29 @@
-use std::{io::Cursor, path::Path};
+#[cfg(windows)]
+use std::sync::mpsc;
+use std::{
+    io::{Cursor, Read, Write},
+    path::Path,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
+
+use anyhow::Result;
 
 use super::*;
 #[cfg(windows)]
-use crate::sandbox::daemon::Client;
-use crate::sandbox::daemon::{Limits, tests::sample_request};
-use crate::sandbox::io::read_frame;
+use crate::sandbox::daemon::{Client, serve_until};
+use crate::sandbox::daemon::{
+    Limits, ReadTimeout, SandboxBackend,
+    admission::Admission,
+    routes::{Hangup, WriteTimeout, handle_request},
+    tests::sample_request,
+};
+use crate::sandbox::io::{StdioFrame, read_frame, write_frame};
+use crate::sandbox::runtime::{RunIo, RunRequest, StdinInput};
+#[cfg(windows)]
+use crate::sandbox::trust::Access;
+use crate::sandbox::trust::Scope;
 use crate::sandbox::{
     runtime::{ActiveRunInfo, RunOutcome},
     volumes::VolumeInfo,
@@ -138,7 +157,7 @@ fn serve<R: Read + ReadTimeout + Send + 'static>(
 ) -> (Result<()>, SharedBuf) {
     let out = SharedBuf::default();
     let mut admitted = admission.requests.try_acquire().unwrap();
-    let res = handle_stream_request(
+    let res = handle_request(
         request,
         out.clone(),
         &StubBackend,
@@ -155,7 +174,7 @@ fn pipe_http_handler_serves_health_and_framed_runs() {
     let admission = admission(4, Duration::from_secs(5));
     let resp_buf = SharedBuf::default();
     let mut admitted = admission.requests.try_acquire().unwrap();
-    handle_stream_request(
+    handle_request(
         Cursor::new(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n"),
         resp_buf.clone(),
         &StubBackend,
@@ -181,7 +200,7 @@ fn pipe_http_handler_serves_health_and_framed_runs() {
 
     let framed_buf = SharedBuf::default();
     let mut admitted = admission.requests.try_acquire().unwrap();
-    handle_stream_request(
+    handle_request(
         Cursor::new(framed_req),
         framed_buf.clone(),
         &StubBackend,
@@ -280,7 +299,7 @@ fn pipe_handler_binds_requests_to_the_client() {
     let ask = |request: &[u8], scope: Result<Scope>| {
         let out = SharedBuf::default();
         let mut admitted = admission.requests.try_acquire().unwrap();
-        let res = handle_stream_request(
+        let res = handle_request(
             Cursor::new(request.to_vec()),
             out.clone(),
             &StubBackend,
@@ -293,7 +312,7 @@ fn pipe_handler_binds_requests_to_the_client() {
     let runs = b"GET /v1/runs HTTP/1.1\r\n\r\n";
     assert!(ask(runs, Ok(Scope::All)).1.contains("run-win-1"));
     let (_, own) = ask(runs, Ok(peer.clone()));
-    assert!(own.ends_with("[]"), "{own}");
+    assert!(own.trim_end().ends_with("[]"), "{own}");
     let (_, cancel) = ask(b"POST /v1/runs/run-win-1/cancel HTTP/1.1\r\n\r\n", Ok(peer));
     assert!(cancel.starts_with("HTTP/1.1 404 "), "{cancel}");
     let (res, anonymous) = ask(runs, Err(anyhow::anyhow!("anonymous client")));

@@ -62,6 +62,8 @@ elements (
             src/sandbox/mod.rs
             src/sandbox/cli.rs
             src/sandbox/daemon.rs
+            src/sandbox/daemon/routes.rs
+            src/sandbox/health.rs
             src/sandbox/io.rs
             src/sandbox/network.rs
             src/sandbox/runtime.rs
@@ -76,6 +78,7 @@ elements (
             [spec:ars:req:sandbox.daemon]
             [spec:ars:req:sandbox.daemon.trust-domain]
             [spec:ars:req:sandbox.daemon.admission]
+            [spec:ars:req:sandbox.daemon.readiness]
         )
         depends_on ([arch:ars:images] [arch:ars:linux-runtime] [arch:ars:signing] [arch:ars:network] [arch:ars:client])
         decisions ([dec:ars:macos-backend])
@@ -240,7 +243,7 @@ elements (
         kind @boundary
         lifecycle @provisional
         exposes (crates/arsonist-client/)
-        owns ([spec:ars:def:sandbox.client] [spec:ars:req:sandbox.daemon.server-identity])
+        owns ([spec:ars:def:sandbox.client] [spec:ars:req:sandbox.daemon.server-identity] [spec:ars:req:sandbox.daemon.api-version])
         depends_on ([arch:ars:linux-runtime])
     }
     {

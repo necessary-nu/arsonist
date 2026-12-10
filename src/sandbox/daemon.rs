@@ -1,10 +1,11 @@
 //! Local Unix-socket HTTP/NDJSON and framed-stdio daemon (`arsonist serve`).
-//! Its wire types and client live in `arsonist-client`.
+//! Its routes are shared with the Windows named pipe; its wire types and
+//! client live in `arsonist-client`.
 
 #[cfg(unix)]
 use std::fs;
 #[cfg(unix)]
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Read};
 #[cfg(unix)]
 use std::net::Shutdown;
 #[cfg(unix)]
@@ -15,37 +16,26 @@ use std::os::unix::{
 #[cfg(unix)]
 use std::path::Path;
 #[cfg(unix)]
-use std::sync::atomic::Ordering;
-#[cfg(unix)]
-use std::sync::{Arc, atomic::AtomicBool};
-#[cfg(unix)]
-use std::sync::{Mutex, mpsc};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 #[cfg(unix)]
 use std::thread;
 #[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
+use anyhow::Context;
 use anyhow::Result;
-#[cfg(unix)]
-use anyhow::{Context, ensure};
-#[cfg(unix)]
-use base64::{Engine, engine::general_purpose::STANDARD};
-#[cfg(unix)]
-use serde::Serialize;
 
 pub use self::admission::Limits;
 #[cfg(unix)]
-use self::admission::{
-    Admission, Caller, Deadline, Permit, is_timeout, pump_stdin, request_deadline, watch_caller,
-};
+use self::admission::{Admission, Permit};
 #[cfg(unix)]
-use crate::sandbox::io::{StdioFrame, write_frame};
-#[cfg(unix)]
-use crate::sandbox::runtime::StdinInput;
+use self::routes::{handle_request, write_error};
 #[cfg(unix)]
 use crate::sandbox::trust::Access;
-#[cfg(unix)]
-use crate::sandbox::volumes::validate_name;
 use crate::sandbox::{
     runtime::{ActiveRunInfo, RunIo, RunOutcome, RunRequest, SandboxManager},
     trust::Scope,
@@ -57,11 +47,6 @@ pub use arsonist_client::transport::ReadTimeout;
 #[cfg(unix)]
 pub use arsonist_client::unix::{peer_uid, server_uid_trusted};
 pub use arsonist_client::{Client, DaemonError, HealthStatus, RunEvent};
-
-#[cfg(unix)]
-const MAX_HEADER_BYTES: usize = 64 * 1024;
-#[cfg(unix)]
-const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 /// What the daemon serves, each operation within the caller's scope.
 // [spec:ars:req:sandbox.daemon.trust-domain]
@@ -78,6 +63,13 @@ pub trait SandboxBackend: Send + Sync + 'static {
     fn list_runs(&self, scope: &Scope) -> Vec<ActiveRunInfo>;
     fn list_volumes(&self, scope: &Scope) -> Result<Vec<VolumeInfo>>;
     fn delete_volume(&self, scope: &Scope, name: &str) -> Result<bool>;
+
+    /// The daemon's health as `scope` may see it. A backend that cannot
+    /// tell whether it could boot a run says it could not.
+    // [spec:ars:req:sandbox.daemon.readiness]
+    fn health(&self, scope: &Scope) -> HealthStatus {
+        crate::sandbox::health::unknown(self.list_runs(scope).len())
+    }
 }
 
 impl SandboxBackend for SandboxManager {
@@ -109,6 +101,10 @@ impl SandboxBackend for SandboxManager {
 
     fn delete_volume(&self, scope: &Scope, name: &str) -> Result<bool> {
         self.volumes_in(scope).delete(name)
+    }
+
+    fn health(&self, scope: &Scope) -> HealthStatus {
+        self.health_in(scope)
     }
 }
 
@@ -207,103 +203,10 @@ pub fn serve_until<B: SandboxBackend>(
 }
 
 mod admission;
+mod routes;
 pub mod windows;
 #[cfg(not(unix))]
 pub use windows::serve_until;
-
-#[cfg(unix)]
-struct HttpRequest {
-    method: String,
-    path: String,
-    query: String,
-    body: Vec<u8>,
-}
-
-#[cfg(unix)]
-type RequestReader = BufReader<Deadline<UnixStream>>;
-
-#[cfg(unix)]
-fn read_http_request(reader: &mut RequestReader) -> Result<Option<HttpRequest>> {
-    let mut request_line = String::new();
-    let n = reader.read_line(&mut request_line)?;
-    if n == 0 {
-        return Ok(None);
-    }
-    let mut parts = request_line
-        .trim_end_matches(['\r', '\n'])
-        .split_whitespace();
-    let method = parts.next().context("missing HTTP method")?.to_owned();
-    let target = parts.next().context("missing HTTP target")?;
-    let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p.to_owned(), q.to_owned()),
-        None => (target.to_owned(), String::new()),
-    };
-
-    let mut header_bytes = request_line.len();
-    let mut content_length = 0usize;
-    loop {
-        let mut line = String::new();
-        let read = reader.read_line(&mut line)?;
-        ensure!(read > 0, "unexpected EOF reading HTTP headers");
-        header_bytes += read;
-        ensure!(header_bytes <= MAX_HEADER_BYTES, "HTTP headers too large");
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.is_empty() {
-            break;
-        }
-        if let Some((k, v)) = trimmed.split_once(':')
-            && k.trim().eq_ignore_ascii_case("content-length")
-        {
-            content_length = v
-                .trim()
-                .parse::<usize>()
-                .context("invalid Content-Length header")?;
-            ensure!(content_length <= MAX_BODY_BYTES, "request body too large");
-        }
-    }
-
-    let mut body = vec![0u8; content_length];
-    if content_length > 0 {
-        reader
-            .read_exact(&mut body)
-            .context("reading HTTP request body")?;
-    }
-    Ok(Some(HttpRequest {
-        method,
-        path,
-        query,
-        body,
-    }))
-}
-
-#[cfg(unix)]
-fn write_json_response(
-    stream: &mut UnixStream,
-    status: u16,
-    reason: &str,
-    body: &impl Serialize,
-) -> Result<()> {
-    let mut payload = serde_json::to_vec(body)?;
-    payload.push(b'\n');
-    write!(
-        stream,
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        payload.len()
-    )?;
-    stream.write_all(&payload)?;
-    stream.flush()?;
-    Ok(())
-}
-
-#[cfg(unix)]
-fn write_error(stream: &mut UnixStream, status: u16, reason: &str, message: &str) -> Result<()> {
-    write_json_response(
-        stream,
-        status,
-        reason,
-        &serde_json::json!({ "error": message }),
-    )
-}
 
 /// Half-close writes and briefly drain unread request bytes so Linux Unix
 /// sockets do not turn an early HTTP 403 into EPIPE/ECONNRESET on the client.
@@ -346,15 +249,10 @@ fn refuse(mut stream: UnixStream) {
     let _ = stream.shutdown(Shutdown::Write);
 }
 
-#[cfg(unix)]
-fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
-    query.split('&').find_map(|pair| {
-        let (k, v) = pair.split_once('=')?;
-        (k == key).then_some(v)
-    })
-}
-
-// [spec:ars:req:sandbox.daemon.admission]
+/// Refuse a peer UID the socket does not admit before reading its request,
+/// and serve any other peer within its scope.
+// [spec:ars:req:sandbox.daemon]
+// [spec:ars:req:sandbox.daemon.trust-domain]
 #[cfg(unix)]
 fn handle_connection<B: SandboxBackend>(
     mut stream: UnixStream,
@@ -371,306 +269,22 @@ fn handle_connection<B: SandboxBackend>(
         linger_close(&mut stream);
         return res;
     };
-
-    let mut reader = BufReader::new(request_deadline(
-        stream.try_clone()?,
-        admission.request_timeout,
-    ));
-    let req = match read_http_request(&mut reader) {
-        Ok(Some(req)) => req,
-        Ok(None) => return Ok(()),
-        Err(err) => {
-            let (code, reason) = if is_timeout(&err) {
-                (408, "Request Timeout")
-            } else {
-                (400, "Bad Request")
-            };
-            let _ = write_error(&mut stream, code, reason, &format!("{err:#}"));
-            return Err(err);
-        }
-    };
-    reader.get_mut().lift()?;
-
-    match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/v1/health") => {
-            let status = HealthStatus {
-                ok: true,
-                version: env!("CARGO_PKG_VERSION").into(),
-                active_runs: backend.list_runs(&scope).len(),
-            };
-            write_json_response(&mut stream, 200, "OK", &status)
-        }
-        ("GET", "/v1/runs") => {
-            write_json_response(&mut stream, 200, "OK", &backend.list_runs(&scope))
-        }
-        ("GET", "/v1/volumes") => match backend.list_volumes(&scope) {
-            Ok(list) => write_json_response(&mut stream, 200, "OK", &list),
-            Err(e) => write_error(&mut stream, 500, "Internal Server Error", &format!("{e:#}")),
-        },
-        ("DELETE", path) if path.starts_with("/v1/volumes/") => {
-            let name = &path["/v1/volumes/".len()..];
-            if let Err(e) = validate_name(name) {
-                return write_error(&mut stream, 400, "Bad Request", &format!("{e:#}"));
-            }
-            match backend.delete_volume(&scope, name) {
-                Ok(true) => write_json_response(
-                    &mut stream,
-                    200,
-                    "OK",
-                    &serde_json::json!({"deleted": true}),
-                ),
-                Ok(false) => write_error(&mut stream, 404, "Not Found", "volume not found"),
-                Err(e) => {
-                    let msg = format!("{e:#}");
-                    let (code, reason) = if msg.contains("in use") {
-                        (409, "Conflict")
-                    } else {
-                        (500, "Internal Server Error")
-                    };
-                    write_error(&mut stream, code, reason, &msg)
-                }
-            }
-        }
-        ("POST", path) if path.starts_with("/v1/runs/") && path.ends_with("/cancel") => {
-            let id = &path["/v1/runs/".len()..path.len() - "/cancel".len()];
-            let force = matches!(query_param(&req.query, "force"), Some("1" | "true"));
-            if backend.cancel(&scope, id, force) {
-                write_json_response(
-                    &mut stream,
-                    200,
-                    "OK",
-                    &serde_json::json!({ "cancelled": true }),
-                )
-            } else {
-                write_error(&mut stream, 404, "Not Found", "run not found")
-            }
-        }
-        ("POST", "/v1/runs") => {
-            let run_req: RunRequest = match serde_json::from_slice(&req.body) {
-                Ok(r) => r,
-                Err(e) => {
-                    return write_error(
-                        &mut stream,
-                        400,
-                        "Bad Request",
-                        &format!("invalid run request JSON: {e}"),
-                    );
-                }
-            };
-            if !admitted.exchange(&admission.streams) {
-                let res = write_error(
-                    &mut stream,
-                    503,
-                    "Service Unavailable",
-                    "the daemon is streaming as many runs as it admits",
-                );
-                linger_close(&mut stream);
-                return res;
-            }
-            stream.set_write_timeout(None)?;
-            let framed = query_param(&req.query, "stream") == Some("framed");
-            watch_caller(backend, &scope, |caller| {
-                if framed {
-                    handle_framed_run(reader, stream, backend, &scope, &run_req, caller)
-                } else {
-                    handle_ndjson_run(stream, backend, &scope, &run_req, caller)
-                }
-            })
-        }
-        _ => write_error(&mut stream, 404, "Not Found", "unknown endpoint"),
-    }
-}
-
-#[cfg(unix)]
-fn write_ndjson_event(writer: &Mutex<UnixStream>, event: &RunEvent, caller: &Caller) {
-    if let Ok(mut line) = serde_json::to_vec(event) {
-        line.push(b'\n');
-        let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.write_all(&line).and_then(|()| guard.flush()).is_err() {
-            caller.gone();
-        }
-    }
-}
-
-#[cfg(unix)]
-fn handle_ndjson_run<B: SandboxBackend>(
-    mut stream: UnixStream,
-    backend: &B,
-    scope: &Scope,
-    request: &RunRequest,
-    caller: Caller,
-) -> Result<()> {
-    write!(
-        stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n"
-    )?;
-    stream.flush()?;
-
-    let sink = Arc::new(Mutex::new(stream));
-    let event_writer = || {
-        let (sink, caller) = (sink.clone(), caller.clone());
-        move |event: RunEvent| write_ndjson_event(&sink, &event, &caller)
-    };
-    let (stdout, stderr, started) = (event_writer(), event_writer(), event_writer());
-    let started_caller = caller.clone();
-
-    let io = RunIo {
-        stdin: None,
-        on_stdout: Box::new(move |bytes| {
-            stdout(RunEvent::Stdout {
-                data: STANDARD.encode(bytes),
-            })
-        }),
-        on_stderr: Box::new(move |bytes| {
-            stderr(RunEvent::Stderr {
-                data: STANDARD.encode(bytes),
-            })
-        }),
-    };
-
-    let result = backend.run(
-        scope,
-        request,
-        io,
-        Box::new(move |id| {
-            started_caller.started(id);
-            started(RunEvent::Started { id: id.to_owned() });
-        }),
-    );
-
-    let last = match result {
-        Ok(outcome) => RunEvent::Exited {
-            code: outcome.exit_code,
-            timed_out: outcome.timed_out,
-            cancelled: outcome.cancelled,
-        },
-        Err(err) => RunEvent::Error {
-            message: format!("{err:#}"),
-        },
-    };
-    write_ndjson_event(&sink, &last, &caller);
-    Ok(())
-}
-
-#[cfg(unix)]
-fn handle_framed_run<B: SandboxBackend>(
-    reader: RequestReader,
-    stream: UnixStream,
-    backend: &B,
-    scope: &Scope,
-    request: &RunRequest,
-    caller: Caller,
-) -> Result<()> {
-    let upgraded = Arc::new(AtomicBool::new(false));
-    let writer = Arc::new(Mutex::new(stream));
-    let (stdin_tx, stdin_rx) = mpsc::sync_channel::<StdinInput>(16);
-
-    let upgraded_cb = upgraded.clone();
-    let writer_cb = writer.clone();
-    let caller_cb = caller.clone();
-    let reader_holder = Arc::new(Mutex::new(Some(reader)));
-    let reader_cb = reader_holder.clone();
-    let stdin_thread: Arc<Mutex<Option<thread::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
-    let stdin_thread_cb = stdin_thread.clone();
-
-    let output = |frame: fn(Vec<u8>) -> StdioFrame| {
-        let (writer, caller) = (writer.clone(), caller.clone());
-        Box::new(move |bytes: &[u8]| {
-            let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
-            if write_frame(&mut *w, &frame(bytes.to_vec())).is_err() {
-                caller.gone();
-            }
-        })
-    };
-    let io = RunIo {
-        stdin: Some(stdin_rx),
-        on_stdout: output(StdioFrame::Stdout),
-        on_stderr: output(StdioFrame::Stderr),
-    };
-
-    let result = backend.run(
-        scope,
-        request,
-        io,
-        Box::new(move |id| {
-            caller_cb.started(id);
-            {
-                let mut w = writer_cb.lock().unwrap_or_else(|e| e.into_inner());
-                let head = write!(
-                    *w,
-                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: arsonist-stdio\r\nConnection: Upgrade\r\nX-Arsonist-Run-Id: {id}\r\n\r\n"
-                );
-                if head.and_then(|()| w.flush()).is_err() {
-                    caller_cb.gone();
-                }
-            }
-            upgraded_cb.store(true, Ordering::Release);
-            if let Some(r) = reader_cb
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-            {
-                let handle = thread::spawn(move || {
-                    pump_stdin(r, |input| stdin_tx.send(input).is_ok(), &caller_cb);
-                });
-                *stdin_thread_cb.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
-            }
-        }),
-    );
-
-    if upgraded.load(Ordering::Acquire) {
-        let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
-        match result {
-            Ok(outcome) => {
-                let _ = write_frame(&mut *w, &StdioFrame::Exit(outcome.exit_code));
-            }
-            Err(err) => {
-                let msg = format!("arsonist error: {err:#}\n");
-                let _ = write_frame(&mut *w, &StdioFrame::Stderr(msg.into_bytes()));
-                let _ = write_frame(&mut *w, &StdioFrame::Exit(1));
-            }
-        }
-        let _ = w.shutdown(Shutdown::Both);
-        drop(w);
-        if let Some(handle) = stdin_thread
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            let _ = handle.join();
-        }
-        Ok(())
-    } else {
-        // Run failed before upgrade (validation error, busy slots, or locked volume).
-        drop(
-            reader_holder
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take(),
-        );
-        let err = result.expect_err("unupgraded run must have returned an error");
-        let msg = format!("{err:#}");
-        let (code, reason) = if msg.contains("busy") {
-            (503, "Service Unavailable")
-        } else if msg.contains("in use") {
-            (409, "Conflict")
-        } else {
-            (400, "Bad Request")
-        };
-        let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
-        write_error(&mut w, code, reason, &msg)
-    }
+    let reader = stream.try_clone()?;
+    handle_request(reader, stream, backend, admission, admitted, || Ok(scope))
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::sync::{Mutex, mpsc};
+
     #[cfg(unix)]
     use anyhow::bail;
 
     use super::*;
     use crate::sandbox::network::NetworkMode;
     #[cfg(unix)]
-    use crate::sandbox::volumes::VolumeStore;
+    use crate::sandbox::{runtime::StdinInput, volumes::VolumeStore};
 
     #[cfg(unix)]
     struct MockBackend {
@@ -819,8 +433,9 @@ mod tests {
 
         let client = Client::new(sock.clone()).served_by(nix::unistd::geteuid().as_raw());
         let health = client.health().unwrap();
-        assert!(health.ok);
+        assert!(health.ok && !health.ready, "the mock reports no readiness");
         assert_eq!(health.active_runs, 1);
+        assert_eq!(health.api_version, arsonist_client::API_VERSION);
         let active = client.list_runs().unwrap();
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].id, "run-1-sandbox-1");
@@ -881,6 +496,11 @@ mod tests {
                 .run_framed(&sample_request(), RunIo::discard())
                 .is_err()
         );
+        // A run refused before it starts is answered with a status, not
+        // with events.
+        let err = client.run_ndjson(&sample_request(), |_| {}).unwrap_err();
+        let refused = err.downcast_ref::<DaemonError>().expect("an HTTP refusal");
+        assert_eq!(refused.status, 503, "{err:#}");
 
         shutdown.store(true, Ordering::Release);
         server.join().unwrap();

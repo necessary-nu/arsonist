@@ -4,6 +4,7 @@
 
 pub mod cli;
 pub mod daemon;
+pub mod health;
 pub mod io;
 pub mod network;
 pub mod runtime;

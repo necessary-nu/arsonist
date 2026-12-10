@@ -47,6 +47,8 @@ env = { BUILDKITE_AGENT_TAGS = "queue=macos" }
 # peer a mutually trusted administrator of every run and the shared volumes.
 # trust = "per-peer"
 # memory = "4G"
+# The most a run may ask for; memory and vcpus unless set.
+# max_memory = "8G"
 # timeout_secs = 1800
 # The daemon answers at most max_requests connections at once and streams at
 # most max_streams runs (twice max_concurrent by default); more get HTTP 503.

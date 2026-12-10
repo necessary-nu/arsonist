@@ -3976,6 +3976,14 @@ children (
                     main ([spec:ars:req:sandbox.daemon.api-version] [spec:ars:req:sandbox.daemon.readiness])
                 }
                 deps (daemon-api.client)
+                log (
+                    {
+                        at 2026-12-10T17:46:46.567977377Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {

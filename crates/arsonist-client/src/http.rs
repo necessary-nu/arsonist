@@ -9,6 +9,8 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
+use crate::{API_VERSION, API_VERSION_HEADER};
+
 /// The most a JSON answer may hold; the daemon takes as much in a request.
 pub(crate) const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_HEAD_BYTES: usize = 64 * 1024;
@@ -66,7 +68,7 @@ pub(crate) fn write_request(
         "close"
     };
     let head = format!(
-        "{method} {target} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: {connection}\r\n\r\n",
+        "{method} {target} HTTP/1.1\r\nHost: localhost\r\n{API_VERSION_HEADER}: {API_VERSION}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: {connection}\r\n\r\n",
         body.len()
     );
     w.write_all(head.as_bytes())?;

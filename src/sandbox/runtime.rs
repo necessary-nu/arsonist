@@ -320,6 +320,12 @@ pub fn validate_request(config: &Config, request: &RunRequest) -> Result<Validat
         Some(v) => validate_vm_vcpus(config.backend, Some(v), v, "run")?,
         None => sandbox.vcpus(),
     };
+    // [spec:ars:req:sandbox.daemon.readiness]
+    ensure!(
+        vcpus <= sandbox.max_vcpus(),
+        "vcpus: {vcpus} is more than the {} a run may have",
+        sandbox.max_vcpus()
+    );
     let memory_mib = match request.memory_mib {
         Some(m) => {
             validate_vm_memory_mib(config.backend, m, "run")?;
@@ -327,6 +333,11 @@ pub fn validate_request(config: &Config, request: &RunRequest) -> Result<Validat
         }
         None => sandbox.memory_mib(),
     };
+    ensure!(
+        memory_mib <= sandbox.max_memory_mib(),
+        "memory_mib: {memory_mib} is more than the {} a run may have",
+        sandbox.max_memory_mib()
+    );
     let timeout_secs = request.timeout_secs.unwrap_or(sandbox.timeout_secs);
     ensure!(timeout_secs >= 1, "timeout_secs must be at least 1");
 
@@ -401,7 +412,7 @@ struct ActiveRun {
 // [spec:ars:req:sandbox.run]
 pub struct SandboxManager {
     config: Arc<Config>,
-    slots: SlotAllocator,
+    pub(crate) slots: SlotAllocator,
     volumes: VolumeStore,
     active: Mutex<HashMap<String, ActiveRun>>,
     #[cfg(unix)]
@@ -474,6 +485,20 @@ impl SandboxManager {
 
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// Sandbox slots leased, by any peer.
+    pub fn slots_in_use(&self) -> usize {
+        let active = self.slots.active.lock();
+        active.unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// The `arsonist-init` a Linux run boots, unless the configured one.
+    pub fn linux_init_path(&self) -> Option<&std::path::Path> {
+        #[cfg(unix)]
+        return self.linux_init_path.as_deref();
+        #[cfg(not(unix))]
+        return self.config.firecracker.init.as_deref();
     }
 
     /// The shared volumes, which runs started with `Scope::All` mount.

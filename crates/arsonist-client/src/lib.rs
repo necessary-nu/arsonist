@@ -10,6 +10,7 @@
 
 #[cfg(any(unix, windows))]
 mod client;
+mod health;
 mod http;
 mod io;
 #[cfg(windows)]
@@ -21,9 +22,13 @@ mod wire;
 
 #[cfg(any(unix, windows))]
 pub use client::Client;
+pub use health::{
+    API_VERSION, API_VERSION_HEADER, BackendStatus, Capacity, HealthStatus, InitStatus,
+    KernelStatus, MIN_CLIENT_API_VERSION, MIN_DAEMON_API_VERSION, Problem, UnsupportedDaemon,
+};
 pub use http::DaemonError;
 pub use io::{OutputSink, RunIo, StdinInput};
 pub use wire::{
-    ActiveRunInfo, BridgeSpec, GuestEndpoint, HealthStatus, InlineFile, NetworkMode, RunEvent,
-    RunOutcome, RunRequest, Tenant, VolumeInfo, VolumeMount, validate_run_id, validate_volume_name,
+    ActiveRunInfo, BridgeSpec, GuestEndpoint, InlineFile, NetworkMode, RunEvent, RunOutcome,
+    RunRequest, Tenant, VolumeInfo, VolumeMount, validate_run_id, validate_volume_name,
 };

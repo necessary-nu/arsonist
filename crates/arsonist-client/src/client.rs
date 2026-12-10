@@ -6,7 +6,7 @@ use std::os::unix::net::UnixStream;
 use std::{
     io::{BufReader, Write},
     path::{Path, PathBuf},
-    sync::mpsc::Receiver,
+    sync::{Arc, OnceLock, mpsc::Receiver},
     thread,
     time::Duration,
 };
@@ -15,7 +15,8 @@ use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 
 use crate::{
-    ActiveRunInfo, HealthStatus, RunEvent, RunIo, RunOutcome, RunRequest, StdinInput, VolumeInfo,
+    ActiveRunInfo, HealthStatus, RunEvent, RunIo, RunOutcome, RunRequest, StdinInput,
+    UnsupportedDaemon, VolumeInfo,
     http::{self, DaemonError, Head, MAX_EVENT_BYTES},
     transport::Deadline,
     validate_run_id, validate_volume_name,
@@ -46,6 +47,9 @@ pub struct Client {
     #[cfg(unix)]
     daemon_uid: u32,
     answer_within: Duration,
+    /// Set once the daemon's API version is one this client supports;
+    /// shared by clones.
+    supported: Arc<OnceLock<()>>,
 }
 
 impl Client {
@@ -57,6 +61,7 @@ impl Client {
             #[cfg(unix)]
             daemon_uid: 0,
             answer_within: ANSWER_WITHIN,
+            supported: Arc::default(),
         }
     }
 
@@ -162,7 +167,19 @@ impl Client {
         }
     }
 
+    /// Ask for the daemon's health unless an earlier answer showed its API
+    /// is one this client supports: no other request goes to a daemon
+    /// this client may not understand.
+    // [spec:ars:req:sandbox.daemon.api-version]
+    fn require_supported(&self) -> Result<()> {
+        if self.supported.get().is_none() {
+            self.health()?;
+        }
+        Ok(())
+    }
+
     fn call(&self, method: &str, target: &str) -> Result<(u16, Vec<u8>)> {
+        self.require_supported()?;
         let (head, mut answer, _) = self.ask(method, target, &[], false)?;
         let body = http::read_body(&mut answer, &head)?;
         Ok((head.status, body))
@@ -170,14 +187,22 @@ impl Client {
 
     fn get<T: DeserializeOwned>(&self, target: &str, what: &str) -> Result<T> {
         let (status, body) = self.call("GET", target)?;
-        if status != 200 {
-            return Err(DaemonError::from_body(status, &body).into());
-        }
-        serde_json::from_slice(&body).with_context(|| format!("parsing {what} from the daemon"))
+        parse(status, &body, what)
     }
 
+    /// The daemon's API version, readiness and capacity. An error of type
+    /// [`UnsupportedDaemon`] holds the health of a daemon whose API this
+    /// client does not support, which is sent nothing else.
+    // [spec:ars:req:sandbox.daemon.api-version]
     pub fn health(&self) -> Result<HealthStatus> {
-        self.get("/v1/health", "health status")
+        let (head, mut answer, _) = self.ask("GET", "/v1/health", &[], false)?;
+        let body = http::read_body(&mut answer, &head)?;
+        let health: HealthStatus = parse(head.status, &body, "health status")?;
+        if !health.supported() {
+            return Err(UnsupportedDaemon { health }.into());
+        }
+        let _ = self.supported.set(());
+        Ok(health)
     }
 
     /// The active runs the caller may see.
@@ -212,6 +237,7 @@ impl Client {
         mut on_event: impl FnMut(RunEvent),
     ) -> Result<RunOutcome> {
         let payload = serde_json::to_vec(request)?;
+        self.require_supported()?;
         let (head, mut answer, _) = self.ask("POST", "/v1/runs", &payload, false)?;
         if head.status != 200 {
             return Err(refusal(&head, &mut answer));
@@ -264,6 +290,7 @@ impl Client {
         on_id: impl FnOnce(&str),
     ) -> Result<(String, i32)> {
         let payload = serde_json::to_vec(request)?;
+        self.require_supported()?;
         let (head, mut answer, mut writer) =
             self.ask("POST", "/v1/runs?stream=framed", &payload, true)?;
         if head.status != 101 {
@@ -288,6 +315,13 @@ impl Client {
         }
         bail!("daemon closed stdio before exit")
     }
+}
+
+fn parse<T: DeserializeOwned>(status: u16, body: &[u8], what: &str) -> Result<T> {
+    if status != 200 {
+        return Err(DaemonError::from_body(status, body).into());
+    }
+    serde_json::from_slice(body).with_context(|| format!("parsing {what} from the daemon"))
 }
 
 /// True for 200, false for 404, and the daemon's error otherwise.

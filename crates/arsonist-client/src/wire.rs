@@ -213,13 +213,6 @@ pub enum RunEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HealthStatus {
-    pub ok: bool,
-    pub version: String,
-    pub active_runs: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunOutcome {
     pub exit_code: i32,
     pub timed_out: bool,

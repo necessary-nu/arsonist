@@ -157,14 +157,71 @@ via `SO_PEERCRED` / `LOCAL_PEERCRED`) or an SDDL-protected `FILE_FLAG_OVERLAPPED
 full-duplex named pipe on Windows (default `\\.\pipe\arsonist`, allowing
 `SYSTEM`, `Administrators`, and configured `allowed_sids`):
 
+- `GET /v1/health` — the daemon's API version, readiness and capacity
+  (below).
+- `GET /v1/runs` — the active runs the caller may see.
 - `POST /v1/runs` — request JSON (`image`, `command`, `env`, `files`,
-  `volumes`, `bridges`, `network`, `timeout_secs`, `vcpus`, `memory`);
+  `volumes`, `bridges`, `network`, `timeout_secs`, `vcpus`, `memory_mib`);
   streams NDJSON events (`started`, `stdout`, `stderr`, `exited`, `error`)
   or upgrades to bidirectional framed stdio for interactive runs (like ACP).
+  Either answer begins only once the run has started: the `200` head goes
+  with the `started` event, the `101` names the run, and a run refused
+  before it starts is answered `503` (no slot or stream free), `409` (a
+  volume in use) or `400`.
 - `POST /v1/runs/{id}/cancel` — drains (SIGTERM) or forces (`?force=1`).
 - `GET /v1/volumes` — lists named volumes and sizes.
 - `DELETE /v1/volumes/{name}` — removes an unlocked volume (`409 Conflict`
   if held by an active run).
+
+The socket and the pipe serve the same routes (`daemon/routes.rs`); only
+accepting a connection and identifying its peer differ. A request's head
+may not exceed 64 KiB however its lines end, nor its body 16 MiB.
+
+### Versions, readiness and capacity
+
+`GET /v1/health` answers:
+
+```json
+{"ok": true, "version": "0.1.0", "api_version": 2, "min_client_api_version": 1,
+ "active_runs": 0, "ready": false,
+ "problems": [{"check": "kernel", "message": "... is not converted yet: run `arsonist images pull`"}],
+ "backend": {"name": "firecracker",
+             "kernel": {"image": "ghcr.io/necessary-nu/arsonist-kernel:latest", "pinned": null},
+             "init": {"path": "/usr/local/bin/arsonist-init", "sha256": "…",
+                      "boot_protocol": 1, "expected_boot_protocol": 1}},
+ "capacity": {"max_concurrent": 4, "active_runs": 0, "active_runs_total": 0,
+              "max_vcpus": 8, "max_memory_mib": 2048, "max_scratch_mib": 16384}}
+```
+
+`api_version` is raised on every incompatible change; version 1 is the API
+before it was reported, whose health sends only `ok`, `version` and
+`active_runs`. `min_client_api_version` is the oldest client the daemon
+serves. Every client request names its version in `X-Arsonist-Api-Version`
+(none means 1), and the daemon answers an older one than it serves `426
+Upgrade Required`, except for health, so that it can learn why. Version 2
+only adds to what version 1 sends and accepts, so a version 2 daemon serves
+version 1 clients. `arsonist-client` asks for the daemon's health before its
+first other request, once per `Client` and its clones, and refuses a daemon
+older than version 2 or one that no longer serves version 2 clients, with
+an `UnsupportedDaemon` error holding the daemon's health; it sends that
+daemon nothing more.
+
+`ready` is true when no problem stands in the way of booting a run as the
+daemon answers. Each problem names its check: `host` (the backend's
+platform, and for Firecracker `/dev/kvm`, `firecracker` and `jailer`; for
+windows-kvm its prerequisites), `kernel` (the kernel generation a Linux run
+would boot, `pinned` once converted), `init` (the `arsonist-init` it would
+boot, its SHA-256 and the boot protocol it speaks against the one the
+daemon writes), and `capacity` (every sandbox slot leased). A backend that
+cannot tell reports a `backend` problem rather than readiness.
+
+`capacity` gives `max_concurrent`, the runs the caller may see, and every
+peer's runs only to a caller that reaches them all (a system principal or a
+trusted peer); a per-peer caller learns only that no slot is free. A run may
+ask for at most `max_vcpus` and `max_memory_mib`, `[sandbox] max_vcpus` and
+`max_memory`, which default to the sandbox's `vcpus` and `memory`: a run
+asking for more is refused, so a peer cannot take more of the host than the
+operator chose. `max_scratch_mib` is `[sandbox] scratch`.
 
 Whoever creates a pipe name first serves it, and a server can act as any
 client that lets it. So the daemon creates its pipe as the first instance

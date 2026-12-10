@@ -78,6 +78,17 @@ pub enum Backend {
 }
 
 impl Backend {
+    /// As the configuration names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Firecracker => "firecracker",
+            Self::Crabapple => "crabapple",
+            Self::WindowsContainer => "windows-container",
+            Self::WindowsHyperv => "windows-hyperv",
+            Self::WindowsKvm => "windows-kvm",
+        }
+    }
+
     /// True for Windows-host Arrowslit backends (`windows-container`, `windows-hyperv`).
     pub fn is_windows(self) -> bool {
         matches!(self, Self::WindowsContainer | Self::WindowsHyperv)
