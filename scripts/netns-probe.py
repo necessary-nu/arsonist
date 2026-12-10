@@ -6,8 +6,8 @@
       tcp6 and udp6. Answers every message with "NAME saw PEER" and logs
       "NAME PROTO PORT from PEER" on standard output for each one.
 
-  netns-probe.py connect PROTO HOST PORT [--source ADDR] [--timeout S]
-                 [--hold S]
+  netns-probe.py connect PROTO HOST PORT [--source ADDR] [--sport PORT]
+                 [--timeout S] [--hold S]
       Sends one message and prints the answer, BLOCKED when none comes in
       time, or REFUSED. With --hold, waits that long on the same connection
       and sends a second message, printing both answers.
@@ -92,8 +92,8 @@ def connect(args):
     fam = socket.AF_INET6 if ":" in args.host else socket.AF_INET
     kind = socket.SOCK_DGRAM if args.proto == "udp" else socket.SOCK_STREAM
     sock = socket.socket(fam, kind)
-    if args.source:
-        sock.bind((args.source, 0))
+    if args.source or args.sport:
+        sock.bind((args.source or "", args.sport or 0))
     target = (args.host, args.port)
     if "%" in args.host:
         address, interface = args.host.split("%")
@@ -129,6 +129,7 @@ def main():
     parser.add_argument("host")
     parser.add_argument("port", type=int)
     parser.add_argument("--source")
+    parser.add_argument("--sport", type=int)
     parser.add_argument("--timeout", type=float, default=1.5)
     parser.add_argument("--hold", type=float)
     connect(parser.parse_args())

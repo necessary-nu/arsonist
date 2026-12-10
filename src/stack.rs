@@ -16,6 +16,7 @@ pub mod images;
 pub mod member_address;
 pub mod members;
 pub mod network;
+pub mod networks;
 #[cfg(target_os = "linux")]
 pub mod ops;
 #[cfg(target_os = "linux")]
@@ -176,6 +177,20 @@ pub(crate) mod testing {
                 .map(|_| alphabet[self.below(alphabet.len() as u64) as usize] as char)
                 .collect()
         }
+    }
+
+    /// The rules of the chain `name` in an nft ruleset, trimmed, without
+    /// its type line.
+    pub fn chain<'a>(rules: &'a str, name: &str) -> Vec<&'a str> {
+        rules
+            .split_once(&format!("chain {name} {{"))
+            .and_then(|(_, rest)| rest.split_once("\n  }"))
+            .map(|(chain, _)| chain)
+            .unwrap_or_else(|| panic!("no {name} chain in {rules}"))
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("type "))
+            .collect()
     }
 
     pub const DIGEST: &str =

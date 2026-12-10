@@ -488,8 +488,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Images(command) => run_images(&cli.config, command),
         Command::Network(NetworkCommand::Up) => {
-            let network = Config::load(&cli.config)?.network;
-            net::network_up(network.subnet, network.uplink.as_deref())
+            let config = Config::load(&cli.config)?;
+            let network = &config.network;
+            net::network_up(
+                network.subnet,
+                network.uplink.as_deref(),
+                &config.network_subnets(),
+            )
         }
         Command::Network(NetworkCommand::Down) => net::network_down(),
         Command::Slot(SlotCommand::Run { slot }) => {

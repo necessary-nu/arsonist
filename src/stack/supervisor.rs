@@ -36,7 +36,7 @@ use super::guest::{UnitBoot, guest_config, read_env_files, resolve_unit_files, u
 use super::ops::{HostSystemctl, Systemctl};
 use super::{
     Assignments, AttachedVolume, StackVolumes, StacksLock, StillWritten, Unit, UnitAddress,
-    UnitKind, network, registration, stack_kernel, stacks_dir, unit_address, unit_image,
+    UnitKind, network, networks, registration, stack_kernel, stacks_dir, unit_address, unit_image,
 };
 use crate::backend::Backend;
 use crate::config::{Config, valid_pool_name};
@@ -413,6 +413,13 @@ fn prepare(config: &Config, mut pinned: Pinned, init: &[u8]) -> Result<Prepared>
     lay_out_jail(config, &boot, &pinned, &addr, &guest, &files, init)?;
     let ready_port = open_channels(&mut boot, &pinned.unit, addr.uid)?;
     boot.tap_up(addr.uid)?;
+    networks::member_routes_up(
+        config,
+        &assignments,
+        &pinned.stack,
+        &pinned.unit_name,
+        &addr.link.tap,
+    )?;
     let Pinned {
         lock,
         run_lock,

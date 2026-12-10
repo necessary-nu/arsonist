@@ -13,6 +13,7 @@ use crate::cmd::Cmd;
 use crate::info;
 use crate::sandbox::network::Ipv4Cidr;
 use crate::stack::address::TAP_PREFIX as STACK_TAP_PREFIX;
+use crate::stack::host::MESH_DEVICE;
 
 /// Every slot's tap is this plus the slot index; the firewall matches on it.
 pub const TAP_PREFIX: &str = "arsonist";
@@ -133,10 +134,16 @@ impl Subnet {
 /// a tailnet it would otherwise let them into as itself. Nothing reaches a
 /// guest but replies. Replaced whole every time, so it never accumulates.
 // [spec:ars:req:host.network.forwarding]
-pub fn nft_ruleset(subnet: Subnet, uplink: &str, uplink_networks: &[Ipv4Cidr]) -> String {
+pub fn nft_ruleset(
+    subnet: Subnet,
+    uplink: &str,
+    uplink_networks: &[Ipv4Cidr],
+    networks: &[Subnet],
+) -> String {
     let source_check = source_check_rules(TAP_PREFIX);
     let mark_reset = allowed_mark_reset();
     let destinations = destination_rules(subnet, uplink_networks);
+    let networks = network_rules(networks);
     let stack_taps = stack_tap_rules();
     format!(
         r#"table ip {NFT_TABLE}
@@ -147,7 +154,7 @@ table ip {NFT_TABLE} {{
 {source_check}{mark_reset}  }}
   chain forward {{
     type filter hook forward priority filter; policy accept;
-{stack_taps}    iifname "{TAP_PREFIX}*" oifname != "{uplink}" drop
+{networks}{stack_taps}    iifname "{TAP_PREFIX}*" oifname != "{uplink}" drop
     oifname "{TAP_PREFIX}*" iifname != "{uplink}" drop
     oifname "{TAP_PREFIX}*" ct state established,related accept
     oifname "{TAP_PREFIX}*" drop
@@ -173,15 +180,39 @@ table ip {NFT_TABLE} {{
 /// guest on `.2`, so the mask rejects the block's other two addresses.
 /// Neither rule needs to know which taps exist, so they cover sandbox runs
 /// whose taps another Arsonist configuration on the same host brought up.
-/// The stack table applies the same rules to `arsvc` taps, whose blocks
+/// The stack table applies the same checks to `arsvc` taps, whose blocks
 /// have the same shape.
 // [spec:ars:req:host.network.source-check]
-pub(crate) fn source_check_rules(tap_prefix: &str) -> String {
+fn source_check_rules(tap_prefix: &str) -> String {
     format!(
         r#"    iifname "{tap_prefix}*" fib saddr . iif oif missing drop
     iifname "{tap_prefix}*" ip saddr & 0.0.0.3 != 0.0.0.2 drop
 "#
     )
+}
+
+/// Slots and sandbox runs never reach a stack network's subnet, nor the
+/// mesh's device that carries networks between hosts, in either direction,
+/// whatever the stack table holds or whether it is loaded. These come
+/// before the exception for stack taps, so that no translation can carry a
+/// slot's connection onto a network.
+// [spec:ars:req:network.isolation]
+fn network_rules(networks: &[Subnet]) -> String {
+    let mut rules = format!(
+        r#"    iifname "{TAP_PREFIX}*" oifname "{MESH_DEVICE}" drop
+    iifname "{MESH_DEVICE}" oifname "{TAP_PREFIX}*" drop
+"#
+    );
+    if !networks.is_empty() {
+        let subnets: Vec<String> = networks.iter().map(ToString::to_string).collect();
+        let subnets = subnets.join(", ");
+        rules += &format!(
+            r#"    iifname "{TAP_PREFIX}*" ip daddr {{ {subnets} }} drop
+    oifname "{TAP_PREFIX}*" ip saddr {{ {subnets} }} drop
+"#
+        );
+    }
+    rules
 }
 
 /// The stack table publishes a unit's ports on the host's own addresses,
@@ -316,26 +347,29 @@ fn disjoint(mut cidrs: Vec<Ipv4Cidr>) -> Vec<Ipv4Cidr> {
 /// revision of Arsonist on the same host brought up without that.
 // [spec:ars:req:host.network.destination-isolation]
 pub fn nft_ipv6_ruleset() -> String {
-    ipv6_drop_ruleset(NFT_TABLE, TAP_PREFIX)
+    let taps = format!("{TAP_PREFIX}*");
+    ipv6_drop_ruleset(NFT_TABLE, &[&taps])
 }
 
-/// The `ip6` table `table`, dropping all IPv6 into the host from taps named
-/// `tap_prefix*` and all IPv6 forwarded from or to them.
+/// The `ip6` table `table`, dropping all IPv6 into the host from the
+/// interfaces `devices` match and all IPv6 forwarded from or to them.
 // [spec:ars:req:host.network.destination-isolation]
-pub(crate) fn ipv6_drop_ruleset(table: &str, tap_prefix: &str) -> String {
+pub(crate) fn ipv6_drop_ruleset(table: &str, devices: &[&str]) -> String {
+    let (mut input, mut forward) = (String::new(), String::new());
+    for device in devices {
+        input += &format!("    iifname \"{device}\" drop\n");
+        forward += &format!("    iifname \"{device}\" drop\n    oifname \"{device}\" drop\n");
+    }
     format!(
         r#"table ip6 {table}
 delete table ip6 {table}
 table ip6 {table} {{
   chain input {{
     type filter hook input priority filter; policy accept;
-    iifname "{tap_prefix}*" drop
-  }}
+{input}  }}
   chain forward {{
     type filter hook forward priority filter; policy accept;
-    iifname "{tap_prefix}*" drop
-    oifname "{tap_prefix}*" drop
-  }}
+{forward}  }}
 }}
 "#
     )
@@ -419,12 +453,21 @@ fn has_docker_user_chain() -> bool {
         .succeeds()
 }
 
+/// `networks` are the subnets of the host's stack networks, which slots
+/// never reach.
 // [spec:ars:req:host.network.rule-lifecycle]
-pub fn network_up(subnet: Subnet, configured_uplink: Option<&str>) -> Result<()> {
+pub fn network_up(
+    subnet: Subnet,
+    configured_uplink: Option<&str>,
+    networks: &[Subnet],
+) -> Result<()> {
     crate::backend::Backend::Firecracker.check_host()?;
     let uplink = uplink(configured_uplink)?;
+    if uplink == MESH_DEVICE {
+        bail!("the uplink cannot be the mesh's device {MESH_DEVICE}");
+    }
     enable_ipv4_forwarding()?;
-    let mut rules = nft_ruleset(subnet, &uplink, &uplink_networks(&uplink)?);
+    let mut rules = nft_ruleset(subnet, &uplink, &uplink_networks(&uplink)?, networks);
     if host_has_ipv6() {
         rules.push_str(&nft_ipv6_ruleset());
     }
@@ -623,7 +666,7 @@ mod tests {
     // [spec:ars:req:host.network.forwarding/test]
     #[test]
     fn guests_only_go_out_through_the_uplink() {
-        let rules = nft_ruleset("172.30.0.0/16".parse().unwrap(), "vmbr0", &[]);
+        let rules = nft_ruleset("172.30.0.0/16".parse().unwrap(), "vmbr0", &[], &[]);
         assert!(rules.starts_with("table ip arsonist\ndelete table ip arsonist\n"));
         assert!(rules.contains(r#"iifname "arsonist*" oifname != "vmbr0" drop"#));
         assert!(rules.contains(r#"oifname "arsonist*" iifname != "vmbr0" drop"#));
@@ -633,7 +676,7 @@ mod tests {
     // [spec:ars:req:host.network.source-check/test]
     #[test]
     fn guests_only_send_from_their_own_address() {
-        let rules = nft_ruleset("172.30.0.0/16".parse().unwrap(), "vmbr0", &[]);
+        let rules = nft_ruleset("172.30.0.0/16".parse().unwrap(), "vmbr0", &[], &[]);
         let prerouting = chain(&rules, "prerouting");
         assert!(prerouting.contains("type filter hook prerouting priority raw;"));
         assert!(prerouting.contains(r#"iifname "arsonist*" fib saddr . iif oif missing drop"#));
@@ -654,7 +697,12 @@ mod tests {
     #[test]
     fn guests_reach_only_public_unicast_destinations() {
         let uplink_networks = cidrs(&["144.76.103.128/26", "192.168.1.0/24"]);
-        let rules = nft_ruleset("172.30.0.0/16".parse().unwrap(), "vmbr0", &uplink_networks);
+        let rules = nft_ruleset(
+            "172.30.0.0/16".parse().unwrap(),
+            "vmbr0",
+            &uplink_networks,
+            &[],
+        );
         assert!(
             chain(&rules, "prerouting")
                 .contains(r#"iifname "arsonist*" meta mark set meta mark & 0xefffffff"#)
@@ -716,26 +764,61 @@ mod tests {
     }
 
     // [spec:ars:req:host.network.stack-taps+1/test]
+    // [spec:ars:req:network.isolation/test]
     #[test]
     fn guests_reach_stack_units_only_through_translation() {
-        let rules = nft_ruleset("172.30.0.0/16".parse().unwrap(), "vmbr0", &[]);
+        let rules = nft_ruleset("172.30.0.0/16".parse().unwrap(), "vmbr0", &[], &[]);
         let forward: Vec<&str> = chain(&rules, "forward")
             .lines()
             .map(str::trim)
             .filter(|line| line.contains("arsonist") || line.contains("arsvc"))
             .collect();
         assert_eq!(
-            forward[..2],
+            forward[2..4],
             [
                 r#"iifname "arsonist*" oifname "arsvc*" ct status dnat ct direction original accept"#,
                 r#"iifname "arsvc*" oifname "arsonist*" ct status dnat ct direction reply accept"#,
             ]
         );
-        assert!(forward[2..].iter().all(|line| !line.contains("arsvc")));
+        assert!(forward[..2].iter().all(|line| line.ends_with(" drop")));
+        assert!(forward[4..].iter().all(|line| !line.contains("arsvc")));
         assert!(forward.contains(&r#"iifname "arsonist*" oifname != "vmbr0" drop"#));
         assert!(forward.contains(&r#"oifname "arsonist*" iifname != "vmbr0" drop"#));
         assert!(!chain(&rules, "input").contains("arsvc"));
         assert!(chain(&rules, "prerouting").contains("fib saddr . iif oif missing drop"));
+
+        // Nor any stack network or the mesh's device, with or without the
+        // stack table.
+        let networks: Vec<Subnet> = ["10.77.0.0/24", "10.79.0.0/24"]
+            .iter()
+            .map(|s| s.parse().unwrap())
+            .collect();
+        let with = nft_ruleset("172.30.0.0/16".parse().unwrap(), "vmbr0", &[], &networks);
+        let mesh = [
+            r#"iifname "arsonist*" oifname "arsmesh0" drop"#,
+            r#"iifname "arsmesh0" oifname "arsonist*" drop"#,
+        ];
+        let subnets = [
+            r#"iifname "arsonist*" ip daddr { 10.77.0.0/24, 10.79.0.0/24 } drop"#,
+            r#"oifname "arsonist*" ip saddr { 10.77.0.0/24, 10.79.0.0/24 } drop"#,
+        ];
+        let all_forward = |rules: &str| -> Vec<String> {
+            chain(rules, "forward")
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty() && !l.starts_with("type "))
+                .collect()
+        };
+        // Before the exception for stack taps, so that it cannot let a
+        // translated connection onto a network.
+        assert_eq!(all_forward(&rules)[..2], mesh);
+        assert_eq!(all_forward(&with)[..4], [&mesh[..], &subnets[..]].concat());
+        assert!(all_forward(&with)[4].contains("ct status dnat"));
+        // Nothing else changes.
+        assert_eq!(all_forward(&rules)[2..], all_forward(&with)[4..]);
+        for name in ["prerouting", "input", "postrouting"] {
+            assert_eq!(chain(&rules, name), chain(&with, name));
+        }
     }
 
     // [spec:ars:req:host.network.destination-isolation/test]

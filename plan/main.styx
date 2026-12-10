@@ -3826,6 +3826,28 @@ children (
                     main ([spec:ars:req:network.access] [spec:ars:req:network.isolation] [spec:ars:req:network.same-host])
                 }
                 deps (networks.config)
+                log (
+                    {
+                        at 2026-12-10T17:12:21.58667856Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-10T17:47:20.249252902Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "Seams for later nodes. Directory: the firewall reads other hosts' members from state_dir/stacks/directory.json, {\"<network>\": {\"<member>.<host>\": \"<address>\"}} (network::RemoteMembers, network::remote_members), re-checks each entry (host listed by the network and not this host, address a member address of that host's block) and makes rules only for resolved targets; the directory node may replace the storage but should keep handing apply() a RemoteMembers. Mesh: must check network::table_present() under the StacksLock before creating arsmesh0 (stack network down now refuses while arsmesh0 exists), and call network::mesh_routes_up(config) once the device is up; any ICMP it writes into arsmesh0 must carry a source inside a remote block of the same network (e.g. the unreachable destination), or the forward chain's reverse-path and same-network checks drop it. Guest/supervisor: network::member_routes_up routes a unit's network /32s to its tap right after tap_up in prepare()."
+                    }
+
+                    {
+                        at 2026-12-10T17:47:20.363737138Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Spec tension for the operator: stack.network.isolation (v0) says the firewall MUST drop traffic from a unit's tap whose IPv4 source is not the unit's guest address, but network.guest/network.access require a member to send from its network address on that tap. The firewall now admits exactly the unit's guest address plus its admitted network addresses per tap. Suggested amendment (+1): \"...whose IPv4 source is neither the unit's guest address nor one of its network addresses\", and \"unless a published port, a link, a network's links and served ports, or the unit's network mode allows it\". Likewise stack.network.modes+1 says private networks stay unreachable \"in both modes\"; networks (usually private subnets) are a separate path the modes do not open. Left unchanged here; rule bumps are the operator's call."
+                    }
+                )
             }
 
             {

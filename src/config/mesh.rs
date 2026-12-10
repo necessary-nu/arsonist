@@ -332,6 +332,13 @@ pub(super) fn validate(
 }
 
 impl Config {
+    /// Every network's subnet, whether or not the network lists this host:
+    /// what slots and sandbox runs must never reach.
+    // [spec:ars:req:network.isolation]
+    pub fn network_subnets(&self) -> Vec<Subnet> {
+        self.networks.values().map(|n| n.subnet).collect()
+    }
+
     /// This host's block in each network that lists it, by network.
     // [spec:ars:syn:network.definition]
     pub fn network_blocks(&self) -> BTreeMap<String, Subnet> {

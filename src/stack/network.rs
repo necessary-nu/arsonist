@@ -6,6 +6,9 @@
 //! Every base chain on a hook sees every packet and a drop anywhere is
 //! final, so this table drops whatever it does not accept to or from an
 //! `arsvc` tap, whatever other tables accept.
+//!
+//! It also confines the host's stack networks, with the rules
+//! [`super::networks`] makes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
@@ -15,13 +18,19 @@ use anyhow::{Context, Result, bail};
 use super::address::{Assignments, TAP_PREFIX, unit_address};
 use super::config::Stacks;
 use super::file::{NetworkMode, Stack, UnitKind};
+use super::host::MESH_DEVICE;
+use super::networks::{
+    MemberRules, NetworkRules, RemoteMembers, local_members, member_rules, mesh_mss_chain,
+    network_chains, network_forward_rules, network_input_rules, network_isolation_rules,
+    network_rules, remote_members, subnets, sync_routes,
+};
 use super::port::{PortProto, Protocol, Publish};
 use super::{StacksLock, registration};
 use crate::cmd::Cmd;
 use crate::config::Config;
-use crate::info;
 use crate::net::{self, DeniedDestinations, Subnet};
 use crate::sandbox::network::Ipv4Cidr;
+use crate::{info, warn};
 
 /// The name of the stack table in both the `ip` and `ip6` families.
 pub const TABLE: &str = "arsonist_stacks";
@@ -35,6 +44,8 @@ pub struct UnitRules {
     pub network: NetworkMode,
     pub publish: Vec<Publish>,
     pub links: Vec<LinkRules>,
+    /// Its memberships of the host's networks.
+    pub members: Vec<MemberRules>,
 }
 
 /// The ports one unit may open on a linked service.
@@ -78,7 +89,7 @@ pub fn check_published(candidate: &Stack, registered: &[Stack]) -> Result<()> {
     published(others.chain([candidate])).with_context(|| format!("stack {}", candidate.name))
 }
 
-fn address_of(
+pub(super) fn address_of(
     stacks: &Stacks,
     assignments: &Assignments,
     stack: &str,
@@ -121,13 +132,17 @@ fn link_rules(
 /// Every registered unit as the firewall sees it. Refuses registrations
 /// whose units lack an address or share one, link outside their stack, or
 /// publish the same host port, rather than load rules that would be wrong.
+/// `remote` holds what the directory resolved of other hosts' members.
 // [spec:ars:req:stack.network.rules]
 pub fn unit_rules(
-    stacks: &Stacks,
+    config: &Config,
     registered: &[Stack],
     assignments: &Assignments,
+    remote: &RemoteMembers,
 ) -> Result<Vec<UnitRules>> {
+    let stacks = config.stacks()?;
     published(registered)?;
+    let local = local_members(config, registered, assignments)?;
     let mut taps = BTreeSet::new();
     let mut units = vec![];
     for stack in registered {
@@ -143,6 +158,7 @@ pub fn unit_rules(
                 network: unit.network,
                 publish: unit.publish().to_vec(),
                 links: link_rules(stacks, assignments, stack, name)?,
+                members: member_rules(config, &local, remote, stack, name),
             });
         }
     }
@@ -150,14 +166,14 @@ pub fn unit_rules(
 }
 
 /// An nft match on one value or a set of them.
-fn one_or_set(items: &[String]) -> String {
+pub(super) fn one_or_set(items: &[String]) -> String {
     match items {
         [one] => one.clone(),
         _ => format!("{{ {} }}", items.join(", ")),
     }
 }
 
-fn quoted(names: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
+pub(super) fn quoted(names: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
     names
         .into_iter()
         .map(|name| format!("\"{}\"", name.as_ref()))
@@ -165,7 +181,7 @@ fn quoted(names: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
 }
 
 /// `tcp dport ...` and `udp dport ...` for the ports of each protocol.
-fn port_matches(ports: impl IntoIterator<Item = PortProto>) -> Vec<String> {
+pub(super) fn port_matches(ports: impl IntoIterator<Item = PortProto>) -> Vec<String> {
     let mut by_proto: BTreeMap<Protocol, BTreeSet<u16>> = BTreeMap::new();
     for port in ports {
         by_proto.entry(port.proto).or_default().insert(port.port);
@@ -184,21 +200,33 @@ fn egress(units: &[UnitRules]) -> impl Iterator<Item = &UnitRules> {
 }
 
 /// Before conntrack sees it, drops whatever a unit sends under a source
-/// other than its own guest address. The slot table's reverse-path check
-/// and mask cover any `arsvc` tap; the set binds each registered unit's tap
-/// to its address, so a tap no registered unit owns sends nothing at all.
+/// other than its own guest address or one of its network addresses. The
+/// reverse-path check and the mask hold for any `arsvc` tap, as in the slot
+/// table; network addresses are /32s anywhere in a block, so the mask spares
+/// the networks' subnets. The set binds each registered unit's tap to its
+/// addresses, so a tap no registered unit owns sends nothing at all.
 // [spec:ars:req:stack.network.isolation]
-fn source_check_rules(units: &[UnitRules]) -> String {
+// [spec:ars:req:network.access]
+fn source_check_rules(units: &[UnitRules], networks: &[NetworkRules]) -> String {
     if units.is_empty() {
         return format!("    iifname \"{TAP_PREFIX}*\" drop\n");
     }
-    let owners: Vec<String> = units
-        .iter()
-        .map(|u| format!("\"{}\" . {}", u.tap, u.guest))
-        .collect();
+    let mut owners = vec![];
+    for unit in units {
+        owners.push(format!("\"{}\" . {}", unit.tap, unit.guest));
+        for member in &unit.members {
+            owners.push(format!("\"{}\" . {}", unit.tap, member.address));
+        }
+    }
+    let spared = match subnets(networks).as_slice() {
+        [] => String::new(),
+        subnets => format!(" ip saddr != {}", one_or_set(subnets)),
+    };
     format!(
-        "{}    iifname \"{TAP_PREFIX}*\" iifname . ip saddr != {{ {} }} drop\n",
-        net::source_check_rules(TAP_PREFIX),
+        r#"    iifname "{TAP_PREFIX}*" fib saddr . iif oif missing drop
+    iifname "{TAP_PREFIX}*"{spared} ip saddr & 0.0.0.3 != 0.0.0.2 drop
+    iifname "{TAP_PREFIX}*" iifname . ip saddr != {{ {} }} drop
+"#,
         owners.join(", ")
     )
 }
@@ -305,24 +333,30 @@ fn egress_rules(
 /// to a unit whose tap is down is not routed out of the uplink), and
 /// anything a unit receives comes in where its source routes back to, so
 /// that no one outside can inject into a unit's connections under a unit's,
-/// slot's or client's address. Then replies, links and published ports;
-/// then egress; then nothing else to or from a unit's tap.
+/// slot's or client's address. The networks' isolation holds as absolutely.
+/// Then replies; then networks, which keep their addresses to themselves;
+/// then links and published ports; then egress; then nothing else to or
+/// from a unit's tap.
 // [spec:ars:req:stack.network.isolation]
+// [spec:ars:req:network.isolation]
 fn forward_rules(
     subnet: Subnet,
     uplink: &str,
     uplink_networks: &[Ipv4Cidr],
+    networks: &[NetworkRules],
     units: &[UnitRules],
 ) -> String {
     format!(
         r#"    ip saddr {subnet} iifname != "{TAP_PREFIX}*" drop
     ip daddr {subnet} oifname != "{TAP_PREFIX}*" drop
     oifname "{TAP_PREFIX}*" fib saddr . iif oif missing drop
-    iifname "{TAP_PREFIX}*" ct state established,related accept
+{}    iifname "{TAP_PREFIX}*" ct state established,related accept
     oifname "{TAP_PREFIX}*" ct state established,related accept
-{}{}{}    iifname "{TAP_PREFIX}*" drop
+{}{}{}{}    iifname "{TAP_PREFIX}*" drop
     oifname "{TAP_PREFIX}*" drop
 "#,
+        network_isolation_rules(networks),
+        network_forward_rules(networks),
         link_forward_rules(units),
         published_forward_rules(uplink, units),
         egress_rules(subnet, uplink, uplink_networks, units),
@@ -349,10 +383,12 @@ fn masquerade_rules(uplink: &str, units: &[UnitRules]) -> String {
 /// host itself answers a unit only on connections it opened.
 // [spec:ars:req:stack.network.rules]
 // [spec:ars:req:stack.network.isolation]
+// [spec:ars:req:network.isolation]
 pub fn stack_ruleset(
     subnet: Subnet,
     uplink: &str,
     uplink_networks: &[Ipv4Cidr],
+    networks: &[NetworkRules],
     units: &[UnitRules],
 ) -> String {
     format!(
@@ -365,12 +401,12 @@ table ip {TABLE} {{
   chain publish {{
     type nat hook prerouting priority dstnat; policy accept;
 {}  }}
-  chain forward {{
+{}{}  chain forward {{
     type filter hook forward priority filter; policy accept;
 {}  }}
   chain input {{
     type filter hook input priority filter; policy accept;
-    iifname "{TAP_PREFIX}*" ct state established,related accept
+{}    iifname "{TAP_PREFIX}*" ct state established,related accept
     iifname "{TAP_PREFIX}*" drop
   }}
   chain postrouting {{
@@ -378,21 +414,28 @@ table ip {TABLE} {{
 {}  }}
 }}
 "#,
-        source_check_rules(units),
+        source_check_rules(units, networks),
         publish_rules(uplink, units),
-        forward_rules(subnet, uplink, uplink_networks, units),
+        network_chains(networks, units),
+        mesh_mss_chain(networks),
+        forward_rules(subnet, uplink, uplink_networks, networks, units),
+        network_input_rules(networks),
         masquerade_rules(uplink, units),
     )
 }
 
+/// No IPv6 to or from a unit's tap or the mesh's device: networks are
+/// IPv4 only.
 // [spec:ars:req:stack.network.modes+1]
+// [spec:ars:req:network.isolation]
 pub fn stack_ipv6_ruleset() -> String {
-    net::ipv6_drop_ruleset(TABLE, TAP_PREFIX)
+    let taps = format!("{TAP_PREFIX}*");
+    net::ipv6_drop_ruleset(TABLE, &[&taps, MESH_DEVICE])
 }
 
 /// The uplink's name goes into the rules as a string. Refuses one that a
-/// tap pattern would also match, or that holds anything but the characters
-/// interface names are made of.
+/// tap pattern would also match, the mesh's device, or one that holds
+/// anything but the characters interface names are made of.
 fn check_uplink(uplink: &str) -> Result<()> {
     let plain = !uplink.is_empty()
         && uplink.len() <= 15
@@ -405,24 +448,36 @@ fn check_uplink(uplink: &str) -> Result<()> {
     if uplink.starts_with(TAP_PREFIX) || uplink.starts_with(net::TAP_PREFIX) {
         bail!("the uplink {uplink} is named like a VM tap");
     }
+    if uplink == MESH_DEVICE {
+        bail!("the uplink cannot be the mesh's device {MESH_DEVICE}");
+    }
     Ok(())
 }
 
 /// Replaces the stack table with the rules for every registered unit.
 /// `stack up` and `stack down` call it while still holding the lock they
-/// changed the registrations under.
+/// changed the registrations under. Once the table is in place, it routes
+/// the network addresses of members whose taps exist to those taps, and
+/// other hosts' blocks to the mesh's device if it exists. A route it
+/// cannot add is only reported: the table already matches the
+/// registrations, and a missing route only leaves traffic dropped.
 // [spec:ars:req:stack.network.rules]
+// [spec:ars:req:network.access]
 pub fn apply(lock: &StacksLock, config: &Config) -> Result<()> {
     crate::backend::Backend::Firecracker.check_host()?;
     let stacks = config.stacks()?;
     let uplink = net::uplink(config.network.uplink.as_deref())?;
     check_uplink(&uplink)?;
     let registered = registration::load_all(lock)?;
-    let units = unit_rules(stacks, &registered, &Assignments::load(lock)?)?;
+    let assignments = Assignments::load(lock)?;
+    let remote = remote_members(lock)?;
+    let units = unit_rules(config, &registered, &assignments, &remote)?;
+    let networks = network_rules(config);
     let mut rules = stack_ruleset(
         stacks.subnet,
         &uplink,
         &net::uplink_networks(&uplink)?,
+        &networks,
         &units,
     );
     if net::host_has_ipv6() {
@@ -433,6 +488,9 @@ pub fn apply(lock: &StacksLock, config: &Config) -> Result<()> {
         "stack firewall loaded for {} unit(s), out through {uplink}",
         units.len()
     );
+    if let Err(e) = sync_routes(config, &units) {
+        warn!("stack networks: {e:#}");
+    }
     Ok(())
 }
 
@@ -445,31 +503,35 @@ pub fn up(config: &Config) -> Result<()> {
     net::enable_ipv4_forwarding()
 }
 
-fn stack_taps(links: &str) -> Vec<String> {
+/// The units' taps and the mesh's device among `ip -o link show`'s
+/// devices: those only this table confines.
+pub(super) fn guarded_devices(links: &str) -> Vec<String> {
     links
         .lines()
         .filter_map(|line| line.split_whitespace().nth(1))
         .map(|name| name.trim_end_matches(':'))
         .map(|name| name.split('@').next().unwrap_or(name))
-        .filter(|name| super::host::is_stack_tap(name))
+        .filter(|name| super::host::is_stack_tap(name) || *name == MESH_DEVICE)
         .map(String::from)
         .collect()
 }
 
 /// `stack network down`: removes the stack table. Without it a unit's tap
-/// would reach the host, other units and the uplink unchecked, so it
-/// refuses while any unit's tap exists.
+/// would reach the host, other units and the uplink unchecked, and the
+/// mesh's device would forward whatever another host sent, so it refuses
+/// while any unit's tap or the mesh's device exists.
 // [spec:ars:req:stack.network.rules]
 // [spec:ars:req:stack.network.isolation]
+// [spec:ars:req:network.isolation]
 pub fn down(config: &Config) -> Result<()> {
     crate::backend::Backend::Firecracker.check_host()?;
     let _lock = StacksLock::acquire(&config.state_dir)?;
     let links = Cmd::new("ip").args(["-o", "link", "show"]).run()?.stdout;
-    let taps = stack_taps(&links);
-    if !taps.is_empty() {
+    let devices = guarded_devices(&links);
+    if !devices.is_empty() {
         bail!(
-            "stack units still have taps ({}); stop them before removing the stack firewall",
-            taps.join(", ")
+            "stack units' taps or the mesh's device still exist ({}); stop them before removing the stack firewall",
+            devices.join(", ")
         );
     }
     for family in ["ip", "ip6"] {
@@ -482,10 +544,11 @@ pub fn down(config: &Config) -> Result<()> {
 }
 
 /// Whether the stack table is loaded, with its IPv6 counterpart on a host
-/// with IPv6. A unit must not boot without it; anything `nft` cannot
-/// confirm counts as absent. `down` checks for taps and removes the table
-/// under the [`StacksLock`], so a unit must hold that lock from this check
-/// until its tap is up, or the table may go between the two.
+/// with IPv6. A unit must not boot without it, nor the mesh bring up its
+/// device; anything `nft` cannot confirm counts as absent. `down` checks
+/// for taps and the mesh's device and removes the table under the
+/// [`StacksLock`], so either must hold that lock from this check until its
+/// device is up, or the table may go between the two.
 // [spec:ars:req:stack.network.rules]
 pub fn table_present() -> Result<bool> {
     let families: &[&str] = if net::host_has_ipv6() {
@@ -510,14 +573,16 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::stack::testing::{DIGEST, Rng, cicada};
+    use crate::stack::testing::{DIGEST, Rng, chain, cicada};
+
+    /// A stacks host with no mesh or networks.
+    fn plain_host() -> Config {
+        let text = format!("[stacks]\nkernel = \"kernel@{DIGEST}\"\n");
+        Config::parse(&text, Path::new("c.toml"), 16).unwrap()
+    }
 
     fn host() -> Stacks {
-        let text = format!("[stacks]\nkernel = \"kernel@{DIGEST}\"\n");
-        Config::parse(&text, Path::new("c.toml"), 16)
-            .unwrap()
-            .stacks
-            .unwrap()
+        plain_host().stacks.unwrap()
     }
 
     fn parse(text: &str) -> Stack {
@@ -530,24 +595,12 @@ mod tests {
         for stack in stacks {
             assignments.register(stack, host().subnet).unwrap();
         }
-        unit_rules(&host(), stacks, &assignments).unwrap()
+        unit_rules(&plain_host(), stacks, &assignments, &RemoteMembers::new()).unwrap()
     }
 
     fn ruleset(units: &[UnitRules]) -> String {
         let uplink_networks = ["144.76.103.128/26".parse().unwrap()];
-        stack_ruleset(host().subnet, "vmbr0", &uplink_networks, units)
-    }
-
-    fn chain<'a>(rules: &'a str, name: &str) -> Vec<&'a str> {
-        rules
-            .split_once(&format!("chain {name} {{"))
-            .and_then(|(_, rest)| rest.split_once("\n  }"))
-            .map(|(chain, _)| chain)
-            .unwrap_or_else(|| panic!("no {name} chain in {rules}"))
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with("type "))
-            .collect()
+        stack_ruleset(host().subnet, "vmbr0", &uplink_networks, &[], units)
     }
 
     fn one_service(name: &str, fields: &str) -> Stack {
@@ -576,6 +629,8 @@ mod tests {
                 r#"ip saddr 172.31.0.0/24 iifname != "arsvc*" drop"#,
                 r#"ip daddr 172.31.0.0/24 oifname != "arsvc*" drop"#,
                 r#"oifname "arsvc*" fib saddr . iif oif missing drop"#,
+                r#"iifname "arsmesh0" drop"#,
+                r#"oifname "arsmesh0" drop"#,
                 r#"iifname "arsvc*" ct state established,related accept"#,
                 r#"oifname "arsvc*" ct state established,related accept"#,
                 r#"iifname "arsvc2" oifname "arsvc0" ip daddr 172.31.0.2 tcp dport 4500 ct state new accept"#,
@@ -635,6 +690,7 @@ mod tests {
         assert_eq!(
             chain(&rules, "input"),
             [
+                r#"iifname "arsmesh0" drop"#,
                 r#"iifname "arsvc*" ct state established,related accept"#,
                 r#"iifname "arsvc*" drop"#,
             ]
@@ -807,12 +863,18 @@ mod tests {
         stack.services["a"].links.insert("j".into(), link.clone());
         let e = format!(
             "{:#}",
-            unit_rules(&host(), std::slice::from_ref(&stack), &assignments).unwrap_err()
+            unit_rules(
+                &plain_host(),
+                std::slice::from_ref(&stack),
+                &assignments,
+                &RemoteMembers::new()
+            )
+            .unwrap_err()
         );
         assert!(e.contains("s:a links to j"), "{e}");
         stack.services["a"].links.shift_remove("j");
         stack.services["a"].links.insert("elsewhere".into(), link);
-        assert!(unit_rules(&host(), &[stack], &assignments).is_err());
+        assert!(unit_rules(&plain_host(), &[stack], &assignments, &RemoteMembers::new()).is_err());
     }
 
     // [spec:ars:req:stack.network.publish/test]
@@ -867,7 +929,8 @@ mod tests {
         for s in [&web, &clash] {
             assignments.register(s, host().subnet).unwrap();
         }
-        assert!(unit_rules(&host(), &[web, clash], &assignments).is_err());
+        let none = RemoteMembers::new();
+        assert!(unit_rules(&plain_host(), &[web, clash], &assignments, &none).is_err());
     }
 
     // [spec:ars:req:stack.network.modes+1/test]
@@ -918,10 +981,18 @@ mod tests {
 
         let v6 = stack_ipv6_ruleset();
         assert!(v6.starts_with("table ip6 arsonist_stacks\ndelete table ip6 arsonist_stacks\n"));
-        assert_eq!(chain(&v6, "input"), [r#"iifname "arsvc*" drop"#]);
+        assert_eq!(
+            chain(&v6, "input"),
+            [r#"iifname "arsvc*" drop"#, r#"iifname "arsmesh0" drop"#]
+        );
         assert_eq!(
             chain(&v6, "forward"),
-            [r#"iifname "arsvc*" drop"#, r#"oifname "arsvc*" drop"#]
+            [
+                r#"iifname "arsvc*" drop"#,
+                r#"oifname "arsvc*" drop"#,
+                r#"iifname "arsmesh0" drop"#,
+                r#"oifname "arsmesh0" drop"#
+            ]
         );
     }
 
@@ -940,7 +1011,13 @@ mod tests {
         let mut assignments = Assignments::default();
         let e = format!(
             "{:#}",
-            unit_rules(&host(), std::slice::from_ref(&stack), &assignments).unwrap_err()
+            unit_rules(
+                &plain_host(),
+                std::slice::from_ref(&stack),
+                &assignments,
+                &RemoteMembers::new()
+            )
+            .unwrap_err()
         );
         assert!(e.contains("cicada:fdb has no address"), "{e}");
         assignments.register(&stack, host().subnet).unwrap();
@@ -956,7 +1033,13 @@ mod tests {
         };
         let e = format!(
             "{:#}",
-            unit_rules(&host(), &[only_fdb(&stack), only_fdb(&copy)], &shared).unwrap_err()
+            unit_rules(
+                &plain_host(),
+                &[only_fdb(&stack), only_fdb(&copy)],
+                &shared,
+                &RemoteMembers::new()
+            )
+            .unwrap_err()
         );
         assert!(
             e.contains("copy:fdb shares arsvc0 with another unit"),
@@ -970,6 +1053,7 @@ mod tests {
             "",
             "arsvc0",
             "arsonist",
+            "arsmesh0",
             "a\"b",
             "has space",
             "sixteen-chars-xx",
@@ -982,7 +1066,9 @@ mod tests {
                      7: arsvc0@if6: <BROADCAST,UP> mtu 1500\n\
                      9: arsvc12: <NO-CARRIER,BROADCAST,UP> mtu 1500\n\
                      10: arsvcx: <BROADCAST> mtu 1500\n\
-                     11: arsonist3: <BROADCAST> mtu 1500\n";
-        assert_eq!(stack_taps(links), ["arsvc0", "arsvc12"]);
+                     11: arsonist3: <BROADCAST> mtu 1500\n\
+                     12: arsmesh0: <POINTOPOINT,NOARP,UP> mtu 1420\n\
+                     13: arsmesh01: <POINTOPOINT> mtu 1420\n";
+        assert_eq!(guarded_devices(links), ["arsvc0", "arsvc12", "arsmesh0"]);
     }
 }
