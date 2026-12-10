@@ -21,15 +21,11 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc::Receiver,
     },
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
 
 #[cfg(unix)]
 use crate::sandbox::io::{
@@ -45,9 +41,9 @@ use crate::{
     backend::Backend,
     config::{Config, IoEngine, check_guest_path, validate_vm_memory_mib, validate_vm_vcpus},
     sandbox::{
-        io::{BridgeSpec, ResolvedBridge, resolve_bridges},
-        network::{NetworkMode, ResolvedNetwork},
-        trust::{Scope, Tenant},
+        io::{ResolvedBridge, resolve_bridges},
+        network::ResolvedNetwork,
+        trust::Scope,
         volumes::{VolumeMount, VolumeStore, validate_name},
     },
 };
@@ -148,22 +144,9 @@ impl SlotLease {
     }
 }
 
-// [spec:ars:req:sandbox.run]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InlineFile {
-    pub guest_path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_base64: Option<String>,
-    #[serde(default = "default_file_mode")]
-    pub mode: u32,
-}
-
-fn default_file_mode() -> u32 {
-    0o644
-}
+pub use arsonist_client::{
+    ActiveRunInfo, InlineFile, OutputSink, RunIo, RunOutcome, RunRequest, StdinInput,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedFile {
@@ -172,91 +155,25 @@ pub struct DecodedFile {
     pub mode: u32,
 }
 
-impl InlineFile {
-    pub fn decode(&self) -> Result<DecodedFile> {
+/// An inline file's bytes, once its guest path is one the backend can
+/// write.
+// [spec:ars:req:sandbox.run]
+pub trait DecodeInlineFile {
+    fn decode(&self) -> Result<DecodedFile> {
         self.decode_for(Backend::Firecracker)
     }
 
-    pub fn decode_for(&self, backend: Backend) -> Result<DecodedFile> {
+    fn decode_for(&self, backend: Backend) -> Result<DecodedFile>;
+}
+
+impl DecodeInlineFile for InlineFile {
+    fn decode_for(&self, backend: Backend) -> Result<DecodedFile> {
         check_guest_path(backend, &self.guest_path, "files.guest_path")?;
-        let data = match (&self.content, &self.content_base64) {
-            (Some(text), None) => text.as_bytes().to_vec(),
-            (None, Some(b64)) => STANDARD
-                .decode(b64)
-                .with_context(|| format!("decoding base64 content for {}", self.guest_path))?,
-            (Some(_), Some(_)) => {
-                bail!(
-                    "file {:?}: set content or content_base64, not both",
-                    self.guest_path
-                )
-            }
-            (None, None) => {
-                bail!(
-                    "file {:?}: content or content_base64 is required",
-                    self.guest_path
-                )
-            }
-        };
         Ok(DecodedFile {
             guest_path: self.guest_path.clone(),
-            data,
+            data: self.data()?,
             mode: self.mode & 0o7777,
         })
-    }
-}
-
-// [spec:ars:req:sandbox.run]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunRequest {
-    pub image: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<Vec<String>>,
-    #[serde(default)]
-    pub env: IndexMap<String, String>,
-    #[serde(default)]
-    pub files: Vec<InlineFile>,
-    #[serde(default)]
-    pub volumes: Vec<VolumeMount>,
-    #[serde(default)]
-    pub bridges: Vec<BridgeSpec>,
-    #[serde(default)]
-    pub network: NetworkMode,
-    #[serde(default = "default_stdio")]
-    pub stdio: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vcpus: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory_mib: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout_secs: Option<u64>,
-}
-
-fn default_stdio() -> bool {
-    true
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StdinInput {
-    Data(Vec<u8>),
-    Eof,
-}
-
-pub type OutputSink = Box<dyn FnMut(&[u8]) + Send>;
-
-pub struct RunIo {
-    pub stdin: Option<Receiver<StdinInput>>,
-    pub on_stdout: OutputSink,
-    pub on_stderr: OutputSink,
-}
-
-impl RunIo {
-    pub fn discard() -> Self {
-        Self {
-            stdin: None,
-            on_stdout: Box::new(|_| {}),
-            on_stderr: Box::new(|_| {}),
-        }
     }
 }
 
@@ -281,25 +198,6 @@ impl CancelToken {
     pub fn is_forced(&self) -> bool {
         self.force.load(Ordering::Acquire)
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunOutcome {
-    pub exit_code: i32,
-    pub timed_out: bool,
-    pub cancelled: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActiveRunInfo {
-    pub id: String,
-    pub image: String,
-    pub slot: String,
-    pub started_at_unix: u64,
-    /// The daemon peer that started the run, unless a system principal or
-    /// trusted peer did.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<Tenant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1209,8 +1107,15 @@ fn run_exit_code(
 mod tests {
     use std::path::Path;
 
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use indexmap::IndexMap;
+
     use super::*;
-    use crate::sandbox::io::GuestEndpoint;
+    use crate::sandbox::{
+        io::{BridgeSpec, GuestEndpoint},
+        network::NetworkMode,
+        trust::Tenant,
+    };
 
     fn sample_config() -> Config {
         Config::parse(
@@ -1324,7 +1229,6 @@ memory = "2G"
     fn request_validation_checks_sandbox_limits() {
         let cfg = sample_config();
         let valid = RunRequest {
-            image: "ghcr.io/example/worker:latest".into(),
             command: Some(vec!["/bin/sh".into(), "-c".into(), "echo hi".into()]),
             env: IndexMap::from([("A".into(), "1".into())]),
             files: vec![
@@ -1358,10 +1262,10 @@ memory = "2G"
                 guest: GuestEndpoint::Tcp { port: 4400 },
             }],
             network: NetworkMode::None,
-            stdio: true,
             vcpus: Some(2),
             memory_mib: Some(512),
             timeout_secs: Some(30),
+            ..RunRequest::new("ghcr.io/example/worker:latest")
         };
         let out = validate_request(&cfg, &valid).unwrap();
         assert_eq!(out.files[0].data, b"hello");

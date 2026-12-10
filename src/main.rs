@@ -581,7 +581,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 .collect::<Result<Vec<_>>>()?;
             let network: NetworkMode = sandbox_cli::parse_network_arg(&network)?;
             let request = RunRequest {
-                image,
                 command: (!command.is_empty()).then_some(command),
                 env,
                 files,
@@ -592,6 +591,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 vcpus,
                 memory_mib,
                 timeout_secs: timeout,
+                ..RunRequest::new(image)
             };
             let code = sandbox_cli::run_command(&cli.config, socket.as_deref(), direct, request)?;
             return Ok(ExitCode::from(code.clamp(0, 255) as u8));

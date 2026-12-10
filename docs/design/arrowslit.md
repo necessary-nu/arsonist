@@ -138,11 +138,12 @@ ones; nothing is deleted.
     creation.
   - `hcn.rs`: `computenetwork.dll` (HNS) NAT network and VFP endpoint lifecycle.
   - `hv_socket.rs`: `AF_HYPERV` socket primitives (`HV_GUID_VSOCK_TEMPLATE`).
-  - `pipe.rs`: SDDL-protected `FILE_FLAG_OVERLAPPED` full-duplex named pipe
-    server/client (`OverlappedPipe`) for `arsonist serve`.
   - `job.rs`: Windows Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) for
     guest process-tree teardown.
   - `event_log.rs`: Windows Application Event Log reporting.
+- `crates/arsonist-client/src/pipe.rs`: SDDL-protected `FILE_FLAG_OVERLAPPED`
+  full-duplex named pipe server/client (`OverlappedPipe`) for `arsonist serve`
+  and its clients.
 - `src/windows/`: Arsonist's Windows platform adapter:
   - `runtime.rs`: `Runtime` and `Boot` implementations for `WindowsContainer`
     and `WindowsHyperv`, driven by `src/slot/supervisor.rs`.

@@ -1,7 +1,10 @@
-use std::io::Cursor;
+use std::{io::Cursor, path::Path};
 
 use super::*;
+#[cfg(windows)]
+use crate::sandbox::daemon::Client;
 use crate::sandbox::daemon::{Limits, tests::sample_request};
+use crate::sandbox::io::read_frame;
 use crate::sandbox::{
     runtime::{ActiveRunInfo, RunOutcome},
     volumes::VolumeInfo,
@@ -101,12 +104,6 @@ impl Hangup for SharedBuf {
 
 impl WriteTimeout for SharedBuf {
     fn set_write_timeout(&mut self, _: Option<Duration>) {}
-}
-
-impl<T> ReadTimeout for Cursor<T> {
-    fn set_read_timeout(&mut self, _: Option<Duration>) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 /// A peer sending one byte every 20 ms: every read succeeds well within
@@ -340,8 +337,8 @@ impl Daemon {
         Client::new(self.pipe.clone())
     }
 
-    fn connect(&self) -> arrowslit::pipe::OverlappedPipe {
-        arrowslit::pipe::open_pipe(&self.pipe, 5_000).unwrap()
+    fn connect(&self) -> arsonist_client::pipe::OverlappedPipe {
+        arsonist_client::pipe::open_pipe(&self.pipe, 5_000).unwrap()
     }
 }
 
@@ -460,7 +457,7 @@ fn pipe_daemon_refuses_excess_connections_until_places_free() {
 #[test]
 fn pipe_daemon_refuses_a_name_already_taken() {
     let pipe = unique_pipe();
-    let _squatter = arrowslit::pipe::PipeListener::bind(&pipe, "D:P(A;;GA;;;BA)").unwrap();
+    let _squatter = arsonist_client::pipe::PipeListener::bind(&pipe, "D:P(A;;GA;;;BA)").unwrap();
     let access = Access {
         allowed_sids: vec![],
         trust: crate::config::DaemonTrust::PerPeer,
@@ -498,11 +495,8 @@ fn pipe_daemon_stops_without_waiting_for_a_client() {
 #[test]
 fn pipe_client_gives_up_on_silent_servers() {
     let pipe = unique_pipe();
-    let mut silent = arrowslit::pipe::PipeListener::bind(&pipe, "D:P(A;;GA;;;BA)").unwrap();
-    let client = Client {
-        socket: pipe,
-        answer_within: Duration::from_millis(300),
-    };
+    let mut silent = arsonist_client::pipe::PipeListener::bind(&pipe, "D:P(A;;GA;;;BA)").unwrap();
+    let client = Client::new(pipe).answer_within(Duration::from_millis(300));
     let asking = thread::spawn(move || {
         let started = std::time::Instant::now();
         (client.health(), started.elapsed())
@@ -525,8 +519,8 @@ fn pipe_client_gives_up_on_silent_servers() {
 fn own_sid() -> String {
     let pipe = unique_pipe();
     let _listener =
-        arrowslit::pipe::PipeListener::bind(&pipe, "D:P(A;;GA;;;BA)(A;;GA;;;OW)").unwrap();
-    let client = arrowslit::pipe::open_pipe(&pipe, 1_000).unwrap();
+        arsonist_client::pipe::PipeListener::bind(&pipe, "D:P(A;;GA;;;BA)(A;;GA;;;OW)").unwrap();
+    let client = arsonist_client::pipe::open_pipe(&pipe, 1_000).unwrap();
     client.server_identity().unwrap().process.unwrap().sid
 }
 
@@ -538,7 +532,7 @@ fn pipe_client_sends_nothing_to_other_servers() {
     // Owned by this process's user, as the pipe of anyone who is not an
     // elevated administrator would be.
     let sddl = format!("O:{}D:P(A;;GA;;;BA)(A;;GA;;;OW)", own_sid());
-    let mut squatter = arrowslit::pipe::PipeListener::bind(&pipe, &sddl).unwrap();
+    let mut squatter = arsonist_client::pipe::PipeListener::bind(&pipe, &sddl).unwrap();
     // Listening before the client comes, so that what it sends is kept.
     assert!(
         squatter

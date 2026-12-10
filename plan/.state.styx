@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T17:08:36.385027424Z
+last_sync_at 2026-12-10T17:45:43.897251457Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -680,6 +680,13 @@ impl_evidence (
     ), covered_claims (
         {impl_name main, rule crabapple.guest.job}
     )}
+    {id daemon-api.client, covered_rules (
+        sandbox.client
+    ), covered_claims (
+        {impl_name main, rule sandbox.client}
+    ), rule_versions_seen (
+        {id sandbox.client, version 0}
+    )}
     {id guest-init.binary, covered_rules (
         runtime.boot.init-scope
     ), covered_claims (
@@ -1187,21 +1194,18 @@ impl_evidence (
         host.config.pool-table
         stack.address
         stack.file
-        stack.file.syntax
         stack.grants
         stack.host
     ), covered_claims (
         {impl_name main, rule host.config.pool-table}
         {impl_name main, rule stack.address}
         {impl_name main, rule stack.file}
-        {impl_name main, rule stack.file.syntax}
         {impl_name main, rule stack.grants}
         {impl_name main, rule stack.host}
     ), rule_versions_seen (
         {id host.config.pool-table, version 2}
         {id stack.address, version 0}
         {id stack.file, version 0}
-        {id stack.file.syntax, version 0}
         {id stack.grants, version 0}
         {id stack.host, version 0}
     )}

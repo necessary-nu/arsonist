@@ -283,7 +283,8 @@ fn spawn_hv_ssh_listener(
                 Ok(hv) => {
                     let pipe = pipe_name.clone();
                     thread::spawn(move || {
-                        let Ok(mut agent_r) = arrowslit::pipe::open_pipe(Path::new(&pipe), 5_000)
+                        let Ok(mut agent_r) =
+                            arsonist_client::pipe::open_pipe(Path::new(&pipe), 5_000)
                         else {
                             return;
                         };

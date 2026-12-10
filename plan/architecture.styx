@@ -77,7 +77,7 @@ elements (
             [spec:ars:req:sandbox.daemon.trust-domain]
             [spec:ars:req:sandbox.daemon.admission]
         )
-        depends_on ([arch:ars:images] [arch:ars:linux-runtime] [arch:ars:signing] [arch:ars:network])
+        depends_on ([arch:ars:images] [arch:ars:linux-runtime] [arch:ars:signing] [arch:ars:network] [arch:ars:client])
         decisions ([dec:ars:macos-backend])
     }
     {
@@ -165,7 +165,7 @@ elements (
             [spec:ars:req:arrowslit.sandbox.io]
             [spec:ars:req:arrowslit.snapshot]
         )
-        depends_on ([arch:ars:control] [arch:ars:configuration] [arch:ars:images] [arch:ars:signing] [arch:ars:arrowslit] [arch:ars:windows-guest])
+        depends_on ([arch:ars:control] [arch:ars:configuration] [arch:ars:images] [arch:ars:signing] [arch:ars:arrowslit] [arch:ars:windows-guest] [arch:ars:client])
         decisions ([dec:ars:windows-backend])
     }
     {
@@ -233,6 +233,15 @@ elements (
         )
         depends_on ([arch:ars:configuration] [arch:ars:stacks] [arch:ars:network])
         decisions ([dec:ars:stack-networks])
+    }
+    {
+        id [arch:ars:client]
+        name "Sandbox daemon client"
+        kind @boundary
+        lifecycle @provisional
+        exposes (crates/arsonist-client/)
+        owns ([spec:ars:def:sandbox.client] [spec:ars:req:sandbox.daemon.server-identity])
+        depends_on ([arch:ars:linux-runtime])
     }
     {
         id [arch:ars:guest-init]

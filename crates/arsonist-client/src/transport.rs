@@ -1,0 +1,116 @@
+//! Reads with a deadline, over the daemon's Unix socket or named pipe; the
+//! daemon bounds a request with them, and the client an answer.
+
+use std::{
+    io::{self, Read},
+    path::Path,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Result, ensure};
+
+/// Whether `path` names one named pipe on this machine, `\\.\pipe\<name>`.
+// [spec:ars:req:arrowslit.sandbox.daemon]
+pub fn validate_pipe_path(path: &Path) -> Result<()> {
+    let raw = path.to_string_lossy();
+    let suffix = raw
+        .strip_prefix(r"\\.\pipe\")
+        .ok_or_else(|| anyhow::anyhow!("named pipe {raw:?} must start with \\\\.\\pipe\\"))?;
+    ensure!(
+        !suffix.is_empty() && !suffix.contains('\\') && !suffix.contains('/'),
+        "named pipe {raw:?} must name one pipe under \\\\.\\pipe\\"
+    );
+    Ok(())
+}
+
+pub trait ReadTimeout {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()>;
+}
+
+#[cfg(unix)]
+impl ReadTimeout for std::os::unix::net::UnixStream {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        std::os::unix::net::UnixStream::set_read_timeout(self, timeout)
+    }
+}
+
+#[cfg(windows)]
+impl ReadTimeout for crate::pipe::OverlappedPipe {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        crate::pipe::OverlappedPipe::set_read_timeout(self, timeout);
+        Ok(())
+    }
+}
+
+/// Bytes in memory never keep a read waiting.
+impl<T: AsRef<[u8]>> ReadTimeout for io::Cursor<T> {
+    fn set_read_timeout(&mut self, _: Option<Duration>) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Reads that fail once a deadline passes. Each read waits only for what is
+/// left of it, so a peer trickling one byte at a time cannot stretch it.
+// [spec:ars:req:sandbox.daemon.admission]
+// [spec:ars:req:sandbox.daemon.pipe-identity]
+pub struct Deadline<R> {
+    inner: R,
+    until: Option<Instant>,
+    late: &'static str,
+}
+
+impl<R: ReadTimeout> Deadline<R> {
+    /// Reads that fail with `late`, as `io::ErrorKind::TimedOut`, once
+    /// `within` has passed.
+    pub fn new(inner: R, within: Duration, late: &'static str) -> Self {
+        Self {
+            inner,
+            until: Some(Instant::now() + within),
+            late,
+        }
+    }
+
+    /// Lift the deadline once what it bounds is in: a run's stdin or output
+    /// may idle for as long as the run does.
+    pub fn lift(&mut self) -> io::Result<()> {
+        self.until = None;
+        self.inner.set_read_timeout(None)
+    }
+}
+
+impl<R: Read + ReadTimeout> Read for Deadline<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let Some(until) = self.until else {
+            return self.inner.read(buf);
+        };
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(too_slow(self.late));
+        }
+        self.inner.set_read_timeout(Some(left))?;
+        match self.inner.read(buf) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                Err(too_slow(self.late))
+            }
+            read => read,
+        }
+    }
+}
+
+fn too_slow(late: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, late)
+}
+
+/// Whether `err` comes of a deadline passing.
+pub fn is_timeout(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<io::Error>()
+            .is_some_and(|e| e.kind() == io::ErrorKind::TimedOut)
+    })
+}

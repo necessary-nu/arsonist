@@ -216,6 +216,8 @@ arsonist volume delete tenant_a
 | `GET /v1/volumes` | Named volumes, byte sizes, and lock state |
 | `DELETE /v1/volumes/{name}` | Removes an unlocked volume (`409` if in use, `404` if absent) |
 
+Services that run VMs through the daemon link [`arsonist-client`](crates/arsonist-client), which holds these wire types and a client that checks the daemon's identity before it sends a request, rather than arsonist itself.
+
 ### 3. Add OpenBao SSH signing (optional)
 
 Create a transit key and scoped AppRole per [bao-ssh-agent's README](crates/bao-ssh-agent/README.md#setting-up-openbao), then:

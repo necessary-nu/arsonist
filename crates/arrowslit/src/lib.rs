@@ -14,8 +14,6 @@ pub mod hv_socket;
 #[cfg(windows)]
 pub mod job;
 pub mod layer;
-#[cfg(windows)]
-pub mod pipe;
 pub mod staging;
 pub mod viosock;
 

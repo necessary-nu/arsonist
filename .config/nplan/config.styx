@@ -4,7 +4,9 @@ platforms (
         files (
             Cargo.toml Cargo.lock crates/arrowslit/Cargo.toml
             crates/arrowslit/src/**/*.rs crates/arsonist-boot/Cargo.toml
-            crates/arsonist-boot/src/**/*.rs crates/arsonist-init/Cargo.toml
+            crates/arsonist-boot/src/**/*.rs crates/arsonist-client/Cargo.toml
+            crates/arsonist-client/src/**/*.rs crates/arsonist-client/tests/**/*.rs
+            crates/arsonist-init/Cargo.toml
             crates/arsonist-init/src/**/*.rs crates/arsonist-init/tests/**/*.rs
             crates/bao-ssh-agent/Cargo.toml
             crates/crabapple/Cargo.toml crates/crabapple/src/**/*.rs

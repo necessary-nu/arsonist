@@ -1,4 +1,5 @@
-//! Win32 SDDL-protected overlapped full-duplex named pipe server and client helpers.
+//! The daemon's Windows transport: SDDL-protected overlapped full-duplex
+//! named pipes, served by `arsonist serve` and opened by its clients.
 //!
 //! Opening both server and client handles with `FILE_FLAG_OVERLAPPED` allows
 //! concurrent `ReadFile` and `WriteFile` calls from separate threads on the

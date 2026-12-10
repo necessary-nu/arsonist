@@ -8,25 +8,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, Serialize};
 
 use crate::cmd::Cmd;
 use crate::net::ALLOWED_MARK;
 
-// [spec:ars:req:sandbox.network]
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
-pub enum NetworkMode {
-    None,
-    #[default]
-    Egress,
-    Allowlist {
-        #[serde(default)]
-        cidrs: Vec<String>,
-        #[serde(default)]
-        hosts: Vec<String>,
-    },
-}
+pub use arsonist_client::NetworkMode;
 
 // [spec:ars:req:sandbox.network]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

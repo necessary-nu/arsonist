@@ -172,17 +172,9 @@ fn sddl_named_pipe_daemon_round_trip() {
     let captured = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
     let cap_c = captured.clone();
     let req = RunRequest {
-        image: "img".into(),
         command: Some(vec!["cmd.exe".into()]),
-        env: Default::default(),
-        files: vec![],
-        volumes: vec![],
-        bridges: vec![],
         network: NetworkMode::None,
-        stdio: true,
-        vcpus: None,
-        memory_mib: None,
-        timeout_secs: None,
+        ..RunRequest::new("img")
     };
     let (run_id, exit_code) = client
         .run_framed_with_id(

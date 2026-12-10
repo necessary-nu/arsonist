@@ -1,34 +1,35 @@
-//! Windows named-pipe transport for `arsonist serve` and `Client`, protected
-//! by an explicit SDDL DACL restricting access to SYSTEM, Administrators, and
-//! configured client SIDs.
+//! Windows named-pipe transport for `arsonist serve`, protected by an
+//! explicit SDDL DACL restricting access to SYSTEM, Administrators, and
+//! configured client SIDs. Its client is `arsonist_client::Client`.
 
 // The server half only serves on Windows, but builds everywhere so its tests
 // run on every host.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+#[cfg(not(unix))]
+use std::path::Path;
+#[cfg(not(unix))]
+use std::sync::atomic::AtomicBool;
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    path::Path,
     sync::{Arc, Mutex, mpsc},
     thread,
     time::Duration,
 };
-#[cfg(not(unix))]
-use std::{path::PathBuf, sync::atomic::AtomicBool};
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 use anyhow::bail;
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
 
 #[cfg(not(unix))]
-use super::{Client, Limits};
+use super::Limits;
 use super::{
     HealthStatus, ReadTimeout, RunEvent, SandboxBackend,
-    admission::{Admission, Caller, Deadline, Permit, is_timeout, pump_stdin, watch_caller},
+    admission::{
+        Admission, Caller, Permit, is_timeout, pump_stdin, request_deadline, watch_caller,
+    },
 };
-#[cfg(any(not(unix), test))]
-use crate::sandbox::io::read_frame;
 #[cfg(not(unix))]
 use crate::sandbox::trust::Access;
 use crate::sandbox::trust::Scope;
@@ -37,25 +38,11 @@ use crate::sandbox::{
     runtime::{RunIo, RunRequest, StdinInput},
     volumes::validate_name,
 };
-#[cfg(not(unix))]
-use crate::sandbox::{runtime::ActiveRunInfo, volumes::VolumeInfo};
+pub use arsonist_client::transport::validate_pipe_path;
 
 pub const DEFAULT_PIPE: &str = r"\\.\pipe\arsonist";
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
-
-// [spec:ars:req:arrowslit.sandbox.daemon]
-pub fn validate_pipe_path(path: &Path) -> Result<()> {
-    let raw = path.to_string_lossy();
-    let suffix = raw
-        .strip_prefix(r"\\.\pipe\")
-        .ok_or_else(|| anyhow::anyhow!("named pipe {raw:?} must start with \\\\.\\pipe\\"))?;
-    ensure!(
-        !suffix.is_empty() && !suffix.contains('\\') && !suffix.contains('/'),
-        "named pipe {raw:?} must name one pipe under \\\\.\\pipe\\"
-    );
-    Ok(())
-}
 
 pub fn validate_sid(sid: &str) -> Result<()> {
     let valid_numeric = sid.starts_with("S-1-")
@@ -92,7 +79,7 @@ pub(crate) trait Hangup {
 }
 
 #[cfg(windows)]
-impl Hangup for arrowslit::pipe::OverlappedPipe {
+impl Hangup for arsonist_client::pipe::OverlappedPipe {
     fn hang_up(&self) {
         self.cancel_io();
     }
@@ -104,9 +91,9 @@ pub(crate) trait WriteTimeout {
 }
 
 #[cfg(windows)]
-impl WriteTimeout for arrowslit::pipe::OverlappedPipe {
+impl WriteTimeout for arsonist_client::pipe::OverlappedPipe {
     fn set_write_timeout(&mut self, timeout: Option<Duration>) {
-        arrowslit::pipe::OverlappedPipe::set_write_timeout(self, timeout);
+        arsonist_client::pipe::OverlappedPipe::set_write_timeout(self, timeout);
     }
 }
 
@@ -181,7 +168,7 @@ where
     // A peer that does not read its answer gives up its place when the
     // answer outgrows the pipe's buffer and the deadline passes.
     writer.set_write_timeout(Some(admission.request_timeout));
-    let mut br = BufReader::new(Deadline::new(reader, admission.request_timeout));
+    let mut br = BufReader::new(request_deadline(reader, admission.request_timeout));
     let req = match read_pipe_request(&mut br) {
         Ok(Some(req)) => req,
         Ok(None) => return Ok(()),
@@ -462,75 +449,6 @@ fn write_err<W: Write>(writer: &mut W, status: u16, reason: &str, message: &str)
     write_http(writer, status, reason, body.as_bytes())
 }
 
-/// Send a request. A daemon that refuses a connection may answer and close
-/// before taking all of it; its answer is still there to read.
-#[cfg(windows)]
-fn send_request<W: Write>(pipe: &mut W, head: &str, body: &[u8]) -> Result<()> {
-    let sent = pipe
-        .write_all(head.as_bytes())
-        .and_then(|()| pipe.write_all(body))
-        .and_then(|()| pipe.flush());
-    match sent {
-        // ERROR_BROKEN_PIPE and ERROR_NO_DATA: the daemon closed its end.
-        Err(err) if !matches!(err.raw_os_error(), Some(109 | 232)) => Err(err.into()),
-        _ => Ok(()),
-    }
-}
-
-/// A response's status, run id and Content-Length.
-#[cfg(windows)]
-fn read_head<R: BufRead>(br: &mut R) -> Result<(u16, Option<String>, Option<usize>)> {
-    let mut line = String::new();
-    ensure!(br.read_line(&mut line)? > 0, "empty HTTP response");
-    let status: u16 = line
-        .split_whitespace()
-        .nth(1)
-        .context("missing HTTP status code")?
-        .parse()
-        .context("invalid HTTP status code")?;
-    let mut run_id = None;
-    let mut content_len: Option<usize> = None;
-    loop {
-        let mut hdr = String::new();
-        ensure!(br.read_line(&mut hdr)? > 0, "unexpected EOF in headers");
-        let trimmed = hdr.trim_end_matches(['\r', '\n']);
-        if trimmed.is_empty() {
-            break;
-        }
-        if let Some((k, v)) = trimmed.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("x-arsonist-run-id") {
-                run_id = Some(v.trim().to_owned());
-            } else if k.trim().eq_ignore_ascii_case("content-length") {
-                let len: usize = v
-                    .trim()
-                    .parse()
-                    .context("invalid response Content-Length")?;
-                ensure!(len <= MAX_BODY_BYTES, "response body too large");
-                content_len = Some(len);
-            }
-        }
-    }
-    Ok((status, run_id, content_len))
-}
-
-#[cfg(windows)]
-fn read_body<R: BufRead>(br: &mut R, content_len: Option<usize>) -> Result<Vec<u8>> {
-    if let Some(len) = content_len {
-        let mut buf = vec![0u8; len];
-        if len > 0 {
-            br.read_exact(&mut buf)?;
-        }
-        return Ok(buf);
-    }
-    let mut buf = Vec::new();
-    match br.read_to_end(&mut buf) {
-        Ok(_) => {}
-        Err(err) if matches!(err.raw_os_error(), Some(109 | 233)) => {}
-        Err(err) => return Err(err.into()),
-    }
-    Ok(buf)
-}
-
 // [spec:ars:req:sandbox.daemon.admission]
 // [spec:ars:req:sandbox.daemon.trust-domain]
 // [spec:ars:req:sandbox.daemon.pipe-identity]
@@ -547,7 +465,7 @@ fn serve_pipe_loop<B: SandboxBackend>(
     validate_pipe_path(socket_path)?;
     let sddl = build_pipe_sddl(&access.allowed_sids)?;
     let admission = Admission::new(limits);
-    let mut listener = arrowslit::pipe::PipeListener::bind(socket_path, &sddl)?;
+    let mut listener = arsonist_client::pipe::PipeListener::bind(socket_path, &sddl)?;
     crate::info!("sandbox daemon listening at {}", socket_path.display());
 
     while !shutdown.load(Ordering::Acquire) {
@@ -603,7 +521,7 @@ fn serve_pipe_loop<B: SandboxBackend>(
 /// timeout makes sure), and closing leaves it there for the client to read.
 // [spec:ars:req:sandbox.daemon.admission]
 #[cfg(windows)]
-fn refuse(mut pipe: arrowslit::pipe::OverlappedPipe) {
+fn refuse(mut pipe: arsonist_client::pipe::OverlappedPipe) {
     pipe.set_write_timeout(Some(Duration::from_millis(100)));
     let _ = write_err(
         &mut pipe,
@@ -630,186 +548,6 @@ pub fn serve_until<B: SandboxBackend>(
     {
         let _ = (socket_path, backend, access, limits, shutdown);
         bail!("Windows named-pipe daemon requires Windows")
-    }
-}
-
-/// How long the CLI gives the daemon to take a request and answer it, or
-/// to start a run.
-#[cfg(windows)]
-const ANSWER_WITHIN: Duration = Duration::from_secs(60);
-
-#[cfg(windows)]
-impl Client {
-    pub fn new(socket: PathBuf) -> Self {
-        Self {
-            socket,
-            answer_within: ANSWER_WITHIN,
-        }
-    }
-
-    /// Connect at identification level, so that whoever serves the pipe
-    /// cannot act as this caller, and bound how long a write waits for it.
-    /// Whoever took the pipe's name while the daemon was down would be sent
-    /// the request, so the pipe must be served by LocalSystem, as the
-    /// service runs, or by an elevated administrator.
-    // [spec:ars:req:sandbox.daemon.pipe-identity]
-    // [spec:ars:req:sandbox.daemon.server-identity]
-    fn connect(&self) -> Result<arrowslit::pipe::OverlappedPipe> {
-        validate_pipe_path(&self.socket)?;
-        let mut pipe = arrowslit::pipe::open_pipe(&self.socket, 5_000)?;
-        let server = pipe
-            .server_identity()
-            .with_context(|| format!("identifying the server of {}", self.socket.display()))?;
-        if !server.system() {
-            let runs_as = server
-                .process
-                .map_or_else(|| "an account this user may not read".into(), |p| p.sid);
-            bail!(
-                "refusing to send to {}: its server, process {} running as {runs_as} on a pipe owned by {}, is not LocalSystem or an elevated administrator",
-                self.socket.display(),
-                server.pid,
-                server.owner
-            );
-        }
-        pipe.set_write_timeout(Some(self.answer_within));
-        Ok(pipe)
-    }
-
-    /// Read the daemon's answer, giving up once `answer_within` has passed.
-    // [spec:ars:req:sandbox.daemon.pipe-identity]
-    fn answer(
-        &self,
-        pipe: arrowslit::pipe::OverlappedPipe,
-    ) -> BufReader<Deadline<arrowslit::pipe::OverlappedPipe>> {
-        BufReader::new(Deadline::answer(pipe, self.answer_within))
-    }
-
-    fn send_json(&self, method: &str, target: &str, body: Option<&[u8]>) -> Result<(u16, String)> {
-        let mut pipe = self.connect()?;
-        let payload = body.unwrap_or(&[]);
-        let head = format!(
-            "{method} {target} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            payload.len()
-        );
-        send_request(&mut pipe, &head, payload)?;
-        let mut br = self.answer(pipe);
-        let (status, _, content_len) = read_head(&mut br)?;
-        let resp = read_body(&mut br, content_len)?;
-        Ok((status, String::from_utf8_lossy(&resp).into_owned()))
-    }
-
-    pub fn health(&self) -> Result<HealthStatus> {
-        let (status, body) = self.send_json("GET", "/v1/health", None)?;
-        ensure!(
-            status == 200,
-            "daemon returned HTTP {status}: {}",
-            body.trim()
-        );
-        serde_json::from_str(&body).context("parsing health response")
-    }
-
-    pub fn list_runs(&self) -> Result<Vec<ActiveRunInfo>> {
-        let (status, body) = self.send_json("GET", "/v1/runs", None)?;
-        ensure!(
-            status == 200,
-            "daemon returned HTTP {status}: {}",
-            body.trim()
-        );
-        serde_json::from_str(&body).context("parsing runs response")
-    }
-
-    pub fn list_volumes(&self) -> Result<Vec<VolumeInfo>> {
-        let (status, body) = self.send_json("GET", "/v1/volumes", None)?;
-        ensure!(
-            status == 200,
-            "daemon returned HTTP {status}: {}",
-            body.trim()
-        );
-        serde_json::from_str(&body).context("parsing volumes response")
-    }
-
-    pub fn delete_volume(&self, name: &str) -> Result<bool> {
-        validate_name(name)?;
-        let (status, body) = self.send_json("DELETE", &format!("/v1/volumes/{name}"), None)?;
-        match status {
-            200 => Ok(true),
-            404 => Ok(false),
-            _ => bail!("daemon returned HTTP {status}: {}", body.trim()),
-        }
-    }
-
-    pub fn cancel_run(&self, id: &str, force: bool) -> Result<bool> {
-        let q = if force { "?force=1" } else { "" };
-        let (status, body) = self.send_json("POST", &format!("/v1/runs/{id}/cancel{q}"), None)?;
-        match status {
-            200 => Ok(true),
-            404 => Ok(false),
-            _ => bail!("daemon returned HTTP {status}: {}", body.trim()),
-        }
-    }
-
-    pub fn run_framed_with_id(
-        &self,
-        request: &RunRequest,
-        mut io: RunIo,
-        on_started: impl FnOnce(&str),
-    ) -> Result<(String, i32)> {
-        let mut pipe = self.connect()?;
-        let payload = serde_json::to_vec(request)?;
-        let head = format!(
-            "POST /v1/runs?stream=framed HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nUpgrade: arsonist-stdio\r\nConnection: Upgrade\r\n\r\n",
-            payload.len()
-        );
-        send_request(&mut pipe, &head, &payload)?;
-        let mut pipe_w = pipe.try_clone()?;
-        // The run takes its stdin when it is ready to.
-        pipe_w.set_write_timeout(None);
-        let stdin_rx = io.stdin.take();
-        std::thread::spawn(move || {
-            if let Some(rx) = stdin_rx {
-                while let Ok(item) = rx.recv() {
-                    match item {
-                        StdinInput::Data(b) => {
-                            if write_frame(&mut pipe_w, &StdioFrame::Stdin(b)).is_err() {
-                                break;
-                            }
-                        }
-                        StdinInput::Eof => {
-                            let _ = write_frame(&mut pipe_w, &StdioFrame::StdinEof);
-                            return;
-                        }
-                    }
-                }
-            }
-            let _ = write_frame(&mut pipe_w, &StdioFrame::StdinEof);
-        });
-
-        let mut br = self.answer(pipe);
-        let (status, run_id, content_len) = read_head(&mut br)?;
-        if status != 101 {
-            let body = read_body(&mut br, content_len)?;
-            bail!(
-                "daemon returned HTTP {status}: {}",
-                String::from_utf8_lossy(&body).trim()
-            );
-        }
-        // A started run's output may pause for as long as the run does.
-        br.get_mut().lift()?;
-        let run_id = run_id.unwrap_or_default();
-        on_started(&run_id);
-        let mut exit_code = None;
-        while let Some(frame) = read_frame(&mut br)? {
-            match frame {
-                StdioFrame::Stdout(b) => (io.on_stdout)(&b),
-                StdioFrame::Stderr(b) => (io.on_stderr)(&b),
-                StdioFrame::Exit(code) => {
-                    exit_code = Some(code);
-                    break;
-                }
-                _ => {}
-            }
-        }
-        Ok((run_id, exit_code.context("daemon closed pipe before exit")?))
     }
 }
 

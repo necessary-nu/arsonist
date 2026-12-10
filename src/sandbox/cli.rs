@@ -420,6 +420,7 @@ pub fn cancel_run(config_path: &Path, socket: Option<&Path>, id: &str, force: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sandbox::runtime::DecodeInlineFile;
 
     // [spec:ars:req:sandbox.daemon/test]
     #[test]

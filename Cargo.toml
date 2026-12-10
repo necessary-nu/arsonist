@@ -16,6 +16,7 @@ windows-kvm-tests = []
 [dependencies]
 anyhow = "1.0.104"
 arrowslit = { path = "crates/arrowslit" }
+arsonist-client = { path = "crates/arsonist-client" }
 arsonist-boot = { path = "crates/arsonist-boot" }
 bao-ssh-agent = { path = "crates/bao-ssh-agent" }
 base64 = "0.23.1"
@@ -53,4 +54,4 @@ codegen-units = 1
 strip = true
 
 [workspace]
-members = ["crates/arrowslit", "crates/arsonist-boot", "crates/arsonist-init", "crates/bao-ssh-agent", "crates/crabapple"]
+members = ["crates/arrowslit", "crates/arsonist-boot", "crates/arsonist-client", "crates/arsonist-init", "crates/bao-ssh-agent", "crates/crabapple"]

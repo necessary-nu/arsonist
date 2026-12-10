@@ -499,9 +499,10 @@ fn spawn_ssh_agent_pipe<W: Write + Send + 'static>(
     const GUEST_AGENT_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
     thread::spawn(move || {
         while !done.load(Ordering::Acquire) {
-            let Ok(mut conn) =
-                arrowslit::pipe::accept_secure_pipe(Path::new(SSH_AGENT_PIPE), GUEST_AGENT_SDDL)
-            else {
+            let Ok(mut conn) = arsonist_client::pipe::accept_secure_pipe(
+                Path::new(SSH_AGENT_PIPE),
+                GUEST_AGENT_SDDL,
+            ) else {
                 thread::sleep(Duration::from_millis(100));
                 continue;
             };

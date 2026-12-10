@@ -1,5 +1,5 @@
-//! Local Unix-socket HTTP/NDJSON and framed-stdio daemon (`arsonist serve`)
-//! plus client helpers used by `arsonist run` and `arsonist volume`.
+//! Local Unix-socket HTTP/NDJSON and framed-stdio daemon (`arsonist serve`).
+//! Its wire types and client live in `arsonist-client`.
 
 #[cfg(unix)]
 use std::fs;
@@ -8,16 +8,12 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::net::Shutdown;
 #[cfg(unix)]
-use std::os::{
-    fd::AsRawFd,
-    unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    },
+use std::os::unix::{
+    fs::PermissionsExt,
+    net::{UnixListener, UnixStream},
 };
 #[cfg(unix)]
 use std::path::Path;
-use std::path::PathBuf;
 #[cfg(unix)]
 use std::sync::atomic::Ordering;
 #[cfg(unix)]
@@ -31,16 +27,19 @@ use std::time::Duration;
 
 use anyhow::Result;
 #[cfg(unix)]
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, ensure};
 #[cfg(unix)]
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use serde::Serialize;
 
+pub use self::admission::Limits;
 #[cfg(unix)]
-use self::admission::{Admission, Caller, Deadline, Permit, is_timeout, pump_stdin, watch_caller};
-pub use self::admission::{Limits, ReadTimeout};
+use self::admission::{
+    Admission, Caller, Deadline, Permit, is_timeout, pump_stdin, request_deadline, watch_caller,
+};
 #[cfg(unix)]
-use crate::sandbox::io::{StdioFrame, read_frame, write_frame};
+use crate::sandbox::io::{StdioFrame, write_frame};
 #[cfg(unix)]
 use crate::sandbox::runtime::StdinInput;
 #[cfg(unix)]
@@ -54,41 +53,15 @@ use crate::sandbox::{
 };
 #[cfg(unix)]
 use crate::{info, warn};
+pub use arsonist_client::transport::ReadTimeout;
+#[cfg(unix)]
+pub use arsonist_client::unix::{peer_uid, server_uid_trusted};
+pub use arsonist_client::{Client, DaemonError, HealthStatus, RunEvent};
 
 #[cfg(unix)]
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 #[cfg(unix)]
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
-
-// [spec:ars:req:sandbox.daemon]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum RunEvent {
-    Started {
-        id: String,
-    },
-    Stdout {
-        data: String,
-    },
-    Stderr {
-        data: String,
-    },
-    Exited {
-        code: i32,
-        timed_out: bool,
-        cancelled: bool,
-    },
-    Error {
-        message: String,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HealthStatus {
-    pub ok: bool,
-    pub version: String,
-    pub active_runs: usize,
-}
 
 /// What the daemon serves, each operation within the caller's scope.
 // [spec:ars:req:sandbox.daemon.trust-domain]
@@ -137,52 +110,6 @@ impl SandboxBackend for SandboxManager {
     fn delete_volume(&self, scope: &Scope, name: &str) -> Result<bool> {
         self.volumes_in(scope).delete(name)
     }
-}
-
-// [spec:ars:req:sandbox.daemon]
-#[cfg(unix)]
-pub fn peer_uid(stream: &UnixStream) -> Result<u32> {
-    #[cfg(target_os = "linux")]
-    {
-        let mut cred = libc::ucred {
-            pid: 0,
-            uid: 0,
-            gid: 0,
-        };
-        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-        // SAFETY: `stream` is a valid Unix domain socket and `cred` has exact ucred size.
-        let rc = unsafe {
-            libc::getsockopt(
-                stream.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                (&mut cred as *mut libc::ucred).cast(),
-                &mut len,
-            )
-        };
-        ensure!(
-            rc == 0,
-            "SO_PEERCRED failed: {}",
-            io::Error::last_os_error()
-        );
-        Ok(cred.uid)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let mut euid: libc::uid_t = 0;
-        let mut egid: libc::gid_t = 0;
-        // SAFETY: `stream` is a valid Unix domain socket; getpeereid writes peer credentials.
-        let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut euid, &mut egid) };
-        ensure!(rc == 0, "getpeereid failed: {}", io::Error::last_os_error());
-        Ok(euid)
-    }
-}
-
-/// Whether the CLI may send a request to a socket that `server` serves:
-/// root, or `daemon_uid`, the account the daemon runs as.
-// [spec:ars:req:sandbox.daemon.server-identity]
-pub fn server_uid_trusted(server: u32, daemon_uid: u32) -> bool {
-    server == 0 || server == daemon_uid
 }
 
 // [spec:ars:req:sandbox.daemon]
@@ -445,7 +372,7 @@ fn handle_connection<B: SandboxBackend>(
         return res;
     };
 
-    let mut reader = BufReader::new(Deadline::new(
+    let mut reader = BufReader::new(request_deadline(
         stream.try_clone()?,
         admission.request_timeout,
     ));
@@ -735,314 +662,11 @@ fn handle_framed_run<B: SandboxBackend>(
     }
 }
 
-/// Client for the local `arsonist serve` Unix-socket daemon.
-// [spec:ars:req:sandbox.daemon]
-#[derive(Debug, Clone)]
-pub struct Client {
-    socket: PathBuf,
-    /// The account besides root that may serve the socket. The systemd
-    /// unit and the launchd daemon run `arsonist serve` as root, and no
-    /// setting names another, so it is root unless a test serves.
-    #[cfg(unix)]
-    daemon_uid: u32,
-    /// How long the daemon has to take a request and answer it.
-    #[cfg(windows)]
-    answer_within: std::time::Duration,
-}
-
-#[cfg(unix)]
-struct HttpResponseHead {
-    status: u16,
-    run_id: Option<String>,
-}
-
-#[cfg(unix)]
-fn read_response_head(reader: &mut BufReader<UnixStream>) -> Result<HttpResponseHead> {
-    let mut line = String::new();
-    let n = reader.read_line(&mut line)?;
-    ensure!(n > 0, "daemon closed connection without HTTP response");
-    let status = line
-        .split_whitespace()
-        .nth(1)
-        .context("malformed HTTP status line")?
-        .parse::<u16>()
-        .context("invalid HTTP status code")?;
-    let mut run_id = None;
-    loop {
-        let mut hdr = String::new();
-        let read = reader.read_line(&mut hdr)?;
-        ensure!(read > 0, "unexpected EOF reading HTTP response headers");
-        let trimmed = hdr.trim_end_matches(['\r', '\n']);
-        if trimmed.is_empty() {
-            break;
-        }
-        if let Some((k, v)) = trimmed.split_once(':')
-            && k.trim().eq_ignore_ascii_case("x-arsonist-run-id")
-        {
-            run_id = Some(v.trim().to_owned());
-        }
-    }
-    Ok(HttpResponseHead { status, run_id })
-}
-
-#[cfg(unix)]
-impl Client {
-    pub fn new(socket: PathBuf) -> Self {
-        Self {
-            socket,
-            daemon_uid: 0,
-        }
-    }
-
-    /// Trust a daemon running as `uid` too, as one a test starts does.
-    #[cfg(test)]
-    pub(crate) fn served_by(self, uid: u32) -> Self {
-        Self {
-            daemon_uid: uid,
-            ..self
-        }
-    }
-
-    /// Connect, and go on only when root or the daemon's account serves the
-    /// socket: whoever could bind its path while the daemon was down would
-    /// otherwise be sent the request.
-    // [spec:ars:req:sandbox.daemon.server-identity]
-    fn connect(&self) -> Result<UnixStream> {
-        let stream = UnixStream::connect(&self.socket)
-            .with_context(|| format!("connecting to daemon at {}", self.socket.display()))?;
-        let server = peer_uid(&stream)
-            .with_context(|| format!("identifying the server of {}", self.socket.display()))?;
-        ensure!(
-            server_uid_trusted(server, self.daemon_uid),
-            "refusing to send to {}: uid {server} serves it, not root{}",
-            self.socket.display(),
-            if self.daemon_uid == 0 {
-                String::new()
-            } else {
-                format!(" or uid {}", self.daemon_uid)
-            }
-        );
-        Ok(stream)
-    }
-
-    fn send_json_request(
-        &self,
-        method: &str,
-        target: &str,
-        body: Option<&[u8]>,
-    ) -> Result<(u16, String)> {
-        let mut stream = self.connect()?;
-        let payload = body.unwrap_or(&[]);
-        let write_res = (|| -> io::Result<()> {
-            write!(
-                stream,
-                "{method} {target} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                payload.len()
-            )?;
-            if !payload.is_empty() {
-                stream.write_all(payload)?;
-            }
-            stream.flush()
-        })();
-        let mut reader = BufReader::new(stream);
-        let head = match read_response_head(&mut reader) {
-            Ok(head) => head,
-            Err(read_err) => match write_res {
-                Err(write_err) => return Err(write_err.into()),
-                Ok(()) => return Err(read_err),
-            },
-        };
-        let mut resp = String::new();
-        reader.read_to_string(&mut resp)?;
-        Ok((head.status, resp))
-    }
-
-    pub fn health(&self) -> Result<HealthStatus> {
-        let (status, body) = self.send_json_request("GET", "/v1/health", None)?;
-        ensure!(
-            status == 200,
-            "daemon returned HTTP {status}: {}",
-            body.trim()
-        );
-        serde_json::from_str(&body).context("parsing health status from daemon")
-    }
-
-    pub fn list_runs(&self) -> Result<Vec<ActiveRunInfo>> {
-        let (status, body) = self.send_json_request("GET", "/v1/runs", None)?;
-        ensure!(
-            status == 200,
-            "daemon returned HTTP {status}: {}",
-            body.trim()
-        );
-        serde_json::from_str(&body).context("parsing active runs from daemon")
-    }
-
-    pub fn list_volumes(&self) -> Result<Vec<VolumeInfo>> {
-        let (status, body) = self.send_json_request("GET", "/v1/volumes", None)?;
-        ensure!(
-            status == 200,
-            "daemon returned HTTP {status}: {}",
-            body.trim()
-        );
-        serde_json::from_str(&body).context("parsing volume list from daemon")
-    }
-
-    pub fn delete_volume(&self, name: &str) -> Result<bool> {
-        validate_name(name)?;
-        let (status, body) =
-            self.send_json_request("DELETE", &format!("/v1/volumes/{name}"), None)?;
-        match status {
-            200 => Ok(true),
-            404 => Ok(false),
-            _ => bail!("daemon returned HTTP {status}: {}", body.trim()),
-        }
-    }
-
-    pub fn cancel_run(&self, id: &str, force: bool) -> Result<bool> {
-        let target = if force {
-            format!("/v1/runs/{id}/cancel?force=1")
-        } else {
-            format!("/v1/runs/{id}/cancel")
-        };
-        let (status, body) = self.send_json_request("POST", &target, None)?;
-        match status {
-            200 => Ok(true),
-            404 => Ok(false),
-            _ => bail!("daemon returned HTTP {status}: {}", body.trim()),
-        }
-    }
-
-    pub fn run_ndjson(
-        &self,
-        request: &RunRequest,
-        mut on_event: impl FnMut(RunEvent),
-    ) -> Result<RunOutcome> {
-        let payload = serde_json::to_vec(request)?;
-        let mut stream = self.connect()?;
-        write!(
-            stream,
-            "POST /v1/runs HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            payload.len()
-        )?;
-        stream.write_all(&payload)?;
-        stream.flush()?;
-        let mut reader = BufReader::new(stream);
-        let head = read_response_head(&mut reader)?;
-        if head.status != 200 {
-            let mut body = String::new();
-            reader.read_to_string(&mut body)?;
-            bail!("daemon returned HTTP {}: {}", head.status, body.trim());
-        }
-        let mut outcome = None;
-        for line in reader.lines() {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            let event: RunEvent =
-                serde_json::from_str(&line).context("parsing NDJSON event from daemon")?;
-            match &event {
-                RunEvent::Exited {
-                    code,
-                    timed_out,
-                    cancelled,
-                } => {
-                    outcome = Some(RunOutcome {
-                        exit_code: *code,
-                        timed_out: *timed_out,
-                        cancelled: *cancelled,
-                    });
-                }
-                RunEvent::Error { message } => {
-                    let msg = message.clone();
-                    on_event(event);
-                    bail!("{msg}");
-                }
-                _ => {}
-            }
-            on_event(event);
-        }
-        outcome.context("daemon closed NDJSON stream before exit event")
-    }
-
-    pub fn run_framed(&self, request: &RunRequest, io: RunIo) -> Result<(String, i32)> {
-        self.run_framed_with_id(request, io, |_| {})
-    }
-
-    pub fn run_framed_with_id(
-        &self,
-        request: &RunRequest,
-        mut io: RunIo,
-        on_id: impl FnOnce(&str),
-    ) -> Result<(String, i32)> {
-        let payload = serde_json::to_vec(request)?;
-        let mut stream = self.connect()?;
-        let write_res = (|| -> io::Result<()> {
-            write!(
-                stream,
-                "POST /v1/runs?stream=framed HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: Upgrade\r\nUpgrade: arsonist-stdio\r\n\r\n",
-                payload.len()
-            )?;
-            stream.write_all(&payload)?;
-            stream.flush()
-        })();
-
-        let mut writer = stream.try_clone()?;
-        let mut reader = BufReader::new(stream);
-        let head = match read_response_head(&mut reader) {
-            Ok(head) => head,
-            Err(read_err) => match write_res {
-                Err(write_err) => return Err(write_err.into()),
-                Ok(()) => return Err(read_err),
-            },
-        };
-        if head.status != 101 {
-            let mut body = String::new();
-            reader.read_to_string(&mut body)?;
-            bail!("daemon returned HTTP {}: {}", head.status, body.trim());
-        }
-        let run_id = head.run_id.unwrap_or_default();
-        on_id(&run_id);
-
-        let stdin_rx = io.stdin.take();
-        let writer_thread = thread::spawn(move || {
-            if let Some(rx) = stdin_rx {
-                while let Ok(input) = rx.recv() {
-                    let frame = match input {
-                        StdinInput::Data(b) => StdioFrame::Stdin(b),
-                        StdinInput::Eof => StdioFrame::StdinEof,
-                    };
-                    let is_eof = matches!(frame, StdioFrame::StdinEof);
-                    if write_frame(&mut writer, &frame).is_err() || is_eof {
-                        return;
-                    }
-                }
-            }
-            let _ = write_frame(&mut writer, &StdioFrame::StdinEof);
-        });
-
-        let mut exit_code = None;
-        while let Some(frame) = read_frame(&mut reader)? {
-            match frame {
-                StdioFrame::Stdout(bytes) => (io.on_stdout)(&bytes),
-                StdioFrame::Stderr(bytes) => (io.on_stderr)(&bytes),
-                StdioFrame::Exit(code) => {
-                    exit_code = Some(code);
-                    break;
-                }
-                StdioFrame::Stdin(_) | StdioFrame::StdinEof => {}
-            }
-        }
-        let _ = writer_thread.join();
-        Ok((
-            run_id,
-            exit_code.context("daemon closed stdio before exit")?,
-        ))
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use anyhow::bail;
+
     use super::*;
     use crate::sandbox::network::NetworkMode;
     #[cfg(unix)]
@@ -1151,17 +775,9 @@ mod tests {
 
     pub(super) fn sample_request() -> RunRequest {
         RunRequest {
-            image: "ghcr.io/example/acp:latest".into(),
             command: Some(vec!["/bin/sh".into()]),
-            env: Default::default(),
-            files: vec![],
-            volumes: vec![],
-            bridges: vec![],
             network: NetworkMode::None,
-            stdio: true,
-            vcpus: None,
-            memory_mib: None,
-            timeout_secs: None,
+            ..RunRequest::new("ghcr.io/example/acp:latest")
         }
     }
 
@@ -1174,58 +790,6 @@ mod tests {
         assert!(uid_permitted(1000, &[1000, 1001], 0));
         assert!(!uid_permitted(1002, &[1000, 1001], 0));
         assert!(uid_permitted(0, &[1000], 501));
-    }
-
-    // [spec:ars:req:sandbox.daemon.server-identity/test]
-    #[test]
-    fn the_cli_trusts_root_and_the_daemons_account() {
-        assert!(server_uid_trusted(0, 0));
-        assert!(!server_uid_trusted(1000, 0));
-        assert!(server_uid_trusted(0, 501));
-        assert!(server_uid_trusted(501, 501));
-        assert!(!server_uid_trusted(502, 501));
-    }
-
-    // [spec:ars:req:sandbox.daemon.server-identity/test]
-    #[cfg(unix)]
-    #[test]
-    fn the_cli_sends_nothing_to_other_accounts() {
-        let me = nix::unistd::geteuid().as_raw();
-        if me == 0 {
-            eprintln!("skipped: root serves any socket root binds");
-            return;
-        }
-        let dir = nix::unistd::mkdtemp("/tmp/arsonist-squat-XXXXXX").unwrap();
-        let sock = dir.join("daemon.sock");
-        let squatter = UnixListener::bind(&sock).unwrap();
-        // What each of two clients sends before it ends its request or
-        // hangs up.
-        let heard = thread::spawn(move || {
-            let mut heard = Vec::new();
-            for _ in 0..2 {
-                let (mut conn, _) = squatter.accept().unwrap();
-                let (mut got, mut buf) = (Vec::new(), [0u8; 1024]);
-                while !got.ends_with(b"\r\n\r\n") {
-                    match conn.read(&mut buf).unwrap() {
-                        0 => break,
-                        n => got.extend_from_slice(&buf[..n]),
-                    }
-                }
-                heard.push(got);
-            }
-            heard
-        });
-        let err = Client::new(sock.clone()).health().unwrap_err();
-        assert!(
-            format!("{err:#}").contains(&format!("uid {me} serves it, not root")),
-            "{err:#}"
-        );
-        // The same socket hears a client that expects this account.
-        assert!(Client::new(sock).served_by(me).health().is_err());
-        let heard = heard.join().unwrap();
-        assert!(heard[0].is_empty(), "the squatter was sent {:?}", heard[0]);
-        assert!(heard[1].starts_with(b"GET /v1/health "));
-        fs::remove_dir_all(dir).unwrap();
     }
 
     // [spec:ars:req:sandbox.daemon/test]

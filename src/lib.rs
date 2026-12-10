@@ -3,6 +3,7 @@
 //! in `arsonist-boot` with this crate.
 
 pub use arsonist_boot;
+pub use arsonist_client;
 pub use bao_ssh_agent;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

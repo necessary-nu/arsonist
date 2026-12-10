@@ -2,15 +2,17 @@
 //! send its request, and what ends a run whose caller has gone.
 
 use std::{
-    io::{self, Read},
+    io::Read,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+pub(crate) use arsonist_client::transport::{Deadline, ReadTimeout, is_timeout};
 
 use super::SandboxBackend;
 use crate::{
@@ -128,93 +130,13 @@ impl Drop for Permit {
     }
 }
 
-pub trait ReadTimeout {
-    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()>;
-}
-
-#[cfg(unix)]
-impl ReadTimeout for std::os::unix::net::UnixStream {
-    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
-        std::os::unix::net::UnixStream::set_read_timeout(self, timeout)
-    }
-}
-
-#[cfg(windows)]
-impl ReadTimeout for arrowslit::pipe::OverlappedPipe {
-    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
-        arrowslit::pipe::OverlappedPipe::set_read_timeout(self, timeout);
-        Ok(())
-    }
-}
-
-/// Reads that fail once a deadline passes. Each read waits only for what is
-/// left of it, so a peer trickling one byte at a time cannot stretch it.
 // [spec:ars:req:sandbox.daemon.admission]
-pub(crate) struct Deadline<R> {
-    inner: R,
-    until: Option<Instant>,
-    late: &'static str,
-}
-
-impl<R: ReadTimeout> Deadline<R> {
-    pub(crate) fn new(inner: R, within: Duration) -> Self {
-        Self {
-            inner,
-            until: Some(Instant::now() + within),
-            late: "the request did not arrive before its deadline",
-        }
-    }
-
-    /// A deadline on the daemon's answer, for its client.
-    #[cfg(windows)]
-    pub(crate) fn answer(inner: R, within: Duration) -> Self {
-        Self {
-            late: "the daemon did not answer before its deadline",
-            ..Self::new(inner, within)
-        }
-    }
-
-    /// Lift the deadline once the request is in: a run's stdin may idle.
-    pub(crate) fn lift(&mut self) -> io::Result<()> {
-        self.until = None;
-        self.inner.set_read_timeout(None)
-    }
-}
-
-impl<R: Read + ReadTimeout> Read for Deadline<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let Some(until) = self.until else {
-            return self.inner.read(buf);
-        };
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(too_slow(self.late));
-        }
-        self.inner.set_read_timeout(Some(left))?;
-        match self.inner.read(buf) {
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                Err(too_slow(self.late))
-            }
-            read => read,
-        }
-    }
-}
-
-fn too_slow(late: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::TimedOut, late)
-}
-
-pub(crate) fn is_timeout(err: &anyhow::Error) -> bool {
-    err.chain().any(|cause| {
-        cause
-            .downcast_ref::<io::Error>()
-            .is_some_and(|e| e.kind() == io::ErrorKind::TimedOut)
-    })
+pub(crate) fn request_deadline<R: ReadTimeout>(inner: R, within: Duration) -> Deadline<R> {
+    Deadline::new(
+        inner,
+        within,
+        "the request did not arrive before its deadline",
+    )
 }
 
 #[derive(Clone)]
@@ -311,7 +233,7 @@ mod tests {
     #[cfg(unix)]
     use std::{
         fs,
-        io::{BufReader, Write},
+        io::{BufRead, BufReader, Write},
         os::unix::net::UnixStream,
         path::PathBuf,
         sync::atomic::AtomicBool,
@@ -320,7 +242,7 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::sandbox::{
-        daemon::{Client, read_response_head, serve_until},
+        daemon::{Client, serve_until},
         network::NetworkMode,
     };
     use crate::sandbox::{
@@ -383,17 +305,9 @@ mod tests {
     #[cfg(unix)]
     fn run_request() -> RunRequest {
         RunRequest {
-            image: "ghcr.io/example/acp:latest".into(),
             command: Some(vec!["/bin/sh".into()]),
-            env: Default::default(),
-            files: vec![],
-            volumes: vec![],
-            bridges: vec![],
             network: NetworkMode::None,
-            stdio: true,
-            vcpus: None,
-            memory_mib: None,
-            timeout_secs: None,
+            ..RunRequest::new("ghcr.io/example/acp:latest")
         }
     }
 
@@ -667,7 +581,9 @@ mod tests {
         .unwrap();
         raw.write_all(&body).unwrap();
         let mut reader = BufReader::new(raw.try_clone().unwrap());
-        assert_eq!(read_response_head(&mut reader).unwrap().status, 101);
+        let mut status = String::new();
+        reader.read_line(&mut status).unwrap();
+        assert!(status.starts_with("HTTP/1.1 101 "), "{status}");
         drop(reader);
         drop(raw);
 

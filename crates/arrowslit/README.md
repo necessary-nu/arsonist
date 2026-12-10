@@ -31,8 +31,8 @@ The crate also hosts Arsonist's shared Windows Win32/HCS/HNS/VirtDisk FFI
 modules: `vmcompute.dll` OCI layer extraction and sandboxes (`layer`),
 per-VM `NT VIRTUAL MACHINE\<VM-GUID>` NTFS DACLs and VHDX helpers
 (`confinement`), HNS NAT + VFP endpoints (`hcn`), `AF_HYPERV` sockets
-(`hv_socket`), SDDL-protected overlapped named pipes (`pipe`), Job Objects
-(`job`), and Windows Event Log reporting (`event_log`).
+(`hv_socket`), Job Objects (`job`), and Windows Event Log reporting
+(`event_log`). The daemon's named pipes live in `arsonist-client`.
 
 ## Building and testing
 

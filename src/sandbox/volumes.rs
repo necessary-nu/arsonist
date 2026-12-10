@@ -19,48 +19,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::sandbox::trust::Tenant;
 pub use arsonist_boot::GuestVolume;
 
-const MAX_VOLUME_NAME: usize = 64;
-const DEFAULT_VOLUME_MIB: u64 = 1024;
-
-// [spec:ars:req:sandbox.volumes]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct VolumeMount {
-    pub name: String,
-    pub guest_path: String,
-    #[serde(default = "default_volume_mib")]
-    pub size_mib: u64,
-}
-
-fn default_volume_mib() -> u64 {
-    DEFAULT_VOLUME_MIB
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VolumeInfo {
-    pub name: String,
-    pub bytes: u64,
-    pub locked: bool,
-}
-
-// [spec:ars:req:sandbox.volumes]
-pub fn validate_name(name: &str) -> Result<()> {
-    ensure!(
-        !name.is_empty()
-            && name.len() <= MAX_VOLUME_NAME
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'),
-        "volume name {name:?}: use 1..={MAX_VOLUME_NAME} lowercase ASCII letters, digits, hyphens or underscores"
-    );
-    Ok(())
-}
+pub use arsonist_client::{VolumeInfo, VolumeMount, validate_volume_name as validate_name};
 
 /// Deterministic 16-byte filesystem label valid for both ext4 and APFS.
 pub fn volume_label(name: &str) -> String {

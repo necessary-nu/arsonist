@@ -1,0 +1,33 @@
+[package]
+name = "arsonist-client"
+version = "0.1.0"
+edition = "2024"
+description = "The wire types of arsonist's sandbox daemon, and a client for its Unix socket and Windows named pipe"
+license = "EUPL-1.2"
+publish = false
+
+# Linked by unprivileged services such as cicada's provisioner, so it takes
+# no part of arsonist: only the boot protocol's stdio frames and guest
+# endpoints, serde and the operating system's own interfaces
+# (tests/dependencies.rs).
+[dependencies]
+anyhow = "1.0.104"
+arsonist-boot = { path = "../arsonist-boot" }
+base64 = "0.23.1"
+indexmap = { version = "2.14.2", features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }

@@ -176,9 +176,24 @@ grants allowed SIDs `0x12019b`, read and write without
 and it rejects remote clients (`PIPE_REJECT_REMOTE_CLIENTS`). The CLI opens
 the pipe at identification level (`SECURITY_SQOS_PRESENT |
 SECURITY_IDENTIFICATION`): that is enough for the daemon to read its token's
-SID, but no server can act as it. It gives the daemon 60 seconds to take a
-request and answer it, which for a framed run means until the run has
-started.
+SID, but no server can act as it.
+
+Clients, the CLI among them, link `arsonist-client`
+(`crates/arsonist-client`): the daemon's wire types and one client for the
+socket and the pipe. It links no part of arsonist, only the boot protocol's
+stdio frames and guest endpoints (`arsonist-boot`), serde, base64 and the
+operating system's interfaces (`libc`, `windows-sys`), and a test over
+`Cargo.lock` keeps it so. The named-pipe code (`OverlappedPipe`,
+`PipeListener` and both identity checks) lives there rather than in
+`arrowslit`, the HCS executor, so a client never builds the executor; the
+daemon serves the same pipe type. Before it sends anything the client checks
+who serves the endpoint: root or the daemon's account on Unix, LocalSystem
+or an elevated administrator on Windows. It gives the daemon 60 seconds
+(`Client::answer_within`) to take a request and answer it, which for a
+framed run means until the run has started, and reports an error status as
+`DaemonError { status, message }`, so that a caller can tell a busy
+daemon's `503` from a refusal. It refuses run IDs and volume names that
+could reshape a request's path.
 
 Authorization follows `[sandbox] trust`. With `per-peer` (the default),
 every run, volume and mutating operation is bound to the authenticated peer:

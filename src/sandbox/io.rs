@@ -47,14 +47,7 @@ pub enum HostEndpoint {
     Tcp { port: u16 },
 }
 
-/// Caller request binding a host allowlisted bridge name to a guest endpoint.
-// [spec:ars:req:sandbox.bridges]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BridgeSpec {
-    pub name: String,
-    pub guest: GuestEndpoint,
-}
+pub use arsonist_client::BridgeSpec;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedBridge {

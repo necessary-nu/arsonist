@@ -81,6 +81,7 @@ dependencies = [
  "anyhow",
  "arrowslit",
  "arsonist-boot",
+ "arsonist-client",
  "bao-ssh-agent",
  "base64",
  "clap",
@@ -108,6 +109,20 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "arsonist-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arsonist-boot",
+ "base64",
+ "indexmap",
+ "libc",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

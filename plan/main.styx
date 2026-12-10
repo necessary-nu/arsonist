@@ -3889,6 +3889,14 @@ children (
                     main ([spec:ars:def:sandbox.client])
                 }
                 deps (guest-init.host)
+                log (
+                    {
+                        at 2026-12-10T17:31:47.578137428Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {

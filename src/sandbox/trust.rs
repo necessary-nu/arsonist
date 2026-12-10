@@ -1,46 +1,10 @@
 //! Who a daemon peer is, and which runs and volumes it reaches.
 
-use anyhow::{Result, ensure};
-use serde::{Deserialize, Serialize};
+use anyhow::Result;
 
 use crate::config::{self, DaemonTrust};
 
-/// A daemon peer that runs and volumes belong to, named by a path-safe key:
-/// `uid-<n>` for a Unix peer, its SID for a Windows one.
-// [spec:ars:req:sandbox.daemon.trust-domain]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct Tenant(String);
-
-impl Tenant {
-    pub fn uid(uid: u32) -> Self {
-        Self(format!("uid-{uid}"))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for Tenant {
-    type Error = anyhow::Error;
-
-    fn try_from(key: String) -> Result<Self> {
-        ensure!(
-            !key.is_empty()
-                && key.len() <= 200
-                && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
-            "{key:?} names no UID or SID"
-        );
-        Ok(Self(key))
-    }
-}
-
-impl From<Tenant> for String {
-    fn from(tenant: Tenant) -> Self {
-        tenant.0
-    }
-}
+pub use arsonist_client::Tenant;
 
 /// Which runs and volumes a caller reaches.
 // [spec:ars:req:sandbox.daemon.trust-domain]
@@ -138,20 +102,6 @@ impl Access {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // [spec:ars:req:sandbox.daemon.trust-domain/test]
-    #[test]
-    fn tenant_keys_are_path_safe() {
-        assert_eq!(Tenant::uid(1000).as_str(), "uid-1000");
-        let sid = "S-1-5-21-100-200-300-1001";
-        assert_eq!(Tenant::try_from(sid.to_owned()).unwrap().as_str(), sid);
-        for bad in ["", "..", "uid-1/..", "S-1-5 21", "a\\b", &"x".repeat(201)] {
-            assert!(Tenant::try_from(bad.to_owned()).is_err(), "{bad:?}");
-        }
-        let json = serde_json::to_string(&Tenant::uid(7)).unwrap();
-        assert_eq!(json, "\"uid-7\"");
-        assert!(serde_json::from_str::<Tenant>("\"../x\"").is_err());
-    }
 
     // [spec:ars:req:sandbox.daemon.trust-domain/test]
     #[test]
@@ -333,17 +283,10 @@ mod tests {
             assert!(client.delete_volume("tenant_a").unwrap());
             assert!(client.cancel_run("run-1", false).unwrap());
             let request = RunRequest {
-                image: "img".into(),
                 command: Some(vec!["/bin/true".into()]),
-                env: Default::default(),
-                files: vec![],
-                volumes: vec![],
-                bridges: vec![],
                 network: NetworkMode::None,
                 stdio: false,
-                vcpus: None,
-                memory_mib: None,
-                timeout_secs: None,
+                ..RunRequest::new("img")
             };
             client.run_ndjson(&request, |_| {}).unwrap();
             shutdown.store(true, Ordering::Release);

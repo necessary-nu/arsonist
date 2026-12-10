@@ -487,9 +487,7 @@ exit 7
 "#
     );
     let req1 = RunRequest {
-        image: "fixture".into(),
         command: Some(vec!["/bin/sh".into(), "-c".into(), script]),
-        env: Default::default(),
         files: vec![InlineFile {
             guest_path: "/tmp/acp-inline.json".into(),
             content: Some("{\"mcp\":\"ok\"}".into()),
@@ -506,10 +504,8 @@ exit 7
             guest: GuestEndpoint::Tcp { port: 4400 },
         }],
         network: NetworkMode::None,
-        stdio: true,
-        vcpus: None,
-        memory_mib: None,
         timeout_secs: Some(180),
+        ..RunRequest::new("fixture")
     };
     let (run_id, code) = client
         .run_framed(
@@ -537,7 +533,6 @@ exit 7
     assert_eq!(rng1.len(), 32);
 
     let req2 = RunRequest {
-        image: "fixture".into(),
         command: Some(vec![
             "/bin/sh".into(),
             "-c".into(),
@@ -545,19 +540,14 @@ exit 7
                 "printf '%s|%s' \"$(cat '{profile_path}/token.txt')\" \"$(/usr/bin/head -c 16 /dev/urandom | /usr/bin/xxd -p)\""
             ),
         ]),
-        env: Default::default(),
-        files: vec![],
         volumes: vec![VolumeMount {
             name: "tenant_a".into(),
             guest_path: profile_path.clone(),
             size_mib: 64,
         }],
-        bridges: vec![],
         network: NetworkMode::None,
-        stdio: true,
-        vcpus: None,
-        memory_mib: None,
         timeout_secs: Some(180),
+        ..RunRequest::new("fixture")
     };
     let mut ndjson_out = Vec::new();
     let mut saw_started = false;
@@ -580,7 +570,6 @@ exit 7
     );
 
     let req3 = RunRequest {
-        image: "fixture".into(),
         command: Some(vec![
             "/bin/sh".into(),
             "-c".into(),
@@ -603,22 +592,17 @@ echo 'ISOLATED_AND_ALLOWLIST_OK'
 "#
             ),
         ]),
-        env: Default::default(),
-        files: vec![],
         volumes: vec![VolumeMount {
             name: "tenant_b".into(),
             guest_path: profile_path,
             size_mib: 64,
         }],
-        bridges: vec![],
         network: NetworkMode::Allowlist {
             cidrs: vec!["1.1.1.1/32".into()],
             hosts: vec![],
         },
-        stdio: true,
-        vcpus: None,
-        memory_mib: None,
         timeout_secs: Some(180),
+        ..RunRequest::new("fixture")
     };
     let mut out3 = Vec::new();
     let outcome3 = client
