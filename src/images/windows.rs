@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 mod bundle;
 #[cfg(any(windows, test))]
 mod child;
+mod names;
 
 pub use bundle::{
     BootClone, DISK_FILE, DISK_QCOW2_FILE, KVM_OVERLAY_FILE, LAYERCHAIN_FILE, OVMF_VARS_FILE,
@@ -15,6 +16,9 @@ pub use bundle::{
 };
 #[cfg(windows)]
 pub use bundle::{build_container_layers_in_place, finalize_container_layers};
+pub(crate) use names::check_layer_names;
+#[cfg(test)]
+pub(crate) use names::layer_names;
 
 fn default_true() -> bool {
     true
@@ -37,7 +41,8 @@ pub struct Metadata {
     /// Optional Windows OS build number for container compatibility checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os_build: Option<u32>,
-    /// Relative layer directory names (top-most to base) for `windows-container`.
+    /// Relative layer paths (top-most to base) for `windows-container`, or
+    /// the staged layer blobs for `windows-kvm`, each named for its layer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<String>,
 }

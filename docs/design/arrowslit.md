@@ -89,6 +89,34 @@ utility VM is refused. Each boot creates an isolated `sandbox.vhdx` via
 `CreateSandboxLayer`, and both per-boot sandboxes and pruned images are cleaned
 up with `DestroyLayer`.
 
+## Layer folders and path lengths
+
+HCS identifies a container layer by its folder's name (hcsshim's `LayerID`
+hashes it), and a child layer records its parents' IDs when it is imported.
+So each layer folder is named for its content: the first 32 hex digits of
+an OCI-style chain over the layers' manifest digests, the base layer's own
+digest and, above it, `sha256(<chain below> <digest>)`. Two images' layers
+share a name, and so an ID, only when they are the same layer over the same
+parents; the digests, unlike the image config's diff IDs, are checked on
+download. Layers are not shared on disk: each generation unpacks its own.
+
+HCS opens a base layer's `UtilityVM\SystemTemplateBase.vhdx` by an ordinary
+path, which must stay within `MAX_PATH` (Hyper-V containers failed with
+`0x80070003` at 263 characters), so on Windows an image directory is keyed
+`+<32 hex digits of the reference's SHA-256>`, without the readable hint
+other hosts keep. Under the default state directory the longest path a
+converted layer holds outside its `Files` folders is
+
+```text
+C:\ProgramData\arsonist\state\images\+<32>\<64-hex manifest digest>\layers\<32>\UtilityVM\SystemTemplateBase.vhdx
+```
+
+209 characters. The files below `UtilityVM\Files` run past 260 characters
+under any state directory, as under Docker's own layer store, and containers
+boot regardless. Image directories a Windows host keyed before are ignored,
+and the next `images update` converts the pool images again into the new
+ones; nothing is deleted.
+
 ## Crate and module layout
 
 - `crates/arrowslit`: Minimal Windows HCS executor library + CLI (`arrowslit`)

@@ -262,7 +262,7 @@ pub fn run(
     if let Some(uvm_p) = &uvm_plan {
         let (mut outer, arrowslit_cfg) = uvm::build_uvm_container_job(
             &plan.job,
-            uvm_p.layer_count,
+            &uvm_p.layer_names,
             validated.vcpus,
             validated.memory_mib,
         )?;

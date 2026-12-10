@@ -39,8 +39,10 @@ const MIN_LAYERS_DISK_BYTES: u64 = 2 << 30;
 const DEFAULT_SANDBOX_DISK_BYTES: u64 = 4 << 30;
 const PREP_BLOBS_DIR: &str = "blobs";
 
-fn prep_blob_name(idx: usize) -> String {
-    format!("layer-{idx:03}.blob")
+const BLOB_SUFFIX: &str = ".blob";
+
+fn prep_blob_name(layer: &str) -> String {
+    format!("{layer}{BLOB_SUFFIX}")
 }
 
 /// True when `image` is a standard `windows/amd64` OCI container image
@@ -65,7 +67,9 @@ pub struct UvmContainerPlan {
     pub sandbox_disk: PathBuf,
     pub prep_needed: bool,
     pub staged_blobs: Vec<PathBuf>,
-    pub layer_count: usize,
+    /// The folder each layer is finalized in, base first, as the staged
+    /// blobs are named.
+    pub layer_names: Vec<String>,
     pub layer_disk_bytes: u64,
     pub sandbox_disk_bytes: u64,
 }
@@ -102,6 +106,7 @@ pub fn plan_uvm_container(
         .as_ref()
         .context("missing windows metadata on container image")?;
     let mut staged_blobs = Vec::with_capacity(win_meta.layers.len());
+    let mut layer_names = Vec::with_capacity(win_meta.layers.len());
     let mut blob_bytes = 0u64;
     for rel in win_meta.layers.iter().rev() {
         let p = target_image.dir.join(rel);
@@ -110,9 +115,15 @@ pub fn plan_uvm_container(
             "staged container layer blob missing at {}",
             p.display()
         );
+        let name = p
+            .file_name()
+            .and_then(|name| name.to_str()?.strip_suffix(BLOB_SUFFIX))
+            .with_context(|| format!("{} is not a staged layer blob", p.display()))?;
+        layer_names.push(name.to_string());
         blob_bytes = blob_bytes.saturating_add(fs::metadata(&p)?.len());
         staged_blobs.push(p);
     }
+    win_images::check_layer_names(&layer_names)?;
 
     let layer_disk = target_image.dir.join(LAYERS_DISK_FILE);
     let prep_needed = !layer_disk.is_file();
@@ -123,8 +134,8 @@ pub fn plan_uvm_container(
         layer_disk,
         sandbox_disk: boot_dir.join(SANDBOX_DISK_FILE),
         prep_needed,
-        layer_count: staged_blobs.len(),
         staged_blobs,
+        layer_names,
         layer_disk_bytes,
         sandbox_disk_bytes: DEFAULT_SANDBOX_DISK_BYTES,
     })
@@ -132,24 +143,26 @@ pub fn plan_uvm_container(
 
 /// Build the `arrowslit::Config` (`HvPartition: false`) and outer `windows-guest`
 /// `Job` that runs `inner_job` inside a process-isolated Windows Server Silo
-/// within the KVM UVM.
+/// within the KVM UVM, over the layers the prep boot finalized in the
+/// folders `layer_names` (base first) names.
 // [spec:ars:req:windows-kvm.uvm.container]
+// [spec:ars:req:arrowslit.images.windows-paths]
 pub fn build_uvm_container_job(
     inner_job: &Job,
-    layer_count: usize,
+    layer_names: &[String],
     cpus: u32,
     memory_mib: u64,
 ) -> Result<(Job, ArrowslitConfig)> {
     ensure!(
-        layer_count > 0,
+        !layer_names.is_empty(),
         "container image must have at least one layer"
     );
-    let mut layers = Vec::with_capacity(layer_count);
-    for idx in (0..layer_count).rev() {
-        layers.push(PathBuf::from(format!(
-            r"{LAYERS_MOUNT_PATH}\layers\layer-{idx:03}"
-        )));
-    }
+    win_images::check_layer_names(layer_names)?;
+    let layers = layer_names
+        .iter()
+        .rev()
+        .map(|name| PathBuf::from(format!(r"{LAYERS_MOUNT_PATH}\layers\{name}")))
+        .collect();
     let vm_id = fresh_vm_uuid()?;
     let container_process = build_hcs_process_params(inner_job)?;
     let arrowslit_cfg = ArrowslitConfig {
@@ -213,19 +226,26 @@ pub fn build_uvm_container_job(
 /// Build the prep-boot `Job` sent to a short-lived Server 2025 LTSC KVM UVM to
 /// unpack staged OCI blobs and finalize them with `vmcompute.dll` onto the
 /// cached NTFS layer disk (`layers.ntfs.img`), by running [`FinalizeLayers`]
-/// as `arsonist.exe images finalize-layers`.
+/// as `arsonist.exe images finalize-layers` with the folder names the run
+/// boot hands HCS.
 // [spec:ars:req:windows-kvm.uvm.container]
-pub fn build_uvm_prep_job(layer_count: usize, tar_bytes: u64) -> Result<Job> {
-    ensure!(layer_count > 0, "prep job requires at least one layer blob");
+// [spec:ars:req:arrowslit.images.windows-paths]
+pub fn build_uvm_prep_job(layer_names: &[String], tar_bytes: u64) -> Result<Job> {
+    ensure!(
+        !layer_names.is_empty(),
+        "prep job requires at least one layer blob"
+    );
+    win_images::check_layer_names(layer_names)?;
+    let mut command = vec![
+        ARSONIST_GUEST_EXE.into(),
+        "images".into(),
+        "finalize-layers".into(),
+        LAYERS_MOUNT_PATH.into(),
+    ];
+    command.extend(layer_names.iter().cloned());
     Ok(Job {
         env: Vec::new(),
-        command: vec![
-            ARSONIST_GUEST_EXE.into(),
-            "images".into(),
-            "finalize-layers".into(),
-            LAYERS_MOUNT_PATH.into(),
-            layer_count.to_string(),
-        ],
+        command,
         working_dir: Some(LAYERS_MOUNT_PATH.into()),
         cache: None,
         files: tar_bytes,
@@ -243,19 +263,25 @@ pub fn build_uvm_prep_job(layer_count: usize, tar_bytes: u64) -> Result<Job> {
     })
 }
 
-/// `arsonist images finalize-layers DIR COUNT`, which the prep boot runs inside
-/// the UVM: unpack the `COUNT` layer blobs the host staged at
-/// `DIR\blobs\layer-NNN.blob` (base first) into `DIR\layers\layer-NNN`, the
+/// `arsonist images finalize-layers DIR LAYER...`, which the prep boot runs
+/// inside the UVM: unpack each layer blob the host staged at
+/// `DIR\blobs\<LAYER>.blob` (base first) into `DIR\layers\<LAYER>`, the
 /// paths [`build_uvm_container_job`] hands HCS, and finalize them there with
-/// `vmcompute.dll`, which records those paths.
+/// `vmcompute.dll`, which records those paths and the IDs their names give.
 // [spec:ars:req:windows-kvm.uvm.container]
+// [spec:ars:req:arrowslit.images.windows-paths]
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
 pub struct FinalizeLayers {
     /// The mounted layer disk, which must hold blobs\ and no layers\ yet.
     pub dir: PathBuf,
-    /// How many layer blobs the host staged.
-    #[arg(value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
-    pub count: usize,
+    /// The folder each staged layer is finalized in, base first.
+    #[arg(required = true, value_parser = layer_name)]
+    pub layers: Vec<String>,
+}
+
+fn layer_name(name: &str) -> Result<String> {
+    win_images::check_layer_names(&[name.to_string()])?;
+    Ok(name.to_string())
 }
 
 impl FinalizeLayers {
@@ -264,7 +290,7 @@ impl FinalizeLayers {
         let blobs = self.staged_blobs()?;
         #[cfg(windows)]
         {
-            win_images::build_container_layers_in_place(&blobs, &self.dir)?;
+            win_images::build_container_layers_in_place(&blobs, &self.layers, &self.dir)?;
             fs::remove_dir_all(self.dir.join(PREP_BLOBS_DIR))?;
             Ok(())
         }
@@ -276,10 +302,11 @@ impl FinalizeLayers {
     }
 
     /// The staged blobs, base first, refusing a layout the host did not stage:
-    /// a count other than the blobs present, or layers already finalized.
+    /// other blobs than the layers named, or layers already finalized.
     fn staged_blobs(&self) -> Result<Vec<PathBuf>> {
         let dir = &self.dir;
         ensure!(dir.is_absolute(), "{} is not absolute", dir.display());
+        win_images::check_layer_names(&self.layers)?;
         let layers = dir.join("layers");
         ensure!(
             !layers.exists(),
@@ -291,14 +318,15 @@ impl FinalizeLayers {
             .with_context(|| format!("reading {}", blob_dir.display()))?
             .count();
         ensure!(
-            staged == self.count,
+            staged == self.layers.len(),
             "{} holds {staged} entries, but {} layer blobs were given",
             blob_dir.display(),
-            self.count
+            self.layers.len()
         );
-        (0..self.count)
-            .map(|idx| {
-                let blob = blob_dir.join(prep_blob_name(idx));
+        self.layers
+            .iter()
+            .map(|layer| {
+                let blob = blob_dir.join(prep_blob_name(layer));
                 ensure!(
                     blob.is_file(),
                     "staged layer blob missing at {}",
@@ -384,7 +412,7 @@ pub fn ensure_uvm_layer_disk(
         serial_log: Some(prep_dir.join("serial.log")),
     };
 
-    let prep_res = run_uvm_prep_boot(&qemu_cfg, &plan.staged_blobs);
+    let prep_res = run_uvm_prep_boot(&qemu_cfg, &plan.staged_blobs, &plan.layer_names);
     let _ = fs::remove_dir_all(&prep_dir);
     if let Err(err) = prep_res {
         let _ = fs::remove_file(&partial);
@@ -395,24 +423,28 @@ pub fn ensure_uvm_layer_disk(
 }
 
 #[cfg(target_os = "linux")]
-fn run_uvm_prep_boot(qemu_cfg: &QemuConfig, staged_blobs: &[PathBuf]) -> Result<()> {
+fn run_uvm_prep_boot(
+    qemu_cfg: &QemuConfig,
+    staged_blobs: &[PathBuf],
+    layer_names: &[String],
+) -> Result<()> {
     use std::sync::mpsc;
 
     use crate::windows::runtime::{HostEvent, pack_files_tar, start_host_control_session};
 
     let mut entries = Vec::with_capacity(staged_blobs.len());
-    for (idx, blob) in staged_blobs.iter().enumerate() {
+    for (blob, layer) in staged_blobs.iter().zip(layer_names) {
         let bytes = fs::read(blob).with_context(|| format!("reading {}", blob.display()))?;
         entries.push((
             format!(
                 r"{LAYERS_MOUNT_PATH}\{PREP_BLOBS_DIR}\{}",
-                prep_blob_name(idx)
+                prep_blob_name(layer)
             ),
             bytes,
         ));
     }
     let tar_bytes = pack_files_tar(&entries)?;
-    let job = build_uvm_prep_job(staged_blobs.len(), tar_bytes.len() as u64)?;
+    let job = build_uvm_prep_job(layer_names, tar_bytes.len() as u64)?;
 
     let mut inst = QemuInstance::spawn(qemu_cfg)?;
     let mut qmp = QmpClient::connect_unix(inst.qmp_socket(), Duration::from_secs(10))?;
@@ -444,7 +476,11 @@ fn run_uvm_prep_boot(qemu_cfg: &QemuConfig, staged_blobs: &[PathBuf]) -> Result<
 }
 
 #[cfg(not(target_os = "linux"))]
-fn run_uvm_prep_boot(_qemu_cfg: &QemuConfig, _staged_blobs: &[PathBuf]) -> Result<()> {
+fn run_uvm_prep_boot(
+    _qemu_cfg: &QemuConfig,
+    _staged_blobs: &[PathBuf],
+    _layer_names: &[String],
+) -> Result<()> {
     anyhow::bail!("UVM container layer prep boot requires Linux x86_64")
 }
 
@@ -487,7 +523,11 @@ mod tests {
     use super::*;
     use crate::images::{Meta, windows::Metadata as WinMeta};
 
+    const D0: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const D1: &str = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
     // [spec:ars:req:windows-kvm.uvm.container/test]
+    // [spec:ars:req:arrowslit.images.windows-paths/test]
     #[test]
     fn uvm_container_plan_builds_process_isolated_hcs_job() {
         let root = std::env::temp_dir().join(format!("arsonist-kvm-uvm-{}", std::process::id()));
@@ -539,20 +579,23 @@ memory = "2G"
         )
         .unwrap();
 
-        // Create a staged container image version with 2 OCI blobs.
+        // Create a staged container image version with 2 OCI blobs, each
+        // named for its layer.
+        let names = win_images::layer_names([D0, D1]).unwrap();
         let ctr_dir = root.join("ctr-version");
         fs::create_dir_all(ctr_dir.join("oci-layers")).unwrap();
-        fs::write(ctr_dir.join("oci-layers/layer-000.blob"), b"base").unwrap();
-        fs::write(ctr_dir.join("oci-layers/layer-001.blob"), b"app").unwrap();
+        let staged: Vec<String> = names
+            .iter()
+            .map(|name| format!("oci-layers/{name}.blob"))
+            .collect();
+        fs::write(ctr_dir.join(&staged[0]), b"base").unwrap();
+        fs::write(ctr_dir.join(&staged[1]), b"app").unwrap();
         let ctr_image = Version {
             dir: ctr_dir.clone(),
             meta: Meta {
                 image: "mcr.microsoft.com/windows/nanoserver@sha256:bbb".into(),
                 windows: Some(WinMeta {
-                    layers: vec![
-                        "oci-layers/layer-001.blob".into(),
-                        "oci-layers/layer-000.blob".into(),
-                    ],
+                    layers: vec![staged[1].clone(), staged[0].clone()],
                     enable_ui: false,
                     ..Default::default()
                 }),
@@ -564,7 +607,7 @@ memory = "2G"
         let boot_dir = root.join("boot");
         let plan = plan_uvm_container(&cfg, &ctr_image, &boot_dir).unwrap();
         assert!(plan.prep_needed);
-        assert_eq!(plan.layer_count, 2);
+        assert_eq!(plan.layer_names, names);
 
         let disks = uvm_container_scsi_disks(&plan);
         assert_eq!(disks.len(), 2);
@@ -585,21 +628,64 @@ memory = "2G"
             entropy_seed: None,
             utc_unix_secs: None,
         };
-        let (outer, arrowslit_cfg) = build_uvm_container_job(&inner, 2, 2, 2048).unwrap();
+        let (outer, arrowslit_cfg) =
+            build_uvm_container_job(&inner, &plan.layer_names, 2, 2048).unwrap();
         assert_eq!(outer.command[0], ARROWSLIT_GUEST_EXE);
         assert!(outer.stdio);
         assert_eq!(outer.volumes.len(), 2);
         let storage = arrowslit_cfg.container.as_ref().unwrap();
         assert!(storage.process_isolated && storage.create_sandbox);
+        // The run boot hands HCS the folders the prep boot finalizes.
+        let in_layers =
+            |name: &String| PathBuf::from(format!(r"{LAYERS_MOUNT_PATH}\layers\{name}"));
+        assert_eq!(storage.layers, [in_layers(&names[1]), in_layers(&names[0])]);
 
         let hcs_doc = arrowslit::hcs_schema::build_compute_system_document(&arrowslit_cfg).unwrap();
         assert_eq!(hcs_doc["SystemType"], "Container");
         assert_eq!(hcs_doc["HvPartition"], false);
         assert!(hcs_doc.get("HvRuntime").is_none());
 
-        let prep = build_uvm_prep_job(2, 1024).unwrap();
+        let prep = build_uvm_prep_job(&plan.layer_names, 1024).unwrap();
         assert_eq!(prep.files, 1024);
         assert_eq!(prep.volumes.len(), 1);
+        assert_eq!(
+            prep.command[3..],
+            [LAYERS_MOUNT_PATH, names[0].as_str(), names[1].as_str()]
+        );
+
+        // Blobs staged before layers were named for their content keep
+        // their names, in the prep boot and the run alike.
+        fs::create_dir_all(root.join("legacy/oci-layers")).unwrap();
+        fs::write(root.join("legacy/oci-layers/layer-000.blob"), b"base").unwrap();
+        let legacy = Version {
+            dir: root.join("legacy"),
+            meta: Meta {
+                windows: Some(WinMeta {
+                    layers: vec!["oci-layers/layer-000.blob".into()],
+                    ..Default::default()
+                }),
+                ..ctr_image.meta.clone()
+            },
+        };
+        let plan = plan_uvm_container(&cfg, &legacy, &boot_dir).unwrap();
+        assert_eq!(plan.layer_names, ["layer-000"]);
+        for bad in ["oci-layers/Layer-000.blob", "oci-layers/layer-000.tar"] {
+            fs::write(root.join("legacy").join(bad), b"base").unwrap();
+            let image = Version {
+                meta: Meta {
+                    windows: Some(WinMeta {
+                        layers: vec![bad.into()],
+                        ..Default::default()
+                    }),
+                    ..legacy.meta.clone()
+                },
+                ..legacy.clone()
+            };
+            assert!(
+                plan_uvm_container(&cfg, &image, &boot_dir).is_err(),
+                "{bad}"
+            );
+        }
 
         fs::remove_dir_all(root).unwrap();
     }
@@ -612,37 +698,48 @@ memory = "2G"
         let _ = fs::remove_dir_all(&dir);
         let blob_dir = dir.join(PREP_BLOBS_DIR);
         fs::create_dir_all(&blob_dir).unwrap();
-        for idx in 0..2 {
-            fs::write(blob_dir.join(prep_blob_name(idx)), b"blob").unwrap();
+        let names = win_images::layer_names([D0, D1]).unwrap();
+        for name in &names {
+            fs::write(blob_dir.join(prep_blob_name(name)), b"blob").unwrap();
         }
-        let finalize = |dir: &Path, count| FinalizeLayers {
+        let finalize = |dir: &Path, layers: &[String]| FinalizeLayers {
             dir: dir.to_path_buf(),
-            count,
+            layers: layers.to_vec(),
         };
 
         assert_eq!(
-            finalize(&dir, 2).staged_blobs().unwrap(),
+            finalize(&dir, &names).staged_blobs().unwrap(),
             [
-                blob_dir.join("layer-000.blob"),
-                blob_dir.join("layer-001.blob")
+                blob_dir.join(format!("{}.blob", names[0])),
+                blob_dir.join(format!("{}.blob", names[1]))
             ]
         );
-        for count in [1, 3] {
-            let err = finalize(&dir, count).staged_blobs().unwrap_err();
+        let three = [names.clone(), vec!["layer-002".into()]].concat();
+        for layers in [&names[..1], &three[..]] {
+            let err = finalize(&dir, layers).staged_blobs().unwrap_err();
             assert!(err.to_string().contains("holds 2 entries"), "{err}");
         }
-        assert!(finalize(Path::new("uvm-layers"), 2).staged_blobs().is_err());
+        assert!(
+            finalize(&dir, &[names[0].clone(), names[0].clone()])
+                .staged_blobs()
+                .is_err()
+        );
+        assert!(
+            finalize(Path::new("uvm-layers"), &names)
+                .staged_blobs()
+                .is_err()
+        );
 
         fs::rename(
-            blob_dir.join("layer-001.blob"),
+            blob_dir.join(prep_blob_name(&names[1])),
             blob_dir.join("layer-002.blob"),
         )
         .unwrap();
-        let err = finalize(&dir, 2).staged_blobs().unwrap_err();
-        assert!(err.to_string().contains("layer-001.blob"), "{err}");
+        let err = finalize(&dir, &names).staged_blobs().unwrap_err();
+        assert!(err.to_string().contains(&names[1]), "{err}");
 
         fs::create_dir(dir.join("layers")).unwrap();
-        let err = finalize(&dir, 2).staged_blobs().unwrap_err();
+        let err = finalize(&dir, &names).staged_blobs().unwrap_err();
         assert!(err.to_string().contains("fresh layer disk"), "{err}");
 
         fs::remove_dir_all(dir).unwrap();

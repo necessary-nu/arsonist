@@ -154,7 +154,7 @@ enum ImagesCommand {
         output: Option<PathBuf>,
     },
     /// Inside a windows-kvm UVM's prep boot: unpack the container layer blobs
-    /// staged in DIR\blobs and finalize them into DIR\layers.
+    /// staged in DIR\blobs and finalize each into its folder in DIR\layers.
     // Also built for tests everywhere, so they parse the prep job's argv.
     #[cfg(any(windows, test))]
     FinalizeLayers(arsonist::windows_kvm::uvm::FinalizeLayers),
@@ -649,9 +649,13 @@ mod tests {
     }
 
     // [spec:ars:req:windows-kvm.uvm.container/test]
+    // [spec:ars:req:arrowslit.images.windows-paths/test]
     #[test]
     fn uvm_prep_job_runs_finalize_layers() {
-        let job = uvm::build_uvm_prep_job(3, 0).unwrap();
+        let layers: Vec<String> = ["0123456789abcdef0123456789abcdef", "layer-001"]
+            .map(String::from)
+            .into();
+        let job = uvm::build_uvm_prep_job(&layers, 0).unwrap();
         assert_eq!(job.command[0], uvm::ARSONIST_GUEST_EXE);
         let Command::Images(ImagesCommand::FinalizeLayers(finalize)) =
             Cli::try_parse_from(&job.command).unwrap().command
@@ -662,7 +666,7 @@ mod tests {
             finalize,
             FinalizeLayers {
                 dir: uvm::LAYERS_MOUNT_PATH.into(),
-                count: 3,
+                layers,
             }
         );
         assert_eq!(job.volumes[0].guest_path, uvm::LAYERS_MOUNT_PATH);
@@ -671,15 +675,21 @@ mod tests {
     #[test]
     fn finalize_layers_refuses_bad_arguments() {
         let dir = r"C:\ProgramData\arsonist\uvm-layers";
-        assert_eq!(parse_finalize_layers(&[dir, "12"]).unwrap().count, 12);
+        assert_eq!(
+            parse_finalize_layers(&[dir, "0123abcd", "layer-001"])
+                .unwrap()
+                .layers,
+            ["0123abcd", "layer-001"]
+        );
         for argv in [
             &[][..],
             &[dir],
-            &[dir, "0"],
+            &[dir, ""],
             &[dir, "-1"],
-            &[dir, "two"],
+            &[dir, "Layer-000"],
             &[dir, "1.5"],
-            &[dir, "2", "3"],
+            &[dir, r"..\layers"],
+            &[dir, "layer-000", "a/b"],
         ] {
             assert!(parse_finalize_layers(argv).is_err(), "accepted {argv:?}");
         }

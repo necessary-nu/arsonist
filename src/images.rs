@@ -122,45 +122,78 @@ pub fn canonical_reference(image: &str) -> Result<String> {
 /// The directories named before keys were hashed never contain it, so a
 /// name without it is a directory no current reference can select.
 const KEY_SEPARATOR: char = '+';
-const KEY_HINT_LEN: usize = 48;
 
-/// A readable hint, then the SHA-256 of the complete canonical reference.
-/// An invalid reference is hashed as written: every canonical reference is
-/// valid, so it cannot collide with one, and nothing is converted for it.
+/// How a host spells a reference's key: a readable hint of at most `hint`
+/// characters, then the first `hash` hex digits of the SHA-256 of the
+/// complete canonical reference.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KeyForm {
+    pub(crate) hint: usize,
+    pub(crate) hash: usize,
+}
+
+pub(crate) const READABLE_KEY: KeyForm = KeyForm { hint: 48, hash: 64 };
+
+/// HCS opens a container layer's utility VM disks by paths beneath the
+/// image directory, which must fit in `MAX_PATH`, so a Windows key gives up
+/// the hint and keeps 128 bits of the hash, still far from colliding.
+// [spec:ars:req:arrowslit.images.windows-paths]
+pub(crate) const WINDOWS_KEY: KeyForm = KeyForm { hint: 0, hash: 32 };
+
+/// This host's form. No reference selects a directory named in another.
+const KEY: KeyForm = if cfg!(windows) {
+    WINDOWS_KEY
+} else {
+    READABLE_KEY
+};
+
+impl KeyForm {
+    /// An invalid reference is hashed as written: every canonical reference
+    /// is valid, so it cannot collide with one, and nothing is converted for
+    /// it.
+    // [spec:ars:def:images.versions.directory+3]
+    // [spec:ars:req:images.versions.identity]
+    pub(crate) fn key(self, image: &str) -> String {
+        let canonical = canonical_reference(image).unwrap_or_else(|_| image.to_string());
+        let hint: String = canonical
+            .split('@')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(self.hint)
+            .collect();
+        let hash = crate::registry::sha256_hex(canonical.as_bytes());
+        format!("{hint}{KEY_SEPARATOR}{}", &hash[..self.hash])
+    }
+
+    fn matches(self, name: &str) -> bool {
+        name.rsplit_once(KEY_SEPARATOR).is_some_and(|(hint, hash)| {
+            hint.len() <= self.hint
+                && hint
+                    .bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_'))
+                && hash.len() == self.hash
+                && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+    }
+}
+
 // [spec:ars:def:images.versions.directory+3]
 // [spec:ars:req:images.versions.identity]
 // [spec:ars:req:stack.images]
 pub(crate) fn ref_key(image: &str) -> String {
-    let canonical = canonical_reference(image).unwrap_or_else(|_| image.to_string());
-    let hint: String = canonical
-        .split('@')
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(KEY_HINT_LEN)
-        .collect();
-    format!(
-        "{hint}{KEY_SEPARATOR}{}",
-        crate::registry::sha256_hex(canonical.as_bytes())
-    )
+    KEY.key(image)
 }
 
 fn is_ref_key(name: &str) -> bool {
-    name.rsplit_once(KEY_SEPARATOR).is_some_and(|(hint, hash)| {
-        hint.len() <= KEY_HINT_LEN
-            && hint
-                .bytes()
-                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_'))
-            && hash.len() == 64
-            && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    })
+    KEY.matches(name)
 }
 
 /// One directory per complete canonical reference, tag and digest included.
@@ -905,8 +938,10 @@ mod tests {
 
     // [spec:ars:def:images.versions.directory+3/test]
     // [spec:ars:req:images.versions.identity/test]
+    // [spec:ars:req:arrowslit.images.windows-paths/test]
     #[test]
     fn each_canonical_reference_gets_its_own_directory() {
+        use std::collections::HashSet;
         let config = config_in(Path::new("/state"));
         let dir = |image: &str| image_dir(&config, image);
         for spelling in [
@@ -934,9 +969,13 @@ mod tests {
             "docker.io/local/xcode".into(),
             "Not A Reference".into(),
         ];
-        let mut seen = std::collections::HashSet::new();
+        let (mut seen, mut windows) = (HashSet::new(), HashSet::new());
         for image in &distinct {
             assert!(seen.insert(dir(image)), "{image} shares a directory");
+            assert!(
+                windows.insert(WINDOWS_KEY.key(image)),
+                "{image} shares a key"
+            );
             if let Ok(canonical) = canonical_reference(image) {
                 assert_eq!(canonical_reference(&canonical).unwrap(), canonical);
             }
@@ -956,22 +995,33 @@ mod tests {
         assert!(canonical_reference("local/Xcode").is_err());
 
         let pinned = format!("ghcr.io/divvun/divvun-actions:ubuntu-latest@{DA}");
+        let hash = crate::registry::sha256_hex(pinned.as_bytes());
         assert_eq!(
             dir(&pinned),
-            config.state_dir.join("images").join(format!(
-                "ghcr.io_divvun_divvun-actions_ubuntu-latest+{}",
-                crate::registry::sha256_hex(pinned.as_bytes())
-            ))
+            config.state_dir.join("images").join(KEY.key(&pinned))
         );
-        let long = dir(&format!("ghcr.io/{}:{}", "a".repeat(200), "T".repeat(128)));
-        let long = long.file_name().unwrap().to_str().unwrap();
-        assert!(is_ref_key(long));
-        assert_eq!(long.len(), KEY_HINT_LEN + 1 + 64);
+        assert_eq!(
+            READABLE_KEY.key(&pinned),
+            format!("ghcr.io_divvun_divvun-actions_ubuntu-latest+{hash}")
+        );
+        assert_eq!(WINDOWS_KEY.key(&pinned), format!("+{}", &hash[..32]));
+        let long = format!("ghcr.io/{}:{}", "a".repeat(200), "T".repeat(128));
+        assert!(is_ref_key(
+            dir(&long).file_name().unwrap().to_str().unwrap()
+        ));
+        for form in [READABLE_KEY, WINDOWS_KEY] {
+            let key = form.key(&long);
+            assert!(form.matches(&key), "{key}");
+            assert_eq!(key.len(), form.hint + 1 + form.hash);
+        }
+        assert!(!WINDOWS_KEY.matches(&READABLE_KEY.key(&pinned)));
+        assert!(!READABLE_KEY.matches(&WINDOWS_KEY.key(&pinned)));
         for earlier in [
             "ghcr.io_divvun_divvun-actions_ubuntu-latest",
             "local_xcode_16",
         ] {
             assert!(!is_ref_key(earlier), "{earlier}");
+            assert!(!WINDOWS_KEY.matches(earlier), "{earlier}");
         }
 
         let parsed: Meta = serde_json::from_str(

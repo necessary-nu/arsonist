@@ -2450,6 +2450,14 @@ children (
                 implements {
                     main ([spec:ars:req:arrowslit.images.windows-paths])
                 }
+                log (
+                    {
+                        at 2026-12-10T13:25:32.130112975Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
         )
     }

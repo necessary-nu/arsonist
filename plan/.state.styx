@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T13:24:02.668148191Z
+last_sync_at 2026-12-10T14:04:00.554387722Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -347,6 +347,7 @@ assertions (
     {id arrowslit.host-wiring, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:34:43.993994417Z}
     {id arrowslit.snapshot-wiring, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:39:22.50921044Z}
     {id arrowslit.spec, kind @complete, author unknown, at 2026-12-08T13:59:13.503386944Z}
+    {id arrowslit.unreported-exit, kind @complete, author "brendan@necessary.nu", at 2026-12-10T13:47:15.746250631Z}
     {id arrowslit.win32-ffi, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:26:44.120227432Z}
     {id crabapple.confinement-design, kind @complete, author "brendan@necessary.nu", at 2026-12-01T21:52:43.214672Z}
     {id crabapple.prepare-posix-guest-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-09T15:07:46.902032932Z}
@@ -399,7 +400,6 @@ assertions (
     {id windows-kvm.strip-extra-services, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:33:02.279023616Z}
     {id windows-kvm.trim-q35-devices, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:26:26.368598042Z}
     {id windows-kvm.uvm-builder-fixes, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:21:36.13452374Z}
-    {id arrowslit.unreported-exit, kind @complete, author "brendan@necessary.nu", at 2026-12-10T13:47:15.746250631Z}
 )
 
 impl_evidence (
@@ -511,6 +511,13 @@ impl_evidence (
         {impl_name main, rule arrowslit.snapshot}
     ), rule_versions_seen (
         {id arrowslit.snapshot, version 0}
+    )}
+    {id arrowslit.windows-paths, covered_rules (
+        arrowslit.images.windows-paths
+    ), covered_claims (
+        {impl_name main, rule arrowslit.images.windows-paths}
+    ), rule_versions_seen (
+        {id arrowslit.images.windows-paths, version 0}
     )}
     {id crabapple.confinement, covered_rules (
         crabapple.confinement.identity

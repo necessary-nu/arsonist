@@ -7,7 +7,10 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use arrowslit::staging::{self, EntryKind, StagingTree};
 
-use super::Metadata;
+use super::{
+    Metadata,
+    names::{check_layer_names, layer_names},
+};
 use crate::{
     backend::Backend,
     images::{Meta, download_layers, parse_env},
@@ -20,6 +23,10 @@ pub const DISK_QCOW2_FILE: &str = "disk.qcow2";
 pub const OVMF_VARS_FILE: &str = "ovmf_vars.fd";
 pub const KVM_OVERLAY_FILE: &str = "boot.qcow2";
 pub const LAYERCHAIN_FILE: &str = "layerchain.json";
+
+fn manifest_layer_names(resolved: &Resolved) -> Result<Vec<String>> {
+    layer_names(resolved.manifest.layers.iter().map(|l| l.digest.as_str()))
+}
 
 /// Locate a direct KVM VM base disk (`disk.qcow2` or `disk.vhdx`) inside a
 /// published generation directory and return `(path, qemu_format)`.
@@ -89,7 +96,8 @@ pub fn build_container(
     let config = client.image_config(reference, &resolved.manifest)?;
     Platform::WindowsAmd64.check(&config)?;
     let blobs = download_layers(client, reference, resolved, directory)?;
-    let metadata = unpack_container_layers_with(&blobs, directory, cfg!(windows))?;
+    let names = manifest_layer_names(resolved)?;
+    let metadata = unpack_container_layers_with(&blobs, &names, directory, cfg!(windows))?;
     fs::remove_dir_all(directory.join("blobs"))?;
     Ok(Meta {
         image: reference.pinned(&resolved.digest),
@@ -123,7 +131,7 @@ pub fn build_kvm(
     let metadata = if layers::extract(&blobs, &plan, "windows.json", &mut probe_meta)? {
         extract_kvm_vm_bundle_with_meta(&blobs, &plan, &probe_meta.bytes, directory)?
     } else {
-        stage_kvm_container_blobs(&blobs, directory)?
+        stage_kvm_container_blobs(&blobs, &manifest_layer_names(resolved)?, directory)?
     };
     fs::remove_dir_all(directory.join("blobs"))?;
     Ok(Meta {
@@ -186,14 +194,22 @@ fn extract_kvm_vm_bundle_with_meta(
     Ok(metadata)
 }
 
-/// Stage raw Windows OCI container layer blobs for UVM prep-boot finalization.
-fn stage_kvm_container_blobs(blobs: &[PathBuf], directory: &Path) -> Result<Metadata> {
+/// Stage raw Windows OCI container layer blobs for UVM prep-boot
+/// finalization, each named for the folder its layer will be stored in.
+// [spec:ars:req:arrowslit.images.windows-paths]
+fn stage_kvm_container_blobs(
+    blobs: &[PathBuf],
+    names: &[String],
+    directory: &Path,
+) -> Result<Metadata> {
     ensure!(!blobs.is_empty(), "Windows container image has no layers");
+    ensure!(blobs.len() == names.len(), "one name per layer blob");
+    check_layer_names(names)?;
     let oci_dir = directory.join("oci-layers");
     fs::create_dir_all(&oci_dir)?;
     let mut ordered_top_to_base = Vec::with_capacity(blobs.len());
-    for (idx, blob) in blobs.iter().enumerate() {
-        let name = format!("layer-{idx:03}.blob");
+    for (blob, name) in blobs.iter().zip(names) {
+        let name = format!("{name}.blob");
         let dest = oci_dir.join(&name);
         if fs::rename(blob, &dest).is_err() {
             fs::copy(blob, &dest)?;
@@ -297,8 +313,12 @@ fn extract_vm_bundle(blobs: &[PathBuf], directory: &Path) -> Result<Metadata> {
 }
 
 #[cfg(test)]
-fn unpack_container_layers(blobs: &[PathBuf], directory: &Path) -> Result<Metadata> {
-    unpack_container_layers_with(blobs, directory, false)
+fn unpack_container_layers(
+    blobs: &[PathBuf],
+    names: &[String],
+    directory: &Path,
+) -> Result<Metadata> {
+    unpack_container_layers_with(blobs, names, directory, false)
 }
 
 #[derive(Default)]
@@ -317,13 +337,19 @@ fn strip_verbatim(path: &Path) -> PathBuf {
         .map_or_else(|| path.to_path_buf(), PathBuf::from)
 }
 
+/// Unpacks `blobs` (base first) into `directory\layers\<name>`, each into
+/// the folder [`layer_names`] named for it.
 // [spec:ars:req:arrowslit.images.container]
+// [spec:ars:req:arrowslit.images.windows-paths]
 fn unpack_container_layers_with(
     blobs: &[PathBuf],
+    names: &[String],
     directory: &Path,
     stage_children: bool,
 ) -> Result<Metadata> {
     ensure!(!blobs.is_empty(), "Windows container image has no layers");
+    ensure!(blobs.len() == names.len(), "one name per layer blob");
+    check_layer_names(names)?;
     #[cfg(windows)]
     arrowslit::layer::enable_backup_restore_privileges();
     let layers_root = directory.join("layers");
@@ -332,15 +358,14 @@ fn unpack_container_layers_with(
     let mut parent_chain: Vec<String> = Vec::new();
     let mut ordered_top_to_base: Vec<String> = Vec::with_capacity(blobs.len());
 
-    for (idx, blob) in blobs.iter().enumerate() {
-        let name = format!("layer-{idx:03}");
+    for (idx, (blob, name)) in blobs.iter().zip(names).enumerate() {
         let rel = format!("layers/{name}");
-        let layer_dir = layers_root.join(&name);
+        let layer_dir = layers_root.join(name);
 
         if stage_children && idx > 0 {
             // vmcompute records the path it imports a child layer at, so the
             // archive waits for the layer's permanent path.
-            let staged = layers_root.join(staged_blob(&name));
+            let staged = layers_root.join(staged_blob(name));
             if fs::rename(blob, &staged).is_err() {
                 fs::copy(blob, &staged)?;
             }
@@ -370,11 +395,15 @@ pub(super) fn staged_blob(name: &str) -> String {
     format!(".{name}.blob")
 }
 
-/// Unpack `blobs` (base first) into `directory\layers\layer-NNN` and finalize
+/// Unpack `blobs` (base first) into `directory\layers\<name>` and finalize
 /// them there, for a `directory` already at its permanent path.
 #[cfg(windows)]
-pub fn build_container_layers_in_place(blobs: &[PathBuf], directory: &Path) -> Result<()> {
-    let meta = unpack_container_layers_with(blobs, directory, true)?;
+pub fn build_container_layers_in_place(
+    blobs: &[PathBuf],
+    names: &[String],
+    directory: &Path,
+) -> Result<()> {
+    let meta = unpack_container_layers_with(blobs, names, directory, true)?;
     finalize_container_layers(directory, &meta)
 }
 
@@ -421,24 +450,37 @@ pub fn destroy_container_layers(version_dir: &Path) {
     #[cfg(windows)]
     {
         let layers_root = version_dir.join("layers");
-        let Ok(entries) = fs::read_dir(&layers_root) else {
-            return;
-        };
-        let mut names: Vec<String> = entries
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|ft| ft.is_dir()))
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names.reverse();
-        for name in names {
-            if !name.starts_with('.') {
-                let _ = arrowslit::layer::destroy_layer(&layers_root, &name);
-            }
+        for name in layers_top_first(&layers_root) {
+            let _ = arrowslit::layer::destroy_layer(&layers_root, &name);
         }
     }
     #[cfg(not(windows))]
     let _ = version_dir;
+}
+
+/// The layer folders under `layers_root`, top first by the length of the
+/// chain each records. A layer with no chain yet is the one a failed
+/// conversion was making, above every other.
+#[cfg(any(windows, test))]
+fn layers_top_first(layers_root: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(layers_root) else {
+        return Vec::new();
+    };
+    let mut layers: Vec<(usize, String)> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|ft| ft.is_dir()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with('.'))
+        .map(|name| {
+            let depth = fs::read(layers_root.join(&name).join(LAYERCHAIN_FILE))
+                .ok()
+                .and_then(|chain| serde_json::from_slice::<Vec<String>>(&chain).ok())
+                .map_or(usize::MAX, |chain| chain.len());
+            (depth, name)
+        })
+        .collect();
+    layers.sort_by(|a, b| b.cmp(a));
+    layers.into_iter().map(|(_, name)| name).collect()
 }
 
 pub(super) fn parse_win_pax_meta<R: io::Read>(
@@ -918,12 +960,17 @@ mod tests {
         fs::create_dir_all(&ctr_dir).unwrap();
         let raw_blob = root.join("blob0");
         fs::write(&raw_blob, b"tar-bytes").unwrap();
-        let ctr_meta = stage_kvm_container_blobs(&[raw_blob], &ctr_dir).unwrap();
-        assert_eq!(ctr_meta.layers, ["oci-layers/layer-000.blob"]);
-        assert!(ctr_dir.join("oci-layers/layer-000.blob").is_file());
+        let names = layer_names([D0]).unwrap();
+        let ctr_meta = stage_kvm_container_blobs(&[raw_blob], &names, &ctr_dir).unwrap();
+        let staged = format!("oci-layers/{}.blob", names[0]);
+        assert_eq!(ctr_meta.layers, [staged.as_str()]);
+        assert!(ctr_dir.join(staged).is_file());
 
         fs::remove_dir_all(root).unwrap();
     }
+
+    const D0: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const D1: &str = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
     // [spec:ars:req:arrowslit.images.container/test]
     // [spec:ars:req:arrowslit.images.clone/test]
@@ -937,20 +984,33 @@ mod tests {
 
         let gen_dir = root.join("gen");
         fs::create_dir_all(&gen_dir).unwrap();
-        let meta = unpack_container_layers(&[l0, l1], &gen_dir).unwrap();
-        assert_eq!(meta.layers, ["layers/layer-001", "layers/layer-000"]);
+        let names = layer_names([D0, D1]).unwrap();
+        let meta = unpack_container_layers(&[l0, l1], &names, &gen_dir).unwrap();
+        let (base, top) = (&names[0], &names[1]);
+        assert_eq!(
+            meta.layers,
+            [format!("layers/{top}"), format!("layers/{base}")]
+        );
 
-        let chain0: Vec<String> = serde_json::from_slice(
-            &fs::read(gen_dir.join("layers/layer-000/layerchain.json")).unwrap(),
-        )
-        .unwrap();
-        assert!(chain0.is_empty());
-        let chain1: Vec<String> = serde_json::from_slice(
-            &fs::read(gen_dir.join("layers/layer-001/layerchain.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(chain1.len(), 1);
-        assert!(chain1[0].ends_with("layer-000"));
+        let layers_root = gen_dir.join("layers");
+        let chain = |name: &str| -> Vec<String> {
+            serde_json::from_slice(&fs::read(layers_root.join(name).join(LAYERCHAIN_FILE)).unwrap())
+                .unwrap()
+        };
+        assert!(chain(base).is_empty());
+        assert_eq!(chain(top).len(), 1);
+        assert!(chain(top)[0].ends_with(base.as_str()));
+        assert_eq!(
+            layers_top_first(&layers_root),
+            [top.as_str(), base.as_str()]
+        );
+        // A layer a failed conversion left without its chain goes first.
+        fs::create_dir(layers_root.join("0-unchained")).unwrap();
+        fs::create_dir(layers_root.join(format!(".{base}.import"))).unwrap();
+        assert_eq!(
+            layers_top_first(&layers_root),
+            ["0-unchained", top.as_str(), base.as_str()]
+        );
 
         let boot_dir = root.join("boot");
         let clone = prepare_boot_clone_with(

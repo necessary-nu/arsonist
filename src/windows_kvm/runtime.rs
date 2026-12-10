@@ -353,7 +353,7 @@ impl Runtime for WindowsKvmRuntime {
         if let Some(plan) = &uvm_plan {
             let (mut outer, arrowslit_cfg) = uvm::build_uvm_container_job(
                 &job,
-                plan.layer_count,
+                &plan.layer_names,
                 pool.vcpus(),
                 pool.memory_mib(),
             )?;
