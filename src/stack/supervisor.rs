@@ -1,0 +1,656 @@
+//! `stack run <stack>:<unit>`: boots one VM for a registered unit from
+//! fresh scratch over its pinned image and supervises it until it exits,
+//! as the start command of the unit's systemd service. systemd restarts
+//! it; this runs exactly one boot.
+//!
+//! The stacks lock is held from reading the registration and checking for
+//! the stack firewall until the unit's tap is up, so that neither
+//! `stack network down` nor a prune of the image store can come between.
+
+mod boot;
+mod notify;
+mod output;
+mod procs;
+mod ready;
+mod record;
+mod stop;
+
+use std::fs;
+use std::net::SocketAddrV4;
+use std::os::unix::net::UnixListener;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+
+pub use record::{RUNNING_FILE, RunningRecord, definition_hash, unit_dir};
+
+use self::boot::{Boot, JailSpec, build_jail, ensure_linked};
+use self::ready::{Check, Readiness, ReadyEvent};
+use self::record::UnitLock;
+use self::stop::{StopAction, StopController};
+use super::guest::{UnitBoot, guest_config, read_env_files, resolve_unit_files, unit_resolvers};
+use super::{
+    Assignments, AttachedVolume, StackVolumes, StacksLock, Unit, UnitAddress, UnitKind, network,
+    registration, stack_kernel, stacks_dir, unit_address, unit_image,
+};
+use crate::backend::Backend;
+use crate::config::{Config, valid_pool_name};
+use crate::images::{KERNEL_FILE, ROOTFS_FILE, Version};
+use crate::initramfs::ResolvedFiles;
+use crate::protocol::{GuestConfig, READY_VSOCK_PORT};
+use crate::sandbox::io::STDIO_VSOCK_PORT;
+use crate::signals::{ControlEvent, Signals};
+use crate::stack::Stack;
+use crate::vm::{self, jail};
+use crate::{elf, error, firecracker, info, initramfs, slot, warn};
+
+/// The exit status of a service stopped because it was not ready within
+/// its `ready.timeout_secs`: sysexits' "service unavailable".
+pub const EXIT_NOT_READY: u8 = 69;
+/// A unit with no `stop_timeout_secs`, every job among them, is forced off
+/// this long after it is asked to stop.
+pub const DEFAULT_STOP_TIMEOUT_SECS: u64 = 30;
+const WAIT_FOR_IMAGES: Duration = Duration::from_secs(30);
+const TICK: Duration = Duration::from_millis(100);
+
+/// `<stack>:<unit>`, each a valid name, so neither can reach outside the
+/// stacks directory.
+pub fn parse_target(target: &str) -> Result<(String, String)> {
+    match target.split_once(':') {
+        Some((stack, unit)) if valid_pool_name(stack) && valid_pool_name(unit) => {
+            Ok((stack.to_string(), unit.to_string()))
+        }
+        _ => bail!("{target:?} is not <stack>:<unit>, each a stack or unit name"),
+    }
+}
+
+/// Where the stack's unit jails live: their own jailer base directory.
+// [spec:ars:req:stack.lifecycle]
+pub fn jail_base(state_dir: &Path, stack: &str) -> std::path::PathBuf {
+    stacks_dir(state_dir).join(stack).join("jail")
+}
+
+/// How a boot ended, which decides `stack run`'s exit status.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Outcome {
+    /// The guest process's status from the stdio channel.
+    reported: Option<i32>,
+    not_ready: bool,
+    stopping: bool,
+    forced: bool,
+}
+
+/// The guest process's status, or why there is none. A status a guest
+/// reports outside 0..=255 is a failure, never success.
+// [spec:ars:req:stack.lifecycle]
+// [spec:ars:req:stack.ready]
+fn exit_code(outcome: &Outcome) -> u8 {
+    if outcome.not_ready {
+        return EXIT_NOT_READY;
+    }
+    match outcome.reported {
+        Some(code) => u8::try_from(code).unwrap_or(1),
+        None if outcome.forced => 137,
+        None if outcome.stopping => 143,
+        None => 1,
+    }
+}
+
+/// The registration and generations a boot uses, read under the stacks
+/// lock it keeps.
+struct Pinned {
+    lock: StacksLock,
+    run_lock: UnitLock,
+    stack: Stack,
+    unit_name: String,
+    kind: UnitKind,
+    unit: Unit,
+    image: Version,
+    kernel: Version,
+}
+
+/// Whether a stop signal arrived within `wait`.
+fn stopped_within(signals: &Signals, wait: Duration) -> Result<bool> {
+    let deadline = Instant::now() + wait;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if let Some(ControlEvent::Stop) = signals.wait_control(Some(left))? {
+            return Ok(true);
+        }
+        if left.is_zero() {
+            return Ok(false);
+        }
+    }
+}
+
+/// Reads the registration under the stacks lock until the generations
+/// the unit's image and the kernel pin name are converted, waiting
+/// between reads without the lock. None if stopped meanwhile.
+// [spec:ars:req:stack.lifecycle]
+// [spec:ars:req:stack.images]
+fn wait_for_images(
+    config: &Config,
+    signals: &Signals,
+    stack: &str,
+    unit: &str,
+) -> Result<Option<Pinned>> {
+    let mut run_lock = None;
+    let mut announced = false;
+    loop {
+        let lock = StacksLock::acquire(&config.state_dir)?;
+        let registered = registration::load(&lock, stack)?
+            .with_context(|| format!("stack {stack} is not registered; stack up registers it"))?;
+        let (kind, definition) = registered
+            .unit(unit)
+            .with_context(|| format!("stack {stack} has no unit {unit}"))?;
+        let definition = definition.clone();
+        if run_lock.is_none() {
+            run_lock = Some(UnitLock::try_acquire(&lock, stack, unit)?);
+        }
+        let image = unit_image(config, &definition)?;
+        let kernel = stack_kernel(config)?;
+        if let (Some(image), Some(kernel)) = (&image, &kernel) {
+            return Ok(Some(Pinned {
+                lock,
+                run_lock: run_lock.take().expect("taken above"),
+                stack: registered,
+                unit_name: unit.to_string(),
+                kind,
+                unit: definition,
+                image: image.clone(),
+                kernel: kernel.clone(),
+            }));
+        }
+        drop(lock);
+        if !announced {
+            let missing = if image.is_none() {
+                &definition.image
+            } else {
+                &config.stacks()?.kernel
+            };
+            info!(
+                "{stack}:{unit}: waiting for {missing} to be converted; `stack pull` converts it"
+            );
+            announced = true;
+        }
+        if stopped_within(signals, WAIT_FOR_IMAGES)? {
+            return Ok(None);
+        }
+    }
+}
+
+fn guest_init(config: &Config) -> Result<Vec<u8>> {
+    let path = config
+        .firecracker
+        .init
+        .as_deref()
+        .unwrap_or(Path::new("/proc/self/exe"));
+    let init =
+        fs::read(path).with_context(|| format!("reading guest init binary {}", path.display()))?;
+    elf::check_static(&init)?;
+    Ok(init)
+}
+
+/// A booted unit, its tap up and the stacks lock released.
+struct Prepared {
+    boot: Boot,
+    _run_lock: UnitLock,
+    kind: UnitKind,
+    unit: Unit,
+    guest: std::net::Ipv4Addr,
+    ready_port: Option<UnixListener>,
+    jailer_args: Vec<String>,
+}
+
+/// The unit's files, environment and locked volumes for this boot, and
+/// init's config, which carries them.
+// [spec:ars:req:stack.file.command]
+// [spec:ars:req:stack.grants]
+fn unit_guest(
+    config: &Config,
+    pinned: &Pinned,
+    assignments: &Assignments,
+) -> Result<(GuestConfig, ResolvedFiles, Vec<AttachedVolume>)> {
+    let (stack, unit) = (&pinned.stack, &pinned.unit);
+    let name = format!("{}:{}", stack.name, pinned.unit_name);
+    let grant = config.stacks()?.grant(&stack.name)?;
+    let files = resolve_unit_files(grant, unit).with_context(|| name.clone())?;
+    let env_files = read_env_files(grant, unit).with_context(|| name.clone())?;
+    let resolvers = unit_resolvers(config, unit)?;
+    let volumes = StackVolumes::new(&config.state_dir, &stack.name)?.attach(unit)?;
+    let guest_volumes: Vec<_> = volumes.iter().map(|v| v.guest.clone()).collect();
+    let boot = UnitBoot {
+        stack,
+        unit: &pinned.unit_name,
+        assignments,
+        image: &pinned.image,
+        kernel: &pinned.kernel,
+        files: &files,
+        volumes: &guest_volumes,
+        env_files: &env_files,
+        resolvers: &resolvers,
+        host: &slot::host_name(),
+    };
+    Ok((guest_config(config, &boot)?, files, volumes))
+}
+
+/// Lays out the boot's jail, then checks that it holds the generations
+/// the registration pins. The stacks lock has kept the store from being
+/// pruned since the lookup; a generation converted again meanwhile would
+/// be another file.
+// [spec:ars:req:stack.lifecycle]
+// [spec:ars:req:stack.files.at-rest]
+fn lay_out_jail(
+    config: &Config,
+    boot: &Boot,
+    pinned: &Pinned,
+    addr: &UnitAddress,
+    guest: &GuestConfig,
+    files: &ResolvedFiles,
+    init: &[u8],
+) -> Result<()> {
+    let link = &addr.link;
+    let boot_args = vm::boot_args(
+        Some(link),
+        &pinned.unit_name,
+        &guest.dns,
+        &config.kernel.args,
+    );
+    let volumes = boot.volume_paths();
+    let machine = boot::machine(&pinned.unit, link, &boot_args, volumes.len());
+    let kernel = pinned.kernel.dir.join(KERNEL_FILE);
+    let rootfs = pinned.image.dir.join(ROOTFS_FILE);
+    let spec = JailSpec {
+        root: boot.jail_root(),
+        uid: addr.uid,
+        kernel: &kernel,
+        rootfs: &rootfs,
+        volumes: &volumes,
+        scratch_bytes: pinned.unit.scratch.0,
+        machine: &machine,
+    };
+    build_jail(&spec, slot::make_ext4, |out| {
+        initramfs::write(out, init, guest, &files.sources())
+    })?;
+    let relinked = (unit_image(config, &pinned.unit)?, stack_kernel(config)?);
+    let (Some(_), Some(_)) = relinked else {
+        bail!(
+            "{}: the pinned generations went away while it booted",
+            boot.name
+        );
+    };
+    ensure_linked(&boot.in_jail(jail::ROOTFS), &rootfs)?;
+    ensure_linked(&boot.in_jail(jail::KERNEL), &kernel)
+}
+
+/// Listens on the boot's vsock ports before Firecracker can connect: the
+/// stdio channel, relayed to the journal, and for a service with a ready
+/// command, the ready port.
+// [spec:ars:req:stack.logs]
+// [spec:ars:req:stack.ready]
+fn open_channels(boot: &mut Boot, unit: &Unit, uid: u32) -> Result<Option<UnixListener>> {
+    let stdio = boot.listen(STDIO_VSOCK_PORT, uid)?;
+    let relay = output::relay_stdio(
+        stdio,
+        boot.done.clone(),
+        output::line_prefix(),
+        output::stdout_sink(),
+        output::stderr_sink(),
+    );
+    boot.relay(relay);
+    let command_check = unit.ready.as_ref().is_some_and(|r| r.command.is_some());
+    command_check
+        .then(|| boot.listen(READY_VSOCK_PORT, uid))
+        .transpose()
+}
+
+/// Everything up to Firecracker's start, under the stacks lock until the
+/// tap is up.
+// [spec:ars:req:stack.lifecycle]
+// [spec:ars:req:stack.network.rules]
+fn prepare(config: &Config, pinned: Pinned, init: &[u8]) -> Result<Prepared> {
+    let name = format!("{}:{}", pinned.stack.name, pinned.unit_name);
+    if !network::table_present()? {
+        bail!("{name}: the stack firewall is not loaded; `stack network up` loads it");
+    }
+    let stacks = config.stacks()?;
+    let assignments = Assignments::load(&pinned.lock)?;
+    let block = assignments
+        .block(&pinned.stack.name, &pinned.unit_name)
+        .with_context(|| format!("{name} has no address; stack up assigns one"))?;
+    let addr = unit_address(stacks, block)?;
+    procs::refuse_if_in_use(addr.uid)?;
+    let (guest, files, volumes) = unit_guest(config, &pinned, &assignments)?;
+    let base = jail_base(&config.state_dir, &pinned.stack.name);
+    let jail = slot::jail_paths_under(base, config, &pinned.unit_name);
+    let jailer_args = slot::jailer_args(config, &pinned.unit_name, addr.uid, &jail);
+    let record_path = pinned.run_lock.record_path();
+    let mut boot = Boot::new(name, jail, addr.link.clone(), record_path, volumes);
+    lay_out_jail(config, &boot, &pinned, &addr, &guest, &files, init)?;
+    let ready_port = open_channels(&mut boot, &pinned.unit, addr.uid)?;
+    boot.tap_up(addr.uid)?;
+    let Pinned {
+        lock,
+        run_lock,
+        kind,
+        unit,
+        ..
+    } = pinned;
+    boot.record(&RunningRecord {
+        image: unit.image.clone(),
+        kernel: stacks.kernel.clone(),
+        definition: definition_hash(kind, &unit)?,
+        booted_at_unix: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+    })?;
+    drop(lock);
+    info!(
+        "{}: booting {} at {}, kernel {}",
+        boot.name, unit.image, addr.link.guest_ip, stacks.kernel
+    );
+    Ok(Prepared {
+        boot,
+        _run_lock: run_lock,
+        kind,
+        unit,
+        guest: addr.link.guest_ip,
+        ready_port,
+        jailer_args,
+    })
+}
+
+/// Starts whatever tells the host a service is ready.
+// [spec:ars:req:stack.ready]
+fn start_readiness(prepared: &mut Prepared, readiness: &Readiness) -> Receiver<()> {
+    let (tx, rx) = mpsc::channel();
+    let done = prepared.boot.done.clone();
+    let interval = prepared.unit.ready.as_ref().map_or(2, |r| r.interval_secs);
+    match readiness.check() {
+        Some(Check::Tcp(port)) => {
+            let guest = SocketAddrV4::new(prepared.guest, port);
+            let probe = ready::probe_tcp(guest, Duration::from_secs(interval), done, tx);
+            prepared.boot.keep(probe);
+        }
+        Some(Check::Command) => {
+            if let Some(listener) = prepared.ready_port.take() {
+                prepared
+                    .boot
+                    .keep(ready::listen_for_report(listener, done, tx));
+            }
+        }
+        Some(Check::Started) | None => {}
+    }
+    rx
+}
+
+/// What the supervision loop tracks besides the boot.
+struct Watch {
+    readiness: Readiness,
+    stop: StopController,
+    reports: Receiver<()>,
+    running: bool,
+    not_ready: bool,
+}
+
+impl Watch {
+    /// Once Firecracker runs the instance, the initramfs goes, and a
+    /// service without `ready` is ready.
+    // [spec:ars:req:stack.files.at-rest]
+    fn check_running(&mut self, boot: &Boot) -> Result<()> {
+        if !self.running
+            && firecracker::instance_state(&boot.in_jail(jail::API_SOCKET)).as_deref()
+                == Some("Running")
+        {
+            boot.remove_initrd()?;
+            self.running = true;
+            self.readiness.vm_running();
+        }
+        Ok(())
+    }
+
+    // [spec:ars:req:stack.ready]
+    fn check_ready(&mut self, name: &str, now: Instant) {
+        while self.reports.try_recv().is_ok() {
+            self.readiness.reported();
+        }
+        match self.readiness.poll(now) {
+            ReadyEvent::Ready => match notify::notify_ready() {
+                Ok(_) => info!("{name}: ready"),
+                Err(e) => {
+                    error!("{name}: {e:#}; stopping it as a failed start");
+                    self.not_ready = true;
+                    self.stop.fail_start(now);
+                }
+            },
+            ReadyEvent::NotReady => {
+                error!("{name}: not ready in time; stopping it as a failed start");
+                self.not_ready = true;
+                self.stop.fail_start(now);
+            }
+            ReadyEvent::None => {}
+        }
+    }
+
+    // [spec:ars:req:stack.lifecycle]
+    fn step_stop(&mut self, boot: &mut Boot, now: Instant) {
+        match self.stop.step(now) {
+            StopAction::CtrlAltDel => {
+                let api = boot.in_jail(jail::API_SOCKET);
+                self.stop
+                    .delivered(now, firecracker::send_ctrl_alt_del(&api));
+            }
+            StopAction::Kill => {
+                warn!("{}: forcing the VM off", boot.name);
+                boot.kill();
+            }
+            StopAction::None => {}
+        }
+    }
+}
+
+/// Runs the VM to its exit.
+// [spec:ars:req:stack.lifecycle]
+// [spec:ars:req:stack.ready]
+fn supervise(prepared: &mut Prepared, signals: &Signals, jailer: &Path) -> Result<Outcome> {
+    let booted = Instant::now();
+    let readiness = Readiness::new(prepared.kind, prepared.unit.ready.as_ref(), booted);
+    let reports = start_readiness(prepared, &readiness);
+    let timeout = prepared
+        .unit
+        .stop_timeout_secs
+        .unwrap_or(DEFAULT_STOP_TIMEOUT_SECS);
+    let mut watch = Watch {
+        readiness,
+        stop: StopController::new(Duration::from_secs(timeout)),
+        reports,
+        running: false,
+        not_ready: false,
+    };
+    let boot = &mut prepared.boot;
+    let prefix = output::line_prefix();
+    boot.start(
+        jailer,
+        &prepared.jailer_args,
+        prefix,
+        output::stdout_sink(),
+        output::stderr_sink(),
+    )?;
+    let status = loop {
+        if let Some(status) = boot.try_wait()? {
+            break status;
+        }
+        let now = Instant::now();
+        watch.check_running(boot)?;
+        watch.check_ready(&boot.name, now);
+        watch.step_stop(boot, now);
+        if let Some(ControlEvent::Stop) = signals.wait_control(Some(TICK))? {
+            if watch.stop.stopping() {
+                warn!("{}: second stop signal", boot.name);
+            } else {
+                info!("{}: stopping", boot.name);
+            }
+            watch.stop.signal(Instant::now());
+        }
+    };
+    info!("{}: Firecracker exited {status}", boot.name);
+    Ok(Outcome {
+        reported: None,
+        not_ready: watch.not_ready,
+        stopping: watch.stop.stopping(),
+        forced: watch.stop.forced(),
+    })
+}
+
+/// Drains stop signals already delivered.
+fn stop_pending(signals: &Signals) -> Result<bool> {
+    let mut stop = false;
+    while let Some(event) = signals.wait_control(Some(Duration::ZERO))? {
+        stop |= event == ControlEvent::Stop;
+    }
+    Ok(stop)
+}
+
+/// `stack run <stack>:<unit>`: the exit status to leave with.
+// [spec:ars:req:stack.lifecycle]
+pub fn run(config_path: &Path, target: &str) -> Result<u8> {
+    let (stack, unit) = parse_target(target)?;
+    Backend::Firecracker.check_host()?;
+    let config = Config::load(config_path)?;
+    config.stacks()?;
+    // Before any thread starts, so that every thread leaves these to it.
+    let signals = Signals::listen(true)?;
+    let init = guest_init(&config)?;
+    let Some(pinned) = wait_for_images(&config, &signals, &stack, &unit)? else {
+        info!("{target}: stopped before it booted");
+        return Ok(0);
+    };
+    let mut prepared = prepare(&config, pinned, &init)?;
+    if stop_pending(&signals)? {
+        prepared.boot.dispose()?;
+        info!("{target}: stopped before it booted");
+        return Ok(0);
+    }
+    let outcome = supervise(&mut prepared, &signals, &config.firecracker.jailer);
+    let reported = prepared.boot.dispose()?;
+    let outcome = Outcome {
+        reported,
+        ..outcome?
+    };
+    let code = exit_code(&outcome);
+    info!("{target}: exiting {code}");
+    Ok(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targets_name_a_stack_and_a_unit() {
+        assert_eq!(
+            parse_target("cicada:server").unwrap(),
+            ("cicada".into(), "server".into())
+        );
+        for bad in [
+            "cicada",
+            "cicada:",
+            ":server",
+            "../etc:server",
+            "cicada:../x",
+            "a:b:c",
+            "Cicada:server",
+        ] {
+            assert!(parse_target(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            jail_base(Path::new("/var/lib/arsonist"), "cicada"),
+            Path::new("/var/lib/arsonist/stacks/cicada/jail")
+        );
+    }
+
+    // [spec:ars:req:stack.lifecycle/test]
+    #[test]
+    fn units_jail_under_their_own_base_and_uid() {
+        let config = Config::parse(
+            &format!(
+                "state_dir = \"/var/lib/arsonist\"\n[stacks]\nkernel = \"k@{}\"\n",
+                crate::stack::testing::DIGEST
+            ),
+            Path::new("c.toml"),
+            16,
+        )
+        .unwrap();
+        let addr = unit_address(config.stacks().unwrap(), 2).unwrap();
+        let base = jail_base(&config.state_dir, "cicada");
+        let jail = slot::jail_paths_under(base, &config, "server");
+        assert_eq!(
+            jail.root,
+            Path::new("/var/lib/arsonist/stacks/cicada/jail/firecracker/server/root")
+        );
+        let args = slot::jailer_args(&config, "server", addr.uid, &jail);
+        let value = |flag: &str| {
+            let at = args.iter().position(|a| a == flag).unwrap();
+            args[at + 1].clone()
+        };
+        assert_eq!(value("--id"), "server");
+        assert_eq!(
+            (value("--uid"), value("--gid")),
+            ("800002".into(), "800002".into())
+        );
+        assert_eq!(
+            value("--chroot-base-dir"),
+            "/var/lib/arsonist/stacks/cicada/jail"
+        );
+        assert_eq!(value("--exec-file"), "/usr/local/bin/firecracker");
+        assert_eq!(value("--config-file"), "/vm.json");
+        assert_eq!(value("--api-sock"), "/firecracker.socket");
+        assert!(
+            !args
+                .iter()
+                .any(|a| a == "--daemonize" || a.starts_with("--cgroup="))
+        );
+    }
+
+    // [spec:ars:req:stack.lifecycle/test]
+    // [spec:ars:req:stack.ready/test]
+    #[test]
+    fn stack_run_exits_with_the_guest_status() {
+        let code = |outcome: Outcome| exit_code(&outcome);
+        let reported = |c| Outcome {
+            reported: Some(c),
+            ..Outcome::default()
+        };
+        assert_eq!(code(reported(0)), 0);
+        assert_eq!(code(reported(3)), 3);
+        assert_eq!(code(reported(143)), 143);
+        assert_eq!(code(reported(-1)), 1, "never a guest's way to success");
+        assert_eq!(code(reported(256)), 1);
+        assert_eq!(code(Outcome::default()), 1, "the guest never reported");
+        let stopping = Outcome {
+            stopping: true,
+            ..Outcome::default()
+        };
+        assert_eq!(code(stopping), 143);
+        assert_eq!(
+            code(Outcome {
+                forced: true,
+                ..stopping
+            }),
+            137
+        );
+        assert_eq!(
+            code(Outcome {
+                stopping: true,
+                ..reported(0)
+            }),
+            0
+        );
+        let not_ready = Outcome {
+            not_ready: true,
+            stopping: true,
+            ..reported(0)
+        };
+        assert_eq!(code(not_ready), EXIT_NOT_READY);
+    }
+}

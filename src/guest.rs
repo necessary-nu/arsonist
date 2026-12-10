@@ -51,6 +51,8 @@ use crate::sandbox::{
 use crate::signals::{self, Signals};
 use crate::{error, info, log, warn};
 
+mod unit;
+
 const NEW_ROOT: &str = "/newroot";
 const RUN_DIR: &str = "/run/arsonist";
 const CACHE_MOUNT: &str = "/run/arsonist/cache";
@@ -676,6 +678,26 @@ fn expects_cache(config: &GuestConfig) -> bool {
     config.cache_drive && config.unit.is_none()
 }
 
+/// Drops `cmd`'s child to the image's user before it execs.
+fn run_as(cmd: &mut Command, id: GuestIdentity) {
+    // SAFETY: setgroups/setgid/setuid are async-signal-safe and `id.groups`
+    // is allocated before fork.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::setgroups(id.groups.len(), id.groups.as_ptr()) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::setgid(id.gid) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::setuid(id.uid) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
 fn find_on_path(program: &str, env: &HashMap<String, String>) -> Option<PathBuf> {
     if program.contains('/') {
         return Some(PathBuf::from(program));
@@ -933,29 +955,21 @@ fn run(fail_after: &mut Duration) -> Result<()> {
         .envs(&env)
         .current_dir(workdir);
     if config.stdio {
-        cmd.stdin(Stdio::piped())
+        // [spec:ars:req:stack.logs]
+        let stdin = if config.unit.is_some() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        };
+        cmd.stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
     } else {
         cmd.stdin(Stdio::null());
     }
+    let ready = unit::ready_run(&config, &env, workdir, identity.clone());
     if let Some(id) = identity {
-        // SAFETY: setgroups/setgid/setuid are async-signal-safe and `id.groups`
-        // is allocated before fork.
-        unsafe {
-            cmd.pre_exec(move || {
-                if libc::setgroups(id.groups.len(), id.groups.as_ptr()) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if libc::setgid(id.gid) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if libc::setuid(id.uid) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        run_as(&mut cmd, id);
     }
     let mut agent_child = cmd
         .spawn()
@@ -964,7 +978,10 @@ fn run(fail_after: &mut Duration) -> Result<()> {
     children.agent = Some(agent);
     info!("started {} as {}", config.agent.join(" "), config.hostname);
 
-    let status = if config.stdio {
+    let status = if config.unit.is_some() {
+        children.agent = None;
+        unit::supervise(&signals, agent_child, ready)?
+    } else if config.stdio {
         let stdio = connect_vsock(STDIO_VSOCK_PORT)?;
         let from_host = stdio.try_clone()?;
         let relay = thread::spawn(move || relay_child_stdio(&mut agent_child, from_host, stdio));
@@ -1081,6 +1098,7 @@ mod tests {
                     link([172, 31, 0, 10], &["server", "ci.example.org"]),
                     link([172, 31, 0, 2], &[]),
                 ],
+                ready: None,
             }),
             ..slot_config()
         }

@@ -101,6 +101,39 @@ pub(crate) fn ssh_agent_socket(config: &Config, name: &str) -> PathBuf {
         .join(format!("{name}.ssh-agent.sock"))
 }
 
+/// Runs Firecracker as `uid` and its gid, chrooted at `jail`, booting the
+/// machine from the jail's config.
+// [spec:ars:req:runtime.slots.jail]
+// [spec:ars:req:stack.lifecycle]
+#[cfg(unix)]
+pub(crate) fn jailer_args(config: &Config, id: &str, uid: u32, jail: &JailPaths) -> Vec<String> {
+    // cgroup v2 and no --cgroup: the jailer leaves Firecracker in this
+    // unit's cgroup rather than making one outside it.
+    [
+        "--id",
+        id,
+        "--exec-file",
+        &config.firecracker.firecracker.to_string_lossy(),
+        "--uid",
+        &uid.to_string(),
+        "--gid",
+        &uid.to_string(),
+        "--chroot-base-dir",
+        &jail.base.to_string_lossy(),
+        "--cgroup-version",
+        "2",
+        "--",
+        "--level",
+        "Warning",
+        "--config-file",
+        &format!("/{}", jail::VM_CONFIG),
+        "--api-sock",
+        &format!("/{}", jail::API_SOCKET),
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
 #[cfg(unix)]
 pub(crate) fn make_ext4(file: &Path, bytes: u64, label: &str) -> Result<()> {
     let f = File::create(file).with_context(|| format!("{}", file.display()))?;
@@ -461,31 +494,7 @@ fn prepare_boot(
 
     net::tap_up(&addr, uid)?;
 
-    // cgroup v2 and no --cgroup: the jailer leaves Firecracker in this
-    // unit's cgroup instead of making one outside it.
-    let args = [
-        "--id",
-        &slot.name,
-        "--exec-file",
-        &config.firecracker.firecracker.to_string_lossy(),
-        "--uid",
-        &uid.to_string(),
-        "--gid",
-        &uid.to_string(),
-        "--chroot-base-dir",
-        &jail.base.to_string_lossy(),
-        "--cgroup-version",
-        "2",
-        "--",
-        "--level",
-        "Warning",
-        "--config-file",
-        &format!("/{}", jail::VM_CONFIG),
-        "--api-sock",
-        &format!("/{}", jail::API_SOCKET),
-    ]
-    .map(String::from)
-    .to_vec();
+    let args = jailer_args(config, &slot.name, uid, &jail);
     info!(
         "booting {} as {hostname}: {}, kernel {}",
         slot.name, image.meta.image, kernel.meta.image

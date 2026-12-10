@@ -47,7 +47,7 @@ elements (
         name "Linux boot and guest execution"
         kind @subsystem
         lifecycle @active
-        exposes (src/vm.rs src/firecracker.rs src/initramfs.rs src/elf.rs src/protocol.rs src/guest.rs src/signals.rs)
+        exposes (src/vm.rs src/firecracker.rs src/initramfs.rs src/elf.rs src/protocol.rs src/guest.rs src/guest/ src/signals.rs)
         owns ([spec:ars:req:runtime.boot] [spec:ars:req:runtime.guest])
         depends_on ([arch:ars:configuration] [arch:ars:network])
     }

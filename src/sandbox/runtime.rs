@@ -1128,27 +1128,7 @@ fn run_firecracker(
         drop(stdin_handle);
     });
 
-    let args = [
-        "--id",
-        &slot.name,
-        "--exec-file",
-        &config.firecracker.firecracker.to_string_lossy(),
-        "--uid",
-        &uid.to_string(),
-        "--gid",
-        &uid.to_string(),
-        "--chroot-base-dir",
-        &jail.base.to_string_lossy(),
-        "--cgroup-version",
-        "2",
-        "--",
-        "--level",
-        "Warning",
-        "--config-file",
-        &format!("/{}", jail::VM_CONFIG),
-        "--api-sock",
-        &format!("/{}", jail::API_SOCKET),
-    ];
+    let args = slot::jailer_args(config, &slot.name, uid, &jail);
     cleanup.child = Some(
         signals::unblocked(&mut Command::new(&config.firecracker.jailer))
             .args(args)

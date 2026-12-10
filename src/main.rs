@@ -265,6 +265,13 @@ enum StackCommand {
     /// List, export, import or remove a stack's volumes.
     #[command(subcommand)]
     Volume(StackVolumeCommand),
+    /// Boot one VM for a unit and supervise it until it exits: the start
+    /// command of the unit's systemd service.
+    #[cfg(target_os = "linux")]
+    Run {
+        /// <stack>:<unit>
+        unit: String,
+    },
 }
 
 #[cfg(unix)]
@@ -304,7 +311,7 @@ enum StackVolumeCommand {
 }
 
 #[cfg(unix)]
-fn run_stack(config_path: &Path, command: StackCommand) -> Result<()> {
+fn run_stack(config_path: &Path, command: StackCommand) -> Result<ExitCode> {
     use arsonist::stack::network;
     match command {
         StackCommand::Network(StackNetworkCommand::Up) => network::up(&Config::load(config_path)?),
@@ -312,7 +319,14 @@ fn run_stack(config_path: &Path, command: StackCommand) -> Result<()> {
             network::down(&Config::load(config_path)?)
         }
         StackCommand::Volume(command) => run_stack_volume(config_path, command),
+        // [spec:ars:req:stack.lifecycle]
+        #[cfg(target_os = "linux")]
+        StackCommand::Run { unit } => {
+            let code = arsonist::stack::supervisor::run(config_path, &unit)?;
+            return Ok(ExitCode::from(code));
+        }
     }
+    .map(|()| ExitCode::SUCCESS)
 }
 
 // [spec:ars:req:stack.volumes.transfer]
@@ -724,7 +738,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Snapshot(cmd) => run_snapshot(&cli.config, cmd),
         #[cfg(unix)]
-        Command::Stack(command) => run_stack(&cli.config, command),
+        Command::Stack(command) => return run_stack(&cli.config, command),
     }
     .map(|()| ExitCode::SUCCESS)
 }

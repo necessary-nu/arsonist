@@ -3,18 +3,23 @@
 //! `[stacks]` table and resolvers, never what it gives slots.
 
 use std::collections::HashSet;
+use std::fs::OpenOptions;
+use std::io::Read;
 use std::net::Ipv4Addr;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
 use super::address::{Assignments, unit_address};
-use super::config::Stacks;
-use super::file::{NetworkMode, Stack, Unit};
+use super::config::{StackGrant, Stacks};
+use super::file::{NetworkMode, ReadyCheck, Stack, Unit, UnitFile};
+use super::grants::granted_path;
 use crate::config::{Config, IoEngine};
 use crate::images::{Meta, Version};
 use crate::initramfs::ResolvedFiles;
 use crate::net;
-use crate::protocol::{GuestConfig, HostsEntry, UnitGuest, VmInfo};
+use crate::protocol::{GuestConfig, HostsEntry, ReadyCommand, UnitGuest, VmInfo};
 use crate::sandbox::volumes::GuestVolume;
 
 /// The engine a unit's drives use. Init mounts scratch and volumes with
@@ -94,6 +99,10 @@ pub fn guest_config(config: &Config, boot: &UnitBoot) -> Result<GuestConfig> {
     })
 }
 
+/// The longest environment file read: the kernel refuses a longer single
+/// environment string at exec anyway.
+const MAX_ENV_FILE: u64 = 128 << 10;
+
 /// The unit's own address and the names each link resolves. A name maps to
 /// the first address written for it, so a link's extra `names` never take
 /// `localhost`, the unit's own name or a linked service's name, and only
@@ -129,16 +138,28 @@ pub fn unit_guest(
             names,
         });
     }
+    let ready = definition
+        .ready
+        .as_ref()
+        .and_then(|ready| match ready.check() {
+            ReadyCheck::Command(command) => Some(ReadyCommand {
+                command: command.to_vec(),
+                interval_secs: ready.interval_secs,
+            }),
+            ReadyCheck::Tcp(_) => None,
+        });
     Ok(UnitGuest {
         stack: stack.name.clone(),
         unit: unit.to_string(),
         address: address(unit)?,
         links,
+        ready,
     })
 }
 
 /// `command`, else the image's entrypoint followed by `args`, or by the
 /// image's cmd when `args` is unset.
+// [spec:ars:req:stack.file.command]
 pub fn unit_command(unit: &Unit, image: &Meta) -> Result<Vec<String>> {
     let command: Vec<String> = match &unit.command {
         Some(command) => command.clone(),
@@ -157,6 +178,7 @@ pub fn unit_command(unit: &Unit, image: &Meta) -> Result<Vec<String>> {
 
 /// The image's entries, then `env`, then `env_files`; init lets a later
 /// entry override an earlier one of the same name.
+// [spec:ars:req:stack.file.command]
 pub fn unit_environment(
     unit: &Unit,
     image: &Meta,
@@ -166,6 +188,75 @@ pub fn unit_environment(
     env.extend(unit.env.iter().map(|(k, v)| (k.clone(), v.clone())));
     env.extend(env_files.iter().cloned());
     env
+}
+
+/// Each `env_files` variable with its file's contents, read for this boot
+/// through the grant check and trimmed of surrounding whitespace.
+// [spec:ars:req:stack.file.command]
+// [spec:ars:req:stack.grants]
+pub fn read_env_files(grant: &StackGrant, unit: &Unit) -> Result<Vec<(String, String)>> {
+    unit.env_files
+        .iter()
+        .map(|(var, path)| {
+            let what = || format!("env_files.{var}: {}", path.display());
+            let granted = granted_path(grant, path).with_context(what)?;
+            let value = read_env_file(&granted).with_context(what)?;
+            Ok((var.clone(), value))
+        })
+        .collect()
+}
+
+/// Opened without blocking and refused unless a regular file, so that a
+/// FIFO or a device in a granted directory cannot stall or flood the boot.
+// [spec:ars:req:stack.file.command]
+fn read_env_file(path: &Path) -> Result<String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .with_context(|| format!("reading {}", path.display()))?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        bail!("{} is not a regular file", path.display());
+    }
+    if meta.len() > MAX_ENV_FILE {
+        bail!("{} is larger than {MAX_ENV_FILE} bytes", path.display());
+    }
+    let mut text = String::new();
+    file.take(MAX_ENV_FILE + 1)
+        .read_to_string(&mut text)
+        .with_context(|| format!("reading {} as UTF-8", path.display()))?;
+    let value = text.trim();
+    if value.is_empty() {
+        bail!("{} is empty", path.display());
+    }
+    if value.contains('\0') || text.len() as u64 > MAX_ENV_FILE {
+        bail!("{} cannot be an environment variable", path.display());
+    }
+    Ok(value.to_string())
+}
+
+/// The unit's `files` for this boot, each checked against the grant both
+/// as registered and as resolved, which is the path the initramfs reads.
+// [spec:ars:req:stack.grants]
+// [spec:ars:req:stack.files]
+pub fn resolve_unit_files(grant: &StackGrant, unit: &Unit) -> Result<ResolvedFiles> {
+    for (i, file) in unit.files.iter().enumerate() {
+        granted_path(grant, &file.host).with_context(|| format!("files[{i}].host"))?;
+    }
+    let entries: Vec<_> = unit.files.iter().map(UnitFile::entry).collect();
+    let files = ResolvedFiles::resolve(&entries)?;
+    for (i, path) in files.host_paths().iter().enumerate() {
+        let granted = granted_path(grant, path).with_context(|| format!("files[{i}].host"))?;
+        if granted != *path {
+            bail!(
+                "files[{i}].host: {} moved to {} while it was checked",
+                path.display(),
+                granted.display()
+            );
+        }
+    }
+    Ok(files)
 }
 
 /// The nameservers a unit gets: none without egress, so the host's
@@ -311,6 +402,7 @@ mod tests {
                     entry("172.31.0.2", &["fdb"]),
                     entry("172.31.0.6", &["garage"]),
                 ],
+                ready: None,
             })
         );
         assert_eq!(
@@ -389,6 +481,7 @@ key = "leaked-key"
         std::fs::remove_dir_all(&plain.dir).unwrap();
     }
 
+    // [spec:ars:req:stack.file.command/test]
     #[test]
     fn argv_and_env_follow_command_then_image() {
         let host = Host::new("guest-argv", "");
@@ -503,6 +596,141 @@ image = "x@{DIGEST}"
             unit_resolvers(&bare, unit("server")).unwrap(),
             [Ipv4Addr::new(1, 1, 1, 1)]
         );
+        std::fs::remove_dir_all(&host.dir).unwrap();
+    }
+
+    fn granted_unit(granted: &Path, dir: &Path, fields: &str) -> (StackGrant, Unit) {
+        let text = format!(
+            "[stacks]\nkernel = \"k@{DIGEST}\"\n[stacks.grants.s]\nvcpus = 2\nmemory = \"1G\"\npaths = [{:?}]\n",
+            granted.display().to_string()
+        );
+        let config = Config::parse(&text, Path::new("c.toml"), 16).unwrap();
+        let grant = config.stacks().unwrap().grants["s"].clone();
+        let stack = format!("name = \"s\"\n[services.a]\nimage = \"x@{DIGEST}\"\n{fields}\n");
+        let stack = Stack::parse(&stack, &dir.join("stack.toml")).unwrap();
+        (grant, stack.services["a"].clone())
+    }
+
+    // [spec:ars:req:stack.file.command/test]
+    // [spec:ars:req:stack.grants/test]
+    #[test]
+    fn env_files_are_read_fresh_and_trimmed() {
+        let dir = temp_dir("guest-env-files");
+        let secrets = dir.join("secrets");
+        std::fs::create_dir_all(&secrets).unwrap();
+        std::fs::write(secrets.join("a"), "  s3cret\n\n").unwrap();
+        std::fs::write(secrets.join("b"), "two words\n").unwrap();
+        let fields = "env_files = { A = \"secrets/a\", B = \"secrets/b\" }";
+        let (grant, unit) = granted_unit(&secrets, &dir, fields);
+        let read = || read_env_files(&grant, &unit);
+        let pairs = |v: Vec<(String, String)>| v.into_iter().map(|(k, v)| format!("{k}={v}"));
+        let pairs: Vec<String> = pairs(read().unwrap()).collect();
+        assert_eq!(pairs, ["A=s3cret", "B=two words"]);
+        std::fs::write(secrets.join("a"), "rotated").unwrap();
+        assert_eq!(read().unwrap()[0].1, "rotated", "read at every boot");
+
+        let outside = dir.join("outside");
+        std::fs::write(&outside, "leaked").unwrap();
+        let big = "x".repeat(MAX_ENV_FILE as usize + 1);
+        let fifo = secrets.join("a");
+        let cases: [(&str, &dyn Fn(), &str); 6] = [
+            (
+                "empty",
+                &|| std::fs::write(&fifo, " \n\t").unwrap(),
+                "is empty",
+            ),
+            (
+                "nul",
+                &|| std::fs::write(&fifo, "a\0b").unwrap(),
+                "cannot be",
+            ),
+            (
+                "big",
+                &|| std::fs::write(&fifo, &big).unwrap(),
+                "larger than",
+            ),
+            (
+                "gone",
+                &|| std::fs::remove_file(&fifo).unwrap(),
+                "does not resolve",
+            ),
+            (
+                "outside",
+                &|| std::os::unix::fs::symlink(&outside, &fifo).unwrap(),
+                "outside the granted paths",
+            ),
+            (
+                "fifo",
+                &|| {
+                    std::fs::remove_file(&fifo).unwrap();
+                    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+                },
+                "not a regular file",
+            ),
+        ];
+        for (name, make, expected) in cases {
+            make();
+            let e = format!("{:#}", read().unwrap_err());
+            assert!(
+                e.contains("env_files.A") && e.contains(expected),
+                "{name}: {e}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // [spec:ars:req:stack.grants/test]
+    // [spec:ars:req:stack.files/test]
+    #[test]
+    fn files_outside_the_grant_never_resolve() {
+        let dir = temp_dir("guest-files-grant");
+        let granted = dir.join("granted");
+        std::fs::create_dir_all(&granted).unwrap();
+        std::fs::write(granted.join("config.toml"), "a = 1\n").unwrap();
+        std::fs::write(dir.join("secret"), "no").unwrap();
+        let fields = "files = [{ host = \"granted/config.toml\", guest = \"/etc/c.toml\" }]";
+        let (grant, unit) = granted_unit(&granted, &dir, fields);
+        let files = resolve_unit_files(&grant, &unit).unwrap();
+        assert_eq!(files.host_paths(), [granted.join("config.toml")]);
+        std::fs::remove_file(granted.join("config.toml")).unwrap();
+        std::os::unix::fs::symlink(dir.join("secret"), granted.join("config.toml")).unwrap();
+        let e = format!("{:#}", resolve_unit_files(&grant, &unit).unwrap_err());
+        assert!(e.contains("files[0].host") && e.contains("outside"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // [spec:ars:req:stack.ready/test]
+    #[test]
+    fn only_ready_commands_reach_init() {
+        let text = format!(
+            r#"
+name = "s"
+[services.cmd]
+image = "x@{DIGEST}"
+ready = {{ command = ["pg_isready"], interval_secs = 5 }}
+[services.tcp]
+image = "x@{DIGEST}"
+ready = {{ tcp = 5432 }}
+"#
+        );
+        let stack = Stack::parse(&text, Path::new("/srv/s/stack.toml")).unwrap();
+        let host = Host::new("guest-ready", "");
+        let stacks = host.config.stacks().unwrap();
+        let mut assignments = Assignments::default();
+        assignments.register(&stack, stacks.subnet).unwrap();
+        let ready = |unit| {
+            unit_guest(stacks, &stack, unit, &assignments)
+                .unwrap()
+                .ready
+        };
+        assert_eq!(
+            ready("cmd"),
+            Some(ReadyCommand {
+                command: vec!["pg_isready".into()],
+                interval_secs: 5,
+            })
+        );
+        assert_eq!(ready("tcp"), None);
         std::fs::remove_dir_all(&host.dir).unwrap();
     }
 }

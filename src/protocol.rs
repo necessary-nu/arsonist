@@ -27,6 +27,12 @@ pub const VM_INFO_PATH: &str = "/run/arsonist/vm.json";
 pub const SSH_AUTH_SOCK: &str = "/run/arsonist/ssh-agent.sock";
 pub const SSH_AGENT_PORT: u32 = 1022;
 
+/// Init connects here and writes [`READY_MESSAGE`] once a unit's ready
+/// command has exited zero. Readiness travels over vsock so that the
+/// command needs no network path to the host.
+pub const READY_VSOCK_PORT: u32 = 1021;
+pub const READY_MESSAGE: &[u8] = b"ready\n";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GuestConfig {
     pub hostname: String,
@@ -75,6 +81,17 @@ pub struct UnitGuest {
     /// The unit's own guest address, which its hostname resolves to.
     pub address: Ipv4Addr,
     pub links: Vec<HostsEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready: Option<ReadyCommand>,
+}
+
+/// What init runs, as the unit's user, every `interval_secs` until it
+/// exits zero.
+// [spec:ars:req:stack.ready]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadyCommand {
+    pub command: Vec<String>,
+    pub interval_secs: u64,
 }
 
 /// An `/etc/hosts` line: names that resolve to `address`.
@@ -598,6 +615,7 @@ staff:x:50:node
                     address: Ipv4Addr::new(172, 31, 0, 10),
                     names: vec!["server".into(), "ci.example.org".into()],
                 }],
+                ready: None,
             }),
             ..slot
         };

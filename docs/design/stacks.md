@@ -334,19 +334,59 @@ it before systemd's own SIGKILL.
 8. On VM exit: remove the tap, jail, running record and locks, and exit
    with the guest process's status.
 
+Steps 1 to 4 run under the stacks lock, from reading the registration
+until the tap is up, so that `stack network down` cannot remove the table
+and no prune can remove the pinned generations in between. A second
+SIGTERM forces the VM off at once; a unit without `stop_timeout_secs`,
+every job among them, is forced off after 30 seconds.
+
+Each unit has one supervisor: `stack run` holds
+`state_dir/stacks/<stack>/units/<unit>/run.lock` throughout, taking it
+under the stacks lock without waiting. `running.json` counts only while
+that lock is held, so a record a killed supervisor left behind is never
+read as a running VM:
+
+```json
+{
+  "image": "ghcr.io/divvun/cicada-server@sha256:…",
+  "kernel": "ghcr.io/necessary-nu/arsonist-kernel@sha256:…",
+  "definition": "sha256:…",
+  "booted_at_unix": 1765360000
+}
+```
+
+`definition` hashes the unit's kind and its resolved definition as the
+registration holds it, so `stack up` restarts a service when the hash of
+its new registration differs. `stack run` exits with the status the guest
+reported. Without one it exits 143 after a stop request, 137 after forcing
+the VM off, and 1 otherwise; a service stopped because it was not ready in
+time exits 69, whatever its process reported.
+
+Every line of guest output, the process's through vsock and the console's
+through Firecracker, reaches the journal whole and after the supervisor's
+own `<6>` priority prefix, so that a guest cannot log at a priority of its
+choosing, such as an emergency journald would broadcast to every
+terminal.
+
 Guest init runs the unit's process without dockerd or a cache disk, binds
 the files read-only from `/run/arsonist/files` (tmpfs), sets each
 volume's root to its owner and mode, and resets the VM as soon as the
 process exits: systemd's backoff, not a guest delay, paces restarts.
+Children the process leaves behind may hold its output open, so init
+waits at most two seconds for the output to end, then reports the exit
+status, stops whatever is left and resets.
 
 ## Readiness
 
 `ready = { tcp = PORT }` is probed by the supervisor connecting to the
-guest address. `ready = { command = [...] }` is run by init inside the
-guest as the unit's user, every `interval_secs`; init reports success over
-a vsock port, so the command needs no network path to the host. A service
-that is not ready within `timeout_secs` is stopped as a failed start, and
-systemd restarts it.
+guest address every `interval_secs`. `ready = { command = [...] }` is run
+by init inside the guest as the unit's user, one attempt at a time, every
+`interval_secs`; init reports success on vsock port 1021, so the command
+needs no network path to the host. A service without `ready` is ready once
+Firecracker reports the instance running. A service that is not ready
+within `timeout_secs`, 300 seconds without `ready`, is stopped as a failed
+start, and systemd restarts it. Jobs send no readiness: a oneshot is done
+when its process exits.
 
 ## Images
 

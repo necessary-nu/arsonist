@@ -2754,6 +2754,14 @@ children (
                     )
                 }
                 deps (stacks.images stacks.network stacks.guest)
+                log (
+                    {
+                        at 2026-12-10T09:54:10.570757727Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {
