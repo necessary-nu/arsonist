@@ -223,7 +223,7 @@ mod tests {
                 init_status.boot_protocol,
                 init_status.expected_boot_protocol
             ),
-            (None, 1)
+            (None, BOOT_PROTOCOL_VERSION)
         );
 
         fs::write(&init, elf::test_elf(1, Some(BOOT_PROTOCOL_VERSION))).unwrap();

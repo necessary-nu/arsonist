@@ -191,7 +191,7 @@ may not exceed 64 KiB however its lines end, nor its body 16 MiB.
  "backend": {"name": "firecracker",
              "kernel": {"image": "ghcr.io/necessary-nu/arsonist-kernel:latest", "pinned": null},
              "init": {"path": "/usr/local/bin/arsonist-init", "sha256": "…",
-                      "boot_protocol": 1, "expected_boot_protocol": 1}},
+                      "boot_protocol": 2, "expected_boot_protocol": 2}},
  "capacity": {"max_concurrent": 4, "active_runs": 0, "active_runs_total": 0,
               "max_vcpus": 8, "max_memory_mib": 2048, "max_scratch_mib": 16384}}
 ```
