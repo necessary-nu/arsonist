@@ -305,6 +305,7 @@ derived_priorities (
     {id stacks.systemd, priority 5, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.volume-lock-lifetime, priority 1, derived_at 2026-12-10T12:22:24.533699543Z}
     {id stacks.volumes, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.windows-clippy, priority 0, derived_at 2026-12-10T12:54:51.701166199Z}
     {id stacks.windows-tests, priority 0, derived_at 2026-12-10T12:19:14.416842343Z}
     {id windows-kvm.acceptance, priority 7, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.config, priority 1, derived_at 2026-12-08T18:44:00.203267636Z}

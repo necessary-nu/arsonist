@@ -3173,6 +3173,12 @@ children (
                 kind @test
                 deps (sandbox.unreported-exit)
             }
+
+            {
+                id stacks.windows-clippy
+                title "Keep Unix-only stack test fixtures off Windows"
+                kind @fix
+            }
         )
     }
 
