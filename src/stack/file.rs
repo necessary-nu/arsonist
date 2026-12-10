@@ -267,7 +267,13 @@ pub struct Ready {
     /// Not ready by then: a failed start.
     #[serde(default = "default_ready_timeout")]
     pub timeout_secs: u64,
+    /// How long one attempt of `command` may run before init kills it.
+    /// Unset, [`DEFAULT_READY_ATTEMPT_SECS`]; refused with `tcp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_secs: Option<u64>,
 }
+
+pub const DEFAULT_READY_ATTEMPT_SECS: u64 = 10;
 
 fn default_ready_interval() -> u64 {
     2
@@ -289,6 +295,35 @@ impl Ready {
             (Some(port), _) => ReadyCheck::Tcp(*port),
             (None, Some(command)) => ReadyCheck::Command(command),
             (None, None) => unreachable!("Stack::validate requires tcp or command"),
+        }
+    }
+
+    // [spec:ars:req:stack.ready.attempt]
+    pub fn attempt_secs(&self) -> u64 {
+        self.attempt_secs.unwrap_or(DEFAULT_READY_ATTEMPT_SECS)
+    }
+
+    // [spec:ars:req:stack.ready.attempt]
+    fn validate(&self, at: &str) -> Result<()> {
+        match (&self.tcp, &self.command) {
+            (Some(_), Some(_)) => bail!("{at}: set tcp or command, not both"),
+            (None, None) => bail!("{at}: set tcp or command"),
+            (Some(0), None) => bail!("{at}.tcp: a port from 1 through 65535"),
+            (None, Some(command)) if command.first().is_none_or(String::is_empty) => {
+                bail!("{at}.command: must be nonempty")
+            }
+            _ => {}
+        }
+        if self.interval_secs == 0 {
+            bail!("{at}.interval_secs: at least 1");
+        }
+        if self.timeout_secs == 0 {
+            bail!("{at}.timeout_secs: at least 1");
+        }
+        match self.attempt_secs {
+            Some(_) if self.tcp.is_some() => bail!("{at}.attempt_secs: only for a ready command"),
+            Some(0) => bail!("{at}.attempt_secs: at least 1"),
+            _ => Ok(()),
         }
     }
 }
@@ -481,22 +516,7 @@ impl Stack {
             }
         }
         if let Some(ready) = &unit.ready {
-            let at = format!("{field}.ready");
-            match (&ready.tcp, &ready.command) {
-                (Some(_), Some(_)) => bail!("{at}: set tcp or command, not both"),
-                (None, None) => bail!("{at}: set tcp or command"),
-                (Some(0), None) => bail!("{at}.tcp: a port from 1 through 65535"),
-                (None, Some(command)) if command.first().is_none_or(String::is_empty) => {
-                    bail!("{at}.command: must be nonempty")
-                }
-                _ => {}
-            }
-            if ready.interval_secs == 0 {
-                bail!("{at}.interval_secs: at least 1");
-            }
-            if ready.timeout_secs == 0 {
-                bail!("{at}.timeout_secs: at least 1");
-            }
+            ready.validate(&format!("{field}.ready"))?;
         }
         Ok(())
     }
@@ -612,6 +632,7 @@ mod tests {
         let ready = fdb.ready.as_ref().unwrap();
         assert_eq!(ready.check(), ReadyCheck::Tcp(4500));
         assert_eq!((ready.interval_secs, ready.timeout_secs), (2, 300));
+        assert_eq!(ready.attempt_secs, None);
         assert_eq!(fdb.network, NetworkMode::None);
 
         let garage = &s.services["garage"];
@@ -922,6 +943,30 @@ files = [{ host = "${DIR}/x", guest = "/x" }, { host = "~/y", guest = "/y" }]"#;
         );
         assert_eq!(a.files[0].host, Path::new("/srv/cicada/${DIR}/x"));
         assert_eq!(a.files[1].host, Path::new("/srv/cicada/~/y"));
+    }
+
+    // [spec:ars:req:stack.ready.attempt/test]
+    #[test]
+    fn ready_attempt_limits_suit_only_commands() {
+        let ready = |fields: &str| {
+            let s = parse(&one_service(&format!("ready = {{ {fields} }}"))).unwrap();
+            s.services["a"].ready.clone().unwrap()
+        };
+        let default = ready("command = [\"x\"]");
+        assert_eq!((default.attempt_secs, default.attempt_secs()), (None, 10));
+        assert_eq!(
+            ready("command = [\"x\"], attempt_secs = 3").attempt_secs(),
+            3
+        );
+        let e = err(&one_service("ready = { tcp = 1, attempt_secs = 5 }"));
+        assert!(
+            e.contains("ready.attempt_secs: only for a ready command"),
+            "{e}"
+        );
+        let e = err(&one_service(
+            "ready = { command = [\"x\"], attempt_secs = 0 }",
+        ));
+        assert!(e.contains("ready.attempt_secs: at least 1"), "{e}");
     }
 
     // [spec:ars:def:stack.file/test]

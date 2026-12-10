@@ -448,11 +448,14 @@ status, stops whatever is left and resets.
 guest address every `interval_secs`. `ready = { command = [...] }` is run
 by init inside the guest as the unit's user, one attempt at a time, every
 `interval_secs`; init reports success on vsock port 1021, so the command
-needs no network path to the host. A service without `ready` is ready once
-Firecracker reports the instance running. A service that is not ready
-within `timeout_secs`, 300 seconds without `ready`, is stopped as a failed
-start, and systemd restarts it. Jobs send no readiness: a oneshot is done
-when its process exits.
+needs no network path to the host. Each attempt leads its own process
+group, and one still running after `attempt_secs` (10 seconds unless set;
+only the command form takes it) is killed with its whole group and counts
+as failed, so a hung check cannot hold back the attempts after it. A
+service without `ready` is ready once Firecracker reports the instance
+running. A service that is not ready within `timeout_secs`, 300 seconds
+without `ready`, is stopped as a failed start, and systemd restarts it.
+Jobs send no readiness: a oneshot is done when its process exits.
 
 ## Images
 

@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T10:47:39.321676781Z
+last_sync_at 2026-12-10T11:21:23.104689527Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -1079,6 +1079,13 @@ impl_evidence (
         {id stack.network.modes, version 1}
         {id stack.network.publish, version 0}
         {id stack.network.rules, version 0}
+    )}
+    {id stacks.ready-attempt, covered_rules (
+        stack.ready.attempt
+    ), covered_claims (
+        {impl_name main, rule stack.ready.attempt}
+    ), rule_versions_seen (
+        {id stack.ready.attempt, version 0}
     )}
     {id stacks.supervisor, covered_rules (
         stack.file.command

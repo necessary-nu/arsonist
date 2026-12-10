@@ -145,6 +145,7 @@ pub fn unit_guest(
             ReadyCheck::Command(command) => Some(ReadyCommand {
                 command: command.to_vec(),
                 interval_secs: ready.interval_secs,
+                attempt_secs: ready.attempt_secs(),
             }),
             ReadyCheck::Tcp(_) => None,
         });
@@ -700,6 +701,7 @@ image = "x@{DIGEST}"
     }
 
     // [spec:ars:req:stack.ready/test]
+    // [spec:ars:req:stack.ready.attempt/test]
     #[test]
     fn only_ready_commands_reach_init() {
         let text = format!(
@@ -707,7 +709,10 @@ image = "x@{DIGEST}"
 name = "s"
 [services.cmd]
 image = "x@{DIGEST}"
-ready = {{ command = ["pg_isready"], interval_secs = 5 }}
+ready = {{ command = ["pg_isready"], interval_secs = 5, attempt_secs = 3 }}
+[services.dflt]
+image = "x@{DIGEST}"
+ready = {{ command = ["pg_isready"] }}
 [services.tcp]
 image = "x@{DIGEST}"
 ready = {{ tcp = 5432 }}
@@ -728,8 +733,11 @@ ready = {{ tcp = 5432 }}
             Some(ReadyCommand {
                 command: vec!["pg_isready".into()],
                 interval_secs: 5,
+                attempt_secs: 3,
             })
         );
+        let default = ready("dflt").unwrap();
+        assert_eq!((default.interval_secs, default.attempt_secs), (2, 10));
         assert_eq!(ready("tcp"), None);
         std::fs::remove_dir_all(&host.dir).unwrap();
     }

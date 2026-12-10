@@ -86,12 +86,14 @@ pub struct UnitGuest {
 }
 
 /// What init runs, as the unit's user, every `interval_secs` until it
-/// exits zero.
+/// exits zero, killing an attempt still running after `attempt_secs`.
 // [spec:ars:req:stack.ready]
+// [spec:ars:req:stack.ready.attempt]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadyCommand {
     pub command: Vec<String>,
     pub interval_secs: u64,
+    pub attempt_secs: u64,
 }
 
 /// An `/etc/hosts` line: names that resolve to `address`.

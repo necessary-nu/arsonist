@@ -2879,6 +2879,14 @@ children (
                     main ([spec:ars:req:stack.ready.attempt])
                 }
                 deps (stacks.supervisor)
+                log (
+                    {
+                        at 2026-12-10T11:14:19.611726092Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
         )
     }

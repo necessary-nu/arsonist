@@ -183,6 +183,7 @@ mod tests {
             command: command.then(|| vec!["true".into()]),
             interval_secs: 2,
             timeout_secs,
+            attempt_secs: None,
         }
     }
 
