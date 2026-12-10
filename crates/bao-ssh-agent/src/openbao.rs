@@ -11,9 +11,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use ureq::Body;
-use ureq::http::Response;
+use ureq::config::Config;
+use ureq::http::uri::Scheme;
+use ureq::http::{Response, Uri};
 use ureq::tls::{RootCerts, TlsConfig};
+use ureq::{Body, Proxy};
 
 /// How the agent knows itself to OpenBao.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,19 +34,43 @@ struct AppRole {
     secret_id: String,
 }
 
+/// The hosts cleartext HTTP may go to, as a parsed URI's host field holds
+/// them: an IPv6 literal keeps its brackets there.
+const THIS_MACHINE: [&str; 3] = ["127.0.0.1", "localhost", "[::1]"];
+
+// [spec:ars:syn:security.transit.address+1]
+// [spec:ars:req:security.transit.origin]
 /// Credentials go to this address, so only over TLS, or to this machine.
-pub fn check_address(address: &str) -> Result<()> {
-    let local = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"];
-    let rest = address.strip_prefix("https://").or_else(|| {
-        local
-            .iter()
-            .any(|l| address.starts_with(l))
-            .then_some("local")
-    });
-    match rest {
-        Some(host) if !host.is_empty() => Ok(()),
-        _ => bail!("{address:?}: an https:// address, such as https://vault.example"),
+/// The address is read with the parser ureq connects by, so the scheme,
+/// host and port checked are the ones the credentials travel to.
+pub fn check_address(address: &str) -> Result<Uri> {
+    let usage = "an https:// address, such as https://vault.example, \
+                 or http:// to 127.0.0.1, localhost or [::1]";
+    let uri: Uri = address
+        .parse()
+        .with_context(|| format!("{address:?}: {usage}"))?;
+    let (Some(scheme), Some(authority)) = (uri.scheme(), uri.authority()) else {
+        bail!("{address:?}: {usage}");
+    };
+    if authority.as_str().contains('@') {
+        bail!("{address:?}: no user information in the address");
     }
+    // The parser drops a fragment rather than refusing it, and `#` can only
+    // start one.
+    if uri.query().is_some() || address.contains('#') {
+        bail!("{address:?}: no query or fragment in the address");
+    }
+    let host = authority.host();
+    // A port that does not parse is dropped for the scheme's default.
+    if authority.as_str().len() > host.len() && authority.port_u16().is_none() {
+        bail!("{address:?}: a port number up to 65535");
+    }
+    let tls = *scheme == Scheme::HTTPS && !host.is_empty();
+    let local = *scheme == Scheme::HTTP && THIS_MACHINE.contains(&host);
+    if !(tls || local) {
+        bail!("{address:?}: {usage}");
+    }
+    Ok(uri)
 }
 
 pub struct OpenBao {
@@ -58,6 +84,11 @@ pub struct OpenBao {
 
 /// Each `errors` entry of an answer OpenBao refused, for the message.
 fn errors(response: &mut Response<Body>) -> String {
+    if response.status().is_redirection() {
+        let to = response.headers().get("location");
+        let to = to.and_then(|to| to.to_str().ok()).unwrap_or_default();
+        return format!("a redirect to {to:?}, which is not followed");
+    }
     let body = response
         .body_mut()
         .with_config()
@@ -89,22 +120,38 @@ fn json_of(response: &mut Response<Body>, what: &str) -> Result<Value> {
     serde_json::from_str(&body).with_context(|| format!("the answer to {what} is not JSON"))
 }
 
+// [spec:ars:req:security.transit.origin]
+/// How the client reaches OpenBao at an address `check_address` accepted;
+/// `proxy` is the one the environment names, if any.
+fn http_config(address: &Uri, proxy: Option<Proxy>) -> Config {
+    let cleartext = address.scheme() == Some(&Scheme::HTTP);
+    ureq::Agent::config_builder()
+        // The system's trust store, so an OpenBao behind a private CA
+        // installed on the machine is trusted without further options.
+        .tls_config(
+            TlsConfig::builder()
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
+        // A redirect is answered, never followed: following it would send
+        // the token, or an AppRole login's secret id, wherever it points,
+        // including to another host or over cleartext.
+        .max_redirects(0)
+        // Cleartext is only for this machine, so it goes there directly. A
+        // proxy would carry the credentials off it, and would read
+        // 127.0.0.1 as itself.
+        .proxy(if cleartext { None } else { proxy })
+        .http_status_as_error(false)
+        .user_agent(concat!("bao-ssh-agent/", env!("CARGO_PKG_VERSION")))
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
+}
+
 impl OpenBao {
     pub fn new(address: &str, login: Login) -> Result<OpenBao> {
-        check_address(address)?;
+        let uri = check_address(address)?;
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let config = ureq::Agent::config_builder()
-            // The system's trust store, so an OpenBao behind a private CA
-            // installed on the machine is trusted without further options.
-            .tls_config(
-                TlsConfig::builder()
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .http_status_as_error(false)
-            .user_agent(concat!("bao-ssh-agent/", env!("CARGO_PKG_VERSION")))
-            .timeout_global(Some(Duration::from_secs(30)))
-            .build();
+        let config = http_config(&uri, Proxy::try_from_env());
         let token = match &login {
             Login::Token(token) => Some((token.clone(), None)),
             Login::AppRole { .. } => None,
@@ -276,14 +323,169 @@ impl Transit {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+    use std::net::TcpListener;
+    use std::thread::{self, JoinHandle};
+
     use super::*;
 
+    // [spec:ars:syn:security.transit.address+1/test]
+    // [spec:ars:req:security.transit.origin/test]
     #[test]
     fn credentials_only_travel_over_tls_or_to_this_machine() {
-        assert!(check_address("https://vault.example").is_ok());
-        assert!(check_address("http://127.0.0.1:8200").is_ok());
-        assert!(check_address("http://vault.example").is_err());
-        assert!(check_address("https://").is_err());
-        assert!(check_address("vault.example").is_err());
+        for good in [
+            "https://vault.example",
+            "https://vault.example:8200/",
+            "https://vault.example/openbao",
+            "http://127.0.0.1:8200",
+            "http://127.0.0.1",
+            "http://localhost:8200",
+            "http://[::1]:8200",
+        ] {
+            assert!(check_address(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "vault.example",
+            "vault.example:8200",
+            "ftp://vault.example",
+            "https://",
+            "https://:8200",
+            "http://vault.example",
+            // A textual prefix of this machine, then someone else's host.
+            "http://127.0.0.1:8200@vault.example",
+            "http://localhost:8200@vault.example",
+            "http://127.0.0.1.vault.example:8200",
+            "http://localhost.vault.example",
+            "http://[::2]:8200",
+            "https://user@vault.example",
+            "https://user:password@vault.example",
+            "https://vault.example?x=1",
+            "https://vault.example/#fragment",
+            "https://vault.example#",
+            "http://127.0.0.1:8200#@vault.example",
+            "https://vault.example:",
+            "https://vault.example:99999",
+        ] {
+            assert!(check_address(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// A server on this machine that answers its one request with a
+    /// redirect to `location`, and hands back the request as it arrived.
+    fn redirecting(status: u16, location: String) -> (String, JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let mut stream = BufReader::new(listener.accept().unwrap().0);
+            let mut request = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if stream.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+                request.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            stream.read_exact(&mut body).unwrap();
+            request.push_str(&String::from_utf8(body).unwrap());
+            write!(
+                stream.get_mut(),
+                "HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            request
+        });
+        (address, server)
+    }
+
+    /// Another origin, and whether anything reached it.
+    fn elsewhere() -> (String, impl FnOnce() -> bool) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        (address, move || {
+            listener.set_nonblocking(true).unwrap();
+            !matches!(listener.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock)
+        })
+    }
+
+    // [spec:ars:req:security.transit.origin/test]
+    #[test]
+    fn approle_logins_never_follow_a_redirect() {
+        let file = std::env::temp_dir().join(format!("bao-ssh-agent-{}.json", std::process::id()));
+        fs::write(
+            &file,
+            r#"{"role_id": "the-role", "secret_id": "the-secret"}"#,
+        )
+        .unwrap();
+        for status in [302, 307] {
+            let (other, reached) = elsewhere();
+            let (address, server) = redirecting(status, format!("{other}/v1/auth/approle/login"));
+            let login = Login::AppRole {
+                mount: "approle".into(),
+                file: file.clone(),
+            };
+
+            let error = OpenBao::new(&address, login)
+                .unwrap()
+                .get("transit/keys/ssh")
+                .unwrap_err();
+
+            let request = server.join().unwrap();
+            assert!(
+                request.starts_with("POST /v1/auth/approle/login "),
+                "{request}"
+            );
+            assert!(request.contains("the-secret"), "{request}");
+            assert!(!reached(), "the login followed a {status}");
+            assert!(format!("{error:#}").contains("not followed"), "{error:#}");
+        }
+        fs::remove_file(&file).unwrap();
+    }
+
+    // [spec:ars:req:security.transit.origin/test]
+    #[test]
+    fn tokens_never_follow_a_redirect() {
+        // ureq would follow both with the token: a 307 keeps the GET, and
+        // a 303 turns the POST into one.
+        for (status, post) in [(307, false), (303, true)] {
+            let (other, reached) = elsewhere();
+            let path = if post {
+                "transit/sign/ssh"
+            } else {
+                "transit/keys/ssh"
+            };
+            let (address, server) = redirecting(status, format!("{other}/v1/{path}"));
+            let openbao = OpenBao::new(&address, Login::Token("the-token".into())).unwrap();
+
+            let error = if post {
+                openbao.post(path, &json!({ "input": "" })).unwrap_err()
+            } else {
+                openbao.get(path).unwrap_err()
+            };
+
+            let request = server.join().unwrap().to_ascii_lowercase();
+            assert!(request.contains(&format!(" /v1/{path} ")), "{request}");
+            assert!(request.contains("x-vault-token: the-token"), "{request}");
+            assert!(!reached(), "the token followed a {status}");
+            assert!(format!("{error:#}").contains("not followed"), "{error:#}");
+        }
+    }
+
+    // [spec:ars:req:security.transit.origin/test]
+    #[test]
+    fn cleartext_to_this_machine_bypasses_a_proxy() {
+        let proxy = || Proxy::new("http://proxy.example:3128").ok();
+        let local = check_address("http://127.0.0.1:8200").unwrap();
+        let remote = check_address("https://vault.example").unwrap();
+        assert!(http_config(&local, proxy()).proxy().is_none());
+        assert!(http_config(&remote, proxy()).proxy().is_some());
+        assert_eq!(http_config(&remote, None).max_redirects(), 0);
     }
 }

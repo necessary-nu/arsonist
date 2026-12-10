@@ -15,10 +15,4 @@ sites (
     {path crates/bao-ssh-agent/src/openbao.rs, symbol "Transit::latest and Transit::sign", spec (
         [spec:ars:req:security.transit.transit-key]
     )}
-    {path crates/bao-ssh-agent/src/openbao.rs, symbol check_address, spec (
-        [spec:ars:syn:security.transit.address]
-    )}
-    {path crates/bao-ssh-agent/src/openbao.rs, symbol credentials_only_travel_over_tls_or_to_this_machine, spec (
-        [spec:ars:syn:security.transit.address/test]
-    )}
 )

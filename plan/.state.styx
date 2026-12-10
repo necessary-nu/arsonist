@@ -1,6 +1,6 @@
 schema_version 7
 
-last_sync_at 2026-12-10T08:29:43.454472938Z
+last_sync_at 2026-12-10T08:30:46.480630379Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
@@ -864,6 +864,16 @@ impl_evidence (
         {impl_name main, rule security.dependencies}
     ), rule_versions_seen (
         {id security.dependencies, version 0}
+    )}
+    {id security-hardening.openbao-origin, covered_rules (
+        security.transit.address
+        security.transit.origin
+    ), covered_claims (
+        {impl_name main, rule security.transit.address}
+        {impl_name main, rule security.transit.origin}
+    ), rule_versions_seen (
+        {id security.transit.address, version 1}
+        {id security.transit.origin, version 0}
     )}
     {id security-hardening.windows-kvm-privilege-drop, covered_rules (
         windows-kvm.executor.privilege-drop
