@@ -93,3 +93,11 @@ describes the wire protocols and backend mechanics.
 > line, headers and body, and refuse excess connections before allocating an
 > unbounded operating-system thread. A completed, rejected or disconnected
 > request and every closed framed stream MUST release its admission capacity.
+
+> [spec:ars:req:sandbox.daemon.pipe-identity]
+> On Windows the daemon MUST create its named pipe as the pipe's first
+> instance, refusing to start when the name already exists, MUST keep a
+> listening instance at all times so that no other process can create
+> one, and MUST reject remote clients. The CLI MUST connect at
+> identification level, so that a server cannot act as the caller, and
+> MUST give up on a response that does not arrive within a bounded time.

@@ -49,6 +49,12 @@ how.
 > HCS layer metadata (`layerchain.json`) and publish generations atomically
 > without mutating prior generations.
 
+> [spec:ars:req:arrowslit.images.hard-link-chains]
+> Container layer conversion MUST accept a hard link whose source is
+> another hard link of the same layer, linking it to the regular file at
+> the end of the chain, and MUST refuse a chain that loops or that ends
+> anywhere other than a regular file of the same layer.
+
 > [spec:ars:req:arrowslit.images.vm]
 > A `windows-hyperv` image MUST be a `windows/amd64` OCI image whose layers
 > provide `/disk.vhdx` and `/windows.json` describing firmware settings (UEFI

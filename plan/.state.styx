@@ -15,6 +15,7 @@ rule_versions (
     {id arrowslit.images.clone, version 0}
     {id arrowslit.images.container, version 0}
     {id arrowslit.images.extraction-confinement, version 0}
+    {id arrowslit.images.hard-link-chains, version 0}
     {id arrowslit.images.vm, version 0}
     {id arrowslit.isolation.cache, version 0}
     {id arrowslit.isolation.freshness, version 0}
@@ -129,6 +130,7 @@ rule_versions (
     {id sandbox.bridges, version 0}
     {id sandbox.daemon, version 0}
     {id sandbox.daemon.admission, version 0}
+    {id sandbox.daemon.pipe-identity, version 0}
     {id sandbox.daemon.trust-domain, version 0}
     {id sandbox.jails, version 0}
     {id sandbox.network, version 0}
@@ -189,11 +191,13 @@ rule_versions (
 
 derived_priorities (
     {id arrowslit.acceptance, priority 7, derived_at 2026-12-08T13:59:30.744221206Z}
+    {id arrowslit.child-layer-import, priority 1, derived_at 2026-12-10T12:19:14.416842343Z}
     {id arrowslit.container-live, priority 12, derived_at 2026-12-08T18:15:46.804096833Z}
     {id arrowslit.docs, priority 13, derived_at 2026-12-08T18:24:10.06104016Z}
     {id arrowslit.executor, priority 2, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.guest, priority 2, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.guest-wiring, priority 8, derived_at 2026-12-08T15:28:10.815436289Z}
+    {id arrowslit.hard-link-chains, priority 0, derived_at 2026-12-10T12:19:14.416842343Z}
     {id arrowslit.host-service, priority 5, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.host-wiring, priority 9, derived_at 2026-12-08T15:28:10.815436289Z}
     {id arrowslit.images, priority 2, derived_at 2026-12-08T13:59:30.744221206Z}
@@ -256,6 +260,8 @@ derived_priorities (
     {id sandbox.io, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.jail-names, priority 0, derived_at 2026-12-10T08:01:07.567393634Z}
     {id sandbox.network, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
+    {id sandbox.pipe-drain, priority 0, derived_at 2026-12-10T12:19:14.416842343Z}
+    {id sandbox.pipe-identity, priority 1, derived_at 2026-12-10T12:19:14.416842343Z}
     {id sandbox.runtime, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.spec, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.volumes, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
@@ -289,6 +295,7 @@ derived_priorities (
     {id stacks.supervisor, priority 4, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.systemd, priority 5, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.volumes, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.windows-tests, priority 0, derived_at 2026-12-10T12:19:14.416842343Z}
     {id windows-kvm.acceptance, priority 7, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.config, priority 1, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.docs-update, priority 12, derived_at 2026-12-08T22:55:11.864681338Z}
@@ -297,6 +304,7 @@ derived_priorities (
     {id windows-kvm.images, priority 2, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.non-linux-build, priority 17, derived_at 2026-12-09T13:34:49.267272194Z}
     {id windows-kvm.portable-test-paths, priority 18, derived_at 2026-12-09T13:58:11.825783861Z}
+    {id windows-kvm.process-isolation-volume, priority 0, derived_at 2026-12-10T12:19:14.416842343Z}
     {id windows-kvm.qmp, priority 2, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.readme-diagram, priority 13, derived_at 2026-12-08T23:19:01.130086744Z}
     {id windows-kvm.readme-operating, priority 15, derived_at 2026-12-09T00:13:37.544560282Z}

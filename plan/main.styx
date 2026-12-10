@@ -1509,6 +1509,22 @@ children (
                     }
                 )
             }
+
+            {
+                id sandbox.pipe-drain
+                title "Free a pipe daemon place when the client never reads its response"
+                kind @fix
+            }
+
+            {
+                id sandbox.pipe-identity
+                title "Hold the daemon pipe name and stop servers acting as the caller"
+                kind @fix
+                implements {
+                    main ([spec:ars:req:sandbox.daemon.pipe-identity])
+                }
+                deps (sandbox.pipe-drain)
+            }
         )
     }
 
@@ -2189,6 +2205,22 @@ children (
                     }
                 )
             }
+
+            {
+                id arrowslit.hard-link-chains
+                title "Convert Windows layers whose hard links name other hard links"
+                kind @fix
+                implements {
+                    main ([spec:ars:req:arrowslit.images.hard-link-chains])
+                }
+            }
+
+            {
+                id arrowslit.child-layer-import
+                title "Import Windows child layers in the layout vmcompute expects"
+                kind @fix
+                deps (arrowslit.hard-link-chains)
+            }
         )
     }
 
@@ -2629,6 +2661,12 @@ children (
                     }
                 )
             }
+
+            {
+                id windows-kvm.process-isolation-volume
+                title "Give process-isolated containers a volume path and sandbox layer"
+                kind @fix
+            }
         )
     }
 
@@ -2910,6 +2948,12 @@ children (
                         text "Todo → Doing (nplan worktree)"
                     }
                 )
+            }
+
+            {
+                id stacks.windows-tests
+                title "Keep Unix-path stack tests off Windows"
+                kind @fix
             }
         )
     }
