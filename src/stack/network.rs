@@ -205,7 +205,7 @@ fn egress(units: &[UnitRules]) -> impl Iterator<Item = &UnitRules> {
 /// table; network addresses are /32s anywhere in a block, so the mask spares
 /// the networks' subnets. The set binds each registered unit's tap to its
 /// addresses, so a tap no registered unit owns sends nothing at all.
-// [spec:ars:req:stack.network.isolation]
+// [spec:ars:req:stack.network.isolation+1]
 // [spec:ars:req:network.access]
 fn source_check_rules(units: &[UnitRules], networks: &[NetworkRules]) -> String {
     if units.is_empty() {
@@ -275,7 +275,7 @@ fn link_forward_rules(units: &[UnitRules]) -> String {
 /// guest ports, from the uplink, a slot or sandbox run's tap, or a unit in
 /// `egress` mode.
 // [spec:ars:req:stack.network.publish]
-// [spec:ars:req:stack.network.modes+1]
+// [spec:ars:req:stack.network.modes+2]
 fn published_forward_rules(uplink: &str, units: &[UnitRules]) -> String {
     let slot_taps = format!("{}*", net::TAP_PREFIX);
     let sources = quoted(
@@ -305,7 +305,7 @@ fn published_forward_rules(uplink: &str, units: &[UnitRules]) -> String {
 /// only: the special and private sets the slot table keeps builders from,
 /// this table's own subnet, and the uplink's directly connected networks
 /// are dropped first.
-// [spec:ars:req:stack.network.modes+1]
+// [spec:ars:req:stack.network.modes+2]
 fn egress_rules(
     subnet: Subnet,
     uplink: &str,
@@ -337,7 +337,7 @@ fn egress_rules(
 /// Then replies; then networks, which keep their addresses to themselves;
 /// then links and published ports; then egress; then nothing else to or
 /// from a unit's tap.
-// [spec:ars:req:stack.network.isolation]
+// [spec:ars:req:stack.network.isolation+1]
 // [spec:ars:req:network.isolation]
 fn forward_rules(
     subnet: Subnet,
@@ -366,7 +366,7 @@ fn forward_rules(
 /// Masquerades units in `egress` mode out of the uplink; nothing else from
 /// a unit leaves through it as a new connection, and replies to clients of
 /// published ports keep the client's address.
-// [spec:ars:req:stack.network.modes+1]
+// [spec:ars:req:stack.network.modes+2]
 fn masquerade_rules(uplink: &str, units: &[UnitRules]) -> String {
     let guests: Vec<String> = egress(units).map(|u| u.guest.to_string()).collect();
     if guests.is_empty() {
@@ -382,7 +382,7 @@ fn masquerade_rules(uplink: &str, units: &[UnitRules]) -> String {
 /// transaction, which keeps conntrack and so established connections. The
 /// host itself answers a unit only on connections it opened.
 // [spec:ars:req:stack.network.rules]
-// [spec:ars:req:stack.network.isolation]
+// [spec:ars:req:stack.network.isolation+1]
 // [spec:ars:req:network.isolation]
 pub fn stack_ruleset(
     subnet: Subnet,
@@ -426,7 +426,7 @@ table ip {TABLE} {{
 
 /// No IPv6 to or from a unit's tap or the mesh's device: networks are
 /// IPv4 only.
-// [spec:ars:req:stack.network.modes+1]
+// [spec:ars:req:stack.network.modes+2]
 // [spec:ars:req:network.isolation]
 pub fn stack_ipv6_ruleset() -> String {
     let taps = format!("{TAP_PREFIX}*");
@@ -521,7 +521,7 @@ pub(super) fn guarded_devices(links: &str) -> Vec<String> {
 /// mesh's device would forward whatever another host sent, so it refuses
 /// while any unit's tap or the mesh's device exists.
 // [spec:ars:req:stack.network.rules]
-// [spec:ars:req:stack.network.isolation]
+// [spec:ars:req:stack.network.isolation+1]
 // [spec:ars:req:network.isolation]
 pub fn down(config: &Config) -> Result<()> {
     crate::backend::Backend::Firecracker.check_host()?;
@@ -674,7 +674,7 @@ mod tests {
         );
     }
 
-    // [spec:ars:req:stack.network.isolation/test]
+    // [spec:ars:req:stack.network.isolation+1/test]
     #[test]
     fn units_send_only_from_their_own_address() {
         let rules = ruleset(&register(&[parse(&cicada())]));
@@ -711,7 +711,7 @@ mod tests {
         );
     }
 
-    // [spec:ars:req:stack.network.isolation/test]
+    // [spec:ars:req:stack.network.isolation+1/test]
     #[test]
     fn nothing_reaches_a_unit_after_the_drops() {
         let mut rng = Rng::new(41);
@@ -933,7 +933,7 @@ mod tests {
         assert!(unit_rules(&plain_host(), &[web, clash], &assignments, &none).is_err());
     }
 
-    // [spec:ars:req:stack.network.modes+1/test]
+    // [spec:ars:req:stack.network.modes+2/test]
     #[test]
     fn only_egress_units_leave_or_use_published_ports() {
         let none = one_service("quiet", "publish = [\"80/tcp\"]");

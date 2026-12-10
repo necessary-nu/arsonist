@@ -73,21 +73,24 @@ publishes and the links other units declare. The
 
 ## Network
 
-> [spec:ars:req:stack.network.isolation]
+> [spec:ars:req:stack.network.isolation+1]
 > Arsonist MUST drop forwarded traffic between a unit's tap and any other
-> tap, and traffic from a unit's tap to the host, unless a published port,
-> a link or the unit's network mode allows it or it belongs to an
-> established or related connection. It MUST drop traffic from a unit's
-> tap whose IPv4 source is not the unit's guest address. Slots and sandbox
-> runs MUST NOT reach a unit's guest address directly.
+> tap or the mesh, and traffic from a unit's tap to the host, unless a
+> published port, a link, a network's links and served ports, or the
+> unit's network mode allows it, or it belongs to an established or related
+> connection. It MUST drop traffic from a unit's tap whose IPv4 source is
+> neither the unit's guest address nor one of its network addresses. Slots
+> and sandbox runs MUST NOT reach a unit's guest or network addresses
+> directly.
 
-> [spec:ars:req:stack.network.modes+1]
+> [spec:ars:req:stack.network.modes+2]
 > A unit's `network` is `none` by default, which lets it open connections
-> only along its links. With `egress` it may also open connections to
-> public unicast IPv4 destinations out of the uplink, masqueraded, and to
-> published ports through the host's own addresses. Private, special-purpose
-> and directly connected uplink networks MUST stay unreachable in both
-> modes, and a unit's tap MUST carry no IPv6.
+> only along its links and its networks' links. With `egress` it may also
+> open connections to public unicast IPv4 destinations out of the uplink,
+> masqueraded, and to published ports through the host's own addresses.
+> Private, special-purpose and directly connected uplink networks MUST stay
+> unreachable in both modes, other than the networks the unit joins along
+> their links, and a unit's tap MUST carry no IPv6.
 
 > [spec:ars:req:stack.network.publish]
 > A service's `publish` entries have the form `[HOSTPORT:]PORT/PROTO`, with

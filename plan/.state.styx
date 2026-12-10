@@ -202,9 +202,9 @@ rule_versions (
     {id stack.images, version 0}
     {id stack.lifecycle, version 0}
     {id stack.logs, version 0}
-    {id stack.network.isolation, version 0}
+    {id stack.network.isolation, version 1}
     {id stack.network.links, version 0}
-    {id stack.network.modes, version 1}
+    {id stack.network.modes, version 2}
     {id stack.network.publish, version 0}
     {id stack.network.rules, version 0}
     {id stack.ready, version 0}
@@ -1274,6 +1274,16 @@ impl_evidence (
         {id stack.network.modes, version 1}
         {id stack.network.publish, version 0}
         {id stack.network.rules, version 0}
+    )}
+    {id stacks.network-paths, covered_rules (
+        stack.network.isolation
+        stack.network.modes
+    ), covered_claims (
+        {impl_name main, rule stack.network.isolation}
+        {impl_name main, rule stack.network.modes}
+    ), rule_versions_seen (
+        {id stack.network.isolation, version 1}
+        {id stack.network.modes, version 2}
     )}
     {id stacks.ready-attempt, covered_rules (
         stack.ready.attempt

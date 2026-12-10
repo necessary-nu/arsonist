@@ -3424,6 +3424,14 @@ children (
                     main ([spec:ars:req:stack.network.isolation] [spec:ars:req:stack.network.modes])
                 }
                 deps (networks.firewall)
+                log (
+                    {
+                        at 2026-12-10T17:59:41.395389503Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
         )
     }
