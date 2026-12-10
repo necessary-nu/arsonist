@@ -141,7 +141,7 @@ mod tests {
     use super::*;
     use crate::stack::testing::Rng;
 
-    // [spec:ars:syn:stack.file.syntax/test]
+    // [spec:ars:syn:stack.file.syntax+1/test]
     #[test]
     fn published_and_linked_ports_parse_and_print_back() {
         let good = [

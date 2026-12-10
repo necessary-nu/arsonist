@@ -25,7 +25,7 @@ pub const DEFAULT_STACK_FILE: &str = "stack.toml";
 /// A stack file, its relative host paths made absolute. It serializes to the
 /// same shape, so it doubles as the registered definition.
 // [spec:ars:def:stack.file]
-// [spec:ars:syn:stack.file.syntax]
+// [spec:ars:syn:stack.file.syntax+1]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stack {
@@ -56,7 +56,7 @@ impl UnitKind {
 
 /// A service or a job. `publish`, `ready` and `stop_timeout_secs` are set on
 /// services only.
-// [spec:ars:syn:stack.file.syntax]
+// [spec:ars:syn:stack.file.syntax+1]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Unit {
@@ -221,7 +221,7 @@ struct LinkTable {
     names: Vec<String>,
 }
 
-// [spec:ars:syn:stack.file.syntax]
+// [spec:ars:syn:stack.file.syntax+1]
 impl<'de> Deserialize<'de> for Link {
     fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Link, D::Error> {
         struct V;
@@ -373,7 +373,7 @@ impl Stack {
         Stack::parse(&text, path)
     }
 
-    // [spec:ars:syn:stack.file.syntax]
+    // [spec:ars:syn:stack.file.syntax+1]
     pub fn parse(text: &str, path: &Path) -> Result<Stack> {
         let mut stack: Stack =
             toml::from_str(text).with_context(|| format!("{}", path.display()))?;
@@ -408,7 +408,7 @@ impl Stack {
             .or_else(|| self.jobs.get(name).map(|u| (UnitKind::Job, u)))
     }
 
-    // [spec:ars:syn:stack.file.syntax]
+    // [spec:ars:syn:stack.file.syntax+1]
     fn resolve_paths(&mut self, dir: &Path) {
         for unit in self.services.values_mut().chain(self.jobs.values_mut()) {
             for file in &mut unit.files {
@@ -423,7 +423,7 @@ impl Stack {
     /// Checks everything that needs nothing but the file itself. Host paths
     /// must already be absolute.
     // [spec:ars:def:stack.file]
-    // [spec:ars:syn:stack.file.syntax]
+    // [spec:ars:syn:stack.file.syntax+1]
     pub fn validate(&self) -> Result<()> {
         if !valid_pool_name(&self.name) {
             bail!(
@@ -602,7 +602,7 @@ mod tests {
     }
 
     // [spec:ars:def:stack.file/test]
-    // [spec:ars:syn:stack.file.syntax/test]
+    // [spec:ars:syn:stack.file.syntax+1/test]
     #[cfg(unix)]
     #[test]
     fn the_design_stack_parses_field_by_field() {
@@ -696,7 +696,7 @@ mod tests {
         assert!(s.unit("nope").is_none());
     }
 
-    // [spec:ars:syn:stack.file.syntax/test]
+    // [spec:ars:syn:stack.file.syntax+1/test]
     #[test]
     fn the_resolved_definition_reads_back_unchanged() {
         let s = parse(&cicada()).unwrap();
@@ -708,7 +708,7 @@ mod tests {
         assert_eq!(parse(&toml_text).unwrap(), s);
     }
 
-    // [spec:ars:syn:stack.file.syntax/test]
+    // [spec:ars:syn:stack.file.syntax+1/test]
     #[test]
     fn a_unit_needs_only_an_image() {
         let s = parse(&one_service("")).unwrap();
@@ -727,7 +727,7 @@ mod tests {
         assert!(err("name = \"s\"\n[services.a]\n").contains("image"));
     }
 
-    // [spec:ars:syn:stack.file.syntax/test]
+    // [spec:ars:syn:stack.file.syntax+1/test]
     #[test]
     fn unknown_fields_are_errors_at_every_level() {
         let job =
@@ -808,7 +808,7 @@ mod tests {
         assert!(err(&format!("[services.a]\nimage = \"x@{DIGEST}\"\n")).contains("name"));
     }
 
-    // [spec:ars:syn:stack.file.syntax/test]
+    // [spec:ars:syn:stack.file.syntax+1/test]
     #[test]
     fn owners_are_numeric_uid_and_gid() {
         let file = |owner: &str| {
@@ -860,7 +860,7 @@ mod tests {
         }
     }
 
-    // [spec:ars:syn:stack.file.syntax/test]
+    // [spec:ars:syn:stack.file.syntax+1/test]
     #[cfg(unix)]
     #[test]
     fn file_entries_carry_over_to_the_initramfs() {
@@ -880,7 +880,7 @@ mod tests {
         );
     }
 
-    // [spec:ars:syn:stack.file.syntax/test]
+    // [spec:ars:syn:stack.file.syntax+1/test]
     #[test]
     fn units_are_sized_like_linux_pools() {
         let cases = [
@@ -901,7 +901,7 @@ mod tests {
         assert!(err(&one_service("vcpus = 3")).contains("services.a.vcpus"));
     }
 
-    // [spec:ars:syn:stack.file.syntax/test]
+    // [spec:ars:syn:stack.file.syntax+1/test]
     #[cfg(unix)]
     #[test]
     fn relative_host_paths_resolve_against_stack_dir() {
@@ -933,7 +933,7 @@ env_files = { TOKEN = "secrets/token", ABS = "/run/token" }"#;
         unresolved.validate().unwrap();
     }
 
-    // [spec:ars:syn:stack.file.syntax/test]
+    // [spec:ars:syn:stack.file.syntax+1/test]
     #[cfg(unix)]
     #[test]
     fn values_are_literal() {
@@ -980,7 +980,7 @@ files = [{ host = "${DIR}/x", guest = "/x" }, { host = "~/y", guest = "/y" }]"#;
     }
 
     // [spec:ars:def:stack.file/test]
-    // [spec:ars:syn:stack.file.syntax/test]
+    // [spec:ars:syn:stack.file.syntax+1/test]
     #[test]
     fn references_and_shapes_are_checked() {
         let two = |a: &str, b: &str| {

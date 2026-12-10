@@ -18,11 +18,11 @@ publishes and the links other units declare. The
 > and unit names follow the pool name syntax, and services and jobs share
 > one namespace within their stack.
 
-> [spec:ars:syn:stack.file.syntax]
+> [spec:ars:syn:stack.file.syntax+1]
 > A stack file has a top-level `name` and at least one `[services.<name>]`
 > or `[jobs.<name>]` table. Every unit sets `image` and may set `address`,
 > `command`, `args`, `env`, `env_files`, `files`, `volumes`, `network`,
-> `links`, `after`, `vcpus`, `memory` and `scratch`. A service may also set
+> `links`, `networks`, `after`, `vcpus`, `memory` and `scratch`. A service may also set
 > `publish`, `ready` and `stop_timeout_secs`. `vcpus`, `memory` and
 > `scratch` default to 2, 1 GiB and 4 GiB and are validated as a Linux
 > pool's are. Unknown fields are errors. Relative host paths in `files` and

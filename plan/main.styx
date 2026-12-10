@@ -3406,6 +3406,14 @@ children (
                     main ([spec:ars:syn:stack.file.syntax])
                 }
                 deps (networks.config)
+                log (
+                    {
+                        at 2026-12-10T17:12:21.361865822Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
         )
     }

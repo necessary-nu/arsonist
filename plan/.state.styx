@@ -192,7 +192,7 @@ rule_versions (
     {id stack.cli.up, version 0}
     {id stack.file, version 0}
     {id stack.file.command, version 0}
-    {id stack.file.syntax, version 0}
+    {id stack.file.syntax, version 1}
     {id stack.files, version 0}
     {id stack.files.at-rest, version 0}
     {id stack.grants, version 0}
@@ -1195,6 +1195,13 @@ impl_evidence (
         {id stack.file.syntax, version 0}
         {id stack.grants, version 0}
         {id stack.host, version 0}
+    )}
+    {id stacks.file-networks, covered_rules (
+        stack.file.syntax
+    ), covered_claims (
+        {impl_name main, rule stack.file.syntax}
+    ), rule_versions_seen (
+        {id stack.file.syntax, version 1}
     )}
     {id stacks.files, covered_rules (
         stack.files
