@@ -218,6 +218,12 @@ children (
                     }
                 )
             }
+
+            {
+                id host.uid-accounts-library
+                title "Apply the host account UID check to in-process sandbox managers"
+                kind @fix
+            }
         )
     }
 

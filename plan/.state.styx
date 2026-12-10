@@ -240,6 +240,7 @@ derived_priorities (
     {id host.stack-taps, priority 1, derived_at 2026-12-10T08:01:07.567393634Z}
     {id host.tap-source-check, priority 0, derived_at 2026-12-10T08:01:07.567393634Z}
     {id host.uid-accounts, priority 0, derived_at 2026-12-10T08:55:13.258655659Z}
+    {id host.uid-accounts-library, priority 0, derived_at 2026-12-10T15:18:22.550043609Z}
     {id images.layers, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
     {id images.local, priority 10, derived_at 2026-12-09T14:13:11.623158726Z}
     {id images.reference-record, priority 0, derived_at 2026-12-10T08:55:13.258655659Z}
