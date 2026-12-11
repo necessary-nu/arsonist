@@ -239,8 +239,10 @@ kernel WireGuard.
 iroh 1.6 fixes its endpoint's largest UDP payload at 1472 bytes, noq sends at
 most 10 datagrams per UDP send, and noq's black-hole detection takes random
 loss for an MTU limit and drops a path to 1200 bytes. arsonist builds against
-forks of both under `necessary-nu`, each a release with one small patch
-series on top:
+forks of both under `necessary-nu`: iroh's `necessary/mesh` branch sits on
+`necessary/relay-aws-lc-rs`, the branch that builds iroh and its relay
+without ring so that ring can be banned, and noq's on the noq revision that
+branch uses. Each adds one small patch series:
 
 - iroh lets the endpoint's largest UDP payload follow the uplink, so path
   MTU discovery can find jumbo-frame paths.

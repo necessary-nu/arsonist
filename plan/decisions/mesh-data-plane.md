@@ -25,7 +25,7 @@ alternatives (
 consequences {
     accepted (
         "Two data planes behind one seam: the iroh carriage and kernel WireGuard, with iroh as the control plane for both."
-        "arsonist depends on git forks of iroh and noq under necessary-nu, each a release plus one patch series, rebased for each release arsonist takes."
+        "arsonist depends on git forks of iroh and noq under necessary-nu: iroh's mesh patches sit on necessary/relay-aws-lc-rs, which lets ring be banned, and noq's on the noq revision that branch uses; both are rebased for each release arsonist takes."
         "WireGuard keys are per mesh run, in memory only, exchanged over the authenticated iroh connection."
     )
     deferred (
