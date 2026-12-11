@@ -14,6 +14,7 @@ use tokio::sync::Notify;
 
 use super::carriage::Carriage;
 use super::endpoint::{ALPN, CLOSE_BAD_HELLO, CLOSE_DUPLICATE, CLOSE_REPLACED};
+use super::exchange::Exchange;
 use super::hello::{Agreement, Hello, MAX_HELLO, agree};
 use super::link::{IrohLink, PathKind};
 use super::offload::Coalescer;
@@ -58,6 +59,7 @@ pub struct Peers {
     pub carriage: Arc<Carriage>,
     pub tun: Tun,
     pub status: Arc<Status>,
+    pub exchange: Exchange,
     pub runtime: Handle,
     current: Vec<Mutex<Option<Current>>>,
     changed: Vec<Notify>,
@@ -74,6 +76,7 @@ impl Peers {
         carriage: Arc<Carriage>,
         tun: Tun,
         status: Arc<Status>,
+        exchange: Exchange,
     ) -> Arc<Self> {
         let n = ids.len();
         Arc::new(Self {
@@ -85,6 +88,7 @@ impl Peers {
             carriage,
             tun,
             status,
+            exchange,
             runtime: Handle::current(),
             current: (0..n).map(|_| Mutex::new(None)).collect(),
             changed: (0..n).map(|_| Notify::new()).collect(),
@@ -276,6 +280,7 @@ impl Peers {
         });
         drop(current);
         self.carriage.links.set(peer, Some(link.clone()));
+        self.exchange.attach(peer, &link.conn, link.carried());
         self.report(peer, &link, &agreement, new.1);
         tokio::spawn(self.clone().watch(peer, link.clone()));
         self.receive(peer, link);

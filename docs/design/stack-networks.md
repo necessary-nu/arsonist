@@ -166,6 +166,25 @@ peer host is down. A unit does not boot until every link target resolves,
 in the same way the supervisor waits for `after` units today. `stack ps`
 shows a link that is waiting on a name.
 
+- Once two hosts' hellos agree, each opens a stream on their iroh
+  connection and sends its members of the networks the two carry: the
+  whole set, at once and again whenever it changes, so a member left out
+  is removed. A message holds at most 1 MiB and 16384 entries. An entry
+  the receiving host may not accept is refused and logged alone; the rest
+  of the message stands.
+- `stack up` and `stack down` do not talk to the mesh. The mesh looks at
+  the registrations and `addresses.json` once a second, reads them under
+  the stacks lock when a file was replaced, and announces what changed.
+- The mesh keeps each peer's last directory, with each network's digest
+  at the time, in `state_dir/mesh/directory.json` (root only, replaced
+  whole). At start it drops what a changed configuration no longer
+  allows: a host no longer in `[mesh.hosts]`, or under another key, and
+  a network no longer defined alike. A connection whose hello no longer
+  agrees on a network drops that network's entries at once.
+- It hands the members to the firewall and the links gate in
+  `state_dir/stacks/directory.json` and reloads the stack firewall
+  whenever they change. A running unit's `/etc/hosts` is not updated.
+
 ## Carriage
 
 ```text

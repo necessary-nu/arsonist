@@ -121,7 +121,7 @@ fn create_private_dir(dir: &Path) -> Result<()> {
 
 /// Replaces `path` whole, so that a reader sees the old contents or the new,
 /// never a mix, with mode 0600.
-fn write_private_file(path: &Path, contents: &[u8]) -> Result<()> {
+pub(crate) fn write_private_file(path: &Path, contents: &[u8]) -> Result<()> {
     let tmp = path.with_extension("new");
     let mut open = fs::OpenOptions::new();
     open.write(true).create(true).truncate(true);

@@ -10,12 +10,16 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use iroh::{EndpointId, RelayUrl, SecretKey};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::watch;
 
 use super::carriage::Carriage;
+use super::directory::{self, Directory, directory_file};
 use super::endpoint::{self, Membership, Options};
+use super::exchange::Exchange;
 use super::key;
 use super::link::Links;
 use super::peers::Peers;
+use super::registered;
 use super::status::{PeerStatus, Status, status_file};
 use super::table::Table;
 use super::transport;
@@ -98,6 +102,36 @@ fn endpoint_options(
     })
 }
 
+/// The directory as the last run left it, less what the configuration
+/// does not allow.
+// [spec:ars:req:network.directory]
+fn last_directory(config: &Config, table: &Arc<Table>) -> Directory {
+    let saved = directory::load(&directory_file(&config.state_dir)).unwrap_or_else(|e| {
+        warn!("mesh: {e:#}; starting from an empty directory");
+        directory::Saved::new()
+    });
+    let (saved, dropped) = directory::prune(table, saved);
+    for why in dropped {
+        warn!("mesh: dropped from the directory: {why}");
+    }
+    let count: usize = directory::remote_members(&saved)
+        .values()
+        .map(|m| m.len())
+        .sum();
+    info!("mesh: the directory holds {count} member(s) of other hosts from its last run");
+    Directory::new(table.clone(), saved)
+}
+
+/// Stops the directory's threads however the mesh ends, so that the scope
+/// they run in can end.
+struct StopDirectory<'a>(&'a Directory);
+
+impl Drop for StopDirectory<'_> {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
 /// Runs the mesh for `config` until SIGTERM or SIGINT.
 // [spec:ars:req:mesh.key]
 pub fn run(config: &Config) -> Result<()> {
@@ -112,14 +146,33 @@ pub fn run(config: &Config) -> Result<()> {
     let options = endpoint_options(mesh, key, &ids, uplink_mtu)?;
     let relays: Vec<RelayUrl> = options.relays.relay_map().urls();
     let device = open_device(config, &table, device_mtu)?;
+    let directory = Arc::new(last_directory(config, &table));
+    let (local, announced) = watch::channel(None);
+    let (host, blocks) = (table.host.clone(), config.network_blocks());
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("mesh")
         .enable_all()
         .build()?;
-    runtime.block_on(serve(
-        config, table, ids, relays, options, device, device_mtu,
-    ))
+    std::thread::scope(|s| {
+        let _stop = StopDirectory(&directory);
+        std::thread::Builder::new()
+            .name("mesh-directory".into())
+            .spawn_scoped(s, || directory::publish(config, &directory))?;
+        std::thread::Builder::new()
+            .name("mesh-members".into())
+            .spawn_scoped(s, || {
+                registered::follow(&config.state_dir, &host, &blocks, &local, &directory)
+            })?;
+        let exchange = Exchange {
+            table: table.clone(),
+            directory: directory.clone(),
+            local: announced,
+        };
+        runtime.block_on(serve(
+            config, table, ids, relays, options, device, device_mtu, exchange,
+        ))
+    })
 }
 
 fn status(table: &Table, id: &EndpointId, device_mtu: u32, uso: bool) -> Status {
@@ -142,6 +195,7 @@ fn status(table: &Table, id: &EndpointId, device_mtu: u32, uso: bool) -> Status 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn serve(
     config: &Config,
     table: Arc<Table>,
@@ -150,6 +204,7 @@ async fn serve(
     options: Options,
     device: Tun,
     device_mtu: u32,
+    exchange: Exchange,
 ) -> Result<()> {
     let ep = endpoint::bind(options).await?;
     let status = Arc::new(status(&table, &ep.id(), device_mtu, device.uso));
@@ -176,6 +231,7 @@ async fn serve(
         carriage.clone(),
         device,
         status.clone(),
+        exchange,
     );
     peers.start();
     let (stopped, mut sender_stopped) = tokio::sync::oneshot::channel();

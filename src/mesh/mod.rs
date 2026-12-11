@@ -6,16 +6,20 @@
 //! and forwards each IPv4 packet routed into `arsmesh0` as one QUIC datagram
 //! on the connection to the host whose block holds its destination.
 
+pub mod announce;
 pub mod carriage;
 pub mod cc;
 pub mod cli;
+pub mod directory;
 pub mod endpoint;
+pub mod exchange;
 pub mod hello;
 pub mod key;
 pub mod link;
 pub mod offload;
 pub mod packet;
 pub mod peers;
+pub mod registered;
 pub mod run;
 pub mod status;
 pub mod table;

@@ -9,6 +9,11 @@
 //!       those omitted, and sends each PACKET as one datagram, unchecked:
 //!       `ipv6`, or `udp:SRC:DST:PORT:TAG` for an IPv4 UDP datagram whose
 //!       payload is TAG.
+//!
+//!   mesh_rogue CONFIG PEER ADDRESS announce [--omit NETWORK]... ENTRY...
+//!       Connects in the same way and announces every ENTRY,
+//!       `NETWORK:NAME:ADDRESS[:PORT,...]`, unchecked, in one directory
+//!       message.
 
 #[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
@@ -26,6 +31,7 @@ mod rogue {
 
     use anyhow::{Context, Result, bail};
     use arsonist::config::Config;
+    use arsonist::mesh::announce::{self, Announcement, Entry};
     use arsonist::mesh::endpoint::{self, ALPN, Membership, Options};
     use arsonist::mesh::hello::{Hello, MAX_HELLO};
     use arsonist::mesh::offload::{fold, sum};
@@ -91,6 +97,40 @@ mod rogue {
         Ok((ep, conn))
     }
 
+    fn announced(specs: &[&String]) -> Result<Announcement> {
+        let mut announcement = Announcement::new();
+        for spec in specs {
+            let parts: Vec<&str> = spec.splitn(4, ':').collect();
+            let [network, name, address, rest @ ..] = parts.as_slice() else {
+                bail!("{spec}: NETWORK:NAME:ADDRESS[:PORT,...]");
+            };
+            let serve = match rest {
+                [ports] => ports.split(',').map(str::parse).collect::<Result<_>>()?,
+                _ => vec![],
+            };
+            let entry = Entry {
+                address: address.parse()?,
+                serve,
+            };
+            announcement
+                .entry(network.to_string())
+                .or_default()
+                .insert(name.parse()?, entry);
+        }
+        Ok(announcement)
+    }
+
+    /// Announces `announcement` on a stream of its own and waits until the
+    /// peer has read it.
+    async fn announce(conn: &Connection, announcement: &Announcement) -> Result<()> {
+        let mut stream = conn.open_uni().await?;
+        let (message, _) = announce::encode(announcement);
+        announce::write_message(&mut stream, &message).await?;
+        stream.finish()?;
+        tokio::time::timeout(Duration::from_secs(5), stream.stopped()).await??;
+        Ok(())
+    }
+
     async fn hello(conn: &Connection, ours: &Hello) -> Result<Hello> {
         let mut send = conn.open_uni().await?;
         send.write_all(&ours.encode()).await?;
@@ -128,15 +168,26 @@ mod rogue {
         }
         let mesh = config.mesh.as_ref().context("no [mesh]")?;
         let mut omit = vec![];
-        let mut packets = vec![];
+        let mut items = vec![];
         let mut words = rest.iter();
         while let Some(word) = words.next() {
             if word == "--omit" {
                 omit.push(words.next().context("--omit NETWORK")?.clone());
             } else {
-                packets.push(Bytes::from(packet(word)?));
+                items.push(word);
             }
         }
+        let (packets, announcement) = match action.as_str() {
+            "send" => (
+                items
+                    .iter()
+                    .map(|p| Ok(Bytes::from(packet(p)?)))
+                    .collect::<Result<Vec<_>>>()?,
+                None,
+            ),
+            "announce" => (vec![], Some(announced(&items)?)),
+            _ => bail!("{action}: stranger, send or announce"),
+        };
         let (_ep, conn) = connect(key::load(&mesh.key_file)?, id, at).await?;
         let mut networks = table.offer(index);
         networks.retain(|(name, _)| !omit.contains(name));
@@ -145,11 +196,18 @@ mod rogue {
             "connected; {peer} offers {:?}",
             theirs.networks.iter().map(|(n, _)| n).collect::<Vec<_>>()
         );
+        if let Some(announcement) = &announcement {
+            announce(&conn, announcement).await?;
+            let count: usize = announcement.values().map(|m| m.len()).sum();
+            println!("announced {count}");
+        }
         for p in &packets {
             conn.send_datagram(p.clone())?;
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        println!("sent {}", packets.len());
+        if announcement.is_none() {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            println!("sent {}", packets.len());
+        }
         conn.close(0u32.into(), b"done");
         Ok(())
     }

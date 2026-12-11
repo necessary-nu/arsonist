@@ -4100,6 +4100,21 @@ children (
                     main ([spec:ars:req:network.directory])
                 }
                 deps (networks.mesh networks.guest)
+                log (
+                    {
+                        at 2026-12-11T14:06:32.804574856Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-11T16:23:38.696349772Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Harness (scripts/mesh-netns-test.sh, release build, no root): 98 passed, 1 failed. All network.directory checks pass:\n- h1/h2/h3 learn each other's members with addresses and served ports; nothing announced on spare, which h1 and h3 define differently.\n- Before h3 registers u3: h1 has no network_links rule for 10.77.0.34 and u1->u3 is silent. After registration: h1 has u3.arson-3, gains the rule, u1->u3 gets through, and `stack ps` (stub systemctl, same waiting_links/remote_members as the supervisor's gate) stops waiting.\n- Unregistering u3 removes it from h1's directory and firewall and the gate waits again.\n- The rogue (arson-4) announces one message to h2; h2 keeps ok.arson-4 with its ports and refuses forged.arson-1 (another host's name), outside.arson-4 at 10.77.0.18 (outside its block) and a logs entry (network not carried).\n- With h1 and h3 stopped and h1's stacks/directory.json deleted (firewall reloaded without it), h1's mesh restarted alone restores u3.arson-3 from state_dir/mesh/directory.json (0600), the firewall link and the gate release while h3 is down. The directory outlives the mesh; namespaces and processes are cleaned up, including on an interrupted run.\nThe one failure, \"TCP with DF is re-segmented to fit, and its sender told the size\", also fails on main a268160 with main's binaries and main's script: the probe prints \"u3 saw 10.77.0.2\", u3 logs \"tcp 4500 from 10.77.0.2 len 1360 tag resegmented\", h1's shrunk counter stays 0 and u1's route cache MTU is 1414 before and after. The mesh never saw an oversize segment. Likely cause, not verified: h3's uplink is 1300, so its arsmesh0 MTU is 1214, and the mesh_mss clamp on u3's SYN-ACK lowers u1's MSS below the 1231-byte path."
+                    }
+                )
             }
 
             {

@@ -1003,6 +1003,13 @@ impl_evidence (
         {id network.grant, version 0}
         {id network.names, version 0}
     )}
+    {id networks.directory, covered_rules (
+        network.directory
+    ), covered_claims (
+        {impl_name main, rule network.directory}
+    ), rule_versions_seen (
+        {id network.directory, version 0}
+    )}
     {id networks.firewall, covered_rules (
         network.access
         network.isolation

@@ -2,10 +2,11 @@
 # Runs the real `arsonist mesh run` on three simulated hosts, each in its
 # own unprivileged network namespace with the real stack firewall
 # (`arsonist stack network up`) and a unit namespace standing in for one
-# member VM, and checks what the mesh carries, refuses and answers. A
-# rogue peer (examples/mesh_rogue.rs) sends what a well-behaved mesh never
-# would. Needs no root: unshare, nsenter, iproute2, nft and Python 3.12 or
-# later, as an ordinary user.
+# member VM, and checks what the mesh carries, refuses and answers, and
+# what each host learns of the others' members. A rogue peer
+# (examples/mesh_rogue.rs) sends and announces what a well-behaved mesh
+# never would. Needs no root: unshare, nsenter, iproute2, nft, flock and
+# Python 3.12 or later, as an ordinary user.
 #
 #   scripts/mesh-netns-test.sh [path/to/arsonist [path/to/mesh_rogue]]
 #
@@ -254,33 +255,43 @@ config 2 eth0 'arson-3 = ["192.168.54.3:7843"]' "$logs"
 config 3 "$($wan_ready && echo wan0 || echo eth1)" '' "$(spare any)"
 config 4 eth0 'arson-2 = ["192.168.50.2:7843"]' "$logs"
 
-# Registers unit uN on host N, as `stack up` would, and what the directory
-# would have told it of the other hosts' members.
+# Registers unit uN on host N under the stacks lock, each file replaced
+# whole, as `stack up` would; `stack up` would then reload the firewall.
 register() {
-    local n=$1 networks=$2 members=$3 directory=$4
-    mkdir -p "$work/h$n/state/stacks/s$n"
-    cat >"$work/h$n/state/stacks/s$n/stack.json" <<EOF
+    local n=$1
+    local networks=$2 members=$3 dir=$work/h$n/state/stacks
+    mkdir -p "$dir/s$n"
+    cat >"$dir/s$n/stack.json.new" <<EOF
 { "name": "s$n", "services": { "u$n": { "image": "example.org/u$n@$digest", "networks": { $networks } } } }
 EOF
-    cat >"$work/h$n/state/stacks/addresses.json" <<EOF
+    cat >"$dir/addresses.json.new" <<EOF
 { "stacks": { "s$n": { "u$n": 0 } }, "members": { $members } }
 EOF
-    echo "{ $directory }" >"$work/h$n/state/stacks/directory.json"
+    flock "$dir/stacks.lock" sh -c "mv '$dir/s$n/stack.json.new' '$dir/s$n/stack.json' &&
+        mv '$dir/addresses.json.new' '$dir/addresses.json'"
+}
+# Removes host N's stack as `stack down` would.
+unregister() {
+    local dir=$work/h$1/state/stacks
+    echo '{ "stacks": {} }' >"$dir/addresses.json.new"
+    flock "$dir/stacks.lock" sh -c "rm '$dir/s$1/stack.json' && mv '$dir/addresses.json.new' '$dir/addresses.json'"
 }
 ports='["5201/tcp", "5201/udp", "4500/tcp", "4500/udp"]'
+served="5201/tcp 5201/udp 4500/tcp 4500/udp"
 held() { echo "{ \"address\": \"$1\", \"stack\": \"s$2\", \"unit\": \"u$2\" }"; }
 register 1 "\"fdb\": { \"serve\": $ports, \"links\": { \"u2.arson-2\": $ports, \"u3.arson-3\": $ports } },
-    \"spare\": { \"links\": { \"u3.arson-3\": [\"4500/udp\"] } }" \
-    "\"fdb\": { \"u1\": $(held 10.77.0.2 1) }, \"spare\": { \"u1\": $(held 10.79.0.2 1) }" \
-    '"fdb": { "u2.arson-2": "10.77.0.18", "u3.arson-3": "10.77.0.34" }, "spare": { "u3.arson-3": "10.79.0.34" }'
+    \"spare\": {}" \
+    "\"fdb\": { \"u1\": $(held 10.77.0.2 1) }, \"spare\": { \"u1\": $(held 10.79.0.2 1) }"
 register 2 "\"fdb\": { \"serve\": $ports, \"links\": { \"u1.arson-1\": $ports, \"u3.arson-3\": $ports } },
     \"logs\": { \"serve\": [\"4500/udp\"] }" \
-    "\"fdb\": { \"u2\": $(held 10.77.0.18 2) }, \"logs\": { \"u2\": $(held 10.78.0.18 2) }" \
-    '"fdb": { "u1.arson-1": "10.77.0.2", "u3.arson-3": "10.77.0.34" }'
-register 3 "\"fdb\": { \"serve\": $ports, \"links\": { \"u1.arson-1\": $ports, \"u2.arson-2\": $ports } },
+    "\"fdb\": { \"u2\": $(held 10.77.0.18 2) }, \"logs\": { \"u2\": $(held 10.78.0.18 2) }"
+# u3 is registered by the network.directory checks, once the meshes run.
+register3() {
+    register 3 "\"fdb\": { \"serve\": $ports, \"links\": { \"u1.arson-1\": $ports, \"u2.arson-2\": $ports } },
     \"spare\": { \"serve\": [\"4500/udp\"] }" \
-    "\"fdb\": { \"u3\": $(held 10.77.0.34 3) }, \"spare\": { \"u3\": $(held 10.79.0.34 3) }" \
-    '"fdb": { "u1.arson-1": "10.77.0.2", "u2.arson-2": "10.77.0.18" }'
+        "\"fdb\": { \"u3\": $(held 10.77.0.34 3) }, \"spare\": { \"u3\": $(held 10.79.0.34 3) }"
+    arsonist 3 stack network up >/dev/null
+}
 
 for n in 1 2 3; do
     nsenter --target "${units[n]}" --net --mount -- python3 -I "$probe" serve "u$n" tcp:4500 udp:4500 \
@@ -323,6 +334,61 @@ send() {
     shift
     in_ns "${units[n]}" python3 -I "$probe" send "$@"
 }
+# entry N PEER NETWORK MEMBER: what host N's mesh keeps of MEMBER as PEER
+# announced it, its address and served ports, or "none".
+entry() {
+    python3 - "$work/h$1/state/mesh/directory.json" "$2" "$3" "$4" <<'EOF'
+import json, sys
+path, peer, network, member = sys.argv[1:]
+try:
+    e = json.load(open(path))[peer]["networks"][network]["members"][member]
+    print(e["address"], *e.get("serve", []))
+except (OSError, KeyError, ValueError):
+    print("none")
+EOF
+}
+entry_is() { [ "$(entry "$1" "$2" "$3" "$4")" = "$5" ]; }
+# resolved N NETWORK MEMBER: the address host N's stack firewall and links
+# gate resolve MEMBER to, from the directory the mesh hands them, or "none".
+resolved() {
+    python3 - "$work/h$1/state/stacks/directory.json" "$2" "$3" <<'EOF'
+import json, sys
+path, network, member = sys.argv[1:]
+try:
+    print(json.load(open(path))[network][member])
+except (OSError, KeyError, ValueError):
+    print("none")
+EOF
+}
+resolves_to() { [ "$(resolved "$1" "$2" "$3")" = "$4" ]; }
+# links_to N ADDRESS: how many rules host N's stack firewall has that let
+# its unit open ADDRESS.
+links_to() {
+    in_ns "${hosts[$1]}" nft list chain ip arsonist_stacks network_links | grep -c "ip daddr $2 " || true
+}
+linked() { [ "$(links_to "$@")" -gt 0 ]; }
+unlinked() { [ "$(links_to "$@")" = 0 ]; }
+# let_through N ADDRESS / unlet N ADDRESS: lets host N's unit open ADDRESS
+# whatever its links and the directory say, and takes that back.
+let_through() {
+    in_ns "${hosts[$1]}" nft insert rule ip arsonist_stacks network_links ip daddr "$2" accept
+}
+unlet() {
+    in_ns "${hosts[$1]}" sh -c "nft -a list chain ip arsonist_stacks network_links |
+        sed -n 's/.*daddr $2 accept # handle \([0-9]*\)$/\1/p' |
+        xargs -r -n1 nft delete rule ip arsonist_stacks network_links handle"
+}
+# gate N: what the links gate holds host N's unit sN for, as `stack ps`
+# reads it with the same resolution the supervisor uses. systemd is out
+# of reach in the namespace, so a systemctl that knows no unit stands in.
+mkdir -p "$work/bin"
+printf '#!/bin/sh\nexit 0\n' >"$work/bin/systemctl"
+chmod +x "$work/bin/systemctl"
+gate() {
+    in_ns "${hosts[$1]}" env PATH="$work/bin:$PATH" "$bin" --config "$work/h$1.toml" stack ps "s$1" |
+        grep 'waits for' || echo "waits for nothing"
+}
+released() { [ "$(gate "$1")" = "waits for nothing" ]; }
 
 # [spec:ars:req:network.throughput/test]
 echo "== the stack firewall and the routes"
@@ -368,6 +434,52 @@ check expect "and the refusal is logged" "refused a connection from [0-9a-f]{64}
     cat "$work/h2/mesh.log"
 check expect "a host with no address for arson-4 waits for it" "no address or relay for arson-4" \
     cat "$work/h1/mesh.log"
+
+# [spec:ars:req:network.directory/test]
+echo "== network.directory"
+check soon "h1 has u2.arson-2 as h2 announced it, with its address and served ports" 10 \
+    entry_is 1 arson-2 fdb u2.arson-2 "10.77.0.18 $served"
+check soon "h2 has u1.arson-1" 10 entry_is 2 arson-1 fdb u1.arson-1 "10.77.0.2 $served"
+check soon "and h3 too" 10 entry_is 3 arson-1 fdb u1.arson-1 "10.77.0.2 $served"
+check soon "h1's mesh handed u2.arson-2 to its firewall and links gate" 10 resolves_to 1 fdb u2.arson-2 10.77.0.18
+check expect "h1 announced nothing on spare to h3, which does not carry it alike" "^none$" \
+    entry 3 arson-1 spare u1.arson-1
+check soon "h1's firewall follows: u1 may open u2" 10 linked 1 10.77.0.18
+check expect "h3 has registered no member yet: h1 has no link to u3's address" "^0$" links_to 1 10.77.0.34
+check expect "so u1 -> u3 is dropped at h1" "^silent$" send 1 udp 10.77.0.34 4500 --timeout 1
+check expect "and the links gate holds u1 for u3.arson-3" "^ *waits for u3.arson-3 on network fdb$" gate 1
+register3
+check soon "once h3 registers u3, h3 announces it and h1 has it" 10 \
+    entry_is 1 arson-3 fdb u3.arson-3 "10.77.0.34 $served"
+check soon "h1's firewall gains the link to u3" 10 linked 1 10.77.0.34
+check expect "and u1 -> u3 gets through" "^u3 saw 10.77.0.2$" send 1 udp 10.77.0.34 4500 --tag announced
+check soon "and the links gate releases u1" 10 released 1
+unregister 3
+arsonist 3 stack network up >/dev/null
+check soon "h3 removes u3: h1's directory drops it" 10 entry_is 1 arson-3 fdb u3.arson-3 none
+check soon "and h1's firewall the link" 10 unlinked 1 10.77.0.34
+check expect "and the links gate holds u1 again" "^ *waits for u3.arson-3 on network fdb$" gate 1
+register3
+check soon "registered again" 10 linked 1 10.77.0.34
+# The rogue speaks for arson-4, which h2 lists, and announces in one message
+# an entry it may make and three it may not.
+in_ns "$h1" "$rogue" "$work/h4.toml" arson-2 192.168.50.2:7843 announce --omit logs \
+    fdb:ok.arson-4:10.77.0.50:4500/tcp,4500/udp \
+    fdb:forged.arson-1:10.77.0.3 \
+    fdb:outside.arson-4:10.77.0.18 \
+    logs:late.arson-4:10.78.0.50 >"$work/rogue-announce.out" 2>&1
+check expect "the rogue announced" "^announced 4$" cat "$work/rogue-announce.out"
+check soon "h2 kept the entry arson-4 may make, with its ports" 5 \
+    entry_is 2 arson-4 fdb ok.arson-4 "10.77.0.50 4500/tcp 4500/udp"
+for refused in "forged.arson-1 on network fdb: the name is not under arson-4" \
+    "outside.arson-4 at 10.77.0.18 on network fdb: not a member address of arson-4's block 10.77.0.48/28" \
+    "late.arson-4 on network logs: the two hosts do not both carry it"; do
+    check expect "and refused, from the same message" "$refused" grep -F "arson-4 announced: $refused" "$work/h2/mesh.log"
+done
+check expect "none of which h2 keeps" "^none none none$" sh -c "
+    for m in fdb:forged.arson-1 fdb:outside.arson-4 logs:late.arson-4; do
+        python3 -c \"import json,sys; d=json.load(open('$work/h2/state/mesh/directory.json'))['arson-4']['networks']; print(d.get(sys.argv[1], {}).get('members', {}).get(sys.argv[2], 'none'))\" \${m%%:*} \${m#*:}
+    done | tr '\n' ' ' | sed 's/ $//'"
 
 # [spec:ars:req:network.carriage/test]
 echo "== network.carriage"
@@ -418,8 +530,12 @@ check soon "and the segment arrived all the same" 3 grep -q "tcp 4500 from 10.77
 # [spec:ars:req:network.failure/test]
 echo "== network.transport and network.failure"
 check expect "fdb is direct-only, and h1 sends on it only over the direct path" '^"direct"$' peer_field 1 arson-3 path
-check expect "spare, which h1 and h3 do not both carry: host unreachable at once from h3's block" \
+check expect "spare, which h1 and h3 do not both carry: u3's address there is unknown at h1, which drops" \
+    "^silent$" send 1 udp 10.79.0.34 4500 --timeout 1
+let_through 1 10.79.0.34
+check expect "and one let past h1's firewall gets host unreachable at once, from h3's block" \
     "^unreachable [0-9.]+ from 10.79.0.32 code 1$" send 1 udp 10.79.0.34 4500
+unlet 1 10.79.0.34
 check soon "and counted" 3 counted 1 arson-3 unreachable_not_carried
 stop_mesh 2
 lost() { ! connected "$@"; }
@@ -447,12 +563,35 @@ check soon "h2 is back" 20 connected 1 arson-2
 check expect "an address no block covers: dropped by the stack firewall" "^silent$" \
     send 1 udp 10.77.0.200 4500 --timeout 1
 in_ns "$h1" ip route add 10.77.0.200/32 dev arsmesh0
-in_ns "$h1" nft insert rule ip arsonist_stacks network_links ip daddr 10.77.0.200 accept
+let_through 1 10.77.0.200
 check expect "one that reaches the mesh gets host unreachable at once, from a remote block" \
     "^unreachable [0-9.]+ from 10.77.0.16 code 1$" send 1 udp 10.77.0.200 4500
-in_ns "$h1" sh -c 'nft -a list chain ip arsonist_stacks network_links | sed -n "s/.*10.77.0.200 accept # handle \([0-9]*\)$/\1/p" | xargs -r -n1 nft delete rule ip arsonist_stacks network_links handle'
+unlet 1 10.77.0.200
 in_ns "$h1" ip route del 10.77.0.200/32 dev arsmesh0
 check soon "and counted" 3 counted 1 - unreachable_uncovered
+
+# [spec:ars:req:network.directory/test]
+echo "== network.directory across a restart, with the peer down"
+check expect "h1's mesh keeps u3.arson-3 as h3 announced it" "^10.77.0.34 $served$" entry 1 arson-3 fdb u3.arson-3
+check expect "in a file only root reads" "^-rw------- 1 0 0 " ls -ln "$work/h1/state/mesh/directory.json"
+stop_mesh 3
+stop_mesh 1
+check expect "the directory outlives the mesh" "^10.77.0.34 $served$" entry 1 arson-3 fdb u3.arson-3
+rm "$work/h1/state/stacks/directory.json"
+arsonist 1 stack network up >/dev/null
+check expect "without what the mesh hands it, h1's firewall has no link to u3" "^0$" links_to 1 10.77.0.34
+check expect "and the links gate holds u1" "^ *waits for .*u3.arson-3 on network fdb" gate 1
+start_mesh 1
+check soon "h1's mesh, restarted while h3 is down, hands over u3.arson-3 again" 10 \
+    resolves_to 1 fdb u3.arson-3 10.77.0.34
+check soon "h1's firewall has the link to u3 again" 10 linked 1 10.77.0.34
+check soon "the links gate releases u1" 10 released 1
+check expect "though h3 is still down" '^"disconnected"$' peer_field 1 arson-3 state
+check expect "the restart said what it kept" "holds 2 member" \
+    grep -F "the directory holds 2 member(s) of other hosts from its last run" "$work/h1/mesh.log"
+start_mesh 3
+check soon "h3 is back" 20 connected 1 arson-3
+check expect "and u1 -> u3 gets through" "^u3 saw 10.77.0.2$" send 1 udp 10.77.0.34 4500 --tag restarted
 
 if [ -n "$bench" ]; then
     # [spec:ars:req:network.throughput/test]
@@ -600,6 +739,7 @@ echo "== cleanup"
 for n in 1 2 3; do stop_mesh "$n"; done
 check expect "the device goes with the mesh" "does not exist" in_ns "$h1" ip link show arsmesh0
 check expect "and so does the status file" "^gone$" sh -c "[ -e '$work/h1/state/mesh/status.json' ] || echo gone"
+check expect "but not the directory" "^10.77.0.34 $served$" entry 1 arson-3 fdb u3.arson-3
 
 echo "$passed passed, $failed failed"
 if [ "$failed" != 0 ] || [ -n "${MESH_NETNS_LOGS:-}" ]; then

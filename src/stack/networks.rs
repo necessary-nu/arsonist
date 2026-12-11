@@ -235,6 +235,14 @@ pub fn remote_members(lock: &StacksLock) -> Result<RemoteMembers> {
     }
 }
 
+/// Replaces what [`remote_members`] reads, whole. The mesh writes it from
+/// its directory.
+// [spec:ars:req:network.directory]
+pub fn save_remote_members(lock: &StacksLock, remote: &RemoteMembers) -> Result<()> {
+    let json = serde_json::to_vec_pretty(remote)?;
+    super::write_private_file(&lock.dir().join(DIRECTORY_FILE), &json)
+}
+
 pub(super) fn subnets(networks: &[NetworkRules]) -> Vec<String> {
     networks.iter().map(|n| n.subnet.to_string()).collect()
 }
@@ -873,6 +881,9 @@ mod tests {
             std::fs::write(&path, bad).unwrap();
             assert!(remote_members(&lock).is_err(), "{bad}");
         }
+        let saved = remote(&[("fdb", "fdb-3.arson-3", "10.77.0.34")]);
+        save_remote_members(&lock, &saved).unwrap();
+        assert_eq!(remote_members(&lock).unwrap(), saved);
         drop(lock);
         std::fs::remove_dir_all(&state).unwrap();
     }
