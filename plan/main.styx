@@ -2588,6 +2588,7 @@ children (
                 id arrowslit.vhdx-acl
                 title "Remove the group-wide entries HCS adds to boot disk ACLs"
                 kind @fix
+                sealed true
                 log (
                     {
                         at 2026-12-11T14:03:50.344076701Z
@@ -2622,6 +2623,13 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "Windows evidence, jaheira-win11 build 26200. (1) vmcompute CreateSandboxLayer adds (A;;0x1201bf;;;S-1-5-83-0) and (A;;0x1201bf;;;<vmWorkerProcess capability SID S-1-15-3-1024-2268835264-3721307629-241982045-173645152-1490879176-104643441-2915960892-1612460704>) to sandbox.vhdx; HCS adds nothing to boot/sandbox folders, nor (windows-hyperv, blank-disk VMs) to differencing disk, cache, volumes, hot-attached disk, restore-state copy or saved state. (2) A Hyper-V container's UVM worker runs as NT VIRTUAL MACHINE\\<runtime ID HCS picks during create>, not vm_id; token not AppContainer, holds S-1-5-83-0 and SeChangeNotifyPrivilege. Group entry removed before create -> HcsCreateComputeSystem 0x80070005 at Construct; capability entry removed before create -> fine. Both removed after create or after start -> start, tar unpack, 150 MB writes, shutdown, DestroyLayer fine. create takes ~1 s (8 s first boot). (3) Old binaries: as SYSTEM with sibling UVM workers' own tokens, each opened the other concurrent run's running sandbox.vhdx and found that run's inline-file marker; read+write passed the DACL (sharing violation only). New: all opens denied (AccessCheck denied, error 5). (4) Old binaries, boot parents given ProgramData's DACL: a temporary unprivileged local user (LogonUser, Users only) opened the run's boot dir, layerchain.json and sandbox.vhdx ~820 ms in (pre-create), kept handles, read the inline-file marker off sandbox.vhdx while the job ran. New: boot dir created by CreateDirectoryW with the boot's protected DACL; user denied the boot dir from t=35 ms and layerchain.json/sandbox.vhdx as they appear. Temp user removed, no profile made. (5) New binaries pass: 2 concurrent daemon runs (also from a cold, template-less HCS), slot run + Ctrl+Break stop + cleanup, container warm-snapshot restore, native clippy (with/without windows-vm-tests), arrowslit lib 30, windows:: 49, windows-vm-tests 7 (hyperv boot/save/restore/hot-attach on create_boot_dir dirs). Residual: from CreateSandboxLayer to end of create any VM worker (not local users) can open sandbox.vhdx; rule text does not mention that window nor that a container's worker identity is the UVM runtime ID."
+                    }
+
+                    {
+                        at 2026-12-11T16:33:20.952536894Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }
