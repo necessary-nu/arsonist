@@ -4237,6 +4237,13 @@ children (
                         kind @note
                         text "Decision [dec:ars:mesh-data-plane] (Brendan, 2026-12-11): iroh carriage by default, kernel WireGuard on jumbo-frame direct paths, iroh as the control plane. Benchmark: on 9000-byte LANs WireGuard gave 14.6/16.4 Gbit/s against the carriage's 4.5 (10.3 patched). Implement behind src/mesh/link.rs's PeerLink seam: a WireGuard link per peer on device arswg0, configured over genetlink (wireguard-tools is not installed; bench/mesh-carriage/src/wg.rs already does this), key generated per run in memory, public keys exchanged in the iroh hello, peer endpoint = the peer's address on the selected direct path plus a WG port the hello carries, allowed IPs = the peer's blocks in networks both carry. Switch routes for the peer's blocks between arsmesh0 and arswg0; extend the stack firewall's arsmesh0 rules (reverse path, destination in own block, same network) to arswg0; take arswg0 down with the mesh and refuse `stack network down` while it exists, as for arsmesh0. Fall back to the carriage when the path stops being direct or the latest handshake is older than WireGuard's rekey timeout plus margin. A host without the wireguard module (no genetlink family) stays on the carriage, and `arsonist setup` should report it. This bumps network.carriage to +1: re-pin its annotations. Verify in the unprivileged netns harness with 9000-byte veths (the module is loaded on this workstation; WireGuard devices can be created in a user namespace) and show the switch both ways and the jumbo throughput."
                     }
+
+                    {
+                        at 2026-12-11T16:32:32.705711382Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From networks.directory (921ff45): after the hello, the directory takes the connection's next incoming stream (header `arsonist-directory 1`). Carry the WireGuard public key and port in the hello itself if possible. If WireGuard needs its own stream, add a small dispatcher on the stream header first, rather than racing the directory for the next stream."
+                    }
                 )
             }
         )
