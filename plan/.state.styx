@@ -54,7 +54,7 @@ rule_versions (
     {id host.config, version 1}
     {id host.config.capacity, version 0}
     {id host.config.guest-path, version 0}
-    {id host.config.pool-table, version 2}
+    {id host.config.pool-table, version 3}
     {id host.config.slot-identity, version 0}
     {id host.config.ssh-agent, version 0}
     {id host.config.uid-accounts, version 0}
@@ -291,6 +291,7 @@ derived_priorities (
     {id host.config, priority 1, derived_at 2026-12-01T16:51:00.867298Z}
     {id host.network, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
     {id host.operations, priority 3, derived_at 2026-12-01T16:51:00.867298Z}
+    {id host.sandbox-only, priority 0, derived_at 2026-12-11T16:31:04.048567926Z}
     {id host.stack-taps, priority 1, derived_at 2026-12-10T08:01:07.567393634Z}
     {id host.tap-source-check, priority 0, derived_at 2026-12-10T08:01:07.567393634Z}
     {id host.uid-accounts, priority 0, derived_at 2026-12-10T08:55:13.258655659Z}
@@ -850,6 +851,13 @@ impl_evidence (
         {id host.operations.registry-login, version 0}
         {id host.operations.setup, version 0}
         {id host.operations.slot-unit, version 0}
+    )}
+    {id host.sandbox-only, covered_rules (
+        host.config.pool-table
+    ), covered_claims (
+        {impl_name main, rule host.config.pool-table}
+    ), rule_versions_seen (
+        {id host.config.pool-table, version 3}
     )}
     {id host.stack-taps, covered_rules (
         host.network.stack-taps

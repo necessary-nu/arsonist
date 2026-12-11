@@ -177,7 +177,16 @@ memory = "16G"
 volumes = "400G"
 "#;
 
-    // [spec:ars:syn:host.config.pool-table+2/test]
+    // [spec:ars:syn:host.config.pool-table+3/test]
+    #[test]
+    fn a_sandbox_only_host_needs_no_pools() {
+        let c = parse("[sandbox]\n").unwrap();
+        assert!(c.pools.is_empty() && c.slots.is_empty() && c.sandbox.is_some());
+        let err = parse("[runner]\ncommand = [\"x\"]\n").unwrap_err();
+        assert!(format!("{err:#}").contains("[sandbox] tables"), "{err:#}");
+    }
+
+    // [spec:ars:syn:host.config.pool-table+3/test]
     // [spec:ars:req:stack.host/test]
     #[cfg(unix)]
     #[test]
@@ -208,7 +217,7 @@ volumes = "400G"
 
         assert!(
             format!("{:#}", parse("").unwrap_err())
-                .contains("no [pools.<name>] or [stacks] tables")
+                .contains("no [pools.<name>], [stacks] or [sandbox] tables")
         );
         assert!(
             format!("{:#}", parse(POOLS).unwrap().stacks().unwrap_err())

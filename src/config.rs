@@ -404,7 +404,7 @@ impl Sandbox {
     }
 }
 
-// [spec:ars:syn:host.config.pool-table+2]
+// [spec:ars:syn:host.config.pool-table+3]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pool {
@@ -522,7 +522,7 @@ pub fn default_vcpus(host_cpus: u32) -> u32 {
     if n <= 1 { 1 } else { n - n % 2 }
 }
 
-// [spec:ars:syn:host.config.pool-table+2]
+// [spec:ars:syn:host.config.pool-table+3]
 pub(crate) fn valid_pool_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_POOL_NAME
@@ -658,14 +658,14 @@ impl Config {
         Ok(config)
     }
 
-    // [spec:ars:syn:host.config.pool-table+2]
+    // [spec:ars:syn:host.config.pool-table+3]
     // [spec:ars:def:host.config.slot-identity]
     // [spec:ars:req:host.config.capacity]
     // [spec:ars:req:host.config.vm-size]
     // [spec:ars:req:stack.host]
     fn validate(&mut self, host_cpus: u32) -> Result<()> {
-        if self.pools.is_empty() && self.stacks.is_none() {
-            bail!("no [pools.<name>] or [stacks] tables");
+        if self.pools.is_empty() && self.stacks.is_none() && self.sandbox.is_none() {
+            bail!("no [pools.<name>], [stacks] or [sandbox] tables");
         }
         if self.runner.command.first().is_some_and(String::is_empty) {
             bail!("runner.command: first element must be nonempty");
@@ -1033,7 +1033,7 @@ cache = "500G"
         assert!(format!("{:#}", parse(&odd).unwrap_err()).contains("even number"));
     }
 
-    // [spec:ars:syn:host.config.pool-table+2/test]
+    // [spec:ars:syn:host.config.pool-table+3/test]
     // [spec:ars:req:host.config.capacity/test]
     // [spec:ars:syn:host.config.guest-path/test]
     #[test]

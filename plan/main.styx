@@ -249,6 +249,15 @@ children (
                     main ([spec:ars:req:host.operations.auth-file])
                 }
             }
+
+            {
+                id host.sandbox-only
+                title "Accept host configs with only a sandbox table"
+                kind @fix
+                implements {
+                    main ([spec:ars:syn:host.config.pool-table])
+                }
+            }
         )
     }
 
@@ -3111,7 +3120,6 @@ children (
                         [spec:ars:req:stack.host]
                         [spec:ars:req:stack.address]
                         [spec:ars:req:stack.grants]
-                        [spec:ars:syn:host.config.pool-table]
                     )
                 }
                 deps (stacks.spec)

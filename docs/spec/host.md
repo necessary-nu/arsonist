@@ -11,9 +11,9 @@
 > the pool runs on Linux where the image's OCI `ENTRYPOINT`/`CMD` may supply
 > the command at boot.
 
-> [spec:ars:syn:host.config.pool-table+2]
+> [spec:ars:syn:host.config.pool-table+3]
 > A host configuration contains at least one TOML table named `[pools.<name>]`,
-> unless it has a `[stacks]` table. Each name consists of one or more groups of
+> unless it has a `[stacks]` or `[sandbox]` table. Each name consists of one or more groups of
 > lowercase ASCII letters or digits, joined by single hyphens, with a maximum
 > length of 32 bytes. Each pool supplies `image`, `count` and `memory`, and may
 > override `[runner]` with `command`, `env`, `env_files` and `prepare`. Unknown
