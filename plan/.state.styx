@@ -755,6 +755,13 @@ impl_evidence (
         {id sandbox.run.secrets-at-rest, version 0}
         {id sandbox.run.ssh-agent-grant, version 0}
     )}
+    {id daemon-api.socket-group, covered_rules (
+        sandbox.daemon.socket-group
+    ), covered_claims (
+        {impl_name main, rule sandbox.daemon.socket-group}
+    ), rule_versions_seen (
+        {id sandbox.daemon.socket-group, version 0}
+    )}
     {id guest-init.binary, covered_rules (
         runtime.boot.init-scope
     ), covered_claims (

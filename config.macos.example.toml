@@ -39,6 +39,12 @@ env = { BUILDKITE_AGENT_TAGS = "queue=macos" }
 # Optional on-demand ephemeral macOS sandboxes (`arsonist serve` / `arsonist run`).
 # [sandbox]
 # socket = "/var/run/arsonist/daemon.sock"
+# The group that owns the socket, by name or gid, so that an unprivileged
+# service in it can connect; the socket stays mode 0660, and allowed_uids
+# still decides which peers are served. The daemon refuses to start unless
+# the group exists and may search every directory above the socket; it
+# creates missing ones 0755.
+# socket_group = "_provisioner"
 # max_concurrent = 2
 # allowed_uids = [501]
 # Each allowed peer UID reaches only the runs it started and its own volumes

@@ -4305,6 +4305,14 @@ children (
                 implements {
                     main ([spec:ars:req:sandbox.daemon.socket-group])
                 }
+                log (
+                    {
+                        at 2026-12-11T14:05:19.206985365Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
         )
     }

@@ -155,7 +155,23 @@ Listens on a configured Unix domain socket on Linux/macOS (default
 `/run/arsonist/daemon.sock`, mode `0660`, optional allowed peer UIDs checked
 via `SO_PEERCRED` / `LOCAL_PEERCRED`) or an SDDL-protected `FILE_FLAG_OVERLAPPED`
 full-duplex named pipe on Windows (default `\\.\pipe\arsonist`, allowing
-`SYSTEM`, `Administrators`, and configured `allowed_sids`):
+`SYSTEM`, `Administrators`, and configured `allowed_sids`).
+
+On Linux and macOS `[sandbox] socket_group`, a group name or gid, gives the
+socket to that group, still mode `0660`, so that an unprivileged client in it
+connects without a setgid socket directory. The daemon binds the socket in a
+fresh `0700` directory beside its path, sets its group and mode there and
+renames it into place, so no client finds it with the umask's mode or the
+daemon's own group; missing directories on the way are created `0755`. The
+daemon refuses to start when the group does not exist, when it may not give
+the socket to it (it is neither root nor a member), or when a directory above
+the socket, as written or with its links resolved, lets neither that group
+nor others search it: only the directory's group and other bits count.
+Peer-UID admission is unchanged, so a member of the group whose UID
+`allowed_uids` does not list is still refused. Windows configurations may not
+set `socket_group`: the pipe's DACL comes from `allowed_sids`.
+
+Its routes:
 
 - `GET /v1/health` — the daemon's API version, readiness and capacity
   (below).

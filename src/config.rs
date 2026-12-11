@@ -11,9 +11,11 @@ use crate::backend::{Arrowslit, Backend, WindowsKvm};
 use crate::net::Subnet;
 
 pub mod mesh;
+mod socket_group;
 mod uids;
 
 pub use mesh::{EndpointId, Mesh, NetworkDefinition, RelayUrl, Transport};
+pub use socket_group::SocketGroup;
 
 #[cfg(unix)]
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/arsonist/config.toml";
@@ -312,6 +314,10 @@ pub enum DaemonTrust {
 #[serde(deny_unknown_fields, default)]
 pub struct Sandbox {
     pub socket: PathBuf,
+    /// The group that owns the socket, which stays mode 0660. Unset: the
+    /// group the socket is created with.
+    // [spec:ars:req:sandbox.daemon.socket-group]
+    pub socket_group: Option<SocketGroup>,
     pub max_concurrent: u32,
     pub allowed_uids: Vec<u32>,
     /// Peer UIDs whose runs get the host's SSH signing agent, besides root
@@ -356,6 +362,7 @@ impl Default for Sandbox {
         let socket = PathBuf::from(r"\\.\pipe\arsonist");
         Self {
             socket,
+            socket_group: None,
             max_concurrent: 4,
             allowed_uids: Vec::new(),
             ssh_agent_peers: Vec::new(),
@@ -755,6 +762,7 @@ impl Config {
             if sandbox.request_timeout_secs == 0 {
                 bail!("sandbox.request_timeout_secs: must be at least 1");
             }
+            socket_group::validate(sandbox.socket_group.as_ref(), cfg!(unix))?;
             sandbox.vcpus = Some(validate_vm_vcpus(
                 self.backend,
                 sandbox.vcpus,

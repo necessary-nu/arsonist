@@ -9,10 +9,7 @@ use std::io::{self, Read};
 #[cfg(unix)]
 use std::net::Shutdown;
 #[cfg(unix)]
-use std::os::unix::{
-    fs::PermissionsExt,
-    net::{UnixListener, UnixStream},
-};
+use std::os::unix::net::UnixStream;
 #[cfg(unix)]
 use std::path::Path;
 #[cfg(unix)]
@@ -25,15 +22,17 @@ use std::thread;
 #[cfg(unix)]
 use std::time::Duration;
 
-#[cfg(unix)]
-use anyhow::Context;
 use anyhow::Result;
+#[cfg(unix)]
+use nix::unistd::Group;
 
 pub use self::admission::Limits;
 #[cfg(unix)]
 use self::admission::{Admission, Permit};
 #[cfg(unix)]
 use self::routes::{handle_request, write_error};
+#[cfg(unix)]
+pub use self::socket::bind_socket;
 #[cfg(unix)]
 use crate::sandbox::trust::Access;
 use crate::sandbox::{
@@ -146,23 +145,6 @@ pub fn uid_permitted(peer: u32, allowed: &[u32], server_uid: u32) -> bool {
 
 // [spec:ars:req:sandbox.daemon]
 #[cfg(unix)]
-pub fn bind_socket(path: &Path) -> Result<UnixListener> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("creating socket dir {}", parent.display()))?;
-    }
-    let _ = fs::remove_file(path);
-    let listener = UnixListener::bind(path)
-        .with_context(|| format!("binding daemon socket {}", path.display()))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o660))
-        .with_context(|| format!("chmod 0660 {}", path.display()))?;
-    listener.set_nonblocking(true)?;
-    Ok(listener)
-}
-
-// [spec:ars:req:sandbox.daemon]
-// [spec:ars:req:sandbox.daemon.admission]
-#[cfg(unix)]
 pub fn serve_until<B: SandboxBackend>(
     socket_path: &Path,
     backend: Arc<B>,
@@ -170,7 +152,25 @@ pub fn serve_until<B: SandboxBackend>(
     limits: Limits,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
-    let listener = bind_socket(socket_path)?;
+    serve_grouped(socket_path, None, backend, access, limits, shutdown)
+}
+
+/// Serves until `shutdown` on a socket that `group`, when given, owns.
+/// The group only reaches the socket; `access` still decides which peers
+/// it admits.
+// [spec:ars:req:sandbox.daemon]
+// [spec:ars:req:sandbox.daemon.admission]
+// [spec:ars:req:sandbox.daemon.socket-group]
+#[cfg(unix)]
+pub fn serve_grouped<B: SandboxBackend>(
+    socket_path: &Path,
+    group: Option<&Group>,
+    backend: Arc<B>,
+    access: Access,
+    limits: Limits,
+    shutdown: Arc<AtomicBool>,
+) -> Result<()> {
+    let listener = bind_socket(socket_path, group)?;
     let admission = Admission::new(limits);
     info!("sandbox daemon listening at {}", socket_path.display());
 
@@ -234,6 +234,10 @@ mod events;
 mod routes;
 #[cfg(all(test, unix))]
 mod secrets_tests;
+#[cfg(unix)]
+mod socket;
+#[cfg(all(test, unix))]
+mod socket_tests;
 pub mod windows;
 #[cfg(not(unix))]
 pub use windows::serve_until;
@@ -305,6 +309,8 @@ fn handle_connection<B: SandboxBackend>(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
     #[cfg(unix)]
     use std::sync::{Mutex, mpsc};
 

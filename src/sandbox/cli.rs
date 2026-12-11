@@ -20,7 +20,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use crate::{
     config::Config,
     sandbox::{
-        daemon::{Client, Limits, serve_until},
+        daemon::{Client, Limits},
         io::{BridgeSpec, GuestEndpoint, MAX_FRAME},
         network::NetworkMode,
         runtime::{InlineFile, RunIo, RunRequest, SandboxManager, StdinInput},
@@ -177,6 +177,7 @@ pub fn resolve_daemon_socket(
 }
 
 // [spec:ars:req:sandbox.daemon]
+// [spec:ars:req:sandbox.daemon.socket-group]
 pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
     let config = Arc::new(Config::load(config_path)?);
     let sandbox = config
@@ -188,6 +189,12 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
     let socket = socket_override
         .map(Path::to_path_buf)
         .unwrap_or(sandbox.socket);
+    #[cfg(unix)]
+    let group = sandbox
+        .socket_group
+        .as_ref()
+        .map(crate::config::SocketGroup::resolve)
+        .transpose()?;
     let manager = Arc::new(SandboxManager::new(config)?);
 
     let signals = Signals::listen(false)?;
@@ -198,7 +205,19 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
         shutdown_sig.store(true, Ordering::Release);
     });
 
-    serve_until(&socket, manager, access, limits, shutdown)
+    #[cfg(unix)]
+    {
+        crate::sandbox::daemon::serve_grouped(
+            &socket,
+            group.as_ref(),
+            manager,
+            access,
+            limits,
+            shutdown,
+        )
+    }
+    #[cfg(not(unix))]
+    crate::sandbox::daemon::serve_until(&socket, manager, access, limits, shutdown)
 }
 
 /// Coordinates `SIGINT`/`SIGTERM` cancellation with asynchronous run-ID
