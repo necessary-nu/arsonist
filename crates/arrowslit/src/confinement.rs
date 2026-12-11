@@ -58,49 +58,100 @@ pub fn apply_readonly_base_dacl(path: &std::path::Path) -> Result<()> {
     apply_sddl_dacl(path, readonly_base_sddl())
 }
 
+/// Make a boot's directory with the boot's DACL already on it, refusing a
+/// path anything stands at: nothing in it is ever made under a DACL inherited
+/// from the state directory, and no one else made it.
+// [spec:ars:req:arrowslit.confinement.identity]
+#[cfg(windows)]
+pub fn create_boot_dir(path: &std::path::Path, vm_id: &str) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    use anyhow::Context;
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+
+    let sd = SecurityDescriptor::from_sddl(&boot_path_sddl(vm_id)?)?;
+    let path_w: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let attrs = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.0,
+        bInheritHandle: 0,
+    };
+    // SAFETY: `path_w` is NUL-terminated UTF-16 and `sd` outlives the call.
+    if unsafe { CreateDirectoryW(path_w.as_ptr(), &attrs) } == 0 {
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("creating boot dir {}", path.display()));
+    }
+    Ok(())
+}
+
+/// A security descriptor `ConvertStringSecurityDescriptorToSecurityDescriptorW`
+/// allocated, freed on drop.
+#[cfg(windows)]
+struct SecurityDescriptor(windows_sys::Win32::Security::PSECURITY_DESCRIPTOR);
+
+#[cfg(windows)]
+impl SecurityDescriptor {
+    fn from_sddl(sddl: &str) -> Result<Self> {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+
+        let sddl_w: Vec<u16> = OsStr::new(sddl).encode_wide().chain(Some(0)).collect();
+        let mut sd = std::ptr::null_mut();
+        // SAFETY: `sddl_w` is NUL-terminated UTF-16; `sd` is freed on drop.
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_w.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            anyhow::bail!(
+                "ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        Ok(Self(sd))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SecurityDescriptor {
+    fn drop(&mut self) {
+        // SAFETY: allocated by `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
+        unsafe { windows_sys::Win32::Foundation::LocalFree(self.0) };
+    }
+}
+
 #[cfg(windows)]
 fn apply_sddl_dacl(path: &std::path::Path, sddl: &str) -> Result<()> {
-    use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
 
     use anyhow::{Context, bail};
-    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT,
-        SetNamedSecurityInfoW,
-    };
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
     use windows_sys::Win32::Security::{
         ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl,
-        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        PROTECTED_DACL_SECURITY_INFORMATION,
     };
 
-    let sddl_w: Vec<u16> = OsStr::new(sddl).encode_wide().chain(Some(0)).collect();
     let path_w: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let sd = SecurityDescriptor::from_sddl(sddl)?;
 
-    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
-    // SAFETY: `sddl_w` is NUL-terminated UTF-16 and `sd` is freed via `LocalFree`.
-    let ok = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl_w.as_ptr(),
-            SDDL_REVISION_1,
-            &mut sd,
-            ptr::null_mut(),
-        )
-    };
-    if ok == 0 {
-        bail!(
-            "ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {}",
-            std::io::Error::last_os_error()
-        );
-    }
-
-    let result = (|| -> Result<()> {
+    (|| -> Result<()> {
         let mut present = 0;
         let mut defaulted = 0;
         let mut dacl: *mut ACL = ptr::null_mut();
         // SAFETY: `sd` is a valid security descriptor allocated by Windows.
-        if unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) } == 0 {
+        if unsafe { GetSecurityDescriptorDacl(sd.0, &mut present, &mut dacl, &mut defaulted) } == 0
+        {
             bail!(
                 "GetSecurityDescriptorDacl failed: {}",
                 std::io::Error::last_os_error()
@@ -126,11 +177,7 @@ fn apply_sddl_dacl(path: &std::path::Path, sddl: &str) -> Result<()> {
         }
         Ok(())
     })()
-    .with_context(|| format!("applying VM DACL to {}", path.display()));
-
-    // SAFETY: `sd` was allocated by `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
-    unsafe { LocalFree(sd) };
-    result
+    .with_context(|| format!("applying VM DACL to {}", path.display()))
 }
 
 #[cfg(test)]

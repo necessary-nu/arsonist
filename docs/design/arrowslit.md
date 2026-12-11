@@ -189,6 +189,97 @@ whose device emulation runs in a dedicated `vmwp.exe` process authenticated as
 | Netns + TAP + nftables | No network entitlement + `smoltcp` Link | No NIC (`none`) or HNS endpoint + VFP outbound ACLs |
 | Clean env / FDs | `HOME`/`USER`, stdio, fd 3 | Explicit HCS JSON devices only; zero inherited host handles |
 
+### The boot directory
+
+Arsonist makes each boot's directory with `CreateDirectoryW`, the boot's
+protected DACL already on it: full control for `SYSTEM` and
+`Administrators`, which Arsonist runs as, and for the boot's
+`NT VIRTUAL MACHINE\<VM-GUID>`, with nothing inherited from the state
+directory. It refuses a path anything already stands at. The boot's ID is
+chosen first, so the directory never exists under another DACL, and
+everything made in it inherits that DACL: the differencing disk, the
+per-boot saved state, `vm.json`, the sandbox folder, `layerchain.json` and
+`sandbox.vhdx`.
+
+A directory that inherited the state directory's ACL would, under
+`C:\ProgramData`, let every local user read in it and make things in it. On
+build 26200, against such a directory, an unprivileged local user opened a
+run's `layerchain.json` and `sandbox.vhdx` before `arrowslit` protected the
+sandbox folder, kept the handles, and through them read the run's inline
+file off the disk while the job ran. Against a directory made under the
+boot's DACL, the same user is denied the directory and everything in it
+from the moment it exists.
+
+### What Windows adds to a boot's disk ACLs
+
+Of a boot's disks, only a container's `sandbox.vhdx` gets entries beyond
+those Arsonist gives it, and `CreateSandboxLayer` adds them as it makes the
+disk. Each grants read and write (`0x1201bf`):
+
+- `NT VIRTUAL MACHINE\Virtual Machines` (`S-1-5-83-0`), a group in every VM
+  worker's token;
+- `S-1-15-3-1024-2268835264-3721307629-241982045-173645152-1490879176-104643441-2915960892-1612460704`,
+  the capability SID `DeriveCapabilitySidsFromName` gives for
+  `vmWorkerProcess`. It matches only an AppContainer token holding that
+  capability. On Windows 11 build 26200 no VM worker runs as an
+  AppContainer, so the entry admits no one there.
+
+HCS needs the group entry, but only while `HcsCreateComputeSystem` runs. A
+Hyper-V container's utility VM runs under `NT VIRTUAL MACHINE\<runtime ID>`,
+where HCS picks the runtime ID during that call; it is not the container's
+ID. So no DACL can name the utility VM's account in advance. The utility
+VM's worker opens `sandbox.vhdx` during that call, admitted through the
+group: without the group entry, the call fails with `0x80070005` ("Failed to
+create the Virtual Machine for Hyper-V Container"). The worker keeps that
+handle, so start, the files `tar.exe` unpacks, the workload's writes,
+shutdown and `DestroyLayer` all work without either entry. As soon as
+`HcsCreateComputeSystem` returns, `arrowslit` gives `sandbox.vhdx` the
+boot's protected DACL, removing both entries.
+
+So in a container boot:
+
+- the boot directory, the sandbox folder and `layerchain.json` grant
+  `SYSTEM`, `Administrators` and the container's ID throughout. The utility
+  VM's worker needs none of them: it opens `sandbox.vhdx` by its path, and
+  its token's `SeChangeNotifyPrivilege` skips the traverse checks on the
+  folders above it.
+- `sandbox.vhdx` grants the same, plus `CreateSandboxLayer`'s two entries
+  until `HcsCreateComputeSystem` returns.
+- the container's ID is no account any process runs as. After create,
+  only Arsonist can open anything in the boot directory, and the utility
+  VM's worker works through the handle it opened during create. The ID
+  stays in the DACL because one DACL serves both backends, and a
+  `windows-hyperv` boot's worker does run as its ID. Granting the utility
+  VM's own account after create would admit only a worker that already
+  holds its handle.
+
+While the entries stand, any VM's worker can open the disk. On build 26200,
+with the entries left in place, a sibling container's worker, using its own
+token, opened another container's running `sandbox.vhdx` and read that
+run's inline file off it. A read-write open passed the DACL and failed only
+on the sharing mode. Once the boot's DACL replaces the entries, every open
+from a sibling, and every new open from the boot's own worker, is denied.
+
+One window remains. From `CreateSandboxLayer`, in the boot's preparation,
+until `HcsCreateComputeSystem` returns, any VM's worker can open the boot's
+`sandbox.vhdx` for reading and writing. Local users cannot, because the boot
+directory's DACL already applies. The window lasts as long as the hand-off
+to `arrowslit` and the create call: on build 26200, create took about one
+second, and eight for the first boot in a while. The disk then holds
+nothing of the job, whose files and environment reach the container after
+it starts, but a worker that opened the disk in the window would keep its
+handle. Closing the window needs HCS to admit the utility VM's account by
+name, which it cannot do before it has picked that account.
+
+HCS adds nothing to the boot or sandbox folders. For `windows-hyperv` it
+adds nothing to the differencing disk, the cache and volume disks (attached
+at create or hot-attached after a restore), the per-boot copy of a saved
+state, or the state file a save writes. Each keeps the DACL Arsonist gives
+it, and the VM's worker runs as `NT VIRTUAL MACHINE\<VM-GUID>` of the
+boot's own ID. A snapshot's disk and saved state are parents shared by
+every boot restored from them, so they grant the group read-only access by
+design.
+
 ## Networking (`none`, `egress`, `allowlist`)
 
 - **`none`**: No HNS endpoint or synthetic NIC is attached to the compute

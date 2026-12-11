@@ -36,10 +36,10 @@ fn hcs_host_is_ready() {
 #[test]
 fn differencing_vhdx_and_dacl_round_trip() {
     let dir = std::env::temp_dir().join(format!("arsonist-win-e2e-{}", std::process::id()));
-    runtime::reset_boot_dir(&dir).unwrap();
+    let vm_id = runtime::fresh_vm_uuid().unwrap();
+    runtime::reset_boot_dir(&dir, &vm_id).unwrap();
     let base = dir.join("base.vhdx");
     let diff = dir.join("diff.vhdx");
-    let vm_id = runtime::fresh_vm_uuid().unwrap();
 
     arrowslit::hcs::create_dynamic_vhdx(&base, 64 << 20).unwrap();
     arrowslit::hcs::create_differencing_vhdx(&diff, &base).unwrap();
@@ -226,12 +226,12 @@ fn hyperv_vm_boot_save_restore_hot_attach() {
         r"C:\ProgramData\arsonist-win-vm-e2e-{}",
         std::process::id()
     ));
-    runtime::reset_boot_dir(&dir).unwrap();
+    let vm_id = runtime::fresh_vm_uuid().unwrap();
+    runtime::reset_boot_dir(&dir, &vm_id).unwrap();
     let base = dir.join("base.vhdx");
     let boot = dir.join("disk.vhdx");
     let extra = dir.join("cache.vhdx");
     let save = dir.join("state.vmrs");
-    let vm_id = runtime::fresh_vm_uuid().unwrap();
 
     arrowslit::hcs::create_dynamic_vhdx(&base, 64 << 20).unwrap();
     arrowslit::confinement::apply_readonly_base_dacl(&base).unwrap();
@@ -339,7 +339,7 @@ fn hyperv_vm_boot_save_restore_hot_attach() {
 #[test]
 fn windows_fixture_snapshot_and_cache_paths_validate() {
     let dir = std::env::temp_dir().join(format!("arsonist-win-snap-e2e-{}", std::process::id()));
-    runtime::reset_boot_dir(&dir).unwrap();
+    runtime::reset_boot_dir(&dir, &runtime::fresh_vm_uuid().unwrap()).unwrap();
     let cfg = crate::config::Config::parse(
         &format!(
             "backend = 'windows-hyperv'\nstate_dir = '{}'\n[runner]\ncommand = ['cmd.exe', '/C', 'echo ok']\n[pools.win]\nimage = 'ghcr.io/example/win:latest'\ncount = 1\nmemory = '4G'\n",

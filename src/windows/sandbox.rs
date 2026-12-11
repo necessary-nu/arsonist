@@ -391,10 +391,10 @@ pub fn run(
     let image = validated.image_version()?.clone();
 
     let boot_dir = slot.boot_dir(config);
-    reset_boot_dir(&boot_dir)?;
+    let vm_id = fresh_vm_uuid()?;
+    reset_boot_dir(&boot_dir, &vm_id)?;
 
     let result = (|| -> Result<RunOutcome> {
-        let vm_id = fresh_vm_uuid()?;
         let win_meta = image.meta.windows.clone().unwrap_or_default();
         let clone =
             images::windows::prepare_boot_clone(config.backend, &image.dir, &win_meta, &boot_dir)?;

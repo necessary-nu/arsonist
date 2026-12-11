@@ -421,6 +421,7 @@ assertions (
     {id arrowslit.snapshot-wiring, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:39:22.50921044Z}
     {id arrowslit.spec, kind @complete, author unknown, at 2026-12-08T13:59:13.503386944Z}
     {id arrowslit.unreported-exit, kind @complete, author "brendan@necessary.nu", at 2026-12-10T13:47:15.746250631Z}
+    {id arrowslit.vhdx-acl, kind @doing, author "brendan@necessary.nu", at 2026-12-11T14:05:19.333573846Z}
     {id arrowslit.win32-ffi, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:26:44.120227432Z}
     {id crabapple.confinement-design, kind @complete, author "brendan@necessary.nu", at 2026-12-01T21:52:43.214672Z}
     {id crabapple.prepare-posix-guest-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-09T15:07:46.902032932Z}

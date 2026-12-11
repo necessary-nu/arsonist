@@ -73,10 +73,12 @@ pub fn boot_dir_for(config: &Config, slot_name: &str) -> PathBuf {
     config.state_dir.join("boots").join(slot_name)
 }
 
-/// Remove any leftover boot directory and create a clean one for a fresh boot.
+/// Remove any leftover boot directory and create a clean one for a fresh
+/// boot, on Windows under boot `vm_id`'s own DACL.
 // [spec:ars:req:arrowslit.isolation.freshness]
 // [spec:ars:req:arrowslit.lifecycle.recovery]
-pub fn reset_boot_dir(dir: &Path) -> Result<()> {
+// [spec:ars:req:arrowslit.confinement.identity]
+pub fn reset_boot_dir(dir: &Path, vm_id: &str) -> Result<()> {
     if dir.exists() {
         #[cfg(windows)]
         if dir.join("sandbox").is_dir() {
@@ -85,7 +87,18 @@ pub fn reset_boot_dir(dir: &Path) -> Result<()> {
         fs::remove_dir_all(dir)
             .with_context(|| format!("clearing previous boot dir {}", dir.display()))?;
     }
-    fs::create_dir_all(dir).with_context(|| format!("creating boot dir {}", dir.display()))
+    #[cfg(windows)]
+    {
+        if let Some(parent) = dir.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        arrowslit::confinement::create_boot_dir(dir, vm_id)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = vm_id;
+        fs::create_dir_all(dir).with_context(|| format!("creating boot dir {}", dir.display()))
+    }
 }
 
 /// Pack `(guest_path, bytes)` entries into an in-memory tar stream whose
@@ -582,9 +595,9 @@ impl SupervisorRuntime for WindowsRuntime {
             return Ok(None);
         };
         let boot_dir = boot_dir_for(config, &slot.name);
-        reset_boot_dir(&boot_dir)?;
-
         let vm_id = fresh_vm_uuid()?;
+        reset_boot_dir(&boot_dir, &vm_id)?;
+
         let hostname = crate::vm::guest_hostname(&crate::slot::host_name(), &slot.name);
         let resolved = prepare::resolve(config, slot, &image, &hostname)?;
         let files_tar = pack_files_tar(&read_shared_files(&config.files)?)?;
@@ -989,12 +1002,12 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("stale.txt"), b"old").unwrap();
 
-        reset_boot_dir(&dir).unwrap();
+        let u1 = fresh_vm_uuid().unwrap();
+        let u2 = fresh_vm_uuid().unwrap();
+        reset_boot_dir(&dir, &u1).unwrap();
         assert!(dir.is_dir());
         assert!(!dir.join("stale.txt").exists());
 
-        let u1 = fresh_vm_uuid().unwrap();
-        let u2 = fresh_vm_uuid().unwrap();
         assert_ne!(u1, u2);
         arrowslit::validate_uuid(&u1).unwrap();
 

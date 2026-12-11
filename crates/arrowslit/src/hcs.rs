@@ -34,6 +34,9 @@ use crate::hcs_schema::{
 };
 use crate::layer::{LayerMount, create_sandbox_layer, mount_layers};
 
+/// The disk `CreateSandboxLayer` makes in a sandbox layer's folder.
+const SANDBOX_DISK: &str = "sandbox.vhdx";
+
 type HcsOperation = *mut c_void;
 type HcsSystem = *mut c_void;
 type HcsProcess = *mut c_void;
@@ -252,11 +255,23 @@ impl HcsApi {
         self.run_op("HcsCreateComputeSystem", 60_000, |op| unsafe {
             (self.create_system)(id_w.as_ptr(), doc_w.as_ptr(), op, ptr::null(), &mut handle)
         })?;
-        Ok(ComputeSystem {
+        let system = ComputeSystem {
             api: self,
             handle,
             _layers: layers,
-        })
+        };
+        // CreateSandboxLayer grants every VM's worker (`NT VIRTUAL
+        // MACHINE\Virtual Machines`) and the `vmWorkerProcess` capability
+        // read and write on the sandbox disk. HCS needs the grant only while
+        // HcsCreateComputeSystem runs: the utility VM's worker, under an
+        // account HCS picks then, opens the disk through the group and keeps
+        // its handle. With the boot's DACL alone, no sibling VM's worker can
+        // open the disk.
+        // [spec:ars:req:arrowslit.confinement.identity]
+        if let Some(ctr) = &cfg.container {
+            apply_boot_dacl(&ctr.sandbox_folder.join(SANDBOX_DISK), &cfg.vm_id)?;
+        }
+        Ok(system)
     }
 }
 

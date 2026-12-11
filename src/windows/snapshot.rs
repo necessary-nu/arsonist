@@ -444,10 +444,8 @@ fn warm_one(
     key: &str,
     dir: &Path,
 ) -> Result<()> {
-    discard_snapshot(dir)?;
-    fs::create_dir_all(dir)?;
-
     let vm_id = runtime::fresh_vm_uuid()?;
+    runtime::reset_boot_dir(dir, &vm_id)?;
     let win_meta = ver.meta.windows.clone().unwrap_or_default();
     let clone = images::windows::prepare_boot_clone(config.backend, &ver.dir, &win_meta, dir)?;
     let base =
