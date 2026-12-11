@@ -102,7 +102,7 @@ fn relay_url(text: &str) -> config::RelayUrl {
     text.parse().unwrap()
 }
 
-// [spec:ars:req:mesh.relays+1/test]
+// [spec:ars:req:mesh.relays+2/test]
 #[test]
 fn only_the_listed_relays_are_used() {
     assert!(matches!(relay_mode(&[]).unwrap(), RelayMode::Disabled));
@@ -128,7 +128,7 @@ fn only_the_listed_relays_are_used() {
     );
 }
 
-// [spec:ars:req:mesh.relays+1/test]
+// [spec:ars:req:mesh.relays+2/test]
 #[tokio::test]
 async fn relays_are_trusted_only_through_relay_ca() {
     let (ours, other) = (ca("relay-ca"), ca("other-ca"));
@@ -155,7 +155,7 @@ async fn relays_are_trusted_only_through_relay_ca() {
     );
 }
 
-// [spec:ars:req:mesh.relays+1/test]
+// [spec:ars:req:mesh.relays+2/test]
 #[tokio::test]
 async fn without_relays_paths_are_direct_only() {
     let (a, b) = (SecretKey::generate(), SecretKey::generate());

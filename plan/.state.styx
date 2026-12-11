@@ -1030,6 +1030,16 @@ impl_evidence (
         {id network.throughput, version 0}
         {id network.transport, version 0}
     )}
+    {id networks.mesh-config-rules, covered_rules (
+        mesh.addresses
+        mesh.relays
+    ), covered_claims (
+        {impl_name main, rule mesh.addresses}
+        {impl_name main, rule mesh.relays}
+    ), rule_versions_seen (
+        {id mesh.addresses, version 0}
+        {id mesh.relays, version 2}
+    )}
     {id runner.oci-guest, covered_rules (
         runtime.guest.oci-config
     ), covered_claims (

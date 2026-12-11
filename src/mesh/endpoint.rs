@@ -29,7 +29,7 @@ pub const CLOSE_REPLACED: u32 = 3;
 pub const CLOSE_BAD_HELLO: u32 = 4;
 
 /// The relays the endpoint may use: exactly those listed, or none.
-// [spec:ars:req:mesh.relays+1]
+// [spec:ars:req:mesh.relays+2]
 pub fn relay_mode(relays: &[config::RelayUrl]) -> Result<RelayMode> {
     if relays.is_empty() {
         return Ok(RelayMode::Disabled);
@@ -47,7 +47,7 @@ pub fn relay_mode(relays: &[config::RelayUrl]) -> Result<RelayMode> {
 
 /// Trust for relays' TLS: the certificates of the PEM file `pem` and no
 /// other roots, public or the system's.
-// [spec:ars:req:mesh.relays+1]
+// [spec:ars:req:mesh.relays+2]
 pub fn relay_tls(pem: &[u8], source: &Path) -> Result<CaTlsConfig> {
     let roots = CertificateDer::pem_slice_iter(pem)
         .collect::<Result<Vec<_>, _>>()
@@ -123,7 +123,7 @@ pub struct Options {
 /// Binds the endpoint. It looks up no addresses: a peer is reached at the
 /// addresses `[mesh.addresses]` gives, or through a listed relay.
 // [spec:ars:req:mesh.membership]
-// [spec:ars:req:mesh.relays+1]
+// [spec:ars:req:mesh.relays+2]
 pub async fn bind(options: Options) -> Result<Endpoint> {
     let mut builder = Endpoint::builder(presets::Minimal)
         .secret_key(options.key)

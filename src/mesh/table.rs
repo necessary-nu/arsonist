@@ -76,6 +76,7 @@ impl Refused {
 
 impl Table {
     /// The mesh of `config`, which must have `[mesh]`.
+    // [spec:ars:def:mesh.addresses]
     pub fn new(config: &Config) -> Result<Table> {
         let mesh = config
             .mesh

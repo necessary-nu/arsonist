@@ -349,7 +349,7 @@ check expect "stack network down refuses while arsmesh0 exists" "mesh's device s
 
 # [spec:ars:req:mesh.membership/test]
 # [spec:ars:req:network.agreement/test]
-# [spec:ars:req:mesh.relays+1/test]
+# [spec:ars:req:mesh.relays+2/test]
 echo "== mesh.membership and network.agreement"
 check soon "h1 connected to h2" 20 connected 1 arson-2
 check soon "h1 connected to h3" 20 connected 1 arson-3

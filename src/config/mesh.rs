@@ -176,6 +176,8 @@ impl Mesh {
     }
 
     // [spec:ars:def:mesh.name]
+    // [spec:ars:def:mesh.addresses]
+    // [spec:ars:req:mesh.relays+2]
     fn validate(&self) -> Result<()> {
         if !valid_pool_name(&self.name) {
             bail!(
@@ -550,6 +552,8 @@ mod tests {
     }
 
     // [spec:ars:def:mesh.name/test]
+    // [spec:ars:def:mesh.addresses/test]
+    // [spec:ars:req:mesh.relays+2/test]
     #[test]
     fn mesh_tables_that_cannot_work_are_refused() {
         let mesh =
