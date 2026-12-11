@@ -225,20 +225,48 @@ multiple Gbit/s, not one packet per system call:
 - Datagrams are dropped rather than queued when the send buffer is full,
   which the units' TCP sees as ordinary loss.
 
-A benchmark gates the design before it is finished: bulk TCP (an S3
-transfer) and Garage replication between two hosts, at LAN speed and at
-50 ms RTT with 0.5% loss, against kernel WireGuard on the same paths. The
-target is within 20% of WireGuard's goodput on direct paths.
+A benchmark gated the design: bulk TCP between two hosts, at LAN speed with
+1500- and 9000-byte MTUs and at 50 ms RTT with 0.5% loss, against kernel
+WireGuard on the same paths, with a target of 80% of WireGuard's goodput on
+direct paths ([results](../../bench/mesh-carriage/RESULTS.md)). On
+1500-byte paths the carriage reached 129-145% of WireGuard at under half its
+CPU per Gbit/s, and 96-139% on the lossy path. On 9000-byte LANs it reached
+28-31%, and 59-71% with the iroh and noq changes below, so those paths use
+kernel WireGuard.
 
-If the target is missed, the data plane on direct paths moves into the
-kernel without a module of our own: kernel WireGuard carries the packets,
-and iroh stays as the control plane (host identities, WireGuard key
-exchange, endpoint discovery and NAT hole punching, the directory).
-WireGuard's cryptokey routing already enforces that a peer sends only from
-its own block. Pairs with no direct path, on `any` networks, keep the iroh
-relay path. Names, blocks, `serve`, `links`, isolation, MTU and failure
-behaviour are the same either way, so stack files and host configurations
-do not change.
+#### Changes carried in iroh and noq
+
+iroh 1.6 fixes its endpoint's largest UDP payload at 1472 bytes, noq sends at
+most 10 datagrams per UDP send, and noq's black-hole detection takes random
+loss for an MTU limit and drops a path to 1200 bytes. arsonist builds against
+forks of both under `necessary-nu`, each a release with one small patch
+series on top:
+
+- iroh lets the endpoint's largest UDP payload follow the uplink, so path
+  MTU discovery can find jumbo-frame paths.
+- noq fills each UDP send up to 64 KiB, capped so no send exceeds it.
+- noq's black-hole detection declares a black hole only when large
+  datagrams are lost while base-size ones around them arrive.
+- noq can drop datagrams still queued when the connection's path turns to a
+  relay, so nothing for a `direct` network leaves on one.
+
+#### Kernel WireGuard on jumbo-frame direct paths
+
+When both hosts have kernel WireGuard and their iroh connection's selected
+path is direct and carries UDP payloads above 1472 bytes (as discovery finds
+on a jumbo-frame LAN), the pair moves its packets into kernel WireGuard on a
+device `arswg0`, to the peer's address on that path. iroh stays the control
+plane: host identities, the WireGuard key exchange, endpoint discovery, the
+directory and the relay path. Each mesh run generates its own WireGuard key
+in memory and sends its public half over the iroh connection; nothing is
+written to disk. A peer's allowed addresses are its blocks in the networks
+both hosts carry, so WireGuard's cryptokey routing enforces the source
+check, and the forward chain treats `arswg0` as it treats `arsmesh0`.
+Routes to the peer's blocks move to `arswg0` while WireGuard carries the
+pair, and back to `arsmesh0` when the path stops being direct or
+handshakes stop completing. Names, blocks, `serve`, `links`, isolation and
+failure behaviour are the same on either device, so stack files and host
+configurations do not change.
 
 ### MTU
 
@@ -366,7 +394,11 @@ was granted.
   MTU.
 - **WireGuard between hosts.** Sound, but needs its own key distribution,
   has no relay fallback or NAT traversal, and adds a second transport
-  next to cicada's iroh. Rejected.
+  next to cicada's iroh. Rejected as the only data plane; used on
+  jumbo-frame direct paths with iroh as its control plane.
+- **Kernel WireGuard on every direct path.** One data plane for direct
+  paths, but 25-30% slower than the carriage on 1500-byte paths at twice
+  the CPU. Rejected.
 - **A layer-2 bridge between hosts.** Rejected for the reasons in
   `service-vms`: units reach each other before any host rule applies.
 - **A second NIC per network in each unit.** Cleaner separation inside the

@@ -24,11 +24,16 @@ and why.
 > EndpointIds its `[mesh.hosts]` lists, each under the one name it is
 > listed with.
 
-> [spec:ars:req:mesh.relays+1]
-> The mesh MUST use only the relays `[mesh] relays` lists. With none, it
-> MUST use direct paths only. With `[mesh] relay_ca` set, it MUST verify
-> relay TLS certificates against that CA alone, not against any public or
-> system roots.
+> [spec:ars:def:mesh.addresses]
+> `[mesh.addresses]` lists, for hosts in `[mesh.hosts]`, the UDP addresses
+> at which each can be reached directly. With no relays, the mesh dials a
+> host only at these.
+
+> [spec:ars:req:mesh.relays+2]
+> The mesh MUST use only the relays `[mesh] relays` lists, and MUST refuse
+> a relay list without `[mesh] relay_ca`. With no relays, it MUST use direct
+> paths only. It MUST verify relay TLS certificates against `relay_ca`
+> alone, not against any public or system roots.
 
 ## Networks
 
@@ -93,9 +98,10 @@ and why.
 
 ## Carriage between hosts
 
-> [spec:ars:req:network.carriage]
-> The mesh MUST carry each IPv4 packet in QUIC datagrams on its iroh
-> connection to the host owning the packet's destination. On receipt it
+> [spec:ars:req:network.carriage+1]
+> The mesh MUST carry each IPv4 packet to the host owning the packet's
+> destination, in QUIC datagrams on its iroh connection to that host or, where
+> network.wireguard applies, in kernel WireGuard. On receipt it
 > MUST drop any packet that is not IPv4, whose source lies outside the
 > sending host's block, whose destination lies outside its own block, or
 > whose network the two hosts do not both carry.
@@ -111,6 +117,22 @@ and why.
 > GRO where the kernel offers them. The connection between two hosts MUST
 > NOT hold units' traffic below what their own congestion control allows,
 > beyond pacing.
+
+> [spec:ars:req:network.datagrams]
+> The mesh MUST let path MTU discovery raise its datagrams up to the
+> uplink's MTU, MUST send as many datagrams in one UDP send as fit in
+> 64 KiB, and on a path with random loss but no MTU limit MUST keep the
+> path MTU it discovered.
+
+> [spec:ars:req:network.wireguard]
+> When both hosts have kernel WireGuard and their iroh connection's
+> selected path is direct and carries UDP payloads larger than 1472 bytes,
+> the mesh MUST carry that pair's packets in kernel WireGuard to the peer's
+> address on that path. Each mesh run MUST generate its own WireGuard key,
+> MUST NOT write it to disk, and MUST exchange public keys only over the
+> iroh connection. A peer's allowed addresses MUST be its blocks in the
+> networks both hosts carry. The pair MUST return to the iroh carriage when
+> the path stops being direct or WireGuard stops completing handshakes.
 
 > [spec:ars:req:network.mtu]
 > A member's route MTU MUST be derived from the uplink's MTU. When the

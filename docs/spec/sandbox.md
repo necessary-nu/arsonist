@@ -115,6 +115,13 @@ describes the wire protocols and backend mechanics.
 > as LocalSystem or as an elevated administrator; on Unix the socket's
 > peer MUST be root or the user the daemon is configured to run as.
 
+> [spec:ars:req:sandbox.daemon.socket-group]
+> On Linux and macOS, `[sandbox] socket_group`, a group name or numeric
+> gid, MAY name the group that owns the daemon's socket, which keeps mode
+> 0660. The daemon MUST refuse to start when that group does not exist or
+> cannot reach the socket through its directory. Peer-UID admission MUST
+> apply unchanged.
+
 ## Daemon API for unprivileged clients
 
 > [spec:ars:req:sandbox.daemon.api-version]

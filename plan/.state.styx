@@ -103,16 +103,18 @@ rule_versions (
     {id images.versions.refresh, version 0}
     {id images.versions.retention, version 0}
     {id images.versions.rootfs, version 1}
+    {id mesh.addresses, version 0}
     {id mesh.check, version 0}
     {id mesh.key, version 0}
     {id mesh.membership, version 0}
     {id mesh.name, version 0}
-    {id mesh.relays, version 1}
+    {id mesh.relays, version 2}
     {id mesh.status, version 0}
     {id network.access, version 0}
     {id network.addressing, version 0}
     {id network.agreement, version 0}
-    {id network.carriage, version 0}
+    {id network.carriage, version 1}
+    {id network.datagrams, version 0}
     {id network.definition, version 0}
     {id network.directory, version 0}
     {id network.failure, version 0}
@@ -124,6 +126,7 @@ rule_versions (
     {id network.same-host, version 0}
     {id network.throughput, version 0}
     {id network.transport, version 0}
+    {id network.wireguard, version 0}
     {id runtime.boot, version 0}
     {id runtime.boot.discard, version 0}
     {id runtime.boot.firecracker-release, version 0}
@@ -161,6 +164,7 @@ rule_versions (
     {id sandbox.daemon.pipe-identity, version 0}
     {id sandbox.daemon.readiness, version 0}
     {id sandbox.daemon.server-identity, version 0}
+    {id sandbox.daemon.socket-group, version 0}
     {id sandbox.daemon.trust-domain, version 0}
     {id sandbox.jails, version 0}
     {id sandbox.network, version 0}
@@ -250,6 +254,7 @@ derived_priorities (
     {id arrowslit.spec, priority 0, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.unreported-exit, priority 1, derived_at 2026-12-10T12:57:47.937449665Z}
     {id arrowslit.uvm-config-stdin, priority 1, derived_at 2026-12-10T19:04:07.500799635Z}
+    {id arrowslit.vhdx-acl, priority 0, derived_at 2026-12-11T14:04:24.521903871Z}
     {id arrowslit.win32-ffi, priority 7, derived_at 2026-12-08T15:28:10.815436289Z}
     {id arrowslit.windows-paths, priority 0, derived_at 2026-12-10T13:25:31.998458706Z}
     {id crabapple.acceptance, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
@@ -275,6 +280,7 @@ derived_priorities (
     {id daemon-api.health, priority 4, derived_at 2026-12-10T17:06:16.748620824Z}
     {id daemon-api.images, priority 6, derived_at 2026-12-10T17:06:16.748620824Z}
     {id daemon-api.runs, priority 5, derived_at 2026-12-10T17:06:16.748620824Z}
+    {id daemon-api.socket-group, priority 0, derived_at 2026-12-11T14:04:24.521903871Z}
     {id guest-init.acceptance, priority 4, derived_at 2026-12-10T17:31:39.240272659Z}
     {id guest-init.binary, priority 1, derived_at 2026-12-10T16:45:04.082126956Z}
     {id guest-init.host, priority 2, derived_at 2026-12-10T16:45:04.082126956Z}
@@ -298,10 +304,13 @@ derived_priorities (
     {id networks.config, priority 1, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.directory, priority 4, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.firewall, priority 2, derived_at 2026-12-10T16:45:04.082126956Z}
+    {id networks.forks, priority 4, derived_at 2026-12-11T14:04:24.521903871Z}
     {id networks.guest, priority 5, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.mesh, priority 3, derived_at 2026-12-10T16:45:04.082126956Z}
+    {id networks.mesh-config-rules, priority 4, derived_at 2026-12-11T14:04:24.521903871Z}
     {id networks.same-host-acceptance, priority 4, derived_at 2026-12-10T16:47:36.257051512Z}
     {id networks.spec, priority 0, derived_at 2026-12-10T16:45:04.082126956Z}
+    {id networks.wireguard, priority 5, derived_at 2026-12-11T14:04:24.521903871Z}
     {id ops.ci-macos, priority 0, derived_at 2026-12-05T14:56:54.8194Z}
     {id ops.daemon-ops, priority 0, derived_at 2026-12-05T14:56:54.8194Z}
     {id ops.docs, priority 0, derived_at 2026-12-05T14:56:54.8194Z}

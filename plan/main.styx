@@ -2556,6 +2556,27 @@ children (
                         kind @blocker
                         text "The windows-container path on Windows hosts already does this (d668e82: `arrowslit -` reads the config as the first line of stdin); this node annotates those sites and fixes the remaining copy. In a windows-kvm UVM container run, the inner arrowslit config (environment included) travels in the job's files tar and the guest writes it to C:\\ProgramData\\arsonist\\uvm-sandbox\\vm.json on sandbox.ntfs.img in the host boot dir for the whole run. The fix needs windows-guest to start arrowslit with `-` and write the config line to its stdin ahead of the run's stdin (a Job protocol change), plus a UVM image rebuild. Blocked on verification: it needs a Linux KVM host with a Server 2025 UVM image, and neither this workstation (no UVM image or Server media) nor jaheira-win11 has one."
                     }
+
+                    {
+                        at 2026-12-11T14:03:53.028376549Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From arrowslit.container-files (ede1f44): files do not reach UVM containers on windows-kvm either. The outer job's tar is unpacked by windows-guest into the Utility VM's own C:\\, the inner config has files: 0, and kvm sandbox runs leave out configured files. Since ede1f44 `arrowslit -` takes the files tar after its config line (Config.files gives its length) and unpacks it inside the container with tar.exe before the workload starts, so this node should have the guest pass the run's files through that way as well as the config."
+                    }
+                )
+            }
+
+            {
+                id arrowslit.vhdx-acl
+                title "Remove the group-wide entries HCS adds to boot disk ACLs"
+                kind @fix
+                log (
+                    {
+                        at 2026-12-11T14:03:50.344076701Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Found by arrowslit.container-files on jaheira-win11 (build 26200): HCS itself adds `NT VIRTUAL MACHINE\\Virtual Machines` (every VM worker account) and an `S-1-15-3-1024-...` capability SID with (RX,W) to the boot's sandbox.vhdx, beyond the boot's own VM SID; pre-fix binaries show the same entries. arrowslit.confinement.identity requires the boot's disks to grant only Arsonist and that boot's VM SID and to deny sibling VMs. Since ede1f44 the run's inline files sit in that vhdx while it runs. Find which HCS step adds them, whether they can be removed after the compute system has opened the disk (or prevented) without breaking start, save/restore, hot-attach or the container's own access, and do it; if HCS needs them, record why in the design and the rule. Check the other boot disks (differencing VHDX, cache, volumes) the same way."
+                    }
                 )
             }
         )
@@ -4001,9 +4022,7 @@ children (
                     main (
                         [spec:ars:req:mesh.key]
                         [spec:ars:req:mesh.membership]
-                        [spec:ars:req:mesh.relays]
                         [spec:ars:req:network.agreement]
-                        [spec:ars:req:network.carriage]
                         [spec:ars:req:network.transport]
                         [spec:ars:req:network.throughput]
                         [spec:ars:req:network.mtu]
@@ -4038,6 +4057,14 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "Harness results (scripts/mesh-netns-test.sh, release build, MESH_NETNS_BENCH=bench mesh-carriage; final run 69/69 checks, shared host at load 13-19). Three hosts in unprivileged netns, real `stack network up` firewall, unit namespaces, rogue peer examples/mesh_rogue.rs.\n- mesh.key: init writes 65-byte 0600 key owned by 0, refuses to overwrite, `mesh id` matches.\n- Seams: `mesh run` refuses without the stack table and makes no device; mesh_routes_up routes 10.77.0.16/28 .32/28 .48/28 and 10.79.0.32/28 to arsmesh0, never the own block; arsmesh0 mtu 1414 with tx-checksumming/TSO/tx-udp-segmentation on; `stack network down` refuses while arsmesh0 exists.\n- Membership/agreement: all paths direct (no relays); spare (transport differs) refused on both ends, logged and in status.json; an unlisted key is closed \"not a member\" (code 1) and logged with its EndpointId.\n- Carriage through the firewall u1<->u2<->u3 TCP/UDP. Rogue as listed arson-4: h2 counted received_not_ipv4 1, source_outside_block 2, destination_outside_block 1, network_not_carried 1; none reached u2, a valid datagram did.\n- MTU: path h1->h3 over a 1300-byte link discovered 1231; 1300-byte UDP without DF fragmented and delivered whole; with DF frag-needed mtu 1231 from 10.77.0.32 in 0.3 ms; 1360-byte TCP resegmented and delivered, sender told 1231.\n- Failure: refused network -> host unreachable from 10.79.0.32 in ~0.5 ms; h2 SIGTERM -> h1 knew within 1 s, TCP/UDP to u2 got host unreachable from 10.77.0.16 in 0.4-0.9 ms, nothing from the outage delivered after h2 returned; SIGKILL -> silent until idle timeout (~7 s), then immediate. 10.77.0.200 (no block): dropped silently by the stack firewall before routing (no link can name it); with a route + accept rule the mesh answers from 10.77.0.16 at once.\n- Throughput, interleaved with the prototype on an identical veth, same load, 2 rounds: mesh+firewall 1.87-1.97 Gbit/s (1 stream) / 1.73-1.74 (4); mesh, firewall tables removed 1.89-1.98 / 1.92-2.02; prototype 2.11-2.25 / 2.15-2.17 (mesh 88-94%); carriages 1.46-1.71 vs 1.32-1.42 cores per Gbit/s. Earlier quieter run (load ~7): 4.13 Gbit/s on one stream at 0.70 cores/Gbit/s (RESULTS.md prototype: 4.36 at 0.74). A send limit of peak rate x max(srtt,1ms) cost goodput (1.4-3.3 vs 4.1 Gbit/s), so the buffer stays a fixed 2 MiB with noq's drop-oldest.\n- Black hole: MTU falls happen in ~1/4-1/3 of 10 s runs at 500 Mbit/s over 50 ms/0.5% loss whatever the config (pooled: noq defaults 5/29 runs, each lasting to the run's end, i.e. the 60 s cooldown; later loss thresholds 2/8, 7-10 s; mesh tuning, cooldown 1 s + interval 60 s + min change 8: 7/24, each 1.35-1.4 s). Thresholds were dropped as useless. After every mesh UDP run the path was back at 1414 within 5 s."
+                    }
+
+                    {
+                        at 2026-12-11T14:03:39.925790567Z
+                        author "brendan@necessary.nu"
+                        kind @errata
+                        text "network.transport gap found at delivery: the path kind comes from iroh path events with a 100 ms poll as backstop, and datagrams already queued in noq when the selected path turns to a relay can still leave on it, for a `direct` network. They are end-to-end encrypted and relays are self-hosted, so only metadata reaches the relay, but the rule says the mesh sends only while the path is direct. networks.forks adds a noq call that drops queued datagrams on a switch to a relay path and wires the mesh to it. Also from delivery: addresses no host's block covers never reach the mesh, because the stack firewall drops traffic to unlinked targets silently; that is correct, since links name only members and any other destination is an isolation drop, not a network.failure case."
+                        after_done true
                     }
                 )
             }
@@ -4081,7 +4108,13 @@ children (
                 id networks.acceptance
                 title "Verify networks across simulated hosts, NATs and a relay"
                 kind @test
-                deps (networks.directory networks.cli networks.same-host-acceptance)
+                deps (
+                    networks.directory
+                    networks.cli
+                    networks.same-host-acceptance
+                    networks.wireguard
+                    networks.mesh-config-rules
+                )
                 log (
                     {
                         at 2026-12-10T17:28:50.107178199Z
@@ -4118,6 +4151,52 @@ children (
                         author "brendan@necessary.nu"
                         kind @status
                         text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id networks.mesh-config-rules
+                title "State mesh addresses and the required relay CA in the spec"
+                kind @docs
+                implements {
+                    main ([spec:ars:req:mesh.relays] [spec:ars:def:mesh.addresses])
+                }
+                deps (networks.mesh)
+            }
+
+            {
+                id networks.forks
+                title "Build against iroh and noq forks for jumbo datagrams and full UDP sends"
+                kind @perf
+                implements {
+                    main ([spec:ars:req:network.datagrams])
+                }
+                deps (networks.mesh)
+                log (
+                    {
+                        at 2026-12-11T14:03:46.570677567Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Decision [dec:ars:mesh-data-plane] (Brendan, 2026-12-11): fork iroh and noq under necessary-nu, each a release (iroh 1.6.0, noq/noq-proto/noq-udp 1.6.0) plus one patch series, and build arsonist against them with [patch.crates-io] git dependencies pinned by rev. Patches, measured in bench/mesh-carriage (RESULTS.md, prepare-patched.sh): (1) iroh: let the endpoint's largest UDP payload be set (it builds noq::EndpointConfig::new in socket.rs with the 1472 default) so the mesh sets it from the uplink MTU; (2) noq: fill UDP sends up to 64 KiB (MAX_TRANSMIT_SEGMENTS 10 -> 64, MAX_TRANSMIT_DATAGRAMS 20 -> 128) with the 65507/mtu cap, since stock noq silently drops EMSGSIZE; (3) noq: black-hole detection that declares a black hole only when large datagrams are lost while base-size ones around them arrive (the mesh's defaults lost the MTU in 5 of 29 lossy runs; examples/mesh_mtu_loss.rs measures it); (4) noq: a call that drops queued datagrams, which the mesh makes when a connection's path turns to a relay, fixing the network.transport errata on networks.mesh. ring stays banned; deny.toml must allow exactly these git sources. No issues, PRs or comments on n0-computer repos."
+                    }
+                )
+            }
+
+            {
+                id networks.wireguard
+                title "Carry jumbo-frame direct paths in kernel WireGuard"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:network.wireguard] [spec:ars:req:network.carriage])
+                }
+                deps (networks.forks)
+                log (
+                    {
+                        at 2026-12-11T14:04:00.650918809Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Decision [dec:ars:mesh-data-plane] (Brendan, 2026-12-11): iroh carriage by default, kernel WireGuard on jumbo-frame direct paths, iroh as the control plane. Benchmark: on 9000-byte LANs WireGuard gave 14.6/16.4 Gbit/s against the carriage's 4.5 (10.3 patched). Implement behind src/mesh/link.rs's PeerLink seam: a WireGuard link per peer on device arswg0, configured over genetlink (wireguard-tools is not installed; bench/mesh-carriage/src/wg.rs already does this), key generated per run in memory, public keys exchanged in the iroh hello, peer endpoint = the peer's address on the selected direct path plus a WG port the hello carries, allowed IPs = the peer's blocks in networks both carry. Switch routes for the peer's blocks between arsmesh0 and arswg0; extend the stack firewall's arsmesh0 rules (reverse path, destination in own block, same network) to arswg0; take arswg0 down with the mesh and refuse `stack network down` while it exists, as for arsmesh0. Fall back to the carriage when the path stops being direct or the latest handshake is older than WireGuard's rekey timeout plus margin. A host without the wireguard module (no genetlink family) stays on the carriage, and `arsonist setup` should report it. This bumps network.carriage to +1: re-pin its annotations. Verify in the unprivileged netns harness with 9000-byte veths (the module is loaded on this workstation; WireGuard devices can be created in a user namespace) and show the switch both ways and the jumbo throughput."
                     }
                 )
             }
@@ -4217,6 +4296,15 @@ children (
                         text "Todo → Doing (nplan worktree)"
                     }
                 )
+            }
+
+            {
+                id daemon-api.socket-group
+                title "Let the sandbox daemon's socket belong to a configured group"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:sandbox.daemon.socket-group])
+                }
             }
         )
     }
