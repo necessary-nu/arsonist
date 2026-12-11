@@ -2577,6 +2577,13 @@ children (
                         kind @note
                         text "Found by arrowslit.container-files on jaheira-win11 (build 26200): HCS itself adds `NT VIRTUAL MACHINE\\Virtual Machines` (every VM worker account) and an `S-1-15-3-1024-...` capability SID with (RX,W) to the boot's sandbox.vhdx, beyond the boot's own VM SID; pre-fix binaries show the same entries. arrowslit.confinement.identity requires the boot's disks to grant only Arsonist and that boot's VM SID and to deny sibling VMs. Since ede1f44 the run's inline files sit in that vhdx while it runs. Find which HCS step adds them, whether they can be removed after the compute system has opened the disk (or prevented) without breaking start, save/restore, hot-attach or the container's own access, and do it; if HCS needs them, record why in the design and the rule. Check the other boot disks (differencing VHDX, cache, volumes) the same way."
                     }
+
+                    {
+                        at 2026-12-11T14:36:18.012455696Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "For the resume (from the lead): besides the sandbox.vhdx fix, this node must also give the boot dir its own protected DACL (Arsonist and the boot's identity only, no inheritance), since arrowslit.confinement.identity requires it and today the boot dir inherits the state dir's ACL (under ProgramData, Users can read and create). Check live, as an unprivileged local user, what that user could read in a running boot dir before the fix (layerchain.json, sandbox.vhdx with the inline-file marker) and that it is denied after. In container mode the boot's VM SID matches no running worker (HCS picks the runtime ID during create), so say what the boot DACL should grant during and after create. State the remaining window between CreateSandboxLayer and the end of create in the design doc."
+                    }
                 )
             }
         )
