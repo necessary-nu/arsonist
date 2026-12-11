@@ -400,10 +400,22 @@ fn ssh_agent_config(config_path: &Path) -> Result<arsonist::config::SshAgent> {
         .with_context(|| format!("no [ssh_agent] in {}", config_path.display()))
 }
 
-fn auth_file(config_path: &Path) -> PathBuf {
-    Config::load(config_path)
-        .map(|c| c.images.auth_file)
-        .unwrap_or_else(|_| Images::default().auth_file)
+fn auth_file(config_path: &Path) -> Result<PathBuf> {
+    auth_file_with_default(config_path, Path::new(DEFAULT_CONFIG_PATH))
+}
+
+/// Registry login and export work on a host with no configuration yet, but
+/// only there: a named or broken configuration is never replaced by the
+/// default credentials file, which would put the credentials somewhere the
+/// operator did not ask for.
+// [spec:ars:req:host.operations.auth-file]
+fn auth_file_with_default(config_path: &Path, default_config: &Path) -> Result<PathBuf> {
+    if config_path == default_config
+        && matches!(fs::symlink_metadata(config_path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    {
+        return Ok(Images::default().auth_file);
+    }
+    Ok(Config::load(config_path)?.images.auth_file)
 }
 
 /// For commands whose output is piped into `head` and the like: end quietly
@@ -439,7 +451,7 @@ fn run_images(config_path: &Path, command: ImagesCommand) -> Result<()> {
             output,
         } => {
             die_on_broken_pipe();
-            let auth = auth_file(config_path);
+            let auth = auth_file(config_path)?;
             match output {
                 Some(path) => {
                     images::export(&auth, &image, platform, BufWriter::new(File::create(path)?))
@@ -523,7 +535,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             slot::logs(&config, config.find_slot(&slot)?, follow, &last)
         }
         Command::Auth(AuthCommand::Login { registry, username }) => {
-            host::login(&auth_file(&cli.config), &registry, &username)
+            host::login(&auth_file(&cli.config)?, &registry, &username)
         }
         Command::SshAgent(SshAgentCommand::PublicKey) => {
             let transit = ssh_agent_config(&cli.config)?.transit()?;
@@ -682,6 +694,29 @@ mod tests {
             }
         );
         assert_eq!(job.volumes[0].guest_path, uvm::LAYERS_MOUNT_PATH);
+    }
+
+    // [spec:ars:req:host.operations.auth-file/test]
+    #[test]
+    fn only_a_missing_default_config_uses_default_auth() {
+        let dir = std::env::temp_dir().join(format!("arsonist-auth-file-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let default = dir.join("config.toml");
+        let fallback = Images::default().auth_file;
+        assert_eq!(
+            auth_file_with_default(&default, &default).unwrap(),
+            fallback
+        );
+
+        let named = dir.join("named.toml");
+        let err = auth_file_with_default(&named, &default).unwrap_err();
+        assert!(format!("{err:#}").contains("does not exist"), "{err:#}");
+
+        for path in [&default, &named] {
+            fs::write(path, "[images]\nauth_file = 7\n").unwrap();
+            assert!(auth_file_with_default(path, &default).is_err());
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

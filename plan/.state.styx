@@ -69,6 +69,7 @@ rule_versions (
     {id host.network.stack-taps, version 1}
     {id host.network.uplink, version 0}
     {id host.operations, version 0}
+    {id host.operations.auth-file, version 0}
     {id host.operations.image-timer, version 0}
     {id host.operations.reconcile, version 0}
     {id host.operations.registry-login, version 0}
@@ -286,6 +287,7 @@ derived_priorities (
     {id guest-init.host, priority 2, derived_at 2026-12-10T16:45:04.082126956Z}
     {id guest-init.protocol, priority 0, derived_at 2026-12-10T16:45:04.082126956Z}
     {id guest-init.release, priority 3, derived_at 2026-12-10T16:45:04.082126956Z}
+    {id host.auth-file, priority 0, derived_at 2026-12-11T16:27:06.336419509Z}
     {id host.config, priority 1, derived_at 2026-12-01T16:51:00.867298Z}
     {id host.network, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
     {id host.operations, priority 3, derived_at 2026-12-01T16:51:00.867298Z}
@@ -775,6 +777,13 @@ impl_evidence (
         {impl_name main, rule runtime.boot.static-init}
     ), rule_versions_seen (
         {id runtime.boot.static-init, version 1}
+    )}
+    {id host.auth-file, covered_rules (
+        host.operations.auth-file
+    ), covered_claims (
+        {impl_name main, rule host.operations.auth-file}
+    ), rule_versions_seen (
+        {id host.operations.auth-file, version 0}
     )}
     {id host.config, covered_rules (
         host.config

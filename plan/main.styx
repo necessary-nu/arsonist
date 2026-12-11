@@ -240,6 +240,15 @@ children (
                     }
                 )
             }
+
+            {
+                id host.auth-file
+                title "Never fall back to the default auth file for a named config"
+                kind @fix
+                implements {
+                    main ([spec:ars:req:host.operations.auth-file])
+                }
+            }
         )
     }
 

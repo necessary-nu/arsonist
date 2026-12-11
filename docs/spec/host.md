@@ -152,3 +152,9 @@
 > `auths`-only Docker-format file. It MUST write a sibling temporary file
 > with creation mode `0600` and rename it over the destination. Unsupported
 > fields from an existing Docker configuration are not retained.
+
+> [spec:ars:req:host.operations.auth-file]
+> Registry login and image export MUST use the `images.auth_file` of the
+> configuration they are given. They MAY use the default credentials file
+> only when the configuration path is the default and no file exists
+> there; any other configuration that does not load MUST be an error.
