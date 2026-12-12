@@ -4157,9 +4157,6 @@ children (
             {
                 id networks.guest
                 title "Give members their network address, route and local names, and wait for links"
-                implements {
-                    main ([spec:ars:req:network.guest])
-                }
                 deps (networks.config networks.firewall guest-init.binary)
                 log (
                     {
@@ -4359,6 +4356,24 @@ children (
                 implements {
                     main ([spec:ars:req:mesh.hello])
                 }
+            }
+
+            {
+                id networks.jumbo-members
+                title "Give members jumbo frames when their networks carry them"
+                kind @perf
+                implements {
+                    main ([spec:ars:req:network.guest])
+                }
+                deps (networks.wireguard)
+                log (
+                    {
+                        at 2026-12-12T03:10:55.494594218Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Found by networks.acceptance with real units on a 9000-byte LAN: moving a pair into WireGuard made member TCP about 3x slower than the carriage. A unit's tap and guest eth0 are 1500 (only the network route gets 8914), and the stack firewall's mesh MSS clamp (src/stack/networks.rs mesh_mss_chain, `tcp option maxseg size set rt mtu`) takes nft's rt mtu, the minimum of the route out and the route back to the source, which is the 1500 tap. So every SYN into arswg0/arsmesh0 is clamped from 8874 to MSS 1460 (tcpdump: SYN mss 8874 on arsvc0 in, 1460 on arswg0 out). The carriage hides it with GSO/GRO super-packets; WireGuard pays per packet. Host-level stand-ins, 1/4 streams: carriage with 1500 taps 5.96/6.61 Gbit/s; WireGuard with 1500 taps 1.3-2.2/1.9-2.1; WireGuard with 9000 taps 5.7-11.2/11.0; carriage with 9000 taps 6.0/6.6. The clamp is also what keeps member TCP working, since 8914-byte segments would otherwise hit a 1500 tap on the receiving host. Fix (network.guest+1): when a member's networks' MTU exceeds the tap's, give its tap (supervisor) and guest eth0 (arsonist-init, through the boot protocol; bump BOOT_PROTOCOL_VERSION if the guest needs a new field) the largest network MTU, and keep every other guest route (default, stack subnet, same-stack links) at the MTU it has today, so egress and published ports still see 1500. Check Firecracker's virtio-net with a 9000-byte guest MTU (rx buffers, TSO). Re-pin network.guest annotations to +1. Verify with real VMs in a confined root run, reusing networks.acceptance's harness phases: member SYN MSS 8874 through arswg0, member TCP over WireGuard near the host-level figure, egress and published ports unaffected, a mixed pair (one host 9000, one 1500) still working. Coordinate the root run with the lead (cicada also schedules root runs here)."
+                    }
+                )
             }
         )
     }

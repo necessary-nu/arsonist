@@ -122,7 +122,7 @@ rule_versions (
     {id network.directory, version 0}
     {id network.failure, version 0}
     {id network.grant, version 0}
-    {id network.guest, version 0}
+    {id network.guest, version 1}
     {id network.isolation, version 0}
     {id network.mtu, version 0}
     {id network.names, version 0}
@@ -314,6 +314,7 @@ derived_priorities (
     {id networks.forks, priority 4, derived_at 2026-12-11T14:04:24.521903871Z}
     {id networks.guest, priority 5, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.hello-compat, priority 0, derived_at 2026-12-12T02:51:25.360239402Z}
+    {id networks.jumbo-members, priority 6, derived_at 2026-12-12T03:11:08.532996139Z}
     {id networks.mesh, priority 3, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.mesh-config-rules, priority 4, derived_at 2026-12-11T14:04:24.521903871Z}
     {id networks.names, priority 5, derived_at 2026-12-12T02:22:05.64633451Z}

@@ -100,12 +100,15 @@ and why.
 > network, on any host. Traffic on a network MUST NOT reach the host
 > itself, another network, or the internet.
 
-> [spec:ars:req:network.guest]
+> [spec:ars:req:network.guest+1]
 > A member's guest MUST carry its network address on `eth0`, a route for
 > the network's subnet through its tap's gateway with that address as the
 > source and the network's MTU, and `/etc/hosts` entries for its own
-> member name and every link target. The supervisor MUST NOT boot the unit
-> until every link target resolves.
+> member name and every link target. When a network's MTU exceeds the
+> tap's, the member's tap and `eth0` MUST carry the largest of its
+> networks' MTUs, and every other route in the guest MUST keep the MTU it
+> has without networks. The supervisor MUST NOT boot the unit until every
+> link target resolves.
 
 > [spec:ars:req:network.same-host]
 > Traffic between members on one host MUST be routed between their taps
