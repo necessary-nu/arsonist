@@ -449,7 +449,7 @@ assertions (
     {id host.uid-accounts-library, kind @complete, author "brendan@necessary.nu", at 2026-12-10T15:20:15.531742268Z}
     {id networks.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-12T03:28:55.773882834Z}
     {id networks.benchmark, kind @complete, author "brendan@necessary.nu", at 2026-12-10T19:17:48.132472211Z}
-    {id networks.harness-load, kind @doing, author "brendan@necessary.nu", at 2026-12-12T08:52:56.081387435Z}
+    {id networks.harness-load, kind @complete, author "brendan@necessary.nu", at 2026-12-12T10:43:08.705346822Z}
     {id networks.mesh-rp-filter, kind @complete, author "brendan@necessary.nu", at 2026-12-12T08:52:01.293217264Z}
     {id networks.same-host-acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-10T18:55:15.956844404Z}
     {id networks.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-10T16:44:59.649020733Z}
