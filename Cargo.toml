@@ -75,11 +75,11 @@ members = ["crates/arrowslit", "crates/arsonist-boot", "crates/arsonist-client",
 # that depend on it, so this repeats the iroh branch's: noq from the fork,
 # and iroh-metrics without ring.
 [patch.crates-io]
-iroh = { git = "https://github.com/necessary-nu/iroh", rev = "237e4ed1fca19f8fc014af9fd16aee934be620c8" }
-iroh-base = { git = "https://github.com/necessary-nu/iroh", rev = "237e4ed1fca19f8fc014af9fd16aee934be620c8" }
-iroh-dns = { git = "https://github.com/necessary-nu/iroh", rev = "237e4ed1fca19f8fc014af9fd16aee934be620c8" }
-iroh-relay = { git = "https://github.com/necessary-nu/iroh", rev = "237e4ed1fca19f8fc014af9fd16aee934be620c8" }
+iroh = { git = "https://github.com/necessary-nu/iroh", rev = "17b199cd295cb8563cee71f99856e86a3fdea23a" }
+iroh-base = { git = "https://github.com/necessary-nu/iroh", rev = "17b199cd295cb8563cee71f99856e86a3fdea23a" }
+iroh-dns = { git = "https://github.com/necessary-nu/iroh", rev = "17b199cd295cb8563cee71f99856e86a3fdea23a" }
+iroh-relay = { git = "https://github.com/necessary-nu/iroh", rev = "17b199cd295cb8563cee71f99856e86a3fdea23a" }
 iroh-metrics = { git = "https://github.com/necessary-nu/iroh-metrics", rev = "95e7b3a0abf181d4d726f7c45004337b74beb8d8" }
-noq = { git = "https://github.com/necessary-nu/noq", rev = "182dae91feca829bfa10a501497cf8ca7374da18" }
-noq-proto = { git = "https://github.com/necessary-nu/noq", rev = "182dae91feca829bfa10a501497cf8ca7374da18" }
-noq-udp = { git = "https://github.com/necessary-nu/noq", rev = "182dae91feca829bfa10a501497cf8ca7374da18" }
+noq = { git = "https://github.com/necessary-nu/noq", rev = "c46f490274661448f40d73b17dabea1ea32b5e49" }
+noq-proto = { git = "https://github.com/necessary-nu/noq", rev = "c46f490274661448f40d73b17dabea1ea32b5e49" }
+noq-udp = { git = "https://github.com/necessary-nu/noq", rev = "c46f490274661448f40d73b17dabea1ea32b5e49" }
