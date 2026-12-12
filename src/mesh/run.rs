@@ -18,7 +18,7 @@ use super::control::{self, socket_file};
 use super::directory::{self, Directory, directory_file};
 use super::endpoint::{self, Membership, Options, RelayState, relay_changes};
 use super::exchange::Exchange;
-use super::hello::WireGuard;
+use super::hello::{LIVENESS, WireGuard};
 use super::key;
 use super::link::Links;
 use super::peers::Peers;
@@ -370,7 +370,7 @@ async fn serve(
     let offer = wg.as_ref().ok().map(|d| WireGuard {
         public_key: d.public_key,
         port: d.port,
-        liveness: true,
+        liveness: LIVENESS,
     });
     let peers = Peers::new(
         table,

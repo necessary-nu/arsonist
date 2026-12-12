@@ -365,8 +365,11 @@ In detail:
   WireGuard listens on the mesh's port plus one (7844 by default).
 - **Key exchange.** The hello gains a line `wireguard <public key> <port>`
   after `boot`, which a host without kernel WireGuard leaves out, and after
-  it `wireguard-liveness 1`: the host takes the signals below. A peer whose
-  key is this host's or another peer's is not given WireGuard.
+  it `wireguard-liveness 2`: the host takes the signals below, and answers
+  requests as often as version 2 allows (below); a host that names a later
+  version speaks the earlier ones too, and hosts before version 2 read any
+  version as theirs. A peer whose key is this host's or another peer's is
+  not given WireGuard.
 - **When.** Each host decides for itself, every 100 ms: both hosts have
   WireGuard, the two carry at least one network, and the selected path is
   direct and carries UDP payloads above 1472 bytes (noq's current path
@@ -407,10 +410,11 @@ In detail:
     is no longer direct or carries 1472 bytes or less, or the peer comes
     back with another key;
   - at once when the peer says it left WireGuard (below);
-  - when the peer has sent nothing over WireGuard for 3 s and, asked over
-    iroh to send, says twice in a row that it did and nothing arrives
-    within 1 s of either (below): within about 5.5 s of a path that stops
-    carrying WireGuard while iroh still gets through;
+  - when, asked over iroh to send, the peer says twice in a row that it
+    did and nothing arrives over WireGuard soon after (below): within about
+    a second of a path that stops carrying WireGuard while iroh still gets
+    through, for a pair whose data was crossing WireGuard, and within about
+    5.5 s for a pair at rest;
   - when nothing authenticated (data, keepalive or handshake) has arrived
     from the peer for 15 s: WireGuard's `KEEPALIVE_TIMEOUT` (10 s) and
     `REKEY_TIMEOUT` (5 s), as long as WireGuard itself waits for an answer
@@ -445,8 +449,8 @@ In detail:
   connection, before it is tried again; a failure that repeats is logged
   once. Removing the peer stops this host's keepalives and drops what the
   peer sends it over WireGuard, so the host tells the peer, which leaves
-  in the same moment; should that be lost, the peer finds it quiet within
-  3 s, asks, and is told.
+  in the same moment; should that be lost, the peer finds it quiet, asks,
+  and is told.
 - **Signals.** Two hosts whose pair WireGuard carries tell each other of
   it over their iroh connection, in QUIC datagrams beside the carriage's
   packets: a byte 0, which no IPv4 packet starts with, a kind and a 32-bit
@@ -474,29 +478,83 @@ In detail:
     queued whenever it next sends on another, which in the netns harness
     lost 5 of 53 signals sent then (and none of 25 sent over one path),
     `left` among them, leaving the peer to find the pair quiet and ask.
-  - `ask <nonce>`: sent once the peer has sent nothing over WireGuard for
-    3 s. The peer has WireGuard send a keepalive at once and answers
-    `proven <nonce>`, or, with no WireGuard peer for the host, `left`.
-    WireGuard sends a keepalive when a peer's persistent-keepalive interval
-    goes from 0 to another value, and only then (`set_peer` in
+  - `ask <nonce>`: sent once the peer has sent nothing over WireGuard for a
+    while (below). The peer has WireGuard send a keepalive at once and
+    answers `proven <nonce>`, or, with no WireGuard peer for the host,
+    `left`. WireGuard sends a keepalive when a peer's persistent-keepalive
+    interval goes from 0 to another value, and only then (`set_peer` in
     `drivers/net/wireguard/netlink.c`, Linux 6.12), so it sets 0 and then 1
     in one request, flagged to change only a peer that is still there. It
-    answers each peer at most every 500 ms.
-  - The asking host waits 1 s after `proven` for anything to arrive over
+    says `proven` only once its device shows that WireGuard has sent the
+    host something since the last look before the request, reading the
+    device for that once, 20 ms later, and then at each look; it says
+    nothing after 2 s, the longest a host waits. A kernel too busy to send
+    the keepalive then leaves the request unanswered, which decides nothing,
+    where `proven` would count against the path a keepalive not yet sent: in
+    the netns harness, with other harnesses making and removing network
+    namespaces and the machine swapping, a host's WireGuard sent nothing for
+    1.4 s while its mesh answered within 4 ms. It answers each peer at most
+    every 100 ms, between its looks at the pairs as well as at them, within
+    20 ms of the request. A host whose hello names version 1 says `proven`
+    as soon as it has asked the device, at most every 500 ms, at its next
+    look.
+  - The asking host waits a while after `proven` for anything to arrive over
     WireGuard, and after two answered requests in a row with nothing
-    arriving takes the pair back to the carriage. A request without
-    `proven` within 2 s (lost, or a mesh that did not act) decides nothing,
-    so a lost datagram, or an iroh connection that cannot reach the peer,
-    leaves the pair to the 15 s bound. A host asks each peer at most once a
-    second.
-  - The bounds: after 3 s, so that peers held back by keepalives alone on
-    idle hosts (2-3 s) are seldom asked, while those held back by one-way
-    traffic (10-12 s) or by load (up to 6.1 s) are asked long before 15 s.
-    1 s for the keepalive: on 9000-byte veths it arrived 1 ms after the
-    request in the median and at most 131 ms after, and at most 235 ms
-    after with 90 busy loops on 30 CPUs, while setting the interval to the
-    value it had sent nothing. Two in a row, so that one keepalive lost on
-    a busy path does not take the pair out for 30 s.
+    arriving takes the pair back to the carriage. A request without `proven`
+    in time (lost, or a mesh that did not act) decides nothing, and the next
+    goes then, so a lost datagram delays the decision and an iroh connection
+    that cannot reach the peer leaves the pair to the 15 s bound. A host
+    asks again only once the answer to its last request has come and the
+    peer's interval between answers has passed since (100 ms, or 500 ms for
+    version 1), or once the last request has had its time: a peer then never
+    finds a request too soon after the last.
+  - Two paces. A pair is busy when its data crossed WireGuard, either way,
+    within 500 ms before the last that came from the peer, or since: more
+    than 256 bytes between two looks at the device, which WireGuard's own
+    messages (148 and 92 bytes for a handshake, 32 for a keepalive) do not
+    reach in one look. A busy pair's peer is asked once 200 ms pass with
+    nothing from it, and is allowed 300 ms after `proven`, and a request
+    waits 1 s for `proven`; so a busy pair is asked at most every 300 ms,
+    and leaves within about a second. Once a busy pair's request has gone
+    without a keepalive, the next keeps that pace, however the traffic goes.
+    A pair at rest is asked after 3 s, allowed 1 s, and a request waits 2 s;
+    it is asked at most once a second.
+  - The bounds at rest: after 3 s, so that peers held back by keepalives
+    alone on idle hosts (2-3 s) are seldom asked, while those held back by
+    one-way traffic (10-12 s) or by load (up to 6.1 s) are asked long
+    before 15 s. 1 s for the keepalive: on 9000-byte veths it arrived 1 ms
+    after the request in the median and at most 131 ms after, and at most
+    235 ms after with 90 busy loops on 30 CPUs, while setting the interval
+    to the value it had sent nothing. Two in a row, so that one keepalive
+    lost on a busy path does not take the pair out for 30 s.
+  - The bounds when busy: after 200 ms, two looks with nothing from a peer
+    that was sending, two hundred datagrams at a thousand a second; a pause
+    in the pair's own traffic costs only a request and a keepalive. 300 ms
+    for the keepalive, to the first look after it, so 300 to 400 ms:
+    `proven` goes once the keepalive has left the peer, and both travel the
+    same way, so the path's round trip counts against neither, and the
+    allowance need only cover how much later this host's kernel counts the
+    one than its mesh reads the other. In the netns harness the keepalive
+    came at most 120 ms after `proven` with 90 busy loops on 30 CPUs, and at
+    most 361 ms with one-way bulk TCP while other work kept the machine's
+    load average at 70 to 85. Leaving the peer was what took long: from the
+    request to the device to WireGuard counting the keepalive sent took 20
+    ms in the median at the peer's first look at it, but over 300 ms for 10
+    of 516 requests with 90 busy loops (at most 983 ms) and 8 of 55 with the
+    bulk TCP (one not within 2 s), each a likely miss had `proven` gone at
+    once. Anything that comes over WireGuard ends the requests, so a pair
+    leaves only once WireGuard has brought nothing at all for about a second
+    through two answered requests: a keepalive late or lost once costs one
+    more request. Answered within 20 ms, each request takes four looks, so a
+    busy pair that is cut off leaves about a second after its traffic stops:
+    in the netns harness, WireGuard blocked one way or both, with datagrams
+    or requests and responses over TCP crossing, 1.0 to 1.2 s in 13 of 18
+    runs and at most 2.6 s, with other work keeping the load average at 46
+    to 88, against 5.3 to 7.7 s before; the requests and responses stalled
+    for 1.5 s, at most 3.2 s, against 6.2 to 13 s, TCP's own retransmissions
+    backing off past the switch. A request waits 1 s for `proven`, which
+    came in 20 to 70 ms in the median, and up to about a second under load,
+    when the peer's kernel was slow to send.
 - **MTU.** `arswg0`'s MTU is the largest UDP payload the mesh's endpoint
   takes less WireGuard's 32 bytes: the uplink's MTU less 60, or less 80
   with IPv6 bound (8920 on a 9000-byte uplink). The routes to a peer's

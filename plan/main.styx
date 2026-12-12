@@ -4623,6 +4623,13 @@ children (
                         kind @note
                         text "From cicada's multi-host proof (fleet.stack.split, pair cp-1/db-1, arsonist 57e5a1a, 2026-12-12 10:47-10:54, load 1.6-2.4). Switching into WireGuard: 5/5 switches, max stall 23-44 ms, no errors. Falling back to the carriage with WireGuard's port blocked stalled FoundationDB for as long as the mesh took to notice: 5.2-5.5 s; longest stall 4.7-6.0 s, one commit_unknown_result (1021) in 3 of 5 runs, no recovery. Steady state p50/p99 read-write: WireGuard 6.2/13.1 ms, carriage 6.7/17.1 ms. The ~5.5 s is the liveness design from ef06a4b: 3 s quiet before asking, then two asks each with a 1 s answer timeout. A pair that is sending to each other over WireGuard is a stronger signal than an idle one: if this host has sent over WireGuard recently and received nothing for a few hundred ms, ask then. Target: detection in about 1 s for a busy pair, without false fallbacks under 60-90 busy loops (the 235 ms worst re-arm-to-keepalive measured under 90 loops bounds how short the answer timeout can be), and unchanged behaviour for idle pairs. Keep wire compatibility with 57e5a1a peers."
                     }
+
+                    {
+                        at 2026-12-12T10:45:38.854489435Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
                 )
             }
 

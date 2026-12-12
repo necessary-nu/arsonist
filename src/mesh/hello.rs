@@ -17,18 +17,21 @@ pub const MAX_HELLO: usize = 64 << 10;
 
 /// The version of [`super::liveness`]'s signals this host speaks, in the
 /// line `wireguard-liveness` after `wireguard`. A peer that names any
-/// version speaks this one too.
-const LIVENESS: u32 = 1;
+/// version speaks every earlier one too. Version 2 answers each peer's
+/// requests as often as every [`super::liveness::ANSWER_EVERY`], where
+/// version 1 answers at most every 500 ms, and says it answered once
+/// WireGuard has sent the keepalive ([`super::liveness::Owed`]).
+pub const LIVENESS: u32 = 2;
 
 /// A host's kernel WireGuard: the public half of the key its mesh made
-/// for this run, the UDP port the device listens on, and whether it takes
-/// [`super::liveness`]'s signals, which a host of an older version does
-/// not.
+/// for this run, the UDP port the device listens on, and the version of
+/// [`super::liveness`]'s signals it takes, with this host's the most: 0
+/// for a host of an older version, which takes none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WireGuard {
     pub public_key: [u8; 32],
     pub port: u16,
-    pub liveness: bool,
+    pub liveness: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,8 +65,8 @@ impl Hello {
         let mut text = format!("{MAGIC}\nboot {}\n", hex(&self.boot.to_be_bytes()));
         if let Some(wg) = &self.wireguard {
             text += &format!("wireguard {} {}\n", hex(&wg.public_key), wg.port);
-            if wg.liveness {
-                text += &format!("wireguard-liveness {LIVENESS}\n");
+            if wg.liveness > 0 {
+                text += &format!("wireguard-liveness {}\n", wg.liveness);
             }
         }
         for (name, digest) in &self.networks {
@@ -119,7 +122,7 @@ impl Hello {
         }
         let liveness = match liveness_line {
             Some(line) => liveness(line).with_context(|| format!("a hello line {line:?}"))?,
-            None => false,
+            None => 0,
         };
         let wireguard = match wireguard_line {
             Some(line) => Some(WireGuard {
@@ -162,13 +165,13 @@ fn wireguard(line: &str) -> Option<WireGuard> {
     Some(WireGuard {
         public_key: unhex::<32>(key)?,
         port,
-        liveness: false,
+        liveness: 0,
     })
 }
 
 /// `wireguard-liveness VERSION`: a version that is not 0, with no leading
-/// zero.
-fn liveness(line: &str) -> Option<bool> {
+/// zero; read as the version both hosts speak.
+fn liveness(line: &str) -> Option<u32> {
     let mut words = line.split(' ');
     let (Some("wireguard-liveness"), Some(version), None) =
         (words.next(), words.next(), words.next())
@@ -176,7 +179,7 @@ fn liveness(line: &str) -> Option<bool> {
         return None;
     };
     let version: u32 = version.parse().ok().filter(|_| !version.starts_with('0'))?;
-    Some(version >= LIVENESS)
+    Some(version.min(LIVENESS))
 }
 
 /// Why a network one host defines with the other is not carried between
@@ -248,7 +251,7 @@ mod compat_tests {
             wireguard: Some(WireGuard {
                 public_key: [0xab; 32],
                 port: 7844,
-                liveness: false,
+                liveness: 0,
             }),
             networks: vec![("fdb".into(), [1; 32]), ("garage".into(), [2; 32])],
         };

@@ -3,7 +3,7 @@
 //! keep to one, carrying the networks the two agree on.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use iroh::endpoint::{Connection, SendStream, VarInt};
@@ -374,7 +374,7 @@ impl Peers {
                 let mut coalescer = Coalescer::new(tun.uso);
                 let carried = link.carried().to_vec();
                 while let Ok(n) = runtime.block_on(link.conn.read_many_datagrams(&mut bufs)) {
-                    let n = liveness::sort_out(&mut bufs[..n], &link.signals);
+                    let n = liveness::sort_out(&mut bufs[..n], &link.signals, Instant::now());
                     carriage.deliver(&tun, peer, &carried, &mut bufs[..n], &mut coalescer);
                 }
             });

@@ -25,7 +25,9 @@ use anyhow::Result;
 use super::directory;
 use super::hello::WireGuard;
 use super::link::IrohLink;
-use super::liveness::{ANSWER_EVERY, MISSES, Probe, Retell, Signal, Step};
+use super::liveness::{
+    ANSWER_EVERY, CHATTER, Due, MISSES, Owed, Probe, RECENT, Retell, Signal, Step, answers_every,
+};
 use super::peers::Peers;
 use super::reverse_path;
 use super::wireguard::netlink::{self, PeerConfig};
@@ -90,6 +92,12 @@ pub const STAGGER: Duration = Duration::from_secs(1);
 
 /// How often the pairs are looked at.
 const TICK: Duration = Duration::from_millis(100);
+
+/// How often, between looks, the peers' requests to prove the path are
+/// answered. The asking host allows the keepalive a while after the answer
+/// comes, from its own looks, so an answer that waited for this host's
+/// next look would add up to a look to each request.
+const ANSWER_TICK: Duration = Duration::from_millis(20);
 
 /// Why a pair is on the carriage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +168,7 @@ pub struct Direct {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Heard {
     pub rx_bytes: u64,
+    pub tx_bytes: u64,
     pub last_handshake: Option<Duration>,
 }
 
@@ -167,14 +176,14 @@ pub struct Heard {
 /// last look.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Told {
-    /// Whether it takes [`super::liveness`]'s signals: a peer of an older
-    /// version does not, and is never asked.
-    pub liveness: bool,
+    /// The version of [`super::liveness`]'s signals it takes: a peer of an
+    /// older version takes none (0), and is never asked.
+    pub liveness: u32,
     /// Whether its WireGuard key is less than this host's, so that this
     /// host sets the pair up [`STAGGER`] after it.
     pub later: bool,
-    /// The nonce of a request it said it answered.
-    pub proven: Option<u32>,
+    /// The nonce of a request it said it answered, and when that came.
+    pub proven: Option<(u32, Instant)>,
     /// That it left WireGuard, and how long to hold the pair off for.
     pub left: Option<Duration>,
 }
@@ -203,6 +212,9 @@ pub enum State {
         heard_at: Instant,
         handshake_at: Instant,
         listed_at: Instant,
+        /// When data last crossed either way: more than [`CHATTER`] bytes
+        /// in one look.
+        moved_at: Option<Instant>,
         probe: Probe,
     },
     /// WireGuard failed the pair; it is not tried again until then.
@@ -281,6 +293,7 @@ pub fn next(
                         heard_at: now,
                         handshake_at: now,
                         listed_at: now,
+                        moved_at: None,
                         probe: Probe::default(),
                     },
                     Action::Route(d.mtu),
@@ -296,6 +309,7 @@ pub fn next(
             heard_at,
             handshake_at,
             listed_at,
+            moved_at,
             mut probe,
         } => {
             let d = match path {
@@ -318,6 +332,9 @@ pub fn next(
             let heard_at = renewed(heard.rx_bytes != last.rx_bytes, heard_at);
             let handshake_at = renewed(heard.last_handshake != last.last_handshake, handshake_at);
             let listed_at = renewed(listed, listed_at);
+            let data = |new: u64, old: u64| new.saturating_sub(old) > CHATTER;
+            let moved = data(heard.rx_bytes, last.rx_bytes) || data(heard.tx_bytes, last.tx_bytes);
+            let moved_at = if moved { Some(now) } else { moved_at };
             if listed && now >= heard_at + SILENCE {
                 return (held, Action::Fallback(Why::Silent));
             }
@@ -331,6 +348,7 @@ pub fn next(
                 heard_at,
                 handshake_at,
                 listed_at,
+                moved_at,
                 probe,
             };
             if d.endpoint != endpoint {
@@ -340,10 +358,14 @@ pub fn next(
             if d.mtu != mtu {
                 return (carrying(endpoint, d.mtu, probe), Action::Route(d.mtu));
             }
-            if !told.liveness {
+            if told.liveness == 0 {
                 return (carrying(endpoint, mtu, probe), Action::None);
             }
-            match probe.step(heard_at, listed, told.proven, now) {
+            // Busy: data crossed after the peer was last heard from, or just
+            // before.
+            let busy = moved_at.is_some_and(|at| at + RECENT >= heard_at);
+            let every = answers_every(told.liveness);
+            match probe.step(heard_at, busy, listed, told.proven, every, now) {
                 Step::Unproven => (held, Action::Fallback(Why::Unproven)),
                 Step::Ask(nonce) => (carrying(endpoint, mtu, probe), Action::Ask(nonce)),
                 Step::Wait => (carrying(endpoint, mtu, probe), Action::None),
@@ -384,6 +406,10 @@ struct Pair {
     /// and last left WireGuard because the peer said it had.
     answered_at: Option<Instant>,
     left_at: Option<Instant>,
+    /// What WireGuard had sent the peer as of the last look, and the
+    /// answer to its request that waits for WireGuard to send more.
+    sent: Option<u64>,
+    owed: Option<Owed>,
     /// The repeats of the `Left` this host sent when it left WireGuard.
     retell: Retell,
 }
@@ -398,8 +424,8 @@ pub struct Switch {
 }
 
 impl Switch {
-    /// Looks at every pair each [`TICK`] until `stop` is dropped or sent
-    /// to.
+    /// Looks at every pair each [`TICK`], and answers the peers' requests
+    /// each [`ANSWER_TICK`] between, until `stop` is dropped or sent to.
     // [spec:ars:req:network.wireguard]
     pub fn follow(&self, stop: &Receiver<()>) {
         let mut pairs: Vec<Pair> = (0..self.peers.ids.len())
@@ -411,12 +437,54 @@ impl Switch {
                 unlisted: false,
                 answered_at: None,
                 left_at: None,
+                sent: None,
+                owed: None,
                 retell: Retell::default(),
             })
             .collect();
         let mut unread = String::new();
-        while let Err(RecvTimeoutError::Timeout) = stop.recv_timeout(TICK) {
-            self.tick(&mut pairs, &mut unread, Instant::now());
+        let mut look = Instant::now() + TICK;
+        loop {
+            let wait = look.saturating_duration_since(Instant::now());
+            if !matches!(
+                stop.recv_timeout(wait.min(ANSWER_TICK)),
+                Err(RecvTimeoutError::Timeout)
+            ) {
+                break;
+            }
+            let now = Instant::now();
+            if now < look {
+                self.answer_asks(&mut pairs, now);
+            } else {
+                look = now + TICK;
+                self.tick(&mut pairs, &mut unread, now);
+            }
+        }
+    }
+
+    /// Answers the requests to prove the path that came since the last
+    /// look, without waiting for the next: says `proven` where WireGuard has
+    /// sent the keepalive an earlier poll had it send, reading the device
+    /// for that alone, and has WireGuard send one for each new request.
+    fn answer_asks(&self, pairs: &mut [Pair], now: Instant) {
+        if pairs.iter().any(|p| p.owed.is_some_and(|o| o.fresh)) {
+            let device = self.device.read().ok();
+            for (peer, pair) in pairs.iter_mut().enumerate() {
+                if pair.owed.is_some_and(|o| o.fresh) {
+                    let sent = sent_to(pair, device.as_ref());
+                    self.settle(pair, &self.peers.current(peer), sent, now);
+                }
+            }
+        }
+        for (peer, pair) in pairs.iter_mut().enumerate() {
+            let current = self.peers.current(peer);
+            let ask = current
+                .as_ref()
+                .and_then(|(link, _)| link.signals.take_ask());
+            if let Some(nonce) = ask {
+                self.follow_connection(peer, pair, &current);
+                self.answer(peer, pair, &current, nonce, now);
+            }
         }
     }
 
@@ -470,6 +538,8 @@ impl Switch {
             self.follow_connection(peer, pair, &current[peer]);
             let path = self.eligible(peer, &current);
             let heard = self.heard(peer, pair, device.as_ref());
+            pair.sent = heard.map(|h| h.tx_bytes);
+            self.settle(pair, &current[peer], pair.sent, now);
             let told = self.told(peer, pair, &current[peer], now);
             let before = pair.state;
             let (state, action) = next(before, path, heard, told, now);
@@ -508,13 +578,11 @@ impl Switch {
             return Told::default();
         };
         let said = link.signals.take();
-        if let Some(nonce) = said.ask
-            && let Err(e) = self.answer(pair, current, nonce, now)
-        {
-            self.give_up(peer, pair, current, format!("{e:#}"), now);
+        if let Some(nonce) = said.ask {
+            self.answer(peer, pair, current, nonce, now);
         }
         Told {
-            liveness: offer.is_some_and(|o| o.liveness),
+            liveness: offer.map_or(0, |o| o.liveness),
             later: offer.is_some_and(|o| o.public_key < self.device.public_key),
             proven: said.proven,
             left: said.left.map(|hold| held_for(hold, pair.left_at, now)),
@@ -523,22 +591,41 @@ impl Switch {
 
     /// Answers the peer's request to prove the WireGuard path, at most once
     /// each [`ANSWER_EVERY`]: has WireGuard send it a keepalive at once and
-    /// says so, or, with no WireGuard peer for it, says this host left.
+    /// says so once the device shows it sent (see [`Owed`]), or at once
+    /// without a reading to show it; with no WireGuard peer for it, says
+    /// this host left. A device that refuses takes the pair off WireGuard.
     // [spec:ars:req:network.wireguard]
-    fn answer(&self, pair: &mut Pair, current: &Current, nonce: u32, now: Instant) -> Result<()> {
+    fn answer(&self, peer: usize, pair: &mut Pair, current: &Current, nonce: u32, now: Instant) {
         if pair.answered_at.is_some_and(|at| now < at + ANSWER_EVERY) {
-            return Ok(());
+            return;
         }
         pair.answered_at = Some(now);
-        let reply = match &pair.setup {
-            Some(setup) => {
-                self.device.rearm(&setup.public_key, KEEPALIVE)?;
-                Signal::Proven(nonce)
-            }
-            None => Signal::Left(hold_of(pair.state, now)),
+        let Some(setup) = &pair.setup else {
+            return signal(current, Signal::Left(hold_of(pair.state, now)));
         };
-        signal(current, reply);
-        Ok(())
+        if let Err(e) = self.device.rearm(&setup.public_key, KEEPALIVE) {
+            return self.give_up(peer, pair, current, format!("{e:#}"), now);
+        }
+        match pair.sent {
+            Some(sent) => pair.owed = Some(Owed::new(nonce, sent, now)),
+            None => signal(current, Signal::Proven(nonce)),
+        }
+    }
+
+    /// Says `proven` for the answer the pair owes, once WireGuard has sent
+    /// the peer more than `sent` says it had before.
+    fn settle(&self, pair: &mut Pair, current: &Current, sent: Option<u64>, now: Instant) {
+        let Some(owed) = &mut pair.owed else {
+            return;
+        };
+        match owed.due(sent, now) {
+            Due::Wait => {}
+            Due::Say(nonce) => {
+                signal(current, Signal::Proven(nonce));
+                pair.owed = None;
+            }
+            Due::Forget => pair.owed = None,
+        }
     }
 
     /// Ends what the device holds for a pair whose connection closed, or
@@ -691,7 +778,7 @@ impl Switch {
     /// carry it.
     fn tear_down(&self, peer: usize, pair: &mut Pair) {
         self.peers.carry(peer, false);
-        pair.unlisted = false;
+        (pair.unlisted, pair.sent, pair.owed) = (false, None, None);
         let Some(setup) = pair.setup.take() else {
             return;
         };
@@ -736,7 +823,7 @@ impl Switch {
 /// that fails is a signal lost, which [`super::liveness`] allows for.
 fn signal(current: &Current, signal: Signal) {
     if let Some((link, Some(offer))) = current
-        && offer.liveness
+        && offer.liveness > 0
     {
         let _ = link.conn.send_datagram(signal.encode());
     }
@@ -763,9 +850,17 @@ fn hold_of(state: State, now: Instant) -> Duration {
     }
 }
 
+/// What `device` says WireGuard has sent the pair's peer, if it lists it.
+fn sent_to(pair: &Pair, device: Option<&netlink::Device>) -> Option<u64> {
+    let key = pair.setup.as_ref()?.public_key;
+    let peer = device?.peers.iter().find(|p| p.public_key == key)?;
+    Some(peer.tx_bytes)
+}
+
 fn heard_of(peer: &netlink::Peer) -> Heard {
     Heard {
         rx_bytes: peer.rx_bytes,
+        tx_bytes: peer.tx_bytes,
         last_handshake: peer.last_handshake,
     }
 }
@@ -776,7 +871,7 @@ mod tests {
 
     /// What a peer of an older version says: nothing.
     const OLDER: Told = Told {
-        liveness: false,
+        liveness: 0,
         later: false,
         proven: None,
         left: None,
@@ -792,8 +887,13 @@ mod tests {
     const PEER: &str = "192.168.70.2:7844";
 
     fn heard(rx_bytes: u64, handshake: Option<u64>) -> Option<Heard> {
+        sent(rx_bytes, 0, handshake)
+    }
+
+    fn sent(rx_bytes: u64, tx_bytes: u64, handshake: Option<u64>) -> Option<Heard> {
         Some(Heard {
             rx_bytes,
+            tx_bytes,
             last_handshake: handshake.map(Duration::from_secs),
         })
     }
@@ -1060,9 +1160,9 @@ mod tests {
     }
 
     /// What a peer that takes signals says: `proven` and `left`.
-    fn told(proven: Option<u32>, left: Option<Duration>) -> Told {
+    fn told(proven: Option<(u32, Instant)>, left: Option<Duration>) -> Told {
         Told {
-            liveness: true,
+            liveness: crate::mesh::hello::LIVENESS,
             later: false,
             proven,
             left,
@@ -1071,14 +1171,23 @@ mod tests {
 
     /// Runs a carrying pair each tick for `secs` with a peer that takes
     /// signals, answering each request a tick later and, if `answers`, over
-    /// WireGuard too; returns what was done that was not [`Action::None`], and
-    /// when.
-    fn probed(t0: Instant, secs: u64, answers: bool) -> Vec<(Duration, Action)> {
-        let (mut state, mut rx, mut asked, mut done) = (carrying(t0), 148, None, vec![]);
+    /// WireGuard too, while `traffic` gives the bytes that cross each way
+    /// (received, sent) in the tick that ends so long after `t0`; returns
+    /// what was done that was not [`Action::None`], and when.
+    fn probed(
+        t0: Instant,
+        secs: u64,
+        answers: bool,
+        traffic: impl Fn(Duration) -> (u64, u64),
+    ) -> Vec<(Duration, Action)> {
+        let (mut state, mut asked, mut done) = (carrying(t0), None, vec![]);
+        let (mut rx, mut tx) = (148, 0);
         let mut now = t0;
         while now < t0 + Duration::from_secs(secs) && matches!(state, State::Carrying { .. }) {
             now += TICK;
-            let proven = asked.take();
+            let (brought, sent_now) = traffic(now - t0);
+            (rx, tx) = (rx + brought, tx + sent_now);
+            let proven = asked.take().map(|nonce| (nonce, now));
             if proven.is_some() && answers {
                 rx += 32;
             }
@@ -1086,7 +1195,7 @@ mod tests {
             (state, action) = next(
                 state,
                 direct(PEER, 8920),
-                heard(rx, Some(100)),
+                sent(rx, tx, Some(100)),
                 told(proven, None),
                 now,
             );
@@ -1104,12 +1213,12 @@ mod tests {
     #[test]
     fn quiet_peers_that_answer_stay_in_wireguard() {
         let t0 = Instant::now();
-        let done = probed(t0, 60, true);
+        let done = probed(t0, 60, true, |_| (0, 0));
         // Asked each time it has been quiet for QUIET, answered a tick later,
         // and never taken out, where the passive bound alone would let it be
         // quiet for 15 s each time.
         assert!(done.iter().all(|(_, a)| matches!(a, Action::Ask(_))));
-        assert_eq!(done[0].0, crate::mesh::liveness::QUIET);
+        assert_eq!(done[0].0, crate::mesh::liveness::AT_REST.quiet);
         assert!(
             done.windows(2)
                 .all(|w| w[1].0 - w[0].0 == Duration::from_millis(3100))
@@ -1121,7 +1230,7 @@ mod tests {
     #[test]
     fn peers_silent_when_asked_fall_back_in_seconds() {
         let t0 = Instant::now();
-        let done = probed(t0, 60, false);
+        let done = probed(t0, 60, false, |_| (0, 0));
         let (at, last) = *done.last().unwrap();
         assert_eq!(last, Action::Fallback(Why::Unproven));
         assert_eq!(done.len(), 3, "{done:?}");
@@ -1142,6 +1251,60 @@ mod tests {
             );
         }
         assert_eq!(now, t0 + SILENCE);
+    }
+
+    // [spec:ars:req:network.wireguard/test]
+    #[test]
+    fn busy_pairs_cut_off_leave_within_a_second() {
+        let t0 = Instant::now();
+        let second = Duration::from_secs(2);
+        // About 1000 packets a second each way, until nothing more comes at
+        // 2 s; asked 200 ms later and answered a tick after each request,
+        // with nothing following within 300 ms, twice.
+        for sends in [true, false] {
+            let traffic = |at| match at <= second {
+                true => (9600, 9600),
+                false => (0, if sends { 9600 } else { 0 }),
+            };
+            let done = probed(t0, 10, false, traffic);
+            let at = |ms| second + Duration::from_millis(ms);
+            assert_eq!(
+                done,
+                [
+                    (at(200), Action::Ask(1)),
+                    (at(600), Action::Ask(2)),
+                    (at(1000), Action::Fallback(Why::Unproven))
+                ],
+                "{sends}"
+            );
+        }
+    }
+
+    // [spec:ars:req:network.wireguard/test]
+    #[test]
+    fn one_way_traffic_keeps_answered_pairs_in() {
+        let t0 = Instant::now();
+        // This host sends, the peer only answers: asked over and over, at
+        // most every 300 ms, and never taken out.
+        let done = probed(t0, 60, true, |_| (0, 9600));
+        assert!(done.iter().all(|(_, a)| matches!(a, Action::Ask(_))));
+        assert!(done.len() > 100, "{}", done.len());
+        let least = done.windows(2).map(|w| w[1].0 - w[0].0).min().unwrap();
+        assert!(least >= Duration::from_millis(300), "{least:?}");
+        // Keepalives alone are not data: asked as at rest.
+        let keepalives = |at: Duration| {
+            (
+                0,
+                if at.as_millis().is_multiple_of(1000) {
+                    32
+                } else {
+                    0
+                },
+            )
+        };
+        let done = probed(t0, 60, true, keepalives);
+        assert_eq!(done[0].0, crate::mesh::liveness::AT_REST.quiet);
+        assert_eq!(done.len(), 19);
     }
 
     // [spec:ars:req:network.wireguard/test]

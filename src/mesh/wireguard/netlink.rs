@@ -48,6 +48,7 @@ const WGPEER_A_ENDPOINT: u16 = 4;
 const WGPEER_A_PERSISTENT_KEEPALIVE_INTERVAL: u16 = 5;
 const WGPEER_A_LAST_HANDSHAKE_TIME: u16 = 6;
 const WGPEER_A_RX_BYTES: u16 = 7;
+const WGPEER_A_TX_BYTES: u16 = 8;
 const WGPEER_A_ALLOWEDIPS: u16 = 9;
 const WGPEER_F_REMOVE_ME: u32 = 1;
 const WGPEER_F_REPLACE_ALLOWEDIPS: u32 = 2;
@@ -202,8 +203,10 @@ pub struct Peer {
     /// When the last handshake completed, since the Unix epoch; none yet
     /// for a peer that has never completed one.
     pub last_handshake: Option<Duration>,
-    /// Bytes received from it in packets that authenticated.
+    /// Bytes received from it in packets that authenticated, and sent to
+    /// it: WireGuard's messages, handshakes and keepalives included.
     pub rx_bytes: u64,
+    pub tx_bytes: u64,
     pub keepalive: u16,
     pub allowed: Vec<(IpAddr, u8)>,
 }
@@ -255,6 +258,7 @@ fn add_peer(device: &mut Device, body: &[u8]) {
             WGPEER_A_ENDPOINT => peer.endpoint = parse_sockaddr(value),
             WGPEER_A_LAST_HANDSHAKE_TIME => peer.last_handshake = handshake_time(value),
             WGPEER_A_RX_BYTES => peer.rx_bytes = u64_of(value).unwrap_or(0),
+            WGPEER_A_TX_BYTES => peer.tx_bytes = u64_of(value).unwrap_or(0),
             WGPEER_A_PERSISTENT_KEEPALIVE_INTERVAL => peer.keepalive = u16_of(value).unwrap_or(0),
             WGPEER_A_ALLOWEDIPS => {
                 peer.allowed = attrs(value).filter_map(|(_, a)| allowed_ip(a)).collect()
@@ -711,7 +715,7 @@ mod tests {
     }
 
     /// A peer in a dump: its key, its bytes received if this is its first
-    /// part, and allowed addresses.
+    /// part (and twice as many sent), and allowed addresses.
     type DumpedPeer<'a> = (&'a [u8; 32], Option<u64>, &'a [(&'a str, u8)]);
 
     /// One message of a `WG_CMD_GET_DEVICE` dump, as the kernel sends it.
@@ -727,6 +731,7 @@ mod tests {
             m.attr(WGPEER_A_PUBLIC_KEY, *key).unwrap();
             if let Some(rx) = rx {
                 m.attr(WGPEER_A_RX_BYTES, &rx.to_ne_bytes()).unwrap();
+                m.attr(WGPEER_A_TX_BYTES, &(rx * 2).to_ne_bytes()).unwrap();
                 // A peer that has received nothing has never completed a
                 // handshake either: the kernel reports the time as zero.
                 let secs = if *rx > 0 { 1_700_000_000i64 } else { 0 };
@@ -781,7 +786,7 @@ mod tests {
         assert_eq!(device.peers.len(), 3);
         assert_eq!(device.peers[2].rx_bytes, 96);
         let one = &device.peers[0];
-        assert_eq!(one.rx_bytes, 1234);
+        assert_eq!((one.rx_bytes, one.tx_bytes), (1234, 2468));
         assert_eq!(one.last_handshake, Some(Duration::new(1_700_000_000, 5)));
         assert_eq!(one.endpoint, Some("192.168.70.2:7844".parse().unwrap()));
         assert_eq!(

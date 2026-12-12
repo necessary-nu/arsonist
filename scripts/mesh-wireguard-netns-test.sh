@@ -457,8 +457,9 @@ EOF
 done
 blocked=$SECONDS
 # Each asks the other over iroh for a keepalive once it has heard nothing
-# for 3 s; the first to see two in a row not arrive leaves, and tells the
-# other, which leaves too.
+# for a while (200 ms, the bulk runs having just ended, or 3 s at rest);
+# the first to see two in a row not arrive leaves, and tells the other,
+# which leaves too.
 check soon "with WireGuard's port blocked, hA returns to the carriage within 6 s, a tick and a status write" 10 not_wireguard 1
 check soon "and so does hB, as soon after the block" $((blocked + 10 - SECONDS)) not_wireguard 2
 check expect "saying why" "is back on the iroh carriage: nothing came over WireGuard when it was asked to send, 2 times in a row" \
@@ -522,15 +523,19 @@ check expect "the failed retries were logged once" "^[12]$" \
     sh -c "cat '$work/h1/mesh.log' '$work/h2/mesh.log' | grep -c 'stays on the iroh carriage: no WireGuard handshake'"
 
 # [spec:ars:req:network.wireguard/test]
-echo "== WireGuard blocked one way"
-# hB hears nothing from hA, asks it over iroh for a keepalive that never
-# arrives, leaves and tells hA, which still hears hB, and leaves at once.
+echo "== WireGuard blocked one way, under traffic"
+# uA sends uB bulk TCP. hB hears nothing more from hA, asks it over iroh
+# for a keepalive 200 ms later, and again once none follows the answer
+# within 300 ms; leaves, and tells hA, which still hears hB, and leaves at
+# once. A busy pair leaves within about a second.
+in_ns "$uA" python3 -I "$probe" bulk 10.77.0.18 5201 --seconds 12 --streams 1 >"$work/oneway.bulk" 2>&1 &
+sleep 2
 in_ns "$hB" nft -f - <<'EOF'
 table inet wgblock {
   chain input { type filter hook input priority -300; udp dport 7844 drop; }
 }
 EOF
-check soon "with WireGuard from hA to hB blocked, hB returns to the carriage within 6 s, a tick and a status write" 10 \
+check soon "with uA sending and WireGuard from hA to hB blocked, hB returns to the carriage within 2 s, a tick and a status write" 4 \
     not_wireguard 2
 check soon "and hA follows, by its next status write" 3 not_wireguard 1
 check expect "hB says why" \

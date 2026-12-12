@@ -67,7 +67,7 @@ fn hellos_carry_the_wireguard_key_and_port() {
         wireguard: Some(WireGuard {
             public_key: [0xab; 32],
             port: 7844,
-            liveness: false,
+            liveness: 0,
         }),
         networks: offer(&[("fdb", 1)]),
     };
@@ -101,7 +101,7 @@ fn hellos_say_whether_the_host_takes_signals() {
     let wg = WireGuard {
         public_key: [0xab; 32],
         port: 7844,
-        liveness: true,
+        liveness: LIVENESS,
     };
     let hello = Hello {
         boot: 9,
@@ -109,20 +109,16 @@ fn hellos_say_whether_the_host_takes_signals() {
         networks: offer(&[("fdb", 1)]),
     };
     let text = String::from_utf8(hello.encode()).unwrap();
-    let line = "wireguard-liveness 1\n";
+    let line = "wireguard-liveness 2\n";
     assert!(text.contains(&format!("7844\n{line}network fdb ")));
     assert_eq!(Hello::decode(text.as_bytes()).unwrap(), hello);
-    // A host of an older version leaves the line out; a later one may name
-    // a later version, and speaks this one too.
-    let older = text.replace(line, "");
-    let without = WireGuard {
-        liveness: false,
-        ..wg
-    };
-    assert_eq!(
-        Hello::decode(older.as_bytes()).unwrap().wireguard,
-        Some(without)
-    );
+    // A host of an older version leaves the line out, or names version 1;
+    // a later one may name a later version, and speaks this one too.
+    for (older, version) in [("", 0), ("wireguard-liveness 1\n", 1)] {
+        let older = text.replace(line, older);
+        let wireguard = Hello::decode(older.as_bytes()).unwrap().wireguard;
+        assert_eq!(wireguard.map(|w| w.liveness), Some(version));
+    }
     let later = text.replace(line, "wireguard-liveness 7\n");
     assert_eq!(Hello::decode(later.as_bytes()).unwrap(), hello);
     // Without WireGuard it says nothing.
