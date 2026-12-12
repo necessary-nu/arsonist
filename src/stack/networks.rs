@@ -253,7 +253,7 @@ pub(super) fn subnets(networks: &[NetworkRules]) -> Vec<String> {
 }
 
 /// The mesh's devices, as one nft match.
-fn mesh_devices() -> String {
+pub(super) fn mesh_devices() -> String {
     one_or_set(&quoted(MESH_DEVICES))
 }
 
@@ -269,11 +269,15 @@ fn blocks(networks: &[NetworkRules]) -> Vec<String> {
 /// also cut connections an earlier table accepted. The mesh's devices
 /// carry only network traffic between this host's members and other
 /// hosts' blocks: never to or from a slot or sandbox run, the host, the
-/// uplink or the host's own block, and only from sources they route back
-/// to. So no peer can use this host as a router, over the carriage or
-/// over WireGuard. A network's addresses appear only on members' taps and
-/// the mesh's devices, and only together with addresses of the same
-/// network.
+/// uplink or the host's own block, and only from sources routed to one of
+/// them. So no peer can use this host as a router, over the carriage or
+/// over WireGuard. Either device passes a source routed to the other, and
+/// the forward chain's check that a packet for a tap came in where its
+/// source routes back to spares them: the two hosts of a pair move between
+/// them one at a time, and each device takes from a peer only sources in
+/// its blocks (the carriage checks them, and WireGuard allows only them).
+/// A network's addresses appear only on members' taps and the mesh's
+/// devices, and only together with addresses of the same network.
 // [spec:ars:req:network.isolation]
 // [spec:ars:req:network.same-host]
 // [spec:ars:req:network.wireguard]
@@ -286,7 +290,7 @@ pub(super) fn network_isolation_rules(networks: &[NetworkRules]) -> String {
             format!(
                 r#"    iifname {mesh} oifname != "{TAP_PREFIX}*" drop
     oifname {mesh} iifname != "{TAP_PREFIX}*" drop
-    iifname {mesh} fib saddr . iif oif missing drop
+    iifname {mesh} fib saddr oifname != {mesh} drop
     iifname {mesh} ip saddr {blocks} drop
     iifname {mesh} ip daddr != {blocks} drop
     oifname {mesh} ip saddr != {blocks} drop
@@ -535,12 +539,6 @@ pub fn mesh_routes(config: &Config) -> Vec<Subnet> {
 pub const MESH_ROUTE_METRIC: u32 = 20;
 pub const WIREGUARD_ROUTE_METRIC: u32 = 10;
 
-/// The metric of a peer's routes to `arswg0` from when it is configured
-/// there: never used to send, as the carriage's win, but enough for the
-/// firewall's reverse-path check to pass what the peer sends over
-/// WireGuard before this host has switched too.
-pub const WIREGUARD_STANDBY_METRIC: u32 = 30;
-
 /// Routes [`mesh_routes`] to the mesh's device, if it exists; the mesh
 /// calls it once it has brought the device up, and `stack network up`
 /// calls it too. This host's own block is never routed there.
@@ -564,12 +562,13 @@ pub fn mesh_routes_up(config: &Config) -> Result<()> {
     Ok(())
 }
 
-/// Routes `blocks`, a peer's, to the mesh's WireGuard device at `metric`
-/// and `mtu`; again with another `mtu` when the path's changes.
+/// Routes `blocks`, a peer's, to the mesh's WireGuard device at
+/// [`WIREGUARD_ROUTE_METRIC`] and `mtu`; again with another `mtu` when the
+/// path's changes.
 // [spec:ars:req:network.wireguard]
 // [spec:ars:req:network.mtu]
-pub fn wireguard_routes_up(blocks: &[Subnet], metric: u32, mtu: u32) -> Result<()> {
-    let (metric, mtu) = (metric.to_string(), mtu.to_string());
+pub fn wireguard_routes_up(blocks: &[Subnet], mtu: u32) -> Result<()> {
+    let (metric, mtu) = (WIREGUARD_ROUTE_METRIC.to_string(), mtu.to_string());
     for block in blocks {
         Cmd::new("ip")
             .args([
@@ -590,16 +589,15 @@ pub fn wireguard_routes_up(blocks: &[Subnet], metric: u32, mtu: u32) -> Result<(
 // [spec:ars:req:network.wireguard]
 pub fn wireguard_routes_down(blocks: &[Subnet]) -> Result<()> {
     let mut failed = None;
+    let metric = WIREGUARD_ROUTE_METRIC.to_string();
     for block in blocks {
-        for metric in [WIREGUARD_ROUTE_METRIC, WIREGUARD_STANDBY_METRIC] {
-            let removed = Cmd::new("ip")
-                .args(["route", "del", &block.to_string(), "dev", WIREGUARD_DEVICE])
-                .args(["metric", &metric.to_string()])
-                .ok_codes(&[2])
-                .run();
-            if let Err(e) = removed {
-                failed.get_or_insert(e);
-            }
+        let removed = Cmd::new("ip")
+            .args(["route", "del", &block.to_string(), "dev", WIREGUARD_DEVICE])
+            .args(["metric", &metric])
+            .ok_codes(&[2])
+            .run();
+        if let Err(e) = removed {
+            failed.get_or_insert(e);
         }
     }
     failed.map_or(Ok(()), Err)
@@ -743,10 +741,12 @@ mod tests {
         let mut forward = vec![
             r#"ip saddr 172.31.0.0/24 iifname != "arsvc*" drop"#.to_string(),
             r#"ip daddr 172.31.0.0/24 oifname != "arsvc*" drop"#.into(),
-            r#"oifname "arsvc*" fib saddr . iif oif missing drop"#.into(),
+            r#"oifname "arsvc*" iifname != { "arsmesh0", "arswg0" } fib saddr . iif oif missing drop"#
+                .into(),
             r#"iifname { "arsmesh0", "arswg0" } oifname != "arsvc*" drop"#.into(),
             r#"oifname { "arsmesh0", "arswg0" } iifname != "arsvc*" drop"#.into(),
-            r#"iifname { "arsmesh0", "arswg0" } fib saddr . iif oif missing drop"#.into(),
+            r#"iifname { "arsmesh0", "arswg0" } fib saddr oifname != { "arsmesh0", "arswg0" } drop"#
+                .into(),
             format!(r#"iifname {{ "arsmesh0", "arswg0" }} ip saddr {blocks} drop"#),
             format!(r#"iifname {{ "arsmesh0", "arswg0" }} ip daddr != {blocks} drop"#),
             format!(r#"oifname {{ "arsmesh0", "arswg0" }} ip saddr != {blocks} drop"#),
@@ -843,13 +843,15 @@ mod tests {
         };
         // Whatever arrives on arswg0 goes only to a member's tap, at an
         // address in this host's own blocks, from a source outside them
-        // that is routed back through it, as on arsmesh0.
+        // that is routed to the mesh, as on arsmesh0.
         let blocks = "{ 10.77.0.0/28, 10.79.0.0/29 }";
         from_wg(r#"iifname { "arsmesh0", "arswg0" } oifname != "arsvc*" drop"#);
         from_wg(&format!(
             r#"iifname {{ "arsmesh0", "arswg0" }} ip daddr != {blocks} drop"#
         ));
-        from_wg(r#"iifname { "arsmesh0", "arswg0" } fib saddr . iif oif missing drop"#);
+        from_wg(
+            r#"iifname { "arsmesh0", "arswg0" } fib saddr oifname != { "arsmesh0", "arswg0" } drop"#,
+        );
         from_wg(&format!(
             r#"iifname {{ "arsmesh0", "arswg0" }} ip saddr {blocks} drop"#
         ));
@@ -865,6 +867,41 @@ mod tests {
                 .iter()
                 .all(|r| r.contains(r#""arswg0""#))
         );
+    }
+
+    // [spec:ars:req:network.isolation/test]
+    // [spec:ars:req:network.wireguard/test]
+    #[test]
+    fn either_mesh_device_takes_sources_routed_to_either() {
+        let config = network_host("");
+        let stacks = design_networks();
+        let assignments = register_members(&config, &stacks);
+        let units = unit_rules(&config, &stacks, &assignments, &RemoteMembers::new()).unwrap();
+        let rules = network_ruleset(&config, &units);
+        let forward = chain(&rules, "forward");
+        let first_accept = forward.iter().position(|r| r.ends_with(" accept")).unwrap();
+        // A pair of hosts moves between the carriage and WireGuard one host
+        // at a time, so a peer's packet may arrive on the device that is not
+        // this host's best route back to it. The check that a packet for a
+        // tap came in where its source routes back to spares the mesh's
+        // devices, and theirs asks only that the source be routed to one.
+        let mesh = mesh_devices();
+        assert_eq!(mesh, r#"{ "arsmesh0", "arswg0" }"#);
+        let drops = &forward[..first_accept];
+        let tied: Vec<_> = drops
+            .iter()
+            .filter(|r| r.contains(" fib saddr . iif "))
+            .collect();
+        assert_eq!(tied.len(), 1, "{forward:?}");
+        assert_eq!(devices_after(tied[0], "iifname !="), mesh);
+        let from_mesh = format!("iifname {mesh} ");
+        let checks: Vec<_> = drops
+            .iter()
+            .filter(|r| r.starts_with(&from_mesh) && r.contains(" fib "))
+            .collect();
+        assert_eq!(checks.len(), 1, "{forward:?}");
+        assert_eq!(devices_after(checks[0], "fib saddr oifname !="), mesh);
+        assert!(checks[0].ends_with(" drop"));
     }
 
     // [spec:ars:req:network.isolation/test]

@@ -165,7 +165,7 @@ chain publish {               # type nat hook prerouting priority dstnat
 chain forward {               # type filter hook forward priority filter
   ip saddr 172.31.0.0/24 iifname != "arsvc*" drop
   ip daddr 172.31.0.0/24 oifname != "arsvc*" drop
-  oifname "arsvc*" fib saddr . iif oif missing drop
+  oifname "arsvc*" iifname != { "arsmesh0", "arswg0" } fib saddr . iif oif missing drop
   iifname "arsvc*" ct state established,related accept
   oifname "arsvc*" ct state established,related accept
   iifname "arsvc2" oifname "arsvc0" ip daddr 172.31.0.2 tcp dport 4500 ct state new accept
@@ -199,7 +199,10 @@ routed out of the uplink, and whatever a unit receives must arrive where
 its source routes back to. Without the last, anyone who can put packets on
 the uplink could send to a published port under a unit's or a slot's
 address, and the service's answers would reach that unit or slot as
-replies. `stack network down` refuses while any `arsvc` tap exists, since
+replies. What the mesh's devices bring is checked by the networks'
+isolation instead ([stack-networks.md](stack-networks.md)), whose sources
+may route back through the other mesh device while a pair of hosts
+switches between them. `stack network down` refuses while any `arsvc` tap exists, since
 without the table a unit would reach the host, other units and the uplink
 unchecked.
 

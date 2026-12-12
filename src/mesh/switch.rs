@@ -8,10 +8,11 @@
 //! peer's address on the selected path, and the two tell each other what
 //! [`super::liveness`] describes.
 //!
-//! Each pair's blocks are routed to `arswg0` twice: from when the peer is
-//! configured, behind the routes to `arsmesh0`, so that what it sends over
-//! WireGuard passes the firewall's reverse-path check from the start; and
-//! while WireGuard carries the pair, ahead of them.
+//! Each pair's blocks are routed to `arswg0`, ahead of the routes to
+//! `arsmesh0`, while WireGuard carries the pair. The two hosts move their
+//! routes independently, so while a pair switches one host may send over
+//! WireGuard while the other still sends over the carriage; the firewall
+//! passes a peer's packets on either device.
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -31,9 +32,7 @@ use super::wireguard::{
     DEVICE, Device, KEEPALIVE_TIMEOUT, REKEY_AFTER_TIME, REKEY_TIMEOUT, route_mtu,
 };
 use crate::net::Subnet;
-use crate::stack::networks::{
-    WIREGUARD_ROUTE_METRIC, WIREGUARD_STANDBY_METRIC, wireguard_routes_down, wireguard_routes_up,
-};
+use crate::stack::networks::{wireguard_routes_down, wireguard_routes_up};
 use crate::{info, warn};
 
 /// The largest UDP payload a 1500-byte IPv4 path carries. A path must
@@ -621,7 +620,7 @@ impl Switch {
             Action::Configure(endpoint) => self.configure(peer, pair, endpoint, current, path),
             Action::Route(mtu) => {
                 let setup = pair.setup.as_ref().expect("a configured pair");
-                wireguard_routes_up(&setup.blocks, WIREGUARD_ROUTE_METRIC, mtu)?;
+                wireguard_routes_up(&setup.blocks, mtu)?;
                 if let State::Confirming { endpoint, .. } = before {
                     info!(
                         "mesh: WireGuard carries {}'s blocks over {endpoint}, at MTU {mtu}",
@@ -663,10 +662,9 @@ impl Switch {
         current: &Current,
         path: Result<Direct, Why>,
     ) -> Result<()> {
-        let (Some((link, Some(offer))), Ok(direct)) = (current, path) else {
+        let (Some((link, Some(offer))), Ok(_)) = (current, path) else {
             anyhow::bail!("configuring a pair that no longer qualifies");
         };
-        let new = pair.setup.is_none();
         let setup = pair.setup.get_or_insert_with(|| Setup {
             public_key: offer.public_key,
             blocks: self.blocks(peer, link),
@@ -677,11 +675,7 @@ impl Switch {
             endpoint,
             keepalive: KEEPALIVE,
             allowed: setup.blocks.clone(),
-        })?;
-        if new {
-            wireguard_routes_up(&setup.blocks, WIREGUARD_STANDBY_METRIC, direct.mtu)?;
-        }
-        Ok(())
+        })
     }
 
     /// Removes the pair's peer and routes, leaving the carriage alone to

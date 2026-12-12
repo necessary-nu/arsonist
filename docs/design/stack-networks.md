@@ -382,13 +382,25 @@ In detail:
   once a handshake has completed: a host whose WireGuard cannot get
   through costs the carriage nothing.
 - **Routes.** `arsmesh0` carries every other host's blocks at metric 20.
-  From when the peer is added, its blocks are also routed to `arswg0` at
-  metric 30, never used to send but enough for the firewall's reverse-path
-  check to pass what the peer sends over WireGuard before this host has
-  switched too; once WireGuard carries the pair, at metric 10, which wins.
-  Falling back removes both, leaving the carriage's in place, and
-  reloading the firewall, which rewrites the metric-20 routes, never
-  touches them.
+  Once WireGuard carries the pair, the peer's blocks are also routed to
+  `arswg0` at metric 10, which wins. Falling back removes that route,
+  leaving the carriage's in place, and reloading the firewall, which
+  rewrites the metric-20 routes, never touches it. Each host moves its
+  routes when it sees the switch, the two up to a tick (100 ms) apart, so
+  meanwhile, switching in or falling back, one host sends over WireGuard
+  while the other sends over the carriage. The firewall therefore passes
+  a peer's packet on either device when its source is routed to either.
+  Each device takes from a peer only sources in the peer's blocks: the
+  carriage checks each packet, and WireGuard allows only those. A check
+  tied to the arrival device, as nft's `fib saddr . iif` is, sees only
+  the best route back: on a veth, with 1000 datagrams a second each way,
+  it dropped in each direction whatever was sent between the two hosts'
+  moves (up to 103 ms of it, switching in or falling back), and a
+  standby route to `arswg0` at metric 30, behind the carriage's, passed
+  none of it. Passing either device, nothing was lost switching in (12
+  runs, the hosts up to 79 ms apart), nor in the direction WireGuard still
+  carried when it failed one way (6 runs, up to 100 ms apart), nor from
+  the first host to leave when it failed both ways.
 - **Back to the carriage**, removing the peer and its routes:
   - at once (within 100 ms) when the connection closes, the selected path
     is no longer direct or carries 1472 bytes or less, or the peer comes
@@ -488,10 +500,13 @@ In detail:
   under both.
 - **Firewall.** Every rule that names `arsmesh0` names `arswg0` with it, as
   one set: the isolation drops (only to and from members' taps, sources
-  routed back through it and outside this host's blocks, destinations in
+  routed to either device and outside this host's blocks, destinations in
   them, the same network on both sides), the input drop, served ports'
   sources, links leaving the host, the MSS clamp, the IPv6 drops and the
-  slot firewall's. No peer can use the host as a router through either.
+  slot firewall's. The stack table's check that a packet for a unit's tap
+  arrived where its source routes back to spares both devices, which the
+  isolation drops check instead (see Routes). No peer can use the host as
+  a router through either.
 - **Status.** Each peer in `status.json` has `link`, `carriage` or
   `wireguard`, from the link the carriage holds for it, and the file's
   `wireguard` gives the device, port and MTU, or why there is none.

@@ -558,12 +558,11 @@ echo "== every layer of a check, and each layer alone"
 layers "a member's spoofed source into another's flow" \
     "$st sources::fib saddr . iif oif missing drop" \
     "$st sources::iifname . ip saddr != {" \
-    "$st forward::oifname \"arsvc*\" fib saddr . iif oif missing drop" \
+    "$st forward::fib saddr . iif oif missing drop" \
     -- injected
 layers "arson-2 sending as this host's member" \
-    "$st forward::iifname \"arsmesh0\" fib saddr . iif oif missing drop" \
+    "$st forward::fib saddr oifname != {" \
     "$st forward::iifname \"arsmesh0\" ip saddr {" \
-    "$st forward::oifname \"arsvc*\" fib saddr . iif oif missing drop" \
     -- spoofing "$remote" 10.77.0.2 \
     dropped "$remote" "arson-2 as server -> fdb:4500/udp" fdb "udp 4500 from 10.77.0.2" \
     udp 10.77.0.1 4500 --source 10.77.0.2

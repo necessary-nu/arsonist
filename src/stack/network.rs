@@ -20,9 +20,9 @@ use super::config::Stacks;
 use super::file::{NetworkMode, Stack, UnitKind};
 use super::host::{MESH_DEVICE, WIREGUARD_DEVICE, is_mesh_device};
 use super::networks::{
-    MemberRules, NetworkRules, RemoteMembers, local_members, member_rules, mesh_mss_chain,
-    network_chains, network_forward_rules, network_input_rules, network_isolation_rules,
-    network_rules, remote_members, subnets, sync_routes,
+    MemberRules, NetworkRules, RemoteMembers, local_members, member_rules, mesh_devices,
+    mesh_mss_chain, network_chains, network_forward_rules, network_input_rules,
+    network_isolation_rules, network_rules, remote_members, subnets, sync_routes,
 };
 use super::port::{PortProto, Protocol, Publish};
 use super::{StacksLock, registration};
@@ -333,7 +333,9 @@ fn egress_rules(
 /// to a unit whose tap is down is not routed out of the uplink), and
 /// anything a unit receives comes in where its source routes back to, so
 /// that no one outside can inject into a unit's connections under a unit's,
-/// slot's or client's address. The networks' isolation holds as absolutely.
+/// slot's or client's address. The networks' isolation holds as absolutely,
+/// and checks instead what the mesh's devices bring, whose sources may
+/// route back through either device.
 /// Then replies; then networks, which keep their addresses to themselves;
 /// then links and published ports; then egress; then nothing else to or
 /// from a unit's tap.
@@ -346,10 +348,11 @@ fn forward_rules(
     networks: &[NetworkRules],
     units: &[UnitRules],
 ) -> String {
+    let mesh = mesh_devices();
     format!(
         r#"    ip saddr {subnet} iifname != "{TAP_PREFIX}*" drop
     ip daddr {subnet} oifname != "{TAP_PREFIX}*" drop
-    oifname "{TAP_PREFIX}*" fib saddr . iif oif missing drop
+    oifname "{TAP_PREFIX}*" iifname != {mesh} fib saddr . iif oif missing drop
 {}    iifname "{TAP_PREFIX}*" ct state established,related accept
     oifname "{TAP_PREFIX}*" ct state established,related accept
 {}{}{}{}    iifname "{TAP_PREFIX}*" drop
@@ -628,7 +631,7 @@ mod tests {
             [
                 r#"ip saddr 172.31.0.0/24 iifname != "arsvc*" drop"#,
                 r#"ip daddr 172.31.0.0/24 oifname != "arsvc*" drop"#,
-                r#"oifname "arsvc*" fib saddr . iif oif missing drop"#,
+                r#"oifname "arsvc*" iifname != { "arsmesh0", "arswg0" } fib saddr . iif oif missing drop"#,
                 r#"iifname { "arsmesh0", "arswg0" } drop"#,
                 r#"oifname { "arsmesh0", "arswg0" } drop"#,
                 r#"iifname "arsvc*" ct state established,related accept"#,

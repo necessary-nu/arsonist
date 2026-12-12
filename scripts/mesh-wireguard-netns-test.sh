@@ -266,6 +266,27 @@ check expect "stack network down refuses while arswg0 exists" "mesh's devices st
 
 # [spec:ars:req:network.wireguard/test]
 # [spec:ars:req:network.isolation/test]
+echo "== a peer's packets on either device, as while the pair switches"
+# Each host moves its routes when it sees the switch. Take hB's back, as
+# before it has seen it: what hA sends arrives at hB on arswg0, where hB's
+# best route back is arsmesh0, and hB's answer arrives at hA on arsmesh0,
+# where hA's is arswg0.
+in_ns "$hB" ip route del 10.77.0.0/28 dev arswg0 metric 10
+check expect "hA routes uB to arswg0" "^10.77.0.18 dev arswg0 " \
+    sh -c "nsenter --target $hA --net --mount ip -4 route get 10.77.0.18 | head -1"
+check expect "hB routes uA to arsmesh0" "^10.77.0.2 dev arsmesh0 " \
+    sh -c "nsenter --target $hB --net --mount ip -4 route get 10.77.0.2 | head -1"
+sent_before=$(field 2 "peer['sent']")
+check expect "uA -> uB over WireGuard, and back over the carriage" "^u2 saw 10.77.0.2$" \
+    send 1 udp 10.77.0.18 4500 --tag mixed
+check expect "uB -> uA over the carriage, and back over WireGuard" "^u1 saw 10.77.0.18$" \
+    send 2 udp 10.77.0.2 4500 --tag mixed
+carriage_sent() { [ "$(field 2 "peer['sent']")" -ge "$1" ]; }
+check soon "hB's carriage carried both" 3 carriage_sent $((sent_before + 2))
+in_ns "$hB" ip route add 10.77.0.0/28 dev arswg0 metric 10 mtu 8920
+
+# [spec:ars:req:network.wireguard/test]
+# [spec:ars:req:network.isolation/test]
 echo "== what WireGuard and the firewall refuse from a peer"
 # hB's host sends into arswg0 itself, as a peer that does not play by the
 # rules could: from an address of its own block that no member holds, and
