@@ -2714,6 +2714,7 @@ children (
                 title "Run arsonist under the Windows service control manager"
                 kind @fix
                 deps (arrowslit.state-dir-acl)
+                sealed true
                 log (
                     {
                         at 2026-12-12T13:49:54.519170843Z
@@ -2727,6 +2728,13 @@ children (
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-12T15:04:38.824073567Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }
