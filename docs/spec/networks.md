@@ -24,6 +24,12 @@ and why.
 > EndpointIds its `[mesh.hosts]` lists, each under the one name it is
 > listed with.
 
+> [spec:ars:req:mesh.hello]
+> When two hosts connect, each MUST ignore any line of the other's hello
+> whose first word it does not know, so that hosts running different
+> versions still connect, and MUST refuse a hello that repeats a line it
+> knows or gets one wrong.
+
 > [spec:ars:def:mesh.addresses]
 > `[mesh.addresses]` lists, for hosts in `[mesh.hosts]`, the UDP addresses
 > at which each can be reached directly. With no relays, the mesh dials a

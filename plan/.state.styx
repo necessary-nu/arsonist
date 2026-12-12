@@ -106,6 +106,7 @@ rule_versions (
     {id images.versions.rootfs, version 1}
     {id mesh.addresses, version 0}
     {id mesh.check, version 0}
+    {id mesh.hello, version 0}
     {id mesh.key, version 0}
     {id mesh.membership, version 0}
     {id mesh.name, version 0}
@@ -312,6 +313,7 @@ derived_priorities (
     {id networks.firewall, priority 2, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.forks, priority 4, derived_at 2026-12-11T14:04:24.521903871Z}
     {id networks.guest, priority 5, derived_at 2026-12-10T16:45:04.082126956Z}
+    {id networks.hello-compat, priority 0, derived_at 2026-12-12T02:51:25.360239402Z}
     {id networks.mesh, priority 3, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.mesh-config-rules, priority 4, derived_at 2026-12-11T14:04:24.521903871Z}
     {id networks.names, priority 5, derived_at 2026-12-12T02:22:05.64633451Z}
@@ -1058,6 +1060,13 @@ impl_evidence (
         {impl_name main, rule network.guest}
     ), rule_versions_seen (
         {id network.guest, version 0}
+    )}
+    {id networks.hello-compat, covered_rules (
+        mesh.hello
+    ), covered_claims (
+        {impl_name main, rule mesh.hello}
+    ), rule_versions_seen (
+        {id mesh.hello, version 0}
     )}
     {id networks.mesh, covered_rules (
         mesh.key

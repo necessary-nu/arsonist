@@ -60,6 +60,7 @@ impl Hello {
         text.into_bytes()
     }
 
+    // [spec:ars:req:mesh.hello]
     pub fn decode(bytes: &[u8]) -> Result<Hello> {
         if bytes.len() > MAX_HELLO {
             bail!("a hello of {} bytes is too long", bytes.len());
@@ -75,31 +76,49 @@ impl Hello {
             .and_then(unhex::<8>)
             .map(u64::from_be_bytes)
             .context("a hello names its boot")?;
-        let mut lines = lines.peekable();
-        let wireguard = match lines.next_if(|l| l.starts_with("wireguard ")) {
+        let mut wireguard_line = None;
+        let mut networks: Vec<(String, [u8; 32])> = vec![];
+        for line in lines {
+            match line.split(' ').next() {
+                Some("wireguard") => {
+                    if wireguard_line.replace(line).is_some() {
+                        bail!("a hello offers WireGuard twice");
+                    }
+                }
+                Some("network") => {
+                    let (name, digest) =
+                        network(line).with_context(|| format!("a hello line {line:?}"))?;
+                    if networks.iter().any(|(n, _)| *n == name) {
+                        bail!("a hello offers network {name} twice");
+                    }
+                    networks.push((name, digest));
+                }
+                // A line a later version added: this host has no use for it,
+                // and refusing it would cut the two hosts off from each other
+                // until both run the same version.
+                _ => {}
+            }
+        }
+        let wireguard = match wireguard_line {
             Some(line) => Some(wireguard(line).with_context(|| format!("a hello line {line:?}"))?),
             None => None,
         };
-        let mut networks: Vec<(String, [u8; 32])> = vec![];
-        for line in lines {
-            let mut words = line.split(' ');
-            let parsed = match (words.next(), words.next(), words.next(), words.next()) {
-                (Some("network"), Some(name), Some(digest), None) if !name.is_empty() => {
-                    unhex::<32>(digest).map(|d| (name.to_string(), d))
-                }
-                _ => None,
-            };
-            let (name, digest) = parsed.with_context(|| format!("a hello line {line:?}"))?;
-            if networks.iter().any(|(n, _)| *n == name) {
-                bail!("a hello offers network {name} twice");
-            }
-            networks.push((name, digest));
-        }
         Ok(Hello {
             boot,
             wireguard,
             networks,
         })
+    }
+}
+
+/// `network NAME DIGEST`: a network this host defines, and its digest in hex.
+fn network(line: &str) -> Option<(String, [u8; 32])> {
+    let mut words = line.split(' ');
+    match (words.next(), words.next(), words.next(), words.next()) {
+        (Some("network"), Some(name), Some(digest), None) if !name.is_empty() => {
+            unhex::<32>(digest).map(|d| (name.to_string(), d))
+        }
+        _ => None,
     }
 }
 
@@ -177,3 +196,28 @@ pub fn agree(ours: &[(String, [u8; 32])], theirs: &[(String, [u8; 32])]) -> Agre
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod compat_tests {
+    use super::*;
+
+    // [spec:ars:req:mesh.hello/test]
+    #[test]
+    fn lines_from_later_versions_are_ignored() {
+        let hello = Hello {
+            boot: 7,
+            wireguard: Some(WireGuard {
+                public_key: [0xab; 32],
+                port: 7844,
+            }),
+            networks: vec![("fdb".into(), [1; 32]), ("garage".into(), [2; 32])],
+        };
+        let text = String::from_utf8(hello.encode()).unwrap();
+        // The networks before the WireGuard line, with lines no version knows
+        // around them.
+        let (head, networks) = text.split_at(text.find("network ").unwrap());
+        let (start, wireguard) = head.split_at(head.find("wireguard ").unwrap());
+        let later = format!("{start}extra 1 2\n{networks}net fdb\n{wireguard}");
+        assert_eq!(Hello::decode(later.as_bytes()).unwrap(), hello);
+    }
+}

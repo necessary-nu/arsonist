@@ -27,6 +27,7 @@ fn hellos_round_trip() {
     assert_eq!(Hello::decode(&empty.encode()).unwrap(), empty);
 }
 
+// [spec:ars:req:mesh.hello/test]
 #[test]
 fn malformed_hellos_are_refused() {
     let good = String::from_utf8(
@@ -46,10 +47,9 @@ fn malformed_hellos_are_refused() {
         good.replace(&digest, &digest[2..]),
         good.replace(&digest, &digest.to_uppercase().replace('0', "A")),
         good.replace("network fdb", "network  fdb"),
-        good.replace("network fdb", "net fdb"),
         format!("{good}network fdb {digest}\n"),
-        format!("{good}extra\n"),
         format!("{good}network x {digest} y\n"),
+        format!("{good}network\n"),
         String::new(),
     ];
     for text in cases {
@@ -85,9 +85,8 @@ fn hellos_carry_the_wireguard_key_and_port() {
         text.replace(&line, &format!("wireguard {key}\n")),
         text.replace(&line, &format!("wireguard {key} 7844 x\n")),
         text.replace(&line, &format!("wireguard  {key} 7844\n")),
-        // Only once, and only before the networks.
+        // Only once.
         format!("{text}{line}"),
-        text.replace(&line, "") + &line,
     ];
     for case in cases {
         assert!(Hello::decode(case.as_bytes()).is_err(), "{case:?}");

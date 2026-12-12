@@ -4351,6 +4351,15 @@ children (
                     }
                 )
             }
+
+            {
+                id networks.hello-compat
+                title "Let hosts of different versions connect by ignoring unknown hello lines"
+                kind @fix
+                implements {
+                    main ([spec:ars:req:mesh.hello])
+                }
+            }
         )
     }
 
