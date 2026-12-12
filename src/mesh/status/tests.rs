@@ -14,6 +14,7 @@ fn status() -> Status {
             mtu: Some(8920),
             unavailable: None,
         },
+        warnings: Mutex::default(),
         tally: Arc::default(),
         peers: vec![PeerStatus {
             name: "arson-2".into(),
@@ -120,4 +121,15 @@ fn the_status_file_names_each_peers_link() {
         v["wireguard"],
         serde_json::json!({"unavailable": "the wireguard kernel module is not loaded"})
     );
+}
+
+// [spec:ars:req:mesh.status/test]
+#[test]
+fn the_status_file_carries_the_hosts_warnings() {
+    let s = status();
+    let v: serde_json::Value = serde_json::from_str(&s.json()).unwrap();
+    assert!(v.get("warnings").is_none(), "{v}");
+    s.warnings.lock().unwrap().push("all is 1".into());
+    let v: serde_json::Value = serde_json::from_str(&s.json()).unwrap();
+    assert_eq!(v["warnings"], serde_json::json!(["all is 1"]));
 }

@@ -1,16 +1,17 @@
 //! The systemd units that run arsonist on a host.
 
 use std::fs::{self, DirBuilder};
+use std::io::ErrorKind;
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::cmd::Cmd;
 use crate::config::{Config, Mesh};
 use crate::info;
-use crate::stack::host::WIREGUARD_DEVICE;
+use crate::stack::host::{MESH_DEVICES, WIREGUARD_DEVICE};
 
 pub const UNIT_DIR: &str = "/etc/systemd/system";
 pub const WANTS_DIR: &str = "/etc/systemd/system/multi-user.target.wants";
@@ -20,6 +21,12 @@ const IMAGES_TIMER: &str = "arsonist-images.timer";
 const SERVE_UNIT: &str = "arsonist-serve.service";
 pub const STACK_NETWORK_UNIT: &str = "arsonist-stack-network.service";
 const MESH_UNIT: &str = "arsonist-mesh.service";
+/// Where `arsonist install` keeps the mesh devices' kernel settings. A
+/// file in /etc replaces one of the same name under /run or /usr/lib, and
+/// among files that set the same key the one whose name sorts last wins:
+/// 90 sorts after the vendors' files, 50-default.conf among them.
+pub const SYSCTL_DIR: &str = "/etc/sysctl.d";
+pub const MESH_SYSCTL: &str = "90-arsonist-mesh.conf";
 /// What systemd's ProtectHome= and PrivateTmp= hide.
 const HOMES: [&str; 3] = ["/home", "/root", "/run/user"];
 const TMPS: [&str; 2] = ["/tmp", "/var/tmp"];
@@ -224,8 +231,8 @@ ProtectSystem=strict
 ReadWritePaths={}
 ProtectHome={home}
 PrivateTmp={tmp}
-# Not ProtectKernelTunables=: the mesh turns IPv6 off on its device in
-# /proc/sys.
+# Not ProtectKernelTunables=: the mesh turns IPv6 and the kernel's
+# reverse-path filter off on its devices in /proc/sys.
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
@@ -265,9 +272,54 @@ pub fn host_units(exe: &Path, config_path: &Path, config: &Config) -> Vec<(&'sta
     units
 }
 
+/// The sysctl.d file that keeps the kernel's reverse-path filter off the
+/// mesh's devices. systemd's 50-default.conf sets
+/// `net.ipv4.conf.*.rp_filter = 2`, and udev applies it to each device as
+/// it appears, after the mesh has made it. A key named outright keeps its
+/// device out of every glob, in whichever file the glob is (sysctl.d(5)),
+/// so udev writes 0 there instead.
+// [spec:ars:req:network.wireguard]
+pub fn render_mesh_sysctl() -> String {
+    let mut text = String::from(
+        "# Written by `arsonist install` on a host with [mesh], and removed without it.
+# The mesh's devices carry no IPv4 address, so the kernel's reverse-path
+# filter drops a peer's packets on the one its routes do not name, as they
+# do while the pair moves between the two. The stack firewall checks their
+# sources instead, and the mesh writes 0 here itself; this keeps udev from
+# writing systemd's net.ipv4.conf.*.rp_filter = 2 over it.
+",
+    );
+    for device in MESH_DEVICES {
+        text.push_str(&format!("net.ipv4.conf.{device}.rp_filter = 0\n"));
+    }
+    text
+}
+
+/// Writes the mesh devices' sysctl.d file into `dir` when the host has
+/// `[mesh]`, before the mesh starts and makes them, or removes it when it
+/// has not.
+// [spec:ars:req:network.wireguard]
+fn reconcile_mesh_sysctl(dir: &Path, config: &Config) -> Result<()> {
+    let path = dir.join(MESH_SYSCTL);
+    if config.mesh.is_some() {
+        fs::create_dir_all(dir)?;
+        fs::write(&path, render_mesh_sysctl())
+            .with_context(|| format!("writing {}", path.display()))?;
+        info!("wrote {}", path.display());
+        return Ok(());
+    }
+    match fs::remove_file(&path) {
+        Ok(()) => info!("removed {}", path.display()),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
+    }
+    Ok(())
+}
+
 /// Enables and starts the mesh when the host has `[mesh]`, or stops and
 /// removes its unit when it has not.
 fn reconcile_mesh(config: &Config) -> Result<()> {
+    reconcile_mesh_sysctl(Path::new(SYSCTL_DIR), config)?;
     if config.mesh.is_some() {
         let mut dir = DirBuilder::new();
         dir.recursive(true);
@@ -481,6 +533,41 @@ mod tests {
             unit.contains("\nPrivateTmp=no\n"),
             "the config is under /tmp"
         );
+    }
+
+    // [spec:ars:req:network.wireguard/test]
+    #[test]
+    fn mesh_sysctl_names_both_devices_outright() {
+        let text = render_mesh_sysctl();
+        let keys: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(
+            keys,
+            [
+                "net.ipv4.conf.arsmesh0.rp_filter = 0",
+                "net.ipv4.conf.arswg0.rp_filter = 0"
+            ]
+        );
+        assert!(MESH_SYSCTL.ends_with(".conf"), "systemd reads only .conf");
+        assert!(MESH_SYSCTL > "50-default.conf", "sorts after systemd's own");
+    }
+
+    // [spec:ars:req:network.wireguard/test]
+    #[cfg(unix)]
+    #[test]
+    fn install_writes_mesh_sysctl_and_removes_it() {
+        let dir = crate::stack::testing::temp_dir("mesh-sysctl").join("sysctl.d");
+        let config = crate::stack::testing::network_host("");
+        reconcile_mesh_sysctl(&dir, &config).unwrap();
+        let path = dir.join(MESH_SYSCTL);
+        assert_eq!(fs::read_to_string(&path).unwrap(), render_mesh_sysctl());
+        let other = dir.join("50-other.conf");
+        fs::write(&other, "kernel.x = 1\n").unwrap();
+        let mut plain = crate::stack::testing::network_host("");
+        plain.mesh = None;
+        reconcile_mesh_sysctl(&dir, &plain).unwrap();
+        assert!(!path.exists(), "a host without [mesh] keeps no file");
+        assert!(other.exists(), "and only arsonist's goes");
+        reconcile_mesh_sysctl(&dir, &plain).unwrap();
     }
 
     // [spec:ars:req:stack.network.rules/test]

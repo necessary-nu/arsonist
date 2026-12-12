@@ -23,6 +23,7 @@ use super::key;
 use super::link::Links;
 use super::peers::Peers;
 use super::registered;
+use super::reverse_path::Hold;
 use super::status::{PeerStatus, Status, WireGuardStatus, status_file};
 use super::switch::Switch;
 use super::table::Table;
@@ -264,6 +265,7 @@ fn status(
         device_mtu,
         uso,
         wireguard: wireguard_status(wg),
+        warnings: Mutex::default(),
         tally: Arc::default(),
         peers: table
             .peers
@@ -398,6 +400,7 @@ async fn serve(
         })?;
     let path = status_file(&config.state_dir);
     let mut tick = tokio::time::interval(STATUS_INTERVAL);
+    let mut reverse_path = Hold::new(wg.is_ok());
     let (mut term, mut int) = (
         signal(SignalKind::terminate())?,
         signal(SignalKind::interrupt())?,
@@ -411,6 +414,8 @@ async fn serve(
                 _ => Err(anyhow::anyhow!("the mesh's sender stopped")),
             },
             _ = tick.tick() => {
+                *status.warnings.lock().expect("status lock") =
+                    reverse_path.check().into_iter().collect();
                 if let Err(e) = status.write(&path) {
                     warn!("mesh: {e:#}");
                 }

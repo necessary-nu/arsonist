@@ -20,6 +20,9 @@
 #   uA: unit of hA on arsvc1, 172.31.0.6, member uA.arson-1 10.77.0.2 of fdb
 #   uB: unit of hB on arsvc0, 172.31.0.2, member uB.arson-2 10.77.0.18 of fdb
 #   fdb 10.77.0.0/24 direct: arson-1 .0/28, arson-2 .16/28
+#
+# hA and hB start with the reverse-path filter as Debian 13 sets a host
+# up, with udev emulated: see debian_rp_filter.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -110,12 +113,41 @@ soon() {
     fi
 }
 
+# debian_rp_filter NS LOG: the reverse-path filter in host namespace NS
+# as on Debian 13. systemd's 50-default.conf sets rp_filter 2 on default,
+# so on each device as the kernel makes it, and on every device there is
+# but all, which stays 0; and udev's 99-systemd.rules runs systemd-sysctl
+# on each new device, which writes 2 there again some time after it
+# appears. Emulated: 0.2 s after, past the 0 the mesh writes as it brings
+# its devices up, logging each device and when to LOG.
+debian_rp_filter() {
+    in_ns "$1" sh -c 'echo 2 >/proc/sys/net/ipv4/conf/default/rp_filter
+        for f in /proc/sys/net/ipv4/conf/*/rp_filter; do
+            case $f in */all/*) ;; *) echo 2 >"$f" ;; esac
+        done'
+    nsenter --target "$1" --net --mount -- bash -c '
+        seen=" $(ip -o link | cut -d: -f1 | tr "\n" " ")"
+        ip -o monitor link | while read -r index name _; do
+            index=${index%:}
+            case "$index $seen " in Deleted\ * | *" $index "*) continue ;; esac
+            seen="$seen $index"
+            name=${name%:}
+            name=${name%%@*}
+            (sleep 0.2
+                echo 2 >"/proc/sys/net/ipv4/conf/$name/rp_filter" 2>/dev/null &&
+                echo "$(date +%s.%N) $name" >>"$0") &
+        done' "$2" </dev/null >/dev/null 2>&1 &
+}
+
 newns hA
 newns hB
 newns uA
 newns uB
 hosts=("" "$hA" "$hB")
 units=("" "$uA" "$uB")
+mkdir -p "$work/h1" "$work/h2"
+debian_rp_filter "$hA" "$work/h1/udev.log"
+debian_rp_filter "$hB" "$work/h2/udev.log"
 pair "$hA" eth0 192.168.70.1/24 "$hB" eth0 192.168.70.2/24 9000
 pair "$hA" arsvc1 172.31.0.5/30 "$uA" eth0 172.31.0.6/30 9000
 pair "$hB" arsvc0 172.31.0.1/30 "$uB" eth0 172.31.0.2/30 9000
@@ -265,6 +297,46 @@ check expect "stack network down refuses while arswg0 exists" "mesh's devices st
     arsonist 1 stack network down
 
 # [spec:ars:req:network.wireguard/test]
+echo "== the kernel's reverse-path filter on the mesh's devices"
+# rp_filters N DEVICE...: host N's rp_filter on each DEVICE.
+rp_filters() {
+    local n=$1 dev out=()
+    shift
+    for dev in "$@"; do out+=("$(in_ns "${hosts[n]}" cat "/proc/sys/net/ipv4/conf/$dev/rp_filter")"); done
+    echo "${out[*]}"
+}
+check expect "hA is set up as Debian sets a host up: 2 on default and eth0, all left at 0" "^2 2 0$" \
+    rp_filters 1 default eth0 all
+for n in 1 2; do
+    check expect "udev, emulated, wrote 2 on h$n's arsmesh0 and arswg0 after the mesh made them" \
+        "^arsmesh0 arswg0 $" sh -c "cut -d' ' -f2 '$work/h$n/udev.log' | grep '^ars[mw]' | sort | tr '\n' ' '"
+    check expect "the mesh runs both with rp_filter 0" "^0 0$" rp_filters "$n" arsmesh0 arswg0
+    check expect "having put udev's 2 back to 0 on both" "^2$" \
+        grep -cE "mesh: ars(mesh|wg)0's rp_filter was 2, set back to 0" "$work/h$n/mesh.log"
+done
+# Written again at moments spread over the second between status writes,
+# as `sysctl --system` or a late udev would, 2 lasts until the next.
+restored() {
+    in_ns "$hA" python3 -I -c '
+import random, time
+path = "/proc/sys/net/ipv4/conf/arswg0/rp_filter"
+took = []
+for _ in range(10):
+    time.sleep(random.uniform(0, 1))
+    with open(path, "w") as f:
+        f.write("2")
+    start = time.monotonic()
+    while open(path).read().strip() != "0" and time.monotonic() - start < 3:
+        time.sleep(0.002)
+    took.append((time.monotonic() - start) * 1000)
+took.sort()
+print("ok" if took[-1] < 1100 else "slow",
+      f"{len(took)} times: {took[0]:.0f} ms at least, {took[len(took) // 2]:.0f} median, {took[-1]:.0f} at most")
+'
+}
+check expect "2 written on hA's arswg0 again is back to 0 within a second" "^ok " restored
+
+# [spec:ars:req:network.wireguard/test]
 # [spec:ars:req:network.isolation/test]
 echo "== a peer's packets on either device, as while the pair switches"
 # Each host moves its routes when it sees the switch. Take hB's back, as
@@ -283,6 +355,22 @@ check expect "uB -> uA over the carriage, and back over WireGuard" "^u1 saw 10.7
     send 2 udp 10.77.0.2 4500 --tag mixed
 carriage_sent() { [ "$(field 2 "peer['sent']")" -ge "$1" ]; }
 check soon "hB's carriage carried both" 3 carriage_sent $((sent_before + 2))
+# The host's all.rp_filter, which the mesh leaves alone, overrides the
+# devices' 0.
+in_ns "$hB" sh -c 'echo 1 >/proc/sys/net/ipv4/conf/all/rp_filter'
+warned() { field 2 "s.get('warnings', [])" | grep -q "net.ipv4.conf.all.rp_filter is 1, "; }
+check soon "with all.rp_filter 1 at hB, hB's status warns of it" 3 warned
+status_warning() { arsonist 2 mesh status | sed -n 2p; }
+check expect "as mesh status does" "^warning: net.ipv4.conf.all.rp_filter is 1, .*while the pair moves" \
+    status_warning
+check expect "and its log" "mesh: net.ipv4.conf.all.rp_filter is 1, which overrides the 0" cat "$work/h2/mesh.log"
+check expect "rightly: uA -> uB over WireGuard, where hB routes uA to arsmesh0, is lost" "^silent$" \
+    send 1 udp 10.77.0.18 4500 --tag strict --timeout 1
+check expect "the mesh left all at 1" "^1$" rp_filters 2 all
+in_ns "$hB" sh -c 'echo 0 >/proc/sys/net/ipv4/conf/all/rp_filter'
+unwarned() { ! warned; }
+check soon "at 0 again, the warning goes" 3 unwarned
+check expect "and uA -> uB gets through" "^u2 saw 10.77.0.2$" send 1 udp 10.77.0.18 4500 --tag loose
 in_ns "$hB" ip route add 10.77.0.0/28 dev arswg0 metric 10 mtu 8920
 
 # [spec:ars:req:network.wireguard/test]

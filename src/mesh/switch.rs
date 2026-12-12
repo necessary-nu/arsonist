@@ -27,6 +27,7 @@ use super::hello::WireGuard;
 use super::link::IrohLink;
 use super::liveness::{ANSWER_EVERY, MISSES, Probe, Signal, Step};
 use super::peers::Peers;
+use super::reverse_path;
 use super::wireguard::netlink::{self, PeerConfig};
 use super::wireguard::{
     DEVICE, Device, KEEPALIVE_TIMEOUT, REKEY_AFTER_TIME, REKEY_TIMEOUT, route_mtu,
@@ -670,6 +671,7 @@ impl Switch {
             blocks: self.blocks(peer, link),
             link: link.clone(),
         });
+        reverse_path::settle();
         self.device.set_peer(&PeerConfig {
             public_key: setup.public_key,
             endpoint,

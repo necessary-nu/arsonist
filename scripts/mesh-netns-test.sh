@@ -42,6 +42,9 @@
 #         names: db for u3.arson-3, which u1 links by that name alone
 #   spare 10.79.0.0/24 arson-1 .0/28 (direct), arson-3 .32/28 (any on h3: they disagree)
 #   logs  10.78.0.0/24 any: arson-2 .16/28, arson-4 .48/28
+#
+# h1, h2 and h3 start with the reverse-path filter as Debian 13 sets a
+# host up, with udev emulated: see debian_rp_filter.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -133,6 +136,32 @@ soon() {
     fi
 }
 
+# debian_rp_filter NS LOG: the reverse-path filter in host namespace NS
+# as on Debian 13. systemd's 50-default.conf sets rp_filter 2 on default,
+# so on each device as the kernel makes it, and on every device there is
+# but all, which stays 0; and udev's 99-systemd.rules runs systemd-sysctl
+# on each new device, which writes 2 there again some time after it
+# appears. Emulated: 0.2 s after, past the 0 the mesh writes as it brings
+# its devices up, logging each device and when to LOG.
+debian_rp_filter() {
+    in_ns "$1" sh -c 'echo 2 >/proc/sys/net/ipv4/conf/default/rp_filter
+        for f in /proc/sys/net/ipv4/conf/*/rp_filter; do
+            case $f in */all/*) ;; *) echo 2 >"$f" ;; esac
+        done'
+    nsenter --target "$1" --net --mount -- bash -c '
+        seen=" $(ip -o link | cut -d: -f1 | tr "\n" " ")"
+        ip -o monitor link | while read -r index name _; do
+            index=${index%:}
+            case "$index $seen " in Deleted\ * | *" $index "*) continue ;; esac
+            seen="$seen $index"
+            name=${name%:}
+            name=${name%%@*}
+            (sleep 0.2
+                echo 2 >"/proc/sys/net/ipv4/conf/$name/rp_filter" 2>/dev/null &&
+                echo "$(date +%s.%N) $name" >>"$0") &
+        done' "$2" </dev/null >/dev/null 2>&1 &
+}
+
 newns h1
 newns h2
 newns h3
@@ -143,6 +172,10 @@ newns u2
 newns u3
 hosts=("" "$h1" "$h2" "$h3")
 units=("" "$u1" "$u2" "$u3")
+for n in 1 2 3; do
+    mkdir -p "$work/h$n"
+    debian_rp_filter "${hosts[n]}" "$work/h$n/udev.log"
+done
 
 pair "$h1" eth0 192.168.50.1/24 "$h2" eth0 192.168.50.2/24
 # A path narrower than the uplinks at both ends: each host derives the full
@@ -446,6 +479,18 @@ check expect "and TCP and UDP segmentation offload with checksums" \
     "tx-checksumming: on .*tcp-segmentation-offload: on .*tx-udp-segmentation: on" offloads
 check expect "stack network down refuses while arsmesh0 and arswg0 exist" \
     "mesh's devices still exist \(.*arsmesh0, arswg0" arsonist 1 stack network down
+# [spec:ars:req:network.wireguard/test]
+# zeroed N: udev, emulated, has written 2 on host N's arsmesh0 since the
+# mesh made it, and the mesh's devices there have rp_filter 0 again.
+zeroed() {
+    grep -q " arsmesh0$" "$work/h$1/udev.log" && [ "$(in_ns "${hosts[$1]}" sh -c '
+        for d in arsmesh0 arswg0; do
+            [ ! -e /proc/sys/net/ipv4/conf/$d ] || cat /proc/sys/net/ipv4/conf/$d/rp_filter
+        done' | sort -u)" = 0 ]
+}
+for n in 1 2 3; do
+    check soon "h$n's mesh runs its devices with rp_filter 0, over the 2 udev writes after" 5 zeroed "$n"
+done
 
 # [spec:ars:req:mesh.membership/test]
 # [spec:ars:req:network.agreement+1/test]

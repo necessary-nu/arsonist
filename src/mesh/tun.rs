@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
+use super::reverse_path;
 use crate::cmd::Cmd;
 
 const IFF_TUN: libc::c_short = 0x0001;
@@ -136,11 +137,13 @@ impl Tun {
 
 /// Brings `name` up at `mtu`, with no IPv6 of its own: networks are IPv4,
 /// and a link-local address would only send router solicitations into it.
+/// The kernel's reverse-path filter is off on it ([`super::reverse_path`]).
 pub fn bring_up(name: &str, mtu: u32) -> Result<()> {
     let ipv6 = format!("/proc/sys/net/ipv6/conf/{name}/disable_ipv6");
     if fs::exists(&ipv6).unwrap_or(false) {
         fs::write(&ipv6, "1").with_context(|| format!("writing {ipv6}"))?;
     }
+    reverse_path::turn_off(name)?;
     Cmd::new("ip")
         .args(["link", "set", "dev", name, "mtu", &mtu.to_string(), "up"])
         .run()?;

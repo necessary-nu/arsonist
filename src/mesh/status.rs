@@ -211,6 +211,8 @@ struct Report<'a> {
     device_mtu: u32,
     uso: bool,
     wireguard: &'a WireGuardStatus,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
     peers: Vec<PeerReport>,
     dropped: Vec<(String, u64)>,
 }
@@ -222,6 +224,8 @@ pub struct Status {
     pub device_mtu: u32,
     pub uso: bool,
     pub wireguard: WireGuardStatus,
+    /// What is wrong with the host for the mesh, as of the last look.
+    pub warnings: Mutex<Vec<String>>,
     /// Drops that belong to no peer.
     pub tally: Arc<Tally>,
     pub peers: Vec<PeerStatus>,
@@ -252,6 +256,7 @@ impl Status {
             device_mtu: self.device_mtu,
             uso: self.uso,
             wireguard: &self.wireguard,
+            warnings: self.warnings.lock().expect("status lock").clone(),
             peers,
             dropped: self.tally.report(),
         };

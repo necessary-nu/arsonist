@@ -499,6 +499,7 @@ assertions (
     {id windows-kvm.uvm-builder-fixes, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:21:36.13452374Z}
     {id networks.wireguard-liveness, kind @complete, author "brendan@necessary.nu", at 2026-12-12T06:46:55.948401115Z}
     {id networks.switch-reverse-path, kind @complete, author "brendan@necessary.nu", at 2026-12-12T07:47:55.036367886Z}
+    {id networks.mesh-rp-filter, kind @doing, author "brendan@necessary.nu", at 2026-12-12T07:50:25.705058062Z}
 )
 
 impl_evidence (

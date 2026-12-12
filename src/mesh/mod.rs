@@ -25,6 +25,7 @@ pub mod offload;
 pub mod packet;
 pub mod peers;
 pub mod registered;
+pub mod reverse_path;
 pub mod run;
 pub mod show;
 pub mod status;

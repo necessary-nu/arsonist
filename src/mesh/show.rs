@@ -31,6 +31,8 @@ struct View {
     id: String,
     device_mtu: u32,
     uso: bool,
+    /// What the mesh finds wrong with the host.
+    warnings: Vec<String>,
     peers: Vec<PeerView>,
     dropped: Vec<(String, u64)>,
 }
@@ -239,6 +241,9 @@ pub fn render(status: &Value, age: Duration, directory: &Saved) -> Result<String
     if age > STALE {
         text.push_str("the mesh has not rewritten its status since: it may be stuck\n");
     }
+    for warning in &view.warnings {
+        writeln!(text, "warning: {warning}").unwrap();
+    }
     for p in &view.peers {
         peer(&mut text, p, directory);
     }
@@ -277,6 +282,7 @@ mod tests {
             device_mtu: 1414,
             uso: true,
             wireguard: Default::default(),
+            warnings: Mutex::default(),
             tally: Arc::default(),
             peers: vec![peer("arson-2", "b2"), peer("arson-4", "d4")],
         };
@@ -374,6 +380,21 @@ mod tests {
         assert!(text.contains("3  a_new_reason"));
         let bare = render(&serde_json::json!({}), Duration::ZERO, &Saved::new()).unwrap();
         assert!(bare.contains("for no peer"));
+    }
+
+    // [spec:ars:req:mesh.status/test]
+    #[test]
+    fn status_shows_the_hosts_warnings() {
+        let mut status = written();
+        assert!(status.get("warnings").is_none(), "none written while none");
+        let text = render(&status, Duration::ZERO, &Saved::new()).unwrap();
+        assert!(!text.contains("warning:"));
+        status["warnings"] = serde_json::json!(["net.ipv4.conf.all.rp_filter is 1, so"]);
+        let text = render(&status, Duration::ZERO, &Saved::new()).unwrap();
+        assert_eq!(
+            text.lines().nth(1),
+            Some("warning: net.ipv4.conf.all.rp_filter is 1, so")
+        );
     }
 
     // [spec:ars:req:mesh.status/test]

@@ -389,7 +389,8 @@ In detail:
   routes when it sees the switch, the two up to a tick (100 ms) apart, so
   meanwhile, switching in or falling back, one host sends over WireGuard
   while the other sends over the carriage. The firewall therefore passes
-  a peer's packet on either device when its source is routed to either.
+  a peer's packet on either device when its source is routed to either,
+  and the kernel's own reverse-path filter is off on both (below).
   Each device takes from a peer only sources in the peer's blocks: the
   carriage checks each packet, and WireGuard allows only those. A check
   tied to the arrival device, as nft's `fib saddr . iif` is, sees only
@@ -507,9 +508,56 @@ In detail:
   arrived where its source routes back to spares both devices, which the
   isolation drops check instead (see Routes). No peer can use the host as
   a router through either.
+- **The kernel's reverse-path filter.** Neither device has an IPv4
+  address, and on such a device the kernel's `rp_filter`, strict (1) or
+  loose (2), drops a forwarded packet unless the best route back to its
+  source leaves by that same device: every packet a peer sends between
+  the two hosts' moves (see Routes). With 2 on an address-less device, 0
+  of 3 datagrams arriving where their source was not routed were
+  forwarded, against 3 of 3 with 0. The kernel applies the greater of the
+  device's value and `all`'s, and a Debian 13 host sets 2 on both devices:
+  systemd's `50-default.conf` sets `net.ipv4.conf.default.rp_filter = 2`
+  and `net.ipv4.conf.*.rp_filter = 2`, leaving `all` at 0, and udev's
+  `99-systemd.rules` runs `systemd-sysctl --prefix=/net/ipv4/conf/<device>`
+  on each device as it appears. The isolation drop of a source routed to
+  neither device takes the kernel's place, and each device takes from a
+  peer only its blocks, so both run with `rp_filter` 0:
+  - The mesh writes 0 as it brings each device up, and puts 0 back
+    wherever it finds another value, logging it: at each status write, a
+    second apart, and before it adds a peer to `arswg0`. udev's run comes
+    some time after the device appears, so without the file below it
+    lands after the mesh's write; and a pair can move into WireGuard
+    within a second or two of the meshes starting (1 to 3 s in the netns
+    harness), when the next status write may still be to come. Adding the
+    peer comes before anything it sends over WireGuard arrives, since
+    their handshake needs it, and before this host's routes move. In the
+    netns harnesses, with udev emulated 0.2 s after each device appears,
+    both devices were back at 0 by then; 2 written on `arswg0` at moments
+    spread over a second, once the pair was in WireGuard, lasted 52 to
+    996 ms (40 times in 4 runs, medians 278 to 692 ms).
+  - `arsonist install` writes `/etc/sysctl.d/90-arsonist-mesh.conf`, with
+    `net.ipv4.conf.arsmesh0.rp_filter = 0` and the same for `arswg0`, on a
+    host with `[mesh]`, before it starts the mesh, and removes it from one
+    without. A key named outright keeps its device out of every glob, in
+    whichever file the glob is (sysctl.d(5)), so udev, and
+    `systemd-sysctl` at boot, write 0 there. The host's own
+    `systemd-sysctl` (systemd 257), run in a network namespace on devices
+    of those names, did so whichever order the files came in, with udev's
+    `--prefix` and without, and against a glob of 1 in a file that sorts
+    later. Among files that set one key outright, the one whose name
+    sorts last wins, wherever it is, and a file in /etc replaces one of
+    the same name under /run or /usr/lib: 90 sorts after the vendors'
+    files.
+  - `all` is the host's, and the mesh leaves it alone. While it is not 0
+    on a host whose mesh has `arswg0`, the mesh warns in its log and in
+    `status.json`'s `warnings`, which `mesh status` shows, that the pair's
+    packets are lost while it moves between the two. A mesh without
+    WireGuard never moves a pair, and warns of nothing.
 - **Status.** Each peer in `status.json` has `link`, `carriage` or
   `wireguard`, from the link the carriage holds for it, and the file's
   `wireguard` gives the device, port and MTU, or why there is none.
+  `warnings` lists what the mesh finds wrong with the host, such as a
+  non-zero `all.rp_filter`.
 - **Without the module.** A host whose `/sys/module/wireguard` is absent
   (the module neither loaded nor built in) never asks the kernel for
   WireGuard, which would load it; it runs on the carriage alone, logs so
@@ -610,8 +658,11 @@ status` shows each peer's current path.
 
 `arsonist install` writes `arsonist-mesh.service`, which runs `arsonist
 mesh run`, when the configuration has `[mesh]`, with the stack firewall's
-`arsonist-stack-network.service` that it requires, and enables and starts
-both. Without `[mesh]` it stops, disables and removes the mesh's unit.
+`arsonist-stack-network.service` that it requires, and
+`/etc/sysctl.d/90-arsonist-mesh.conf`, which keeps the kernel's
+reverse-path filter off the mesh's devices (see Kernel WireGuard), and
+enables and starts both units. Without `[mesh]` it stops, disables and
+removes the mesh's unit, and removes the sysctl.d file.
 
 - It starts after `network-online.target`, host networking
   (`arsonist-network.service`) and the stack firewall, and requires the
@@ -631,10 +682,10 @@ both. Without `[mesh]` it stops, disables and removes the mesh's unit.
   `AF_NETLINK`, `AF_INET` and `AF_INET6` only, `@system-service` system
   calls, and `UMask=0077`. Without `CAP_DAC_OVERRIDE` it reads and writes
   only what root owns, as the configuration, key and state are. It keeps
-  `/proc/sys` writable (it turns IPv6 off on `arsmesh0` there), and has no
-  `PrivateDevices=`, which would hide the TUN device. A mesh path under a
-  home directory makes homes read-only instead of hidden, and one under
-  `/tmp` turns `PrivateTmp=` off.
+  `/proc/sys` writable (it turns IPv6 and the reverse-path filter off on
+  its devices there), and has no `PrivateDevices=`, which would hide the
+  TUN device. A mesh path under a home directory makes homes read-only
+  instead of hidden, and one under `/tmp` turns `PrivateTmp=` off.
 
 ### `arsonist mesh status`
 
@@ -664,9 +715,11 @@ what it queued less what was sent or dropped on a switch, counted while
 nothing waits in the buffer. Drops that belong to no peer (from the
 device: not IPv4, in no network, to the host's own block, from outside its
 block) are shown apart. Where the status names what carries a peer's
-packets (the iroh carriage or kernel WireGuard), it is shown too. `--json`
-prints the file with `age_secs` and each peer's `directory` counts added,
-and passes through fields it does not know.
+packets (the iroh carriage or kernel WireGuard), it is shown too, and
+each warning about the host, such as a non-zero `all.rp_filter`, on a line
+of its own under the first. `--json` prints the file with `age_secs` and
+each peer's `directory` counts added, and passes through fields it does
+not know.
 
 ### `arsonist mesh check <network>`
 
