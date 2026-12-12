@@ -4462,6 +4462,21 @@ children (
                     }
                 )
             }
+
+            {
+                id networks.wireguard-liveness
+                title "Tell the peer when a WireGuard pair falls back, and probe quiet peers"
+                kind @fix
+                deps (networks.wireguard-false-fallback)
+                log (
+                    {
+                        at 2026-12-12T04:56:40.120297812Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From networks.wireguard-false-fallback (a8bc0df): WireGuard's own timers make a healthy peer legitimately quiet for up to ~12 s (a one-way receiver answers only with its passive keepalive after KEEPALIVE_TIMEOUT, and either side's keepalives hold the other's back), so the silence bound became 15 s. Two consequences to fix: (1) when one side falls back it removes the peer, and the side still in WireGuard loses its traffic until its own 15 s bound fires; (2) a path that drops only WireGuard is detected only after 15 s. Proposed: when a pair leaves WireGuard, tell the peer at once over the iroh connection (an optional message, ignored by hosts that do not know it, per mesh.hello's spirit) so it moves its routes back in the same moment; and when a peer has been quiet for a few seconds, ask it over iroh to prove the WireGuard path (e.g. it sends a probe or re-arms its keepalive so one is sent at once) and fall back only if that answer does not arrive through WireGuard within a short bound, so a dead WireGuard path is caught in seconds while legitimately quiet peers are not. Keep the 15 s passive bound as the backstop for when iroh is also down. Evidence and repro scripts: /tmp/claude-1000/-home-brendan-git-arsonist/f488fd45-3538-4b00-9ac9-f1cecf97df9c/scratchpad/wgrepro/. Update the design's stated bounds; the spec states no number."
+                    }
+                )
+            }
         )
     }
 
