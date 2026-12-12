@@ -4411,6 +4411,21 @@ children (
                     }
                 )
             }
+
+            {
+                id networks.wireguard-false-fallback
+                title "Find why WireGuard pairs fall back with their path untouched"
+                kind @fix
+                deps (networks.wireguard)
+                log (
+                    {
+                        at 2026-12-12T03:35:17.279256268Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "networks.acceptance's final run (2026-12-12, load ~60 on 30 CPUs, another agent's WireGuard netns harness running at the same time) saw WireGuard pairs whose own path was untouched fall back with \"nothing came from it over WireGuard for 5 s\" three times (04:16:23, 04:18:06, 04:19:42). Both ends logged it at the same moment each time, and once arson-2 lost both its peers at once. No rx counters were sampled, so whether traffic stopped or the meshes misread WireGuard's stats is open. Logs, the exact nft block/unblock, and notes are in /tmp/claude-1000/-home-brendan-git-arsonist/f488fd45-3538-4b00-9ac9-f1cecf97df9c/scratchpad/wg-cross-fallback/. Leads: (1) switch.rs `heard.unwrap_or(last)` reads a peer missing from a GET_DEVICE dump as nothing heard, without a log; (2) a stall of the kernel WireGuard workers or of the mesh under load against a 5 s window with 1 s keepalives; (3) the bridge-level block in arsacc-lan, ruled out by its rule. Also flaky under load in the netns harness: \"so arson-3 stays disconnected at h1\" (reads status during a reconnect, failed twice) and \"the carriage carried on meanwhile\" (once). Reproduce unprivileged in user and network namespaces with two or three WireGuard peers under CPU load (e.g. parallel builds or stress), sample rx_bytes and last-handshake per tick, find the cause, fix it with a test, and make the flaky checks wait on state rather than timing. If the window has to change, keep a real dead path detected within a stated bound and update the design."
+                    }
+                )
+            }
         )
     }
 
