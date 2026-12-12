@@ -4505,6 +4505,7 @@ children (
                 title "Pass a peer's packets on either mesh device while a pair switches"
                 kind @fix
                 deps (networks.wireguard-liveness)
+                sealed true
                 log (
                     {
                         at 2026-12-12T06:51:08.346417374Z
@@ -4525,6 +4526,13 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "Built. Two strict reverse-path checks dropped mesh arrivals mid-switch, not one: network_isolation_rules' `iifname {mesh} fib saddr . iif oif missing drop`, and the stack forward chain's `oifname \"arsvc*\" fib saddr . iif oif missing drop` (forward_rules, network.rs), which every packet for a tap meets. With only the first changed (partial1), switch-in still lost 99 ms each way at a 98 ms spread and the one-way fallback's open direction 100 ms. Now: `iifname {mesh} fib saddr oifname != {mesh} drop` (a source with no route gives no name and drops; a local source likewise; a source routed to a tap or the uplink drops: rpfix/nftcheck.out), and the tap check spares the mesh: `oifname \"arsvc*\" iifname != {mesh} fib saddr . iif oif missing drop`. Safe because nothing reaches arsmesh0 but Carriage::deliver after Table::admit (source in the sending peer's block in the destination's network; the TUN is not persistent, the mesh holds its only fd) and Carriage::answer's ICMP from a peer's block base; arswg0's peers are set with WGPEER_F_REPLACE_ALLOWEDIPS to exactly the peer's blocks in carried networks (directory::blocks), and a cross-network source is dropped by the per-subnet rules. network.isolation unchanged: mesh -> only taps, only to own blocks, input drop, same-network rules; with no block on the host all mesh traffic drops. Standby route (metric 30) removed: it never passed anything (nft fib and kernel rp_filter both look only at the best route), and nothing else used it. Measured (rpfix/, 1000 datagrams/s each way, veth, real meshes and firewall): before (cafa650) every case lost each way what was sent between the two hosts' moves: switch-in 23-102 (spread 24-103 ms), one-way fallback open direction 29-100, both-ways fallback first mover's direction 29-97 of 34-102 ms. After: switch-in 0 of 34001 each way in 12 runs (spread up to 79 ms), one-way fallback open direction 0 in 6 runs (up to 100 ms), both-ways first mover's direction 0 in 6 runs. Open: on hosts with systemd's sysctl defaults (Debian 13: default.rp_filter=2, `*.rp_filter=2` reapplied by udev to new devices) arsmesh0/arswg0 get kernel rp_filter 2; with no IPv4 address on the device the kernel's loose check drops an arrival whose best route is another device (rpfix/rpkernel.out: 0/3 forwarded; 3/3 with an address or rp_filter 0), so outside the harnesses (which set rp_filter 0) the switch-over loss remains until those devices get rp_filter 0 (e.g. an /etc/sysctl.d entry net.ipv4.conf.arsmesh0.rp_filter=0 and arswg0, which explicit keys win over the glob; all.rp_filter must stay 0). Also scripts/network-netns-test.sh's mutation specs naming `iifname \"arsmesh0\"` have been stale since arswg0 joined the device set."
+                    }
+
+                    {
+                        at 2026-12-12T07:47:55.036367886Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }
