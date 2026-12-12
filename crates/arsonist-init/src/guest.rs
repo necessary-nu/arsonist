@@ -396,7 +396,7 @@ fn identity_files(config: &GuestConfig) -> [(&'static str, String); 3] {
 /// names to members' network addresses.
 // [spec:ars:def:runtime.guest.identity]
 // [spec:ars:def:stack.identity]
-// [spec:ars:req:network.guest]
+// [spec:ars:req:network.guest+1]
 fn etc_hosts(config: &GuestConfig) -> String {
     let mut hosts = String::from("127.0.0.1 localhost\n::1 localhost\n");
     let Some(unit) = &config.unit else {
@@ -819,7 +819,7 @@ fn wind_down(
 // [spec:ars:req:stack.guest]
 // [spec:ars:def:stack.identity]
 // [spec:ars:req:sandbox.run.unreported-exit]
-// [spec:ars:req:network.guest]
+// [spec:ars:req:network.guest+1]
 fn run(on_failure: &mut OnFailure) -> Result<()> {
     // Without this Ctrl-Alt-Del resets the VM on the spot, killing the job,
     // instead of reaching PID 1 as SIGINT.
@@ -849,7 +849,7 @@ fn run(on_failure: &mut OnFailure) -> Result<()> {
     enter_root(&config, &drives)?;
     set_up_system(&config)?;
     if let Some(unit) = &config.unit {
-        network::join(network::DEVICE, &unit.networks)?;
+        network::join(network::DEVICE, &unit.networks, unit.mtu)?;
     }
     mount_cache(&config, &drives)?;
     let volume_mounts = mount_volumes(&config, &drives)?;
@@ -1051,6 +1051,7 @@ mod tests {
                 ],
                 ready: None,
                 networks: vec![],
+                mtu: None,
             }),
             ..slot_config()
         }
@@ -1080,7 +1081,7 @@ mod tests {
         );
     }
 
-    // [spec:ars:req:network.guest/test]
+    // [spec:ars:req:network.guest+1/test]
     // [spec:ars:req:network.aliases/test]
     #[test]
     fn members_resolve_their_own_name_and_link_targets() {

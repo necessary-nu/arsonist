@@ -61,12 +61,19 @@ pub struct UnitGuest {
     /// The networks it joins as a member.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub networks: Vec<NetworkGuest>,
+    /// `eth0`'s MTU, set only when one of `networks` carries more than the
+    /// tap does by default. Init first gives every route already through
+    /// `eth0` the MTU `eth0` booted with, so that only the networks'
+    /// routes carry more.
+    // [spec:ars:req:network.guest+1]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u32>,
 }
 
 /// One network a unit joins: a second address on `eth0`, a route for the
 /// network's subnet through the tap's gateway from that address, and the
 /// names it resolves on the network.
-// [spec:ars:req:network.guest]
+// [spec:ars:req:network.guest+1]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkGuest {
     /// The network's name, for messages.
@@ -161,6 +168,7 @@ mod tests {
                 }],
                 ready: None,
                 networks: vec![],
+                mtu: None,
             }),
             ..slot
         };
@@ -169,7 +177,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<GuestConfig>(&json).unwrap(), unit);
     }
 
-    // [spec:ars:req:network.guest/test]
+    // [spec:ars:req:network.guest+1/test]
     #[test]
     fn a_member_carries_its_networks() {
         let member = UnitGuest {
@@ -190,6 +198,7 @@ mod tests {
                     names: vec!["server.arson-1".into()],
                 }],
             }],
+            mtu: None,
         };
         let json = serde_json::to_string(&member).unwrap();
         assert!(
@@ -198,10 +207,15 @@ mod tests {
         );
         assert_eq!(serde_json::from_str::<UnitGuest>(&json).unwrap(), member);
         let unit = r#"{"stack":"cicada","unit":"ui","address":"172.31.0.14","links":[]}"#;
-        assert_eq!(
-            serde_json::from_str::<UnitGuest>(unit).unwrap().networks,
-            []
-        );
+        let unit = serde_json::from_str::<UnitGuest>(unit).unwrap();
+        assert_eq!((unit.networks, unit.mtu), (vec![], None));
+
+        let mut jumbo = member;
+        jumbo.networks[0].mtu = 8914;
+        jumbo.mtu = Some(8914);
+        let json = serde_json::to_string(&jumbo).unwrap();
+        assert!(json.ends_with(r#"]}],"mtu":8914}"#), "{json}");
+        assert_eq!(serde_json::from_str::<UnitGuest>(&json).unwrap(), jumbo);
     }
 
     // [spec:ars:req:stack.volumes/test]

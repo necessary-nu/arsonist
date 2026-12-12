@@ -15,6 +15,7 @@ use super::address::{Assignments, unit_address};
 use super::config::{StackGrant, Stacks};
 use super::file::{NetworkMode, ReadyCheck, Stack, Unit, UnitFile};
 use super::grants::granted_path;
+use super::mtu::link_mtu;
 use crate::config::{Config, IoEngine};
 use crate::images::{Meta, Version};
 use crate::initramfs::ResolvedFiles;
@@ -106,13 +107,14 @@ pub fn guest_config(config: &Config, boot: &UnitBoot) -> Result<GuestConfig> {
 /// environment string at exec anyway.
 const MAX_ENV_FILE: u64 = 128 << 10;
 
-/// The unit's own address and the names each link resolves, and the
-/// `networks` it joins. A name maps to the first address written for it,
-/// so a link's extra `names` never take `localhost`, the unit's own name, a
-/// linked service's name or a name on one of its networks, and only the
-/// first link to give a name gets it.
+/// The unit's own address and the names each link resolves, the
+/// `networks` it joins, and the MTU they need its `eth0` to carry. A name
+/// maps to the first address written for it, so a link's extra `names`
+/// never take `localhost`, the unit's own name, a linked service's name or
+/// a name on one of its networks, and only the first link to give a name
+/// gets it.
 // [spec:ars:def:stack.identity]
-// [spec:ars:req:network.guest]
+// [spec:ars:req:network.guest+1]
 pub fn unit_guest(
     stacks: &Stacks,
     stack: &Stack,
@@ -167,6 +169,7 @@ pub fn unit_guest(
         links,
         ready,
         networks: networks.to_vec(),
+        mtu: link_mtu(networks),
     })
 }
 
@@ -418,6 +421,7 @@ mod tests {
                 ],
                 ready: None,
                 networks: vec![],
+                mtu: None,
             })
         );
         assert_eq!(
@@ -546,7 +550,7 @@ key = "leaked-key"
     }
 
     // [spec:ars:def:stack.identity/test]
-    // [spec:ars:req:network.guest/test]
+    // [spec:ars:req:network.guest+1/test]
     #[test]
     fn link_names_never_shadow_earlier_names() {
         let text = format!(
@@ -611,7 +615,11 @@ image = "x@{DIGEST}"
             ],
             "a link's names never take a name on the unit's networks"
         );
-        assert_eq!(member.networks, [fdb]);
+        assert_eq!(member.networks, std::slice::from_ref(&fdb));
+        assert_eq!(member.mtu, None, "a network no larger than the tap");
+        let jumbo = NetworkGuest { mtu: 8914, ..fdb };
+        let member = unit_guest(stacks, &stack, "a", &assignments, &[jumbo]).unwrap();
+        assert_eq!(member.mtu, Some(8914), "eth0 carries the network's MTU");
         std::fs::remove_dir_all(&host.dir).unwrap();
     }
 

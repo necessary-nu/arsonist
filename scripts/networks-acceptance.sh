@@ -19,14 +19,17 @@
 # PHASE is setup, test or cleanup; all three by default, cleanup also when
 # a phase fails unless --keep is given. ACC_TESTS names the tests to run,
 # in order (see its default at the end); test_wireguard_throughput only
-# takes figures, with members' MTU at 1500 and at 9000 bytes. ACC_SAVE
-# names a directory to copy the logs and results to.
+# takes figures: from a VM on arson-1 both ways, in ACC_ROUNDS (2) rounds
+# alternating WireGuard and the carriage, and between process hosts with
+# members at their network's MTU and at 1500 bytes. ACC_SAVE names a
+# directory to copy the logs and results to.
 #
 # Everything runs in network namespaces named arsacc-*, and nothing in the
 # host's own: no interface, route, nft rule or sysctl there changes.
 #
 #   arsacc-inet   the internet: routes between the LAN, the relay and the
-#                 NATs' public sides
+#                 NATs' public sides; a server on its 12.0.0.1 (7777/tcp
+#                 and udp answer, 7778/tcp takes bulk TCP) for egress
 #   arsacc-lan    a LAN: bridge br0 11.1.0.254/24 with MTU 9000, routed to
 #                 the internet over wan 11.0.10.2/30 with MTU 1500
 #   arsacc-h1     arson-1, the real host: eth0 11.1.0.1/24 on the LAN
@@ -42,8 +45,10 @@
 #   arsacc-hN     arson-N behind arsacc-natN: eth0 192.168.N.2/24; member uN
 #   arsacc-uN, arsacc-v2
 #                 member stand-ins: eth0 172.31.0.2/30 (v2: .6/30) on their
-#                 host's arsvc0 (arsvc1), at 1500 bytes as a guest and its
-#                 tap are, with routes at their host's network MTU
+#                 host's arsvc0 (arsvc1), with routes at their host's
+#                 network MTU; where that exceeds 1500 (the LAN's hosts'),
+#                 eth0 and the tap carry it too and the default and link
+#                 routes keep 1500, as a member's guest and tap do
 #
 #   fdb     10.77.0.0/24 direct  arson-1 .0/28, arson-2 .16/28
 #   eim     10.81.0.0/24 direct  arson-1 .0/28, arson-3 .48/28, arson-4 .64/28
@@ -385,12 +390,26 @@ standin() {
 }
 # member UNIT SUBNET ADDRESS MTU: a network's address and route, as a
 # member's guest carries them (network.guest): MTU is its host's uplink's
-# less 86, while its eth0 and tap stay at 1500, as a guest's do.
+# less 86.
 member() {
     local gw
     gw=$(ip -n "arsacc-$1" -4 route show default | awk '{print $3}')
     ip -n "arsacc-$1" addr add "$3/32" dev eth0
     ip -n "arsacc-$1" route add "$2" via "$gw" src "$3" mtu "$4"
+}
+# link_mtu HOST TAP UNIT MTU: UNIT's eth0 and its tap on HOST at MTU, its
+# default and link routes kept at 1500, as a member's guest and tap are
+# when its network's MTU exceeds a tap's (network.guest).
+link_mtu() {
+    local host=$1 tap=$2 unit=$3 mtu=$4 gw link
+    gw=$(ip -n "arsacc-$unit" -4 route show default | awk '{print $3}')
+    link=$(ip -n "arsacc-$unit" -4 route show dev eth0 proto kernel scope link | awk '{print $1, $NF; exit}')
+    # shellcheck disable=SC2086
+    set -- $link
+    ip -n "arsacc-$unit" route replace default via "$gw" dev eth0 mtu 1500
+    ip -n "arsacc-$unit" route replace "$1" dev eth0 proto kernel scope link src "$2" mtu 1500
+    ip -n "arsacc-$unit" link set eth0 mtu "$mtu"
+    ip -n "arsacc-$host" link set "$tap" mtu "$mtu"
 }
 setup_standins() {
     standin h2 u2 arsvc0 0
@@ -407,6 +426,9 @@ setup_standins() {
     member u5 10.83.0.0/24 10.83.0.82 1414
     member u6 10.82.0.0/24 10.82.0.98 1414
     member u6 10.83.0.0/24 10.83.0.98 1414
+    link_mtu h2 arsvc0 u2 "$jumbo"
+    link_mtu h2 arsvc1 v2 "$jumbo"
+    link_mtu h7 arsvc0 u7 "$jumbo"
     local u specs
     for u in u2 v2 u3 u4 u5 u6 u7; do
         case $u in
@@ -423,6 +445,8 @@ setup_standins() {
             >"$work/$u.sink.log" 2>&1 &
         echo $! >"$work/$u.sink.pid"
     done
+    ip netns exec arsacc-inet python3 -I "$probe" serve inet tcp:7777 udp:7777 sink:7778 >"$work/inet.log" 2>&1 &
+    echo $! >"$work/inet.pid"
 }
 
 bao() { ns bao env HOME="$ACC_ROOT/bao" BAO_ADDR=http://127.0.0.1:8200 BAO_TOKEN="$BAO_TOKEN" "$ACC_ROOT/bin/bao" "$@"; }
@@ -560,8 +584,10 @@ memory = "1G"
 [stacks.grants.wg]
 paths = ["$stackdir"]
 networks = ["lan", "eim"]
-vcpus = 2
-memory = "1G"
+egress = true
+publish = ["8080/tcp"]
+vcpus = 5
+memory = "1280M"
 EOF
     else
         printf '\n[stacks]\nkernel = "example.org/kernel@%s"\nsubnet = "172.31.0.0/24"\n' "$FAKE_DIGEST"
@@ -604,7 +630,7 @@ print(json.dumps({"stacks": {sys.argv[2]: {u: i for i, u in enumerate(units)}}, 
 }
 held() { echo "{ \"address\": \"$1\", \"stack\": \"$2\", \"unit\": \"$3\" }"; }
 service() { echo "{ \"image\": \"example.org/$1@$FAKE_DIGEST\", \"networks\": { $2 } }"; }
-lan_member='"lan": { "serve": ["4500/tcp", "4500/udp", "5202/tcp"], "links": { "bulk.arson-1": ["4500/tcp", "4500/udp"] } }'
+lan_member='"lan": { "serve": ["4500/tcp", "4500/udp", "5202/tcp"], "links": { "bulk.arson-1": ["4500/tcp", "4500/udp", "5202/tcp"] } }'
 register_h2() {
     register 2 s2 "{ \"u2\": $(service u2 "\"fdb\": { \"serve\": [\"4500/tcp\", \"4500/udp\", \"5201/tcp\"], \"links\": { \"client.arson-1\": [\"7000/tcp\", \"7001/tcp\"] } }, $lan_member"),
         \"v2\": $(service v2 '"fdb": { "serve": ["4500/tcp"] }') }" \
@@ -615,7 +641,7 @@ register_nat_hosts() {
     register 7 s7 "{ \"u7\": $(service u7 '"lan": { "serve": ["4500/tcp", "4500/udp", "5202/tcp"], "links": { "bulk.arson-1": ["4500/tcp", "4500/udp"], "u2.arson-2": ["5202/tcp"] } }') }" \
         "{ \"lan\": { \"u7\": $(held 10.84.0.114 s7 u7) } }"
     local ports='["4500/tcp", "4500/udp", "5300/udp", "5202/tcp"]'
-    register 3 s3 "{ \"u3\": $(service u3 "\"eim\": { \"serve\": $ports, \"links\": { \"u4.arson-4\": $ports } }") }" \
+    register 3 s3 "{ \"u3\": $(service u3 "\"eim\": { \"serve\": $ports, \"links\": { \"u4.arson-4\": $ports, \"bulk.arson-1\": [\"4500/tcp\", \"5202/tcp\"] } }") }" \
         "{ \"eim\": { \"u3\": $(held 10.81.0.50 s3 u3) } }"
     register 4 s4 "{ \"u4\": $(service u4 "\"eim\": { \"serve\": $ports, \"links\": { \"u3.arson-3\": $ports } }") }" \
         "{ \"eim\": { \"u4\": $(held 10.81.0.66 s4 u4) } }"
@@ -679,7 +705,7 @@ phase_setup() {
     [ -c /dev/kvm ] || { echo "no /dev/kvm" >&2; exit 1; }
     local tool
     for tool in nft ip nsenter unshare flock python3 mkfs.erofs mkfs.ext4 systemctl journalctl curl \
-        sha256sum file ethtool ss tar; do
+        sha256sum file ethtool ss tar tcpdump timeout; do
         command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 1; }
     done
     if [ -e "$ACC_ROOT" ] || ip netns list | grep -q '^arsacc-' ||
@@ -840,6 +866,8 @@ serve tcp:7000 udp:7000 tcp:7001
 identity
 addresses
 path u2.arson-2
+path 12.0.0.1
+run cat /sys/class/net/eth0/mtu
 await u2.arson-2 4500 120
 probe client-to-u2.arson-2:4500/tcp-linked-served u2@src saw tcp u2.arson-2 4500
 probe client-to-u2.arson-2:4500/udp-linked-served u2@src saw udp u2.arson-2 4500
@@ -856,7 +884,7 @@ EOF
 
 # [spec:ars:req:network.directory/test]
 # [spec:ars:req:network.access/test]
-# [spec:ars:req:network.guest/test]
+# [spec:ars:req:network.guest+1/test]
 # [spec:ars:req:network.carriage+1/test]
 test_vms() {
     log "a real VM on arson-1, the link gate, the directory both ways, over the mesh"
@@ -898,6 +926,10 @@ test_vms() {
         expect "and itself, client.arson-1" "HOSTS $client client.arson-1$" echo "$out"
         expect "it sends to u2.arson-2 from $client, with the route MTU of arson-1's uplink" \
             "PATH u2.arson-2 src=$client mtu=$((LAN_MTU - 86))$" echo "$out"
+        expect "which its eth0 carries too, more than a tap's 1500" \
+            "RUN cat /sys/class/net/eth0/mtu => 0 $((LAN_MTU - 86))$" echo "$out"
+        expect "while it sends anywhere else from its stack address at 1500, as without networks" \
+            "PATH 12.0.0.1 src=172\.31\.0\.[0-9]+ mtu=1500$" echo "$out"
         probe_results "$out" "acc:client"
     else
         fail "client's probes" "no probes-done; $(jlog client "$since" | tail -3 | tr '\n' ';')"
@@ -1092,27 +1124,45 @@ wait_log_unit() {
     done
     return 1
 }
+# restart_with UNIT: restarts stack wg's UNIT to follow the plan on standard
+# input, and prints what it said once it has.
+restart_with() {
+    local unit=$1 since
+    { cat; echo "say done"; echo "wait"; } >"$stackdir/guest/plan.$unit"
+    since=$(now)
+    h1_stack restart wg "$unit" >/dev/null
+    wait_log_unit wg "$unit" "$since" "ACC $unit done" 300 || true
+    journalctl --no-pager -q -o cat -u "arsonist-stack@wg:$unit.service" --since "@$since" | g "ACC $unit"
+}
+bulk_serves="run sh /acc/serve.sh bulk sink:5202 sink:5203 tcp:4600 tcp:8080"
 # bulk DIRECTIVE...: restarts stack wg's bulk to run DIRECTIVEs once its
 # targets accept, and prints what it said.
 bulk() {
-    local since
     {
         echo "serve tcp:4500 udp:4500"
+        echo "$bulk_serves"
         echo "await u2.arson-2 5202 120"
         echo "await u7.arson-7 5202 120"
         echo "await u3.arson-3 5202 120"
         printf '%s\n' "$@"
-        echo "say done"
-        echo "wait"
-    } >"$stackdir/guest/plan.bulk"
-    since=$(now)
-    h1_stack restart wg bulk >/dev/null
-    wait_log_unit wg bulk "$since" 'ACC bulk done' 300 || true
-    journalctl --no-pager -q -o cat -u "arsonist-stack@wg:bulk.service" --since "@$since" | g 'ACC bulk'
+    } | restart_with bulk
 }
-measure() { echo "run python3 /acc/mesh-netns-probe.py bulk $1 5202 --seconds 10 --streams $2"; }
+measure() { echo "run python3 /acc/mesh-netns-probe.py bulk $1 5202 --seconds 10 --streams $2 --tcp-info"; }
 # gbit TARGET STREAMS: the goodput of that measurement in bulk's output.
-gbit() { sed -n "s/.*mesh-netns-probe.py bulk $1 5202 --seconds [0-9]* --streams $2 => 0 \([0-9.]*\).*/\1/p" | head -1; }
+gbit() { sed -n "s/.*mesh-netns-probe.py bulk $1 5202 --seconds [0-9]* --streams $2 --tcp-info => 0 \([0-9.]*\).*/\1/p" | head -1; }
+# segment TARGET: the MSS and path MTU bulk's single stream to TARGET had.
+segment() { sed -n "s/.*mesh-netns-probe.py bulk $1 5202 --seconds [0-9]* --streams 1 --tcp-info => 0 [0-9.]* \(mss [0-9]* pmtu [0-9]*\).*/\1/p" | head -1; }
+# from_standin UNIT ADDRESS STREAMS: bulk TCP from stand-in UNIT to bulk at
+# ADDRESS, with the MSS the connection settled on.
+from_standin() {
+    local out mss
+    out=$(ns "$1" python3 -I "$probe" bulk "$2" 5202 --seconds 8 --streams "$3" &
+        sleep 4
+        ns "$1" ss -tin dst "$2" | grep -o ' mss:[0-9]*' | head -1 >"$work/from-standin.mss"
+        wait)
+    mss=$(cut -d: -f2 "$work/from-standin.mss")
+    echo "${out:-?} Gbit/s at MSS ${mss:-?}"
+}
 # member_mtu MTU: u2's and u7's eth0 and their taps at MTU.
 member_mtu() {
     local mtu=$1 x
@@ -1136,6 +1186,9 @@ host_bulk() {
 }
 peer_path_mtu() { echo "$(field "$1" "$2" path) $(field "$1" "$2" max_packet)"; }
 
+# Stack wg: bulk, a member of lan and eim with egress and a published
+# port; peer, another member of lan on arson-1; plain, which joins no
+# network and links bulk within the stack.
 write_wg_stack() {
     cat >"$stackdir/wg.toml" <<EOF
 name = "wg"
@@ -1144,22 +1197,62 @@ name = "wg"
 image = "$PY"
 memory = "512M"
 vcpus = 2
+network = "egress"
+publish = ["8080/tcp"]
 command = ["python3", "/acc/unit.py", "run", "bulk", "/acc/plan.bulk"]
 files = [{ host = "guest", guest = "/acc" }]
-networks.lan = { serve = ["4500/tcp", "4500/udp"], links = { "u2.arson-2" = ["5202/tcp", "4500/tcp", "4500/udp"], "u7.arson-7" = ["5202/tcp", "4500/tcp"] } }
-networks.eim = { links = { "u3.arson-3" = ["5202/tcp", "4500/tcp"] } }
+links = { plain = ["4600/tcp"] }
+networks.lan = { serve = ["4500/tcp", "4500/udp", "5202/tcp"], links = { "u2.arson-2" = ["5202/tcp", "4500/tcp", "4500/udp"], "u7.arson-7" = ["5202/tcp", "4500/tcp"], "peer.arson-1" = ["5202/tcp", "4500/tcp"] } }
+networks.eim = { serve = ["4500/tcp", "5202/tcp"], links = { "u3.arson-3" = ["5202/tcp", "4500/tcp"] } }
+
+[services.peer]
+image = "$PY"
+memory = "512M"
+vcpus = 2
+command = ["python3", "/acc/unit.py", "run", "peer", "/acc/plan.peer"]
+files = [{ host = "guest", guest = "/acc" }]
+networks.lan = { serve = ["4500/tcp", "5202/tcp"], links = { "bulk.arson-1" = ["4500/tcp", "5202/tcp"] } }
+
+[services.plain]
+image = "$PY"
+memory = "256M"
+vcpus = 1
+command = ["python3", "/acc/unit.py", "run", "plain", "/acc/plan.plain"]
+files = [{ host = "guest", guest = "/acc" }]
+links = { bulk = ["4600/tcp", "5203/tcp"] }
 EOF
-    printf 'serve tcp:4500 udp:4500\nidentity\naddresses\npath u2.arson-2\npath u3.arson-3\nsay done\nwait\n' \
-        >"$stackdir/guest/plan.bulk"
+    printf 'serve tcp:4500 udp:4500\n%s\nidentity\naddresses\npath u2.arson-2\npath u3.arson-3\nsay done\nwait\n' \
+        "$bulk_serves" >"$stackdir/guest/plan.bulk"
+    printf 'run sh /acc/serve.sh peer tcp:4500 sink:5202\nsay done\nwait\n' >"$stackdir/guest/plan.peer"
+    printf 'run sh /acc/serve.sh plain tcp:4600\nsay done\nwait\n' >"$stackdir/guest/plan.plain"
     cat >"$stackdir/guest/both.sh" <<'EOF'
 python3 /acc/mesh-netns-probe.py bulk u2.arson-2 5202 --seconds 10 | sed 's/^/u2.arson-2 /' &
 python3 /acc/mesh-netns-probe.py bulk u7.arson-7 5202 --seconds 10 | sed 's/^/u7.arson-7 /'
 wait
 EOF
+    # A plan's directives split on spaces, so what needs a shell, or a
+    # listener that outlives its directive, is a script here.
+    cat >"$stackdir/guest/serve.sh" <<'EOF'
+python3 /acc/mesh-netns-probe.py serve "$@" >/dev/null 2>&1 &
+EOF
+    cat >"$stackdir/guest/link.py" <<'EOF'
+"""The guest's eth0: its MTU, and the features its virtio-net device and
+the guest's driver agreed on."""
+import glob, os
+
+print("eth0 mtu", open("/sys/class/net/eth0/mtu").read().strip())
+names = {0: "CSUM", 1: "GUEST_CSUM", 3: "MTU", 5: "MAC", 7: "GUEST_TSO4", 8: "GUEST_TSO6",
+         10: "GUEST_UFO", 11: "HOST_TSO4", 12: "HOST_TSO6", 14: "HOST_UFO", 15: "MRG_RXBUF",
+         29: "EVENT_IDX", 32: "VERSION_1"}
+for dev in sorted(glob.glob("/sys/bus/virtio/devices/*")):
+    if open(os.path.join(dev, "device")).read().strip() == "0x0001":
+        bits = open(os.path.join(dev, "features")).read().strip()
+        print("virtio-net", " ".join(n for i, n in sorted(names.items()) if i < len(bits) and bits[i] == "1"))
+EOF
 }
 
-# wg_stack_up: stack wg on arson-1, its bulk a member of lan and eim, and
-# bulk's lan address in $work/bulk.address.
+# wg_stack_up: stack wg on arson-1, and bulk's lan address in
+# $work/bulk.address.
 wg_stack_up() {
     if [ ! -s "$work/bulk.address" ]; then
         write_wg_stack
@@ -1262,52 +1355,223 @@ test_wireguard() {
     soon "started again, it replaced it and is back in WireGuard with arson-1" 90 link_is 1 arson-7 wireguard
 }
 
+# unit_tap UNIT: the tap of stack wg's UNIT on arson-1.
+unit_tap() {
+    python3 -I -c 'import json,sys; print("arsvc%d" % json.load(open(sys.argv[1]))["stacks"]["wg"][sys.argv[2]])' \
+        "$(state 1)/stacks/addresses.json" "$1"
+}
+# wg_address NETWORK UNIT: the address stack wg's UNIT holds on NETWORK, or
+# its stack address with NETWORK "-".
+wg_address() {
+    python3 -I -c '
+import ipaddress, json, sys
+d = json.load(open(sys.argv[1]))
+if sys.argv[2] == "-":
+    print(ipaddress.ip_address("172.31.0.0") + 4 * d["stacks"]["wg"][sys.argv[3]] + 2)
+else:
+    print(d["members"][sys.argv[2]][sys.argv[3]]["address"])' "$(state 1)/stacks/addresses.json" "$1" "$2"
+}
+# capture NAME NS DEVICE COUNT FILTER: tcpdump on DEVICE in arsacc-NS of
+# the first COUNT packets FILTER matches, in the background, into
+# $work/NAME.tcpdump; captured NAME waits for it to have them.
+capture() {
+    ip netns exec "arsacc-$2" timeout 300 tcpdump -i "$3" -nn -l -v -c "$4" "$5" \
+        >"$work/$1.tcpdump" 2>"$work/$1.tcpdump.err" &
+    echo $! >"$work/$1.tcpdump.pid"
+    wait_until 10 grep -q 'listening on' "$work/$1.tcpdump.err"
+}
+captured() {
+    wait_until 30 sh -c "! kill -0 $(cat "$work/$1.tcpdump.pid") 2>/dev/null" || kill "$(cat "$work/$1.tcpdump.pid")" 2>/dev/null || true
+    tr '\n' ' ' <"$work/$1.tcpdump" | sed 's/ \([0-9][0-9]:[0-9][0-9]:\)/\n\1/g'
+    echo
+}
+# run_send PROTO TARGET PORT SIZE TAG [OPTION...]: the plan directive that
+# sends a SIZE-byte message tagged TAG to TARGET.
+run_send() {
+    local proto=$1 target=$2 port=$3 size=$4 tag=$5
+    shift 5
+    echo "run python3 /acc/mesh-netns-probe.py send $proto $target $port --size $size --tag $tag --timeout 5 $*"
+}
+# sent TAG: what the send tagged TAG got back, in a plan's output.
+sent() { grep -E -- "--tag $1 " | sed 's/.*=> //' | head -1; }
+
+# A member on a host whose network MTU exceeds a tap's (arson-1's, on the
+# 9000-byte LAN): its tap and eth0 carry the network's MTU, every other
+# route in it keeps 1500, the stack firewall's MSS clamp lets TCP over
+# WireGuard use the network's segments, and what does not cross a network
+# (egress, a published port, a stack link) still sees 1500 bytes.
+# [spec:ars:req:network.guest+1/test]
+test_jumbo_members() {
+    log "members on a host with a 9000-byte uplink: their taps and eth0 at the network's MTU"
+    wg_stack_up
+    soon "arson-1's pair with arson-2 is in WireGuard" 90 link_is 1 arson-2 wireguard
+    soon "and its pair with arson-3, over a 1500-byte path, is direct" 90 path_is 1 arson-3 direct
+    local jumbo=$((LAN_MTU - 86)) bulk_lan bulk_eim bulk_stack plain_stack peer_lan gateway out out_peer out_plain tap
+    bulk_lan=$(wg_address lan bulk)
+    bulk_eim=$(wg_address eim bulk)
+    bulk_stack=$(wg_address - bulk)
+    gateway=$(python3 -I -c 'import ipaddress, sys; print(ipaddress.ip_address(sys.argv[1]) - 1)' "$bulk_stack")
+    plain_stack=$(wg_address - plain)
+    peer_lan=$(wg_address lan peer)
+    tap=$(unit_tap bulk)
+    expect "bulk's tap carries lan's MTU" " mtu $jumbo " ns h1 ip link show "$tap"
+    expect "and so does peer's, another member of lan" " mtu $jumbo " ns h1 ip link show "$(unit_tap peer)"
+    expect "plain's, which joins no network, keeps 1500" " mtu 1500 " ns h1 ip link show "$(unit_tap plain)"
+
+    capture syn-wg h1 arswg0 2 "tcp[tcpflags] & tcp-syn != 0 and host 10.84.0.18"
+    capture egress h1 eth0 5 "host 12.0.0.1 and (udp or tcp[tcpflags] & tcp-syn != 0)"
+    out=$(bulk "run python3 /acc/link.py" "path 12.0.0.1" "path $gateway" "path plain" "path u2.arson-2" "path peer.arson-1" \
+        "$(run_send tcp u2.arson-2 4500 8000 wg)" \
+        "$(run_send tcp peer.arson-1 4500 8000 same-host)" \
+        "run python3 /acc/mesh-netns-probe.py bulk peer.arson-1 5202 --seconds 5 --tcp-info" \
+        "$(run_send tcp plain 4600 4000 plain)" \
+        "$(run_send tcp 12.0.0.1 7777 4000 egress)" \
+        "$(run_send udp 12.0.0.1 7777 4000 fragmented --no-df)" \
+        "$(run_send udp 12.0.0.1 7777 4000 unfragmented --df)" \
+        "run python3 /acc/mesh-netns-probe.py bulk 12.0.0.1 7778 --seconds 3 --tcp-info" \
+        "$(run_send tcp u3.arson-3 4500 4000 mixed)" \
+        "run python3 /acc/mesh-netns-probe.py bulk u3.arson-3 5202 --seconds 5 --tcp-info")
+    echo "$out" >"$work/jumbo-bulk.log"
+    expect "bulk's eth0 carries lan's MTU" "RUN python3 /acc/link.py => 0 eth0 mtu $jumbo " echo "$out"
+    expect "its default route keeps 1500: it sends to the internet at 1500" \
+        "PATH 12\.0\.0\.1 src=$bulk_stack mtu=1500$" echo "$out"
+    expect "and so does its link's own route, to its tap's address" "PATH $gateway src=$bulk_stack mtu=1500$" echo "$out"
+    expect "and to plain, in its stack, at 1500" "PATH plain src=$bulk_stack mtu=1500$" echo "$out"
+    expect "but to u2.arson-2 at lan's MTU" "PATH u2\.arson-2 src=$bulk_lan mtu=$jumbo$" echo "$out"
+    expect "and to peer.arson-1 on the same host" "PATH peer\.arson-1 src=$bulk_lan mtu=$jumbo$" echo "$out"
+    finding "bulk's virtio-net device: $(grep -o 'virtio-net [A-Z0-9_ ]*' <<<"$out" | head -1)"
+
+    expect "an 8000-byte TCP message from bulk to u2.arson-2, in WireGuard" "^0 u2 saw $bulk_lan$" sent wg <<<"$out"
+    captured syn-wg | sed 's/^/INFO  syn on arswg0| /' | tee -a "$results"
+    expect "bulk's SYN to u2.arson-2 leaves arswg0 with MSS $((jumbo - 40)): the MSS clamp, which takes the tap's MTU too, lets lan's through" \
+        "$bulk_lan\.[0-9]+ > 10\.84\.0\.18\.[0-9]+: Flags \[S\], .*mss $((jumbo - 40))," captured syn-wg
+    expect "u2's answer comes back over arswg0 with the same" \
+        "10\.84\.0\.18\.[0-9]+ > $bulk_lan\.[0-9]+: Flags \[S\.\], .*mss $((jumbo - 40))," captured syn-wg
+    expect "u2.arson-2 reaches bulk with an 8000-byte message" "^bulk saw 10.84.0.18$" \
+        send u2 tcp "$bulk_lan" 4500 --size 8000 --timeout 5
+
+    expect "same host: an 8000-byte message from bulk to peer.arson-1, routed tap to tap" \
+        "^0 peer saw $bulk_lan$" sent same-host <<<"$out"
+    expect "and bulk TCP between them at lan's segment size" \
+        "bulk peer\.arson-1 5202 --seconds 5 --tcp-info => 0 [0-9.]+ mss $((jumbo - 52)) pmtu $jumbo$" echo "$out"
+    finding "bulk TCP from bulk to peer.arson-1, both on arson-1: $(grep 'bulk peer.arson-1 5202' <<<"$out" | sed 's/.*=> 0 //') (Gbit/s)"
+    out_peer=$(printf '%s\n' "run sh /acc/serve.sh peer tcp:4500 sink:5202" \
+        "$(run_send tcp bulk.arson-1 4500 8000 from-peer)" | restart_with peer)
+    expect "and from peer.arson-1 to bulk" "^0 bulk saw $peer_lan$" sent from-peer <<<"$out_peer"
+
+    expect "bulk to plain, which joins no network, over their stack link" "^0 plain saw $bulk_stack$" \
+        sent plain <<<"$out"
+    out_plain=$(printf '%s\n' "run sh /acc/serve.sh plain tcp:4600" "path bulk" \
+        "$(run_send tcp bulk 4600 4000 from-plain)" \
+        "run python3 /acc/mesh-netns-probe.py bulk bulk 5203 --seconds 3 --tcp-info" | restart_with plain)
+    expect "plain to bulk over their link, at 1500" "PATH bulk src=$plain_stack mtu=1500$" echo "$out_plain"
+    expect "a 4000-byte message" "^0 bulk saw $plain_stack$" sent from-plain <<<"$out_plain"
+    expect "and bulk TCP at a 1500-byte segment size" \
+        "bulk bulk 5203 --seconds 3 --tcp-info => 0 [0-9.]+ mss 1448 pmtu 1500$" echo "$out_plain"
+
+    captured egress | sed 's/^/INFO  egress on arson-1'"'"'s eth0| /' | tee -a "$results"
+    expect "egress: a 4000-byte TCP message from bulk to 12.0.0.1, translated to arson-1's address" \
+        "^0 inet saw 11\.1\.0\.1$" sent egress <<<"$out"
+    expect "its SYN leaves arson-1's uplink with MSS 1460" \
+        "11\.1\.0\.1\.[0-9]+ > 12\.0\.0\.1\.7777: Flags \[S\], .*mss 1460," captured egress
+    # The server's answer to a datagram leaves from its address toward the
+    # LAN, not 12.0.0.1, so arson-1 does not take it for a reply; the
+    # server's log says what arrived.
+    expect "a 4000-byte datagram without DF reaches 12.0.0.1 whole, fragmented in the guest" \
+        "^inet udp 7777 from 11\.1\.0\.1 len 4000 tag fragmented$" cat "$work/inet.log"
+    expect "in 1500-byte fragments" "flags \[\+\], proto UDP \(17\), length 1500\)" captured egress
+    expect "one with DF is refused in the guest, its route's MTU 1500" \
+        "^1 .*\[Errno 90\] Message too" sent unfragmented <<<"$out"
+    expect "bulk TCP to the internet at a 1500-byte segment size" \
+        "bulk 12\.0\.0\.1 7778 --seconds 3 --tcp-info => 0 [0-9.]+ mss 1448 pmtu 1500$" echo "$out"
+
+    capture published h1 eth0 4 "tcp[tcpflags] & tcp-syn != 0 and port 8080"
+    expect "published 8080/tcp: a 4000-byte message from the LAN, at 9000 bytes" "^bulk saw 11\.1\.0\.254$" \
+        ns lan python3 -I "$probe" send tcp 11.1.0.1 8080 --size 4000 --timeout 5
+    expect "and from the internet" "^bulk saw 11\.0\.10\.1$" \
+        ns inet python3 -I "$probe" send tcp 11.1.0.1 8080 --size 4000 --timeout 5
+    captured published | sed 's/^/INFO  published port on arson-1'"'"'s eth0| /' | tee -a "$results"
+    expect "the LAN's SYN offers MSS 8960" "11\.1\.0\.254\.[0-9]+ > 11\.1\.0\.1\.8080: Flags \[S\], .*mss 8960," \
+        captured published
+    expect "and bulk answers with 1460, from its default route" \
+        "11\.1\.0\.1\.8080 > 11\.1\.0\.254\.[0-9]+: Flags \[S\.\], .*mss 1460," captured published
+
+    log "a mixed pair: arson-1 at 9000 bytes, arson-3 behind its 1500-byte path, on the carriage"
+    expect "the pair is on the carriage" '^"carriage"$' field 1 arson-3 link
+    expect "bulk to u3.arson-3: a 4000-byte message" "^0 u3 saw $bulk_eim$" sent mixed <<<"$out"
+    expect "bulk TCP settles on arson-3's segment size" \
+        "bulk u3\.arson-3 5202 --seconds 5 --tcp-info => 0 [0-9.]+ mss 1362 pmtu [0-9]+$" echo "$out"
+    expect "u3.arson-3 to bulk: a 4000-byte message" "^bulk saw 10\.81\.0\.50$" \
+        send u3 tcp "$bulk_eim" 4500 --size 4000 --timeout 5
+    finding "bulk TCP from u3.arson-3 to bulk: $(from_standin u3 "$bulk_eim" 1)"
+}
+
+# load: the host's load averages, beside a figure taken on a shared host.
+load() { echo "load $(cut -d' ' -f1-3 /proc/loadavg)"; }
+# vm_round LINK ROUND: bulk TCP between bulk and u2.arson-2 each way, with
+# 1 and 4 streams, while LINK carries the pair, as findings. A pair that
+# leaves LINK meanwhile, as WireGuard pairs have done under load with
+# their path untouched, is noted with the time and measured again once.
+vm_round() {
+    local link=$1 round=$2 out address attempt
+    address=$(cat "$work/bulk.address")
+    for attempt in 1 2; do
+        soon "round $round: arson-1's pair with arson-2 is on $link" 120 link_is 1 arson-2 "$link"
+        local t0
+        t0=$(date +%T)
+        out=$(bulk "$(measure u2.arson-2 1)" "$(measure u2.arson-2 4)")
+        echo "$out" >"$work/bulk-$link-$round.log"
+        local back1 back4
+        back1=$(from_standin u2 "$address" 1)
+        back4=$(from_standin u2 "$address" 4)
+        if link_is 1 arson-2 "$link"; then
+            finding "round $round, $link: bulk (a VM on arson-1) to u2.arson-2: $(gbit u2.arson-2 1 <<<"$out") Gbit/s with 1 stream, $(gbit u2.arson-2 4 <<<"$out") with 4, at $(segment u2.arson-2 <<<"$out"); u2.arson-2 to bulk: $back1 with 1 stream, $back4 with 4; $(load)"
+            return 0
+        fi
+        finding "round $round, $link: the pair left $link between $t0 and $(date +%T), its path untouched; $(field 1 arson-2 link); measuring again (attempt $attempt)"
+        mesh_log 1 | g -E 'back on the iroh carriage|WireGuard carries arson-2' | tail -3 | sed 's/^/INFO  h1 mesh| /' | tee -a "$results"
+    done
+}
+
 # What members get from WireGuard and from the carriage on the jumbo LAN:
-# from a VM on arson-1, bound by Firecracker's network device, and between
-# process hosts, where members at 1500 bytes, as guests and taps are, and
-# at 9000 bytes show what members' own MTU does. Figures, not assertions.
+# from a VM on arson-1, bound by Firecracker's network device, each way,
+# in rounds that alternate WireGuard and the carriage on the same path,
+# and between process hosts, with members at their network's MTU, as
+# guests and taps are, and at 1500 bytes, as they were before. Figures,
+# with the host's load, not assertions.
 test_wireguard_throughput() {
     log "throughput from a VM on arson-1, in WireGuard and on the carriage"
     wg_stack_up
-    soon "arson-1's pair with arson-2 is in WireGuard" 90 link_is 1 arson-2 wireguard
-    local out wg0 mesh0 wg1 wg4 c1 c4 cj1 cj4
+    local out round wg0 mesh0
+    for round in $(seq "${ACC_ROUNDS:-2}"); do
+        lan_mend 2>/dev/null || true
+        vm_round wireguard "$round"
+        lan_cut 1 2 "udp dport 7844"
+        vm_round carriage "$round"
+    done
+    lan_mend
+    soon "unblocked, the pair is in WireGuard again" 120 link_is 1 arson-2 wireguard
     wg0=$(dev_bytes arswg0)
     mesh0=$(dev_bytes arsmesh0)
-    out=$(bulk "$(measure u2.arson-2 1)" "$(measure u2.arson-2 4)" "$(measure u3.arson-3 1)" "$(measure u3.arson-3 4)" \
-        "run sh /acc/both.sh")
-    echo "$out" >"$work/bulk-wireguard.log"
-    wg1=$(gbit u2.arson-2 1 <<<"$out")
-    wg4=$(gbit u2.arson-2 4 <<<"$out")
-    c1=$(gbit u3.arson-3 1 <<<"$out")
-    c4=$(gbit u3.arson-3 4 <<<"$out")
-    finding "bulk TCP from bulk, a VM on arson-1, to u2.arson-2 on the 9000-byte LAN, in WireGuard: ${wg1:-?} Gbit/s with 1 stream, ${wg4:-?} with 4"
-    finding "to u3.arson-3 behind its NAT, a 1500-byte path, on the carriage: ${c1:-?} Gbit/s with 1 stream, ${c4:-?} with 4"
+    out=$(bulk "$(measure u3.arson-3 1)" "$(measure u3.arson-3 4)" "run sh /acc/both.sh")
+    echo "$out" >"$work/bulk-others.log"
+    finding "bulk to u3.arson-3 behind its NAT, a 1500-byte path, on the carriage: $(gbit u3.arson-3 1 <<<"$out") Gbit/s with 1 stream, $(gbit u3.arson-3 4 <<<"$out") with 4, at $(segment u3.arson-3 <<<"$out"); $(load)"
     finding "to u2.arson-2 and u7.arson-7 at once, both in WireGuard: $(g 'RUN sh /acc/both.sh' <<<"$out" | sed 's/.*=> 0 //')"
     finding "while it ran, arswg0 sent $(($(dev_bytes arswg0) - wg0)) bytes and arsmesh0 $(($(dev_bytes arsmesh0) - mesh0))"
-    detail=$(tail -3 <<<"$out")
-    check "bulk measured goodput in WireGuard" test -n "$wg1"
-    lan_cut 1 2 "udp dport 7844"
-    soon "with WireGuard's port blocked, the pair is on the carriage" 30 link_is 1 arson-2 carriage
-    out=$(bulk "$(measure u2.arson-2 1)" "$(measure u2.arson-2 4)")
-    echo "$out" >"$work/bulk-carriage.log"
-    cj1=$(gbit u2.arson-2 1 <<<"$out")
-    cj4=$(gbit u2.arson-2 4 <<<"$out")
-    finding "bulk TCP from bulk to u2.arson-2 on the 9000-byte LAN, on the carriage: ${cj1:-?} Gbit/s with 1 stream, ${cj4:-?} with 4"
-    detail=$(tail -3 <<<"$out")
-    check "bulk measured goodput on the carriage" test -n "$cj1"
-    lan_mend
-    soon "unblocked, the pair is in WireGuard again" 90 link_is 1 arson-2 wireguard
+    detail=$(grep -c ' NOTE  round' "$results" || true)
+    check "bulk measured goodput each way in both" grep -q "round ${ACC_ROUNDS:-2}, carriage: bulk" "$results"
 
     log "the same LAN between process hosts, u7 on arson-7 to u2 on arson-2"
     soon "arson-7's pair with arson-2 is in WireGuard" 60 link_is 7 arson-2 wireguard
-    host_bulk "in WireGuard, with members at 1500 bytes, as guests and taps are"
-    member_mtu 9000
-    host_bulk "in WireGuard, with members at 9000 bytes"
+    local jumbo=$((LAN_MTU - 86))
+    host_bulk "in WireGuard, with members at the network's MTU ($jumbo), as guests and taps are; $(load)"
+    member_mtu 1500
+    host_bulk "in WireGuard, with members' eth0 and taps at 1500 bytes, as they were before; $(load)"
     lan_cut 2 7 "udp dport 7844"
     soon "with WireGuard's port blocked between them, the pair returns to the carriage" 30 link_is 7 arson-2 carriage
-    host_bulk "on the carriage, with members at 9000 bytes"
-    member_mtu 1500
-    host_bulk "on the carriage, with members at 1500 bytes"
+    host_bulk "on the carriage, with members at 1500 bytes; $(load)"
+    member_mtu "$jumbo"
+    host_bulk "on the carriage, with members at the network's MTU; $(load)"
     lan_mend
     soon "unblocked, it is in WireGuard again" 90 link_is 7 arson-2 wireguard
 }
@@ -1341,7 +1605,7 @@ test_leftovers() {
     check "no arsonist unit is active" test -z "$detail"
 }
 
-ACC_TESTS=${ACC_TESTS:-test_versions test_unit test_vms test_nat_eim test_nat_sym test_sendbuf test_relay_ca test_tls test_wireguard test_wireguard_throughput test_down test_leftovers}
+ACC_TESTS=${ACC_TESTS:-test_versions test_unit test_vms test_nat_eim test_nat_sym test_sendbuf test_relay_ca test_tls test_wireguard test_jumbo_members test_wireguard_throughput test_down test_leftovers}
 
 test_pid=
 phase_test() {
@@ -1447,8 +1711,11 @@ phase_cleanup() {
     if [ -n "$before" ]; then
         local after diff docker ours m
         # Modules the run's tc and nft loaded on demand, if nothing uses them.
+        # The namespaces' tables go a moment after the namespaces, so a
+        # module they used may still be held for a few seconds.
         for m in sch_tbf nft_meta_bridge; do
-            if ! grep -qx "module $m" <<<"$before" && awk -v m="$m" '$1 == m && $3 == 0 {f = 1} END {exit !f}' /proc/modules && rmmod "$m"; then
+            if grep -qx "module $m" <<<"$before" || ! grep -q "^$m " /proc/modules; then continue; fi
+            if wait_until 15 sh -c "awk -v m=$m '\$1 == m && \$3 == 0 {f = 1} END {exit !f}' /proc/modules && rmmod $m"; then
                 echo "cleanup: unloaded $m, which the run loaded"
             fi
         done

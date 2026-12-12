@@ -1071,6 +1071,13 @@ impl_evidence (
     ), rule_versions_seen (
         {id mesh.hello, version 0}
     )}
+    {id networks.jumbo-members, covered_rules (
+        network.guest
+    ), covered_claims (
+        {impl_name main, rule network.guest}
+    ), rule_versions_seen (
+        {id network.guest, version 1}
+    )}
     {id networks.mesh, covered_rules (
         mesh.key
         mesh.membership

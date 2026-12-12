@@ -65,7 +65,7 @@ impl fmt::Display for WaitingLink {
 
 /// Where `target` is on `network`: a member on this host at the address
 /// it holds here, or another host's at the address in `remote`.
-// [spec:ars:req:network.guest]
+// [spec:ars:req:network.guest+1]
 pub fn resolve(
     config: &Config,
     assignments: &Assignments,
@@ -97,7 +97,7 @@ pub fn resolve(
 
 /// The member a link's `target` stands for on `network` and where it is,
 /// as [`resolve`] finds it, or why it waits.
-// [spec:ars:req:network.guest]
+// [spec:ars:req:network.guest+1]
 // [spec:ars:req:network.aliases]
 fn resolve_link<'a>(
     config: &'a Config,
@@ -125,7 +125,7 @@ fn resolve_link<'a>(
 
 /// The link targets of `unit`'s memberships that do not resolve, network
 /// by network. A unit that joins no network waits for none.
-// [spec:ars:req:network.guest]
+// [spec:ars:req:network.guest+1]
 // [spec:ars:req:network.aliases]
 pub fn waiting_links(
     config: &Config,
@@ -169,7 +169,7 @@ pub fn describe(waiting: &[WaitingLink]) -> String {
 /// the stack's own name for that unit comes first in `/etc/hosts`. Fails
 /// if a link target does not resolve, which the supervisor waits out
 /// before it boots the unit.
-// [spec:ars:req:network.guest]
+// [spec:ars:req:network.guest+1]
 // [spec:ars:req:network.aliases]
 pub fn unit_networks(
     config: &Config,
@@ -311,7 +311,7 @@ mod tests {
         text.parse().unwrap()
     }
 
-    // [spec:ars:req:network.guest/test]
+    // [spec:ars:req:network.guest+1/test]
     #[test]
     fn targets_resolve_from_assignments_or_the_directory() {
         let (config, _, assignments) = design();
@@ -342,7 +342,7 @@ mod tests {
         assert_eq!(at("nowhere", "fdb.arson-1"), Err(Unresolved::Unknown));
     }
 
-    // [spec:ars:req:network.guest/test]
+    // [spec:ars:req:network.guest+1/test]
     #[test]
     fn a_unit_waits_for_every_unresolved_target() {
         let (config, stacks, assignments) = design();
@@ -387,7 +387,7 @@ mod tests {
         );
     }
 
-    // [spec:ars:req:network.guest/test]
+    // [spec:ars:req:network.guest+1/test]
     #[test]
     fn members_get_address_route_and_names_per_network() {
         let (config, stacks, assignments) = design();
@@ -451,7 +451,7 @@ mod tests {
     }
 
     // [spec:ars:req:network.aliases/test]
-    // [spec:ars:req:network.guest/test]
+    // [spec:ars:req:network.guest+1/test]
     #[test]
     fn names_wait_resolve_and_reach_etc_hosts() {
         let (mut config, stacks, mut assignments) = design();
@@ -543,7 +543,7 @@ mod tests {
         );
     }
 
-    // [spec:ars:req:network.guest/test]
+    // [spec:ars:req:network.guest+1/test]
     #[test]
     fn an_unresolved_target_fails_the_guest_networks() {
         let (config, stacks, assignments) = design();

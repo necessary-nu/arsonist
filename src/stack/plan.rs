@@ -271,7 +271,7 @@ pub struct PsRow {
 /// and its systemd state keyed by instance name. A unit systemd reports
 /// active has booted, so it waits for nothing.
 // [spec:ars:req:stack.cli.ops]
-// [spec:ars:req:network.guest]
+// [spec:ars:req:network.guest+1]
 pub fn ps_rows(
     stack: &Stack,
     addresses: &BTreeMap<String, Ipv4Addr>,
@@ -673,7 +673,7 @@ mod tests {
         assert!(lines[runs - 1].starts_with("cicada:server "), "{table}");
     }
 
-    // [spec:ars:req:network.guest/test]
+    // [spec:ars:req:network.guest+1/test]
     #[test]
     fn ps_shows_a_unit_waiting_on_link_targets() {
         use crate::stack::member_guest::Unresolved;

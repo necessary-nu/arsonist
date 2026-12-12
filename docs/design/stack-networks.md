@@ -65,6 +65,34 @@ process reaches it there, from any host. Its own `/etc/hosts` holds
 `10.77.0.1 fdb.arson-1 fdb`, so `getent hosts fdb` gives it the address to
 pass as `--public-address`.
 
+On a host whose network MTU exceeds a tap's 1500 bytes, as a jumbo-frame
+uplink's does (8914 on 9000), the member's tap and `eth0` carry the
+largest of its networks' MTUs as well. A packet a network carries at its
+MTU then fits the tap it is delivered to, and the stack firewall's MSS
+clamp, which takes the smaller of the route out and the route back to the
+sender, lets TCP over the mesh use the network's segment size (8874)
+rather than the tap's (1460). Every other route in the guest keeps the
+MTU it has without networks, so what the guest sends anywhere but a
+network (egress, answers on published ports, stack links) still goes in
+1500-byte packets and TCP there still offers 1460-byte segments:
+
+```text
+eth0  mtu 8914
+route default via 172.31.0.9 mtu 1500
+route 172.31.0.8/30 dev eth0 proto kernel scope link src 172.31.0.10 mtu 1500
+route 10.77.0.0/24 via 172.31.0.9 src 10.77.0.2 mtu 8914
+```
+
+The supervisor sets the tap's MTU when it makes the tap. arsonist does not
+have Firecracker advertise an MTU to the guest (`VIRTIO_NET_F_MTU`, which
+Firecracker offers from 1.16), so `eth0` boots at 1500 with the link route
+and the default route the kernel's `ip=` made, and those take 1500 from
+it. The boot's configuration names `eth0`'s MTU; init gives each of those
+routes the MTU `eth0` booted with, then raises `eth0`, then adds the
+networks' routes. The guest already takes frames larger than its MTU from
+the tap (Firecracker offers mergeable receive buffers and TCP offloads), so
+raising `eth0` changes nothing in how it receives.
+
 ## Host configuration
 
 ```toml
@@ -405,7 +433,9 @@ The MTU follows each path instead of being fixed at a floor:
 - Datagram size follows iroh's path MTU discovery, upward from QUIC's
   1200-byte minimum to a ceiling set by the uplink's MTU (about 1400 bytes
   of inner packet on a 1500-byte internet path, more on jumbo-frame links).
-- The guest's route for the network carries the uplink-derived ceiling.
+- The guest's route for the network carries the uplink-derived ceiling,
+  and where that exceeds 1500, so do the member's tap and `eth0` (see
+  "What a unit sees").
   When the selected path carries less (before discovery has run, or on a
   relay), the host answers an oversize packet with ICMP fragmentation-needed
   giving the current size, and the guest kernel's path MTU cache adjusts per

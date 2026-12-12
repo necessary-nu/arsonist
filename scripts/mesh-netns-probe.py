@@ -7,9 +7,11 @@
       "NAME saw PEER". sink:PORT takes TCP connections and discards what
       they carry.
 
-  mesh-netns-probe.py bulk HOST PORT [--seconds S] [--streams N]
+  mesh-netns-probe.py bulk HOST PORT [--seconds S] [--streams N] [--tcp-info]
       Sends as much as it can to a sink over N TCP connections for S
-      seconds and prints the goodput in Gbit/s.
+      seconds and prints the goodput in Gbit/s; with --tcp-info, then
+      "mss M pmtu P": the first connection's segment size, as the kernel
+      sends it less TCP options, and path MTU.
 
   mesh-netns-probe.py send PROTO HOST PORT [--size N] [--df | --no-df]
                       [--tag TAG] [--timeout S] [--from ADDRESS]
@@ -94,9 +96,19 @@ def drain(conn):
             pass
 
 
+TCP_INFO = 11
+
+
+def tcp_info(sock):
+    """struct tcp_info's tcpi_snd_mss and tcpi_pmtu for SOCK."""
+    info = sock.getsockopt(socket.IPPROTO_TCP, TCP_INFO, 104)
+    return struct.unpack_from("I", info, 16)[0], struct.unpack_from("I", info, 60)[0]
+
+
 def bulk(args):
     stop = time.monotonic() + args.seconds
     sent = [0] * args.streams
+    info = []
 
     def stream(i):
         sock = socket.create_connection((args.host, args.port), timeout=5)
@@ -104,6 +116,8 @@ def bulk(args):
         with sock:
             while time.monotonic() < stop:
                 sent[i] += sock.send(data)
+            if i == 0 and args.tcp_info:
+                info.extend(tcp_info(sock))
 
     start = time.monotonic()
     threads = [threading.Thread(target=stream, args=(i,)) for i in range(args.streams)]
@@ -111,7 +125,8 @@ def bulk(args):
         t.start()
     for t in threads:
         t.join()
-    print(f"{sum(sent) * 8 / (time.monotonic() - start) / 1e9:.2f}")
+    extra = f" mss {info[0]} pmtu {info[1]}" if info else ""
+    print(f"{sum(sent) * 8 / (time.monotonic() - start) / 1e9:.2f}{extra}")
 
 
 def serve(name, specs):
@@ -211,6 +226,7 @@ def main():
         parser.add_argument("port", type=int)
         parser.add_argument("--seconds", type=float, default=8)
         parser.add_argument("--streams", type=int, default=1)
+        parser.add_argument("--tcp-info", action="store_true")
         return bulk(parser.parse_args())
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["send"])

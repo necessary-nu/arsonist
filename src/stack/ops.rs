@@ -549,7 +549,7 @@ pub fn status_lines(config: &Config) -> Result<Vec<String>> {
 }
 
 // [spec:ars:req:stack.cli.ops]
-// [spec:ars:req:network.guest]
+// [spec:ars:req:network.guest+1]
 pub fn ps(config_path: &Path, name: Option<&str>) -> Result<()> {
     let config = Config::load(config_path)?;
     let host = config.stacks()?;

@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use super::output::{Sink, copy_console};
 use super::record::RunningRecord;
+use crate::cmd::Cmd;
 use crate::net::{self, SlotAddress};
 use crate::protocol::SCRATCH_LABEL;
 use crate::slot::JailPaths;
@@ -180,9 +181,25 @@ impl Boot {
         self.stdio = Some(stdio);
     }
 
-    pub(super) fn tap_up(&mut self, uid: u32) -> Result<()> {
+    /// Makes the unit's tap, at `mtu` when the networks it joins need more
+    /// than a tap's own, as its guest's `eth0` is.
+    // [spec:ars:req:network.guest+1]
+    pub(super) fn tap_up(&mut self, uid: u32, mtu: Option<u32>) -> Result<()> {
         self.tap = true;
-        net::tap_up(&self.link, uid)
+        net::tap_up(&self.link, uid)?;
+        if let Some(mtu) = mtu {
+            Cmd::new("ip")
+                .args([
+                    "link",
+                    "set",
+                    "dev",
+                    &self.link.tap,
+                    "mtu",
+                    &mtu.to_string(),
+                ])
+                .run()?;
+        }
+        Ok(())
     }
 
     // [spec:ars:req:stack.lifecycle]

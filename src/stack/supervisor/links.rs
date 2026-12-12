@@ -20,7 +20,7 @@ pub(super) struct Links {
 
 /// Reads the assignments and the directory only for a unit with a link on
 /// some network.
-// [spec:ars:req:network.guest]
+// [spec:ars:req:network.guest+1]
 pub(super) fn check(
     config: &Config,
     lock: &StacksLock,
@@ -48,7 +48,7 @@ mod tests {
     use crate::stack::networks::DIRECTORY_FILE;
     use crate::stack::testing::{DIGEST, network_host, temp_dir};
 
-    // [spec:ars:req:network.guest/test]
+    // [spec:ars:req:network.guest+1/test]
     #[test]
     fn the_gate_reads_assignments_and_the_directory() {
         let state = temp_dir("links-gate");

@@ -234,7 +234,7 @@ fn attach_volumes(
 // [spec:ars:req:stack.images]
 // [spec:ars:req:stack.after-gate]
 // [spec:ars:req:stack.volumes.lock-lifetime]
-// [spec:ars:req:network.guest]
+// [spec:ars:req:network.guest+1]
 fn wait_to_boot(
     config: &Config,
     signals: &Signals,
@@ -318,7 +318,7 @@ struct Prepared {
 /// which carries them, the volumes and the networks it joins.
 // [spec:ars:req:stack.file.command]
 // [spec:ars:req:stack.grants]
-// [spec:ars:req:network.guest]
+// [spec:ars:req:network.guest+1]
 fn unit_guest(
     config: &Config,
     pinned: &Pinned,
@@ -426,9 +426,10 @@ fn open_channels(boot: &mut Boot, unit: &Unit, uid: u32) -> Result<Option<UnixLi
 }
 
 /// Everything up to Firecracker's start, under the stacks lock until the
-/// tap is up.
+/// tap is up, at the MTU init gives `eth0`.
 // [spec:ars:req:stack.lifecycle]
 // [spec:ars:req:stack.network.rules]
+// [spec:ars:req:network.guest+1]
 fn prepare(config: &Config, mut pinned: Pinned, init: &[u8]) -> Result<Prepared> {
     let name = format!("{}:{}", pinned.stack.name, pinned.unit_name);
     if !network::table_present()? {
@@ -450,7 +451,7 @@ fn prepare(config: &Config, mut pinned: Pinned, init: &[u8]) -> Result<Prepared>
     let mut boot = Boot::new(name, jail, addr.link.clone(), record_path, volumes);
     lay_out_jail(config, &boot, &pinned, &addr, &guest, &files, init)?;
     let ready_port = open_channels(&mut boot, &pinned.unit, addr.uid)?;
-    boot.tap_up(addr.uid)?;
+    boot.tap_up(addr.uid, guest.unit.as_ref().and_then(|unit| unit.mtu))?;
     networks::member_routes_up(
         config,
         &assignments,
@@ -810,7 +811,7 @@ mod tests {
         fs::remove_dir_all(&state).unwrap();
     }
 
-    // [spec:ars:req:network.guest/test]
+    // [spec:ars:req:network.guest+1/test]
     #[test]
     fn a_wait_for_links_names_each_target() {
         use crate::stack::member_guest::Unresolved;

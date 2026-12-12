@@ -26,8 +26,9 @@ pub use stdio::{MAX_FRAME, StdioFrame, read_frame, write_frame};
 /// writes: the guest configuration, the initramfs layout, the vsock ports
 /// or the stdio framing. An init that ignores a field the host writes
 /// misreads it too: one that ignored a unit's networks would boot the
-/// member without them.
-pub const BOOT_PROTOCOL_VERSION: u32 = 2;
+/// member without them. 2 added a unit's networks; 3 a member's `eth0`
+/// MTU.
+pub const BOOT_PROTOCOL_VERSION: u32 = 3;
 
 /// Where the initramfs holds the config and the shared files.
 pub const INITRAMFS_DIR: &str = "arsonist";
