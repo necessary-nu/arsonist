@@ -4616,6 +4616,7 @@ children (
                 title "Detect a WireGuard-only drop within about a second when the pair is busy"
                 kind @perf
                 deps (networks.harness-load)
+                sealed true
                 log (
                     {
                         at 2026-12-12T09:55:51.00849313Z
@@ -4629,6 +4630,13 @@ children (
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-12T12:34:28.482399514Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }
