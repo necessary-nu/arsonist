@@ -4713,6 +4713,7 @@ children (
                 title "Remove the directories unit tests make under the temp directory"
                 kind @test
                 deps (networks.wireguard-fast-detect)
+                sealed true
                 log (
                     {
                         at 2026-12-12T13:00:00.372721048Z
@@ -4726,6 +4727,13 @@ children (
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-12T13:13:14.175822882Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }
