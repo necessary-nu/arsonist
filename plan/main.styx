@@ -4542,6 +4542,7 @@ children (
                 title "Keep the kernel's reverse-path filter off the mesh devices on real hosts"
                 kind @fix
                 deps (networks.switch-reverse-path)
+                sealed true
                 log (
                     {
                         at 2026-12-12T07:50:12.134875822Z
@@ -4555,6 +4556,13 @@ children (
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-12T08:52:01.293217264Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }
