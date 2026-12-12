@@ -320,6 +320,7 @@ derived_priorities (
     {id networks.names, priority 5, derived_at 2026-12-12T02:22:05.64633451Z}
     {id networks.same-host-acceptance, priority 4, derived_at 2026-12-10T16:47:36.257051512Z}
     {id networks.spec, priority 0, derived_at 2026-12-10T16:45:04.082126956Z}
+    {id networks.switch-reverse-path, priority 8, derived_at 2026-12-12T06:51:18.482718009Z}
     {id networks.wireguard, priority 5, derived_at 2026-12-11T14:04:24.521903871Z}
     {id networks.wireguard-false-fallback, priority 6, derived_at 2026-12-12T03:35:20.617664604Z}
     {id networks.wireguard-liveness, priority 7, derived_at 2026-12-12T04:56:49.495459611Z}

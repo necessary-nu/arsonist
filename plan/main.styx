@@ -4499,6 +4499,21 @@ children (
                     }
                 )
             }
+
+            {
+                id networks.switch-reverse-path
+                title "Pass a peer's packets on either mesh device while a pair switches"
+                kind @fix
+                deps (networks.wireguard-liveness)
+                log (
+                    {
+                        at 2026-12-12T06:51:08.346417374Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From networks.wireguard-liveness (ef06a4b), confirmed by the lead in an unprivileged namespace test (scratchpad rpcheck/inner.sh): nft's `fib saddr . iif oif missing` checks only the best route's device. With 10.9.0.0/24 routed via r1 metric 20 and r2 metric 30, 3/3 packets from 10.9.0.5 arriving on r2 were dropped; after adding r2 metric 10, packets on r1 were dropped. So network_isolation_rules' `iifname {mesh} fib saddr . iif oif missing drop` drops a peer's packets that arrive on the mesh device that is not this host's best route: the metric-30 arswg0 standby route does not let them through, contrary to docs/design/stack-networks.md (\"Routes\"), and the arsmesh0 metric-20 route does not either once arswg0 wins. Loss in each direction lasts until both hosts have moved their routes: switching in, and falling back (the 12-74 ms loss on the unblocked direction measured in ef06a4b). Both mesh devices already enforce per-peer sources (the carriage drops source_outside_block; WireGuard drops sources outside the peer's allowed IPs), so the check may accept a packet on either mesh device when the best route back to its source is a mesh device, without weakening network.isolation. Correct the design doc, drop the standby route if it no longer serves a purpose, and measure loss across switch-in and fallback before and after."
+                    }
+                )
+            }
         )
     }
 
