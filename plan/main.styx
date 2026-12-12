@@ -4084,7 +4084,6 @@ children (
                     main (
                         [spec:ars:req:mesh.key]
                         [spec:ars:req:mesh.membership]
-                        [spec:ars:req:network.agreement]
                         [spec:ars:req:network.transport]
                         [spec:ars:req:network.throughput]
                         [spec:ars:req:network.mtu]
@@ -4317,6 +4316,24 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "From networks.directory (921ff45): after the hello, the directory takes the connection's next incoming stream (header `arsonist-directory 1`). Carry the WireGuard public key and port in the hello itself if possible. If WireGuard needs its own stream, add a small dispatcher on the stream header first, rather than racing the directory for the next stream."
+                    }
+                )
+            }
+
+            {
+                id networks.names
+                title "Map host-independent names to network members in the host config"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:network.aliases] [spec:ars:req:network.agreement])
+                }
+                deps (networks.directory networks.guest)
+                log (
+                    {
+                        at 2026-12-12T02:21:36.525440825Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Decision [dec:ars:network-names] (Brendan, 2026-12-12), asked by cicada for complete releases: `[networks.<name>] names = { fdb = \"fdb.arson-1\" }` in the host config maps host-independent names to members. Parse and validate it in networks.config's code (each name follows pool-name syntax, no dot, unique; each target is `<member>.<host>` with the host listed by the network; a name may not equal a unit name in any stack joining the network, checked at stack registration). Include the table in the network digest (network.agreement+1: re-pin its annotations). Resolve names wherever a stack file names a member of the network (links, the link gate, the firewall's link rules) and write them into /etc/hosts beside the member name, for link targets and for the member's own guest (so FoundationDB can `getent hosts fdb` for --public-address). Names never come from announcements. Update config.example.toml and the design's host configuration example. Verify in the unprivileged netns harness (a link by name across hosts, a digest mismatch when one host's table differs, a collision refused) and in the guest view (the stack acceptance's unit probe, or unit tests of the hosts file if a root run is not needed)."
                     }
                 )
             }

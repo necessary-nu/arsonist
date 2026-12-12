@@ -113,7 +113,8 @@ rule_versions (
     {id mesh.status, version 0}
     {id network.access, version 0}
     {id network.addressing, version 0}
-    {id network.agreement, version 0}
+    {id network.agreement, version 1}
+    {id network.aliases, version 0}
     {id network.carriage, version 1}
     {id network.datagrams, version 0}
     {id network.definition, version 0}
@@ -313,6 +314,7 @@ derived_priorities (
     {id networks.guest, priority 5, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.mesh, priority 3, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.mesh-config-rules, priority 4, derived_at 2026-12-11T14:04:24.521903871Z}
+    {id networks.names, priority 5, derived_at 2026-12-12T02:22:05.64633451Z}
     {id networks.same-host-acceptance, priority 4, derived_at 2026-12-10T16:47:36.257051512Z}
     {id networks.spec, priority 0, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.wireguard, priority 5, derived_at 2026-12-11T14:04:24.521903871Z}

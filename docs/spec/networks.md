@@ -44,9 +44,9 @@ and why.
 > overlap `network.subnet`, `stacks.subnet`, another network, or any address
 > or route the host has outside the mesh's own devices.
 
-> [spec:ars:req:network.agreement]
+> [spec:ars:req:network.agreement+1]
 > Two hosts MUST carry a network between them only when both list it with
-> the same subnet, transport and hosts, compared by digest when they
+> the same subnet, transport, hosts and names, compared by digest when they
 > connect. A mismatch MUST refuse that network between them and be
 > reported.
 
@@ -60,6 +60,15 @@ and why.
 > member part is its `name`, by default its unit name, and the host part
 > is its host's mesh name. A member part MUST be unique on its host for
 > that network, across all stacks.
+
+> [spec:ars:req:network.aliases]
+> A network's `names` table MAY map a name to a member name
+> `<member>.<host>` whose host the network lists. Each such name MUST
+> follow the pool name syntax and so contain no dot, and MUST NOT equal the
+> name of a unit in any stack that joins the network. Wherever a stack
+> file or a unit's `/etc/hosts` names a member of that network, the name
+> MUST stand for the member it maps to, and the member's own guest MUST
+> resolve it to its network address.
 
 > [spec:ars:req:network.addressing]
 > A host MUST assign each of its members an address inside its own block

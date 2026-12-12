@@ -27,6 +27,19 @@ refer to. Each member also has a fixed address, because FoundationDB
 advertises an IP address, and every host must reach it at that same
 address.
 
+A stack file that ships with an application cannot know which host
+FoundationDB runs on, so a network can also give a member a name with no
+host part. The host configuration's `[networks.<name>] names` table maps
+such a name to a member, `names = { fdb = "fdb.arson-1" }`, and every
+member host lists the same table: it is part of the network's definition,
+compared by digest like the subnet and hosts. Stack files then link `fdb`,
+FoundationDB's cluster file names `fdb:4500`, and moving FoundationDB to
+another host means changing that one line on every host, not the stack
+files. Names come only from the host configuration, never from announcements,
+so no host can claim one. A name has no dot, and may not equal the name of a
+unit in any stack that joins the network, so it never shadows a
+stack-local name.
+
 ## What a unit sees
 
 A unit that joins a network gets its network address as a second address
@@ -40,7 +53,7 @@ eth0  172.31.0.10/30          stack address (unchanged)
       10.77.0.2/32            network "fdb", as server.arson-1
 route 10.77.0.0/24 via 172.31.0.9 src 10.77.0.2 mtu 1414
 /etc/hosts  10.77.0.2 server.arson-1
-            10.77.0.1 fdb.arson-1
+            10.77.0.1 fdb.arson-1 fdb
             10.77.0.33 fdb-3.arson-3
 ```
 
