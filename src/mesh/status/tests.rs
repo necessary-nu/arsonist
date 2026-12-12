@@ -73,3 +73,20 @@ fn the_status_file_reports_refused_networks() {
     );
     assert_eq!(v["device_mtu"], 1414);
 }
+
+// [spec:ars:req:mesh.status/test]
+#[test]
+fn status_file_is_root_only_with_plain_paths() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = temp_dir("mesh-status-mode");
+    let path = status_file(&dir);
+    status().write(&path).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    let direct: std::net::SocketAddr = "192.0.2.2:7843".parse().unwrap();
+    assert_eq!(describe(&TransportAddr::Ip(direct)), "192.0.2.2:7843");
+    let relay: iroh::RelayUrl = "https://relay.example.org".parse().unwrap();
+    assert_eq!(
+        describe(&TransportAddr::Relay(relay)),
+        "https://relay.example.org/"
+    );
+}

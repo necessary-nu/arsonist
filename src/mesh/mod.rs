@@ -9,7 +9,9 @@
 pub mod announce;
 pub mod carriage;
 pub mod cc;
+pub mod check;
 pub mod cli;
+pub mod control;
 pub mod directory;
 pub mod endpoint;
 pub mod exchange;
@@ -21,6 +23,7 @@ pub mod packet;
 pub mod peers;
 pub mod registered;
 pub mod run;
+pub mod show;
 pub mod status;
 pub mod table;
 pub mod transport;

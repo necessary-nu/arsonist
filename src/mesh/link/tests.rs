@@ -71,3 +71,61 @@ fn views_follow_link_changes_only_when_they_happen() {
     assert!(view.1[1].is_none());
     assert_eq!(PathKind::Direct.name(), "direct");
 }
+
+async fn loopback(key: iroh::SecretKey, member: iroh::EndpointId) -> iroh::Endpoint {
+    use crate::mesh::endpoint::{Membership, Options, bind};
+    use crate::mesh::transport::{config, max_udp_payload};
+    let at = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+    let options = Options {
+        key,
+        bind: vec![at],
+        relays: iroh::RelayMode::Disabled,
+        relay_tls: None,
+        members: Membership::new(vec![member]),
+        transport: config(1500, true),
+        max_udp_payload: max_udp_payload(1500, &[at]),
+    };
+    bind(options).await.unwrap()
+}
+
+// [spec:ars:req:mesh.status/test]
+#[tokio::test]
+async fn drops_from_a_full_send_buffer_are_counted() {
+    let (a, b) = (iroh::SecretKey::generate(), iroh::SecretKey::generate());
+    let ea = loopback(a.clone(), b.public()).await;
+    let eb = loopback(b.clone(), a.public()).await;
+    let held = eb.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = held.accept().await {
+            if let Ok(conn) = incoming.await {
+                tokio::spawn(async move { conn.closed().await });
+            }
+        }
+    });
+    let to_b = iroh::EndpointAddr::new(b.public()).with_ip_addr(eb.bound_sockets()[0]);
+    let conn = ea.connect(to_b, crate::mesh::endpoint::ALPN).await.unwrap();
+    let tally = Arc::new(Tally::default());
+    let link = IrohLink::new(conn.clone(), vec![true], tally.clone());
+    let size = link.max_packet().unwrap().min(1000);
+    // Five times what the send buffer holds, at once.
+    let burst = vec![Bytes::from(vec![0u8; size]); 5 * SEND_BUFFER / size];
+    assert_eq!(link.send(&burst), 0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while conn.datagram_send_buffer_space() + size_of::<Bytes>() < SEND_BUFFER {
+        assert!(std::time::Instant::now() < deadline, "the buffer drains");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    link.count_dropped();
+    let full = tally.get(Reason::SendBuffer);
+    let stats = conn.stats();
+    assert!(full > 0, "the burst overflowed the buffer");
+    assert_eq!(
+        full + stats.frame_tx.datagram + stats.datagrams_dropped_on_path_switch,
+        burst.len() as u64
+    );
+    assert_eq!(tally.get(Reason::PathSwitch), 0);
+    link.count_dropped();
+    assert_eq!(tally.get(Reason::SendBuffer), full, "counted once");
+    ea.close().await;
+    eb.close().await;
+}

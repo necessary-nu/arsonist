@@ -173,7 +173,11 @@ env = { BUILDKITE_AGENT_TAGS = "queue=linux" }
 
 # Optional stack networks: named IPv4 networks that units of any stack, on
 # any host a network lists, join by name (docs/design/stack-networks.md).
-# The host's mesh carries them between hosts over iroh.
+# The host's mesh carries them between hosts over iroh. With [mesh],
+# `arsonist install` runs it as arsonist-mesh.service, after the stack
+# firewall it requires. `arsonist mesh status` shows each peer's path, RTT
+# and drops, and `arsonist mesh check <network>` probes this host's pairs
+# with the network's other hosts; both are root's.
 # [mesh]
 # name = "arson-1"                       # this host's name; other hosts list it
 # key_file = "/etc/arsonist/mesh.key"    # created by `arsonist mesh init`

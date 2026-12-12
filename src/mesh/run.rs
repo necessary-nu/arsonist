@@ -13,6 +13,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
 use super::carriage::Carriage;
+use super::control::{self, socket_file};
 use super::directory::{self, Directory, directory_file};
 use super::endpoint::{self, Membership, Options};
 use super::exchange::Exchange;
@@ -236,6 +237,11 @@ async fn serve(
         exchange,
     );
     peers.start();
+    let socket = socket_file(&config.state_dir);
+    match control::bind(&socket) {
+        Ok(listener) => drop(tokio::spawn(control::serve(listener, peers.clone()))),
+        Err(e) => warn!("mesh: {e:#}; `arsonist mesh check` cannot reach this mesh"),
+    }
     let (stopped, mut sender_stopped) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("mesh-tx".into())
@@ -268,5 +274,6 @@ async fn serve(
     // rather than after their idle timeout.
     ep.close().await;
     let _ = fs::remove_file(&path);
+    let _ = fs::remove_file(&socket);
     outcome
 }

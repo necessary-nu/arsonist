@@ -2,13 +2,15 @@
 //! and reason, and each peer's connection, in a status file under the
 //! state directory that `arsonist mesh status` reads.
 
-use std::fs::{self, DirBuilder};
-use std::os::unix::fs::DirBuilderExt;
+use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
+use iroh::TransportAddr;
 use serde::Serialize;
 
 use super::hello::Agreement;
@@ -41,9 +43,15 @@ pub enum Reason {
     Received(Refused),
     /// Received and admitted, but the device would not take it.
     DeviceWrite,
+    /// Queued for a peer, then dropped from the connection's send buffer
+    /// to make room, rather than waiting for it.
+    SendBuffer,
+    /// Queued for a peer, then dropped when the connection's datagrams
+    /// started leaving on another path.
+    PathSwitch,
 }
 
-const REASONS: [Reason; 15] = [
+const REASONS: [Reason; 17] = [
     Reason::NotIpv4,
     Reason::OutsideNetworks,
     Reason::OwnBlock,
@@ -59,6 +67,8 @@ const REASONS: [Reason; 15] = [
     Reason::Received(Refused::NetworkNotCarried),
     Reason::Received(Refused::SourceOutsideBlock),
     Reason::DeviceWrite,
+    Reason::SendBuffer,
+    Reason::PathSwitch,
 ];
 
 impl Reason {
@@ -83,6 +93,8 @@ impl Reason {
             Reason::TooBig => "fragmentation_needed".into(),
             Reason::Received(r) => format!("received_{}", r.name()),
             Reason::DeviceWrite => "device_write".into(),
+            Reason::SendBuffer => "send_buffer_full".into(),
+            Reason::PathSwitch => "path_switch".into(),
         }
     }
 }
@@ -116,12 +128,23 @@ impl Tally {
     }
 }
 
+/// Where a path leads: the peer's address on a direct path, the relay's
+/// URL on a relay path.
+pub fn describe(addr: &TransportAddr) -> String {
+    match addr {
+        TransportAddr::Ip(addr) => addr.to_string(),
+        TransportAddr::Relay(url) => url.to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
 /// What the status file says of one peer's connection.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Connection {
     pub state: &'static str,
     /// "direct" or "relay".
     pub path: Option<&'static str>,
+    /// The peer's address, or the relay's URL.
     pub remote: Option<String>,
     pub rtt_ms: Option<f64>,
     /// The largest packet the path carries whole at the last look.
@@ -216,11 +239,19 @@ impl Status {
     }
 
     /// Replaces the status file at `path` whole, readable only by root.
+    // [spec:ars:req:mesh.status]
     pub fn write(&self, path: &Path) -> Result<()> {
         let dir = path.parent().context("the status file has a directory")?;
         DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
         let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, self.json() + "\n")?;
+        let mut out = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        out.set_permissions(Permissions::from_mode(0o600))?;
+        out.write_all((self.json() + "\n").as_bytes())?;
         fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
     }
 }

@@ -13,12 +13,12 @@ use tokio::runtime::Handle;
 use tokio::sync::Notify;
 
 use super::carriage::Carriage;
-use super::endpoint::{ALPN, CLOSE_BAD_HELLO, CLOSE_DUPLICATE, CLOSE_REPLACED};
+use super::endpoint::{ALPN, CHECK_ALPN, CLOSE_BAD_HELLO, CLOSE_DUPLICATE, CLOSE_REPLACED};
 use super::exchange::Exchange;
 use super::hello::{Agreement, Hello, MAX_HELLO, agree};
 use super::link::{IrohLink, PathKind};
 use super::offload::Coalescer;
-use super::status::Status;
+use super::status::{Status, describe};
 use super::table::Table;
 use super::tun::Tun;
 use crate::{info, warn};
@@ -124,7 +124,7 @@ impl Peers {
     /// Where to dial `peer`: its listed addresses and every listed relay.
     /// `None` when there are neither, and only the peer can open the
     /// connection.
-    fn dial_addr(&self, peer: usize) -> Option<EndpointAddr> {
+    pub(super) fn dial_addr(&self, peer: usize) -> Option<EndpointAddr> {
         let listed = &self.table.peers[peer].addresses;
         if listed.is_empty() && self.relays.is_empty() {
             return None;
@@ -166,9 +166,11 @@ impl Peers {
             tokio::spawn(async move {
                 // The membership hook has refused, and logged, any host
                 // [mesh.hosts] does not list.
-                if let Ok(conn) = incoming.await
-                    && let Err(e) = this.establish(conn, false).await
-                {
+                let Ok(conn) = incoming.await else { return };
+                if conn.alpn() == CHECK_ALPN {
+                    return super::check::answer_peer(&this, conn).await;
+                }
+                if let Err(e) = this.establish(conn, false).await {
                     warn!("mesh: {e:#}");
                 }
             });
@@ -389,6 +391,7 @@ impl Peers {
     ) -> (Option<PathKind>, Option<usize>) {
         let (path, remote, rtt) = selected(&link.conn);
         link.set_path(path);
+        link.count_dropped();
         let mtu = link.conn.max_datagram_size();
         let name = self.name(peer);
         if path != last.0 {
@@ -417,8 +420,8 @@ impl Peers {
     }
 }
 
-/// The selected path's kind, remote address and round-trip time.
-fn selected(conn: &Connection) -> (Option<PathKind>, Option<String>, Option<Duration>) {
+/// The selected path's kind, where it leads and its round-trip time.
+pub(super) fn selected(conn: &Connection) -> (Option<PathKind>, Option<String>, Option<Duration>) {
     let paths = conn.paths();
     let Some(p) = paths.iter().find(|p| p.is_selected()) else {
         return (None, None, None);
@@ -430,12 +433,12 @@ fn selected(conn: &Connection) -> (Option<PathKind>, Option<String>, Option<Dura
     } else {
         None
     };
-    (kind, Some(format!("{:?}", p.remote_addr())), Some(p.rtt()))
+    (kind, Some(describe(p.remote_addr())), Some(p.rtt()))
 }
 
 /// Sends `ours` and reads the peer's hello, each on a stream of its own.
 // [spec:ars:req:network.agreement]
-async fn exchange(conn: &Connection, ours: &Hello) -> Result<Hello> {
+pub(super) async fn exchange(conn: &Connection, ours: &Hello) -> Result<Hello> {
     let send = async {
         let mut stream = conn.open_uni().await?;
         stream.write_all(&ours.encode()).await?;

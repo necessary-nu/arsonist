@@ -54,8 +54,7 @@ pub fn install(config: &Config, print: bool) -> Result<()> {
             crate::windows::service::install(config)
         }
         (_, true) => {
-            for (name, text) in systemd::render_units(&exe, &config.path, config.sandbox.is_some())
-            {
+            for (name, text) in systemd::host_units(&exe, &config.path, config) {
                 println!("# {name}\n{text}");
             }
             Ok(())

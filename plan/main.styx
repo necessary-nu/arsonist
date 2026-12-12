@@ -4179,6 +4179,21 @@ children (
                     main ([spec:ars:req:mesh.status] [spec:ars:req:mesh.check])
                 }
                 deps (networks.mesh)
+                log (
+                    {
+                        at 2026-12-12T01:22:08.892130577Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-12T01:58:07.257447897Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "mesh status reads the root-only status.json the mesh rewrites each second (now 0600 itself) plus directory.json, not a socket: it already exists for monitors, reading cannot stall the mesh, and its age exposes a wedged mesh (warned past 5 s); cost is <=1 s staleness. Root only, since it names peers' addresses, networks and members. Two new drop reasons: send_buffer_full (queued minus sent minus dropped-on-switch from noq stats, counted only while the send buffer is empty) and path_switch (noq's own counter). mesh check runs inside the running mesh, asked over a root-only Unix socket state_dir/mesh/control.sock (0600, peer uid checked): a second endpoint with the host key would put one EndpointId at two sockets and its hello (new boot) would replace the hosts' connection. Probes use their own ALPN arsonist/mesh-check/1; the peer exchanges hellos and holds the probe without installing it. Reasons: not in running mesh's [mesh.hosts], no address/relay, timeout, refused (not a member), agreement mismatch, TLS, relay (home relay status error). One host tests only its own pairs. arsonist-mesh.service: written by install with [mesh] (plus the stack-network unit it Requires), removed without; After network-online, arsonist-network, arsonist-stack-network; Restart=on-failure; CAP_NET_ADMIN only, DevicePolicy=closed + /dev/net/tun, ProtectSystem=strict with state_dir writable; no ProtectKernelTunables (disable_ipv6 write). Verified with systemd-analyze verify and security --offline (2.5 OK), not started (needs root)."
+                    }
+                )
             }
 
             {

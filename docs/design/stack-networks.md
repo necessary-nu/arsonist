@@ -336,7 +336,7 @@ the unit at once with ICMP host unreachable. Units see:
 
 The mesh reconnects in the background with backoff. `arsonist mesh status`
 shows each peer host, its path (direct or relay), RTT, and packets dropped
-by reason.
+by reason (see "Operating the mesh" below).
 
 ## Hosts without inbound reachability
 
@@ -369,10 +369,108 @@ the rendezvous and coordinates the hole punch, WireGuard carries the
 packets once a direct path exists, and pairs that cannot punch use the iroh
 relay path.
 
-`arsonist mesh check <network>` tries every pair of the network's member
-hosts and reports which get a direct path, which only a relay path, and
-why, so placement can be checked before FoundationDB moves onto builder
-nodes. `arsonist mesh status` shows each peer's current path.
+`arsonist mesh check <network>` tries this host's pair with each of the
+network's other member hosts and reports which get a direct path, which
+only a relay path, and why neither, so placement can be checked before
+FoundationDB moves onto builder nodes. A host can test only its own pairs;
+run on each member host, the checks cover every pair. `arsonist mesh
+status` shows each peer's current path.
+
+## Operating the mesh
+
+### The service
+
+`arsonist install` writes `arsonist-mesh.service`, which runs `arsonist
+mesh run`, when the configuration has `[mesh]`, with the stack firewall's
+`arsonist-stack-network.service` that it requires, and enables and starts
+both. Without `[mesh]` it stops, disables and removes the mesh's unit.
+
+- It starts after `network-online.target`, host networking
+  (`arsonist-network.service`) and the stack firewall, and requires the
+  firewall: the mesh makes `arsmesh0` only while the firewall is loaded,
+  and `stack network down` refuses while `arsmesh0` exists, so stopping the
+  firewall stops the mesh first.
+- `Restart=on-failure`, five seconds apart. A clean stop (SIGTERM) closes
+  the endpoint, so peers answer their units at once.
+- It runs as root, sandboxed down to what opening `/dev/net/tun`, managing
+  routes and the stack firewall (`ip`, `nft`) and writing its state take:
+  `CapabilityBoundingSet=CAP_NET_ADMIN` (and `CAP_NET_BIND_SERVICE` for a
+  port below 1024), `DevicePolicy=closed` with only `/dev/net/tun`,
+  `ProtectSystem=strict` with `state_dir` writable, `ProtectHome=`,
+  `PrivateTmp=`, the kernel's modules, logs, clock, hostname and control
+  groups protected, no new privileges or namespaces, `AF_UNIX`,
+  `AF_NETLINK`, `AF_INET` and `AF_INET6` only, `@system-service` system
+  calls, and `UMask=0077`. Without `CAP_DAC_OVERRIDE` it reads and writes
+  only what root owns, as the configuration, key and state are. It keeps
+  `/proc/sys` writable (it turns IPv6 off on `arsmesh0` there), and has no
+  `PrivateDevices=`, which would hide the TUN device. A mesh path under a
+  home directory makes homes read-only instead of hidden, and one under
+  `/tmp` turns `PrivateTmp=` off.
+
+### `arsonist mesh status`
+
+The mesh rewrites `state_dir/mesh/status.json` every second, readable only
+by root, and removes it when it stops; `mesh status` reads it, with
+`state_dir/mesh/directory.json`, rather than asking the mesh over a socket.
+The file is there for any monitor that runs as root, reading it cannot
+stall or slow the mesh, and a mesh that has stopped rewriting it is seen
+for what it is: `mesh status` says how old the file is and warns past five
+seconds. The cost is up to a second of staleness. Both files are root's
+alone, since they name the peers' addresses, the networks and the members,
+so only root runs `mesh status`.
+
+For each peer host it shows the name and short EndpointId, the connection
+state, the selected path (direct with the peer's address, or relay with the
+relay's URL), its RTT and the largest packet it carries (and how often that
+fell), the networks carried and those refused with the reason, how many
+members the directory holds of it on each network, the packets sent,
+received and re-segmented, and the packets dropped by reason: on receipt
+(not IPv4, source outside the peer's block, destination outside this
+host's block, network not carried), answered at once (no path, network not
+carried, relay path on a direct network, no block holds the address,
+fragmentation-needed), the device refusing a write, and those noq dropped
+after the mesh queued them, from a full send buffer or when the path
+switched. noq counts the latter itself; the former the mesh derives as
+what it queued less what was sent or dropped on a switch, counted while
+nothing waits in the buffer. Drops that belong to no peer (from the
+device: not IPv4, in no network, to the host's own block, from outside its
+block) are shown apart. Where the status names what carries a peer's
+packets (the iroh carriage or kernel WireGuard), it is shown too. `--json`
+prints the file with `age_secs` and each peer's `directory` counts added,
+and passes through fields it does not know.
+
+### `arsonist mesh check <network>`
+
+The running mesh probes, not a second process: `mesh check` asks it on a
+Unix socket, `state_dir/mesh/control.sock`, mode 0600 in a directory only
+root enters, and the mesh answers only its own user. A second endpoint
+with the host's key would put one EndpointId at two sockets, so that the
+peer's iroh holds paths to both and the probe's die with it, and its hello
+on the mesh's protocol, with a boot of its own, would replace the hosts'
+connection. Probing from the running endpoint shares iroh's knowledge of
+the peer's paths and leaves the hosts' connection alone.
+
+- A probe is a connection under its own ALPN, `arsonist/mesh-check/1`. The
+  peer exchanges hellos on it, so that the network's agreement is compared
+  afresh, holds it until the checker closes it, and never installs it.
+- For each other host the configuration's network lists, the mesh
+  connects (10 s), exchanges hellos (5 s) and waits up to 5 s for a direct
+  path when it first has a relay one, then reports a direct path with the
+  peer's address and RTT, only a relay path with the relay's URL, or why
+  neither: the running mesh's `[mesh.hosts]` does not list the host (the
+  configuration changed since the mesh started); this host has no address
+  and no relay for it and it has not connected; no answer in time; it
+  refused this host, whose key its `[mesh.hosts]` does not list; the
+  network's definitions differ, or one side lacks it; the TLS handshake
+  failed (another key at its address, or a peer that takes no probes); or
+  no listed relay is connected, with the relay's error where iroh reports
+  one, such as a certificate that does not chain to `relay_ca`.
+- A host with neither an address nor a relay for a peer still probes over
+  the path the peer opened, if it did.
+- From one host only its own pairs can be tested; running the check on
+  each member host covers the network. It exits non-zero when a pair has no
+  path the network may use, a relay path counting as none on a `direct`
+  network. `--json` prints each pair's result, path and reason.
 
 ## Isolation
 

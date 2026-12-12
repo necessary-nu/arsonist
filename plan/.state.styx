@@ -994,6 +994,16 @@ impl_evidence (
         {id images.versions.retention, version 0}
         {id images.versions.rootfs, version 1}
     )}
+    {id networks.cli, covered_rules (
+        mesh.check
+        mesh.status
+    ), covered_claims (
+        {impl_name main, rule mesh.check}
+        {impl_name main, rule mesh.status}
+    ), rule_versions_seen (
+        {id mesh.check, version 0}
+        {id mesh.status, version 0}
+    )}
     {id networks.config, covered_rules (
         mesh.name
         network.addressing

@@ -1,12 +1,14 @@
 //! The systemd units that run arsonist on a host.
 
-use std::fs;
+use std::fs::{self, DirBuilder};
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
 use anyhow::Result;
 
 use crate::cmd::Cmd;
-use crate::config::Config;
+use crate::config::{Config, Mesh};
 use crate::info;
 
 pub const UNIT_DIR: &str = "/etc/systemd/system";
@@ -16,6 +18,10 @@ const IMAGES_UNIT: &str = "arsonist-images.service";
 const IMAGES_TIMER: &str = "arsonist-images.timer";
 const SERVE_UNIT: &str = "arsonist-serve.service";
 pub const STACK_NETWORK_UNIT: &str = "arsonist-stack-network.service";
+const MESH_UNIT: &str = "arsonist-mesh.service";
+/// What systemd's ProtectHome= and PrivateTmp= hide.
+const HOMES: [&str; 3] = ["/home", "/root", "/run/user"];
+const TMPS: [&str; 2] = ["/tmp", "/var/tmp"];
 
 pub fn slot_unit(slot: &str) -> String {
     format!("arsonist@{slot}.service")
@@ -164,6 +170,125 @@ WantedBy=multi-user.target
     )
 }
 
+/// The unit that runs the mesh, `arsonist mesh run`, given the host's
+/// `[mesh]` and state directory: after host networking and the stack
+/// firewall, which it requires, restarted when it fails, and sandboxed
+/// down to what opening its TUN device, managing routes and nftables, and
+/// writing its state takes.
+pub fn render_mesh_unit(
+    exe: &Path,
+    config: &Path,
+    mesh: &Mesh,
+    state_dir: &Path,
+) -> (&'static str, String) {
+    let mut needed = vec![exe, config, &mesh.key_file, state_dir];
+    needed.extend(mesh.relay_ca.as_deref());
+    let under = |dirs: &[&str]| needed.iter().any(|p| dirs.iter().any(|d| p.starts_with(d)));
+    let home = if under(&HOMES) { "read-only" } else { "yes" };
+    let tmp = if under(&TMPS) { "no" } else { "yes" };
+    let bind = if mesh.port < 1024 {
+        " CAP_NET_BIND_SERVICE"
+    } else {
+        ""
+    };
+    (
+        MESH_UNIT,
+        format!(
+            "# Written by `arsonist install`; run it again after changing the config.
+
+[Unit]
+Description=arsonist: the host mesh, which carries stack networks between hosts
+Wants=network-online.target
+After=network-online.target {NETWORK_UNIT} {STACK_NETWORK_UNIT}
+# The mesh makes its device only while the stack firewall is loaded, and
+# the firewall is not unloaded while the device exists: stopping the
+# firewall stops the mesh first.
+Requires={STACK_NETWORK_UNIT}
+
+[Service]
+Type=exec
+ExecStart={} --config {} mesh run
+Restart=on-failure
+RestartSec=5
+# The device, its routes and the stack firewall take CAP_NET_ADMIN, and
+# nothing else the mesh does takes a capability.
+CapabilityBoundingSet=CAP_NET_ADMIN{bind}
+NoNewPrivileges=yes
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+ProtectSystem=strict
+ReadWritePaths={}
+ProtectHome={home}
+PrivateTmp={tmp}
+# Not ProtectKernelTunables=: the mesh turns IPv6 off on its device in
+# /proc/sys.
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+KeyringMode=private
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+",
+            exe.display(),
+            config.display(),
+            state_dir.display()
+        ),
+    )
+}
+
+/// Every unit `arsonist install` writes for `config`: the host's, and
+/// with `[mesh]`, the mesh's and the stack firewall's it requires.
+pub fn host_units(exe: &Path, config_path: &Path, config: &Config) -> Vec<(&'static str, String)> {
+    let mut units = render_units(exe, config_path, config.sandbox.is_some());
+    if let Some(mesh) = &config.mesh {
+        units.push(render_stack_network_unit(exe, config_path));
+        units.push(render_mesh_unit(exe, config_path, mesh, &config.state_dir));
+    }
+    units
+}
+
+/// Enables and starts the mesh when the host has `[mesh]`, or stops and
+/// removes its unit when it has not.
+fn reconcile_mesh(config: &Config) -> Result<()> {
+    if config.mesh.is_some() {
+        let mut dir = DirBuilder::new();
+        dir.recursive(true);
+        #[cfg(unix)]
+        dir.mode(0o711);
+        dir.create(&config.state_dir)?;
+        Cmd::new("systemctl")
+            .args([
+                "enable",
+                "--now",
+                "--no-block",
+                STACK_NETWORK_UNIT,
+                MESH_UNIT,
+            ])
+            .run()?;
+    } else if Path::new(UNIT_DIR).join(MESH_UNIT).exists() {
+        Cmd::new("systemctl")
+            .args(["disable", "--now", "--no-block", MESH_UNIT])
+            .ok_codes(&[1])
+            .run()?;
+        let _ = fs::remove_file(Path::new(UNIT_DIR).join(MESH_UNIT));
+    }
+    Ok(())
+}
+
 /// The slot an enabled unit's name runs. Stack units, also enabled in
 /// the wants directory, are not slots, so reconciling slots leaves them be.
 // [spec:ars:req:host.operations.reconcile]
@@ -194,7 +319,7 @@ fn enabled_slots() -> Result<Vec<String>> {
 pub fn install(config: &Config) -> Result<()> {
     let exe = std::env::current_exe()?;
     let config_path = fs::canonicalize(&config.path)?;
-    for (name, text) in render_units(&exe, &config_path, config.sandbox.is_some()) {
+    for (name, text) in host_units(&exe, &config_path, config) {
         let path = Path::new(UNIT_DIR).join(name);
         fs::write(&path, text)?;
         info!("wrote {}", path.display());
@@ -217,6 +342,7 @@ pub fn install(config: &Config) -> Result<()> {
             .run()?;
         let _ = fs::remove_file(Path::new(UNIT_DIR).join(SERVE_UNIT));
     }
+    reconcile_mesh(config)?;
 
     for name in enabled_slots()? {
         if !config.slots.iter().any(|s| s.name == name) {
@@ -288,6 +414,68 @@ mod tests {
         ] {
             assert_eq!(slot_of(stack_unit), None, "{stack_unit}");
         }
+    }
+
+    #[test]
+    fn mesh_unit_follows_the_stack_firewall_sandboxed() {
+        let exe = Path::new("/usr/local/bin/arsonist");
+        let config = crate::stack::testing::network_host("");
+        let names = |c: &Config| -> Vec<&str> {
+            let units = host_units(exe, Path::new("/etc/arsonist/config.toml"), c);
+            units.into_iter().map(|(n, _)| n).collect()
+        };
+        assert_eq!(
+            names(&config)[names(&config).len() - 2..],
+            [STACK_NETWORK_UNIT, MESH_UNIT]
+        );
+        let mut plain = crate::stack::testing::network_host("");
+        plain.mesh = None;
+        assert!(!names(&plain).contains(&MESH_UNIT));
+
+        let mesh = config.mesh.as_ref().unwrap();
+        let (name, unit) = render_mesh_unit(
+            exe,
+            Path::new("/etc/arsonist/config.toml"),
+            mesh,
+            Path::new("/var/lib/arsonist"),
+        );
+        assert_eq!(name, "arsonist-mesh.service");
+        for line in [
+            "ExecStart=/usr/local/bin/arsonist --config /etc/arsonist/config.toml mesh run",
+            "Requires=arsonist-stack-network.service",
+            "After=network-online.target arsonist-network.service arsonist-stack-network.service",
+            "Restart=on-failure",
+            "CapabilityBoundingSet=CAP_NET_ADMIN",
+            "DevicePolicy=closed",
+            "DeviceAllow=/dev/net/tun rw",
+            "ProtectSystem=strict",
+            "ReadWritePaths=/var/lib/arsonist",
+            "ProtectHome=yes",
+            "NoNewPrivileges=yes",
+            "WantedBy=multi-user.target",
+        ] {
+            assert!(unit.contains(&format!("\n{line}\n")), "{line} in\n{unit}");
+        }
+        assert!(
+            !unit.contains("\nProtectKernelTunables"),
+            "it writes /proc/sys"
+        );
+
+        let mut low = mesh.clone();
+        low.port = 443;
+        low.key_file = "/root/mesh.key".into();
+        let (_, unit) = render_mesh_unit(exe, Path::new("/etc/a.toml"), &low, Path::new("/s"));
+        assert!(unit.contains("\nCapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE\n"));
+        assert!(
+            unit.contains("\nProtectHome=read-only\n"),
+            "the key is under /root"
+        );
+        assert!(unit.contains("\nPrivateTmp=yes\n"));
+        let (_, unit) = render_mesh_unit(exe, Path::new("/tmp/a.toml"), mesh, Path::new("/s"));
+        assert!(
+            unit.contains("\nPrivateTmp=no\n"),
+            "the config is under /tmp"
+        );
     }
 
     // [spec:ars:req:stack.network.rules/test]

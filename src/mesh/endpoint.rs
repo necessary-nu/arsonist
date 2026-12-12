@@ -22,11 +22,17 @@ use crate::warn;
 /// The protocol the mesh speaks on its connections.
 pub const ALPN: &[u8] = b"arsonist/mesh/1";
 
+/// The protocol of `arsonist mesh check`'s probes: a connection that
+/// exchanges hellos and is closed, never carrying packets or replacing
+/// the hosts' own connection.
+pub const CHECK_ALPN: &[u8] = b"arsonist/mesh-check/1";
+
 /// Codes the mesh closes connections with.
 pub const CLOSE_NOT_A_MEMBER: u32 = 1;
 pub const CLOSE_DUPLICATE: u32 = 2;
 pub const CLOSE_REPLACED: u32 = 3;
 pub const CLOSE_BAD_HELLO: u32 = 4;
+pub const CLOSE_CHECKED: u32 = 5;
 
 /// The relays the endpoint may use: exactly those listed, or none.
 // [spec:ars:req:mesh.relays+2]
@@ -94,7 +100,7 @@ impl EndpointHooks for Membership {
     }
 
     async fn after_handshake<'a>(&'a self, conn: &'a Connection) -> AfterHandshakeOutcome {
-        if self.admits(&conn.remote_id()) && conn.alpn() == ALPN {
+        if self.admits(&conn.remote_id()) && [ALPN, CHECK_ALPN].contains(&conn.alpn()) {
             AfterHandshakeOutcome::accept()
         } else {
             warn!(
@@ -131,7 +137,7 @@ pub struct Options {
 pub async fn bind(options: Options) -> Result<Endpoint> {
     let mut builder = Endpoint::builder(presets::Minimal)
         .secret_key(options.key)
-        .alpns(vec![ALPN.to_vec()])
+        .alpns(vec![ALPN.to_vec(), CHECK_ALPN.to_vec()])
         .clear_address_lookup()
         .portmapper_config(PortmapperConfig::Disabled)
         .relay_mode(options.relays)

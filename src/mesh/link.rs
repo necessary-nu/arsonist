@@ -12,6 +12,7 @@ use bytes::Bytes;
 use iroh::endpoint::{Connection, SendDatagramError};
 
 use super::status::{Reason, Tally};
+use super::transport::SEND_BUFFER;
 use crate::config::Transport;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +109,11 @@ pub struct IrohLink {
     path: AtomicU8,
     /// The peer's counts, which outlive any one connection.
     tally: Arc<Tally>,
+    /// The datagrams noq took to send on this connection.
+    queued: AtomicU64,
+    /// What [`Self::count_dropped`] has counted into `tally` so far: those
+    /// dropped on a switch of path, and from the full send buffer.
+    counted: [AtomicU64; 2],
 }
 
 impl IrohLink {
@@ -117,6 +123,37 @@ impl IrohLink {
             carried,
             path: AtomicU8::new(PATH_NONE),
             tally,
+            queued: AtomicU64::new(0),
+            counted: Default::default(),
+        }
+    }
+
+    /// Counts into the peer's tally what noq dropped of the datagrams it
+    /// took: those dropped when they started leaving on another path, which
+    /// noq counts, and those dropped from the full send buffer, which it
+    /// does not. Those are what it took less what it sent or dropped on a
+    /// switch, which holds only while nothing waits in the buffer, so they
+    /// are counted only then. noq reports a buffer's space less one
+    /// datagram's own size, a `Bytes`.
+    // [spec:ars:req:mesh.status]
+    pub fn count_dropped(&self) {
+        let queued = self.queued.load(Relaxed);
+        let space = self.conn.datagram_send_buffer_space();
+        let stats = self.conn.stats();
+        let switched = stats.datagrams_dropped_on_path_switch;
+        self.settle(0, Reason::PathSwitch, switched);
+        if space + size_of::<Bytes>() >= SEND_BUFFER {
+            let full = queued.saturating_sub(stats.frame_tx.datagram + switched);
+            self.settle(1, Reason::SendBuffer, full);
+        }
+    }
+
+    /// Adds to the tally what `total` counts beyond what `counted[slot]`
+    /// already did.
+    fn settle(&self, slot: usize, reason: Reason, total: u64) {
+        let before = self.counted[slot].fetch_max(total, Relaxed);
+        if total > before {
+            self.tally.add(reason, total - before);
         }
     }
 
@@ -171,9 +208,9 @@ impl PeerLink for IrohLink {
                 packets.len()
             }
         };
-        self.tally
-            .sent
-            .fetch_add((packets.len() - failed) as u64, Relaxed);
+        let sent = (packets.len() - failed) as u64;
+        self.queued.fetch_add(sent, Relaxed);
+        self.tally.sent.fetch_add(sent, Relaxed);
         failed
     }
 }

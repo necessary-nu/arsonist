@@ -2,10 +2,10 @@
 # Runs the real `arsonist mesh run` on three simulated hosts, each in its
 # own unprivileged network namespace with the real stack firewall
 # (`arsonist stack network up`) and a unit namespace standing in for one
-# member VM, and checks what the mesh carries, refuses and answers, and
-# what each host learns of the others' members. A rogue peer
-# (examples/mesh_rogue.rs) sends and announces what a well-behaved mesh
-# never would. Needs no root: unshare, nsenter, iproute2, nft, flock and
+# member VM, and checks what the mesh carries, refuses and answers, what
+# each host learns of the others' members, and what `mesh status` and
+# `mesh check` report. A rogue peer (examples/mesh_rogue.rs) sends and
+# announces what a well-behaved mesh never would. Needs no root: unshare, nsenter, iproute2, nft, flock and
 # Python 3.12 or later, as an ordinary user.
 #
 #   scripts/mesh-netns-test.sh [path/to/arsonist [path/to/mesh_rogue]]
@@ -396,6 +396,27 @@ gate() {
         grep 'waits for' || echo "waits for nothing"
 }
 released() { [ "$(gate "$1")" = "waits for nothing" ]; }
+# shown LABEL FILE: prints FILE line by line under LABEL.
+shown() {
+    while IFS= read -r line; do say INFO "$1| $line"; done <"$2"
+}
+# status_of N PEER: the lines of host N's `mesh status` about PEER.
+status_of() {
+    arsonist "$1" mesh status | awk -v p="$2 " 'index($0, p) == 1 { on = 1 } /^$/ { on = 0 } on'
+}
+# status_line N PEER [FIELD]: PEER's first line, or its FIELD line.
+status_line() {
+    if [ -n "${3:-}" ]; then status_of "$1" "$2" | grep -E "^  $3 "; else status_of "$1" "$2" | head -1; fi
+}
+# checked N NETWORK: runs `mesh check NETWORK` on host N into a file,
+# with its exit status, and shows it.
+checked() {
+    local out="$work/check-h$1-$2.txt"
+    arsonist "$1" mesh check "$2" >"$out" 2>&1 && echo "exit 0" >>"$out" || echo "exit $?" >>"$out"
+    shown "h$1 mesh check $2" "$out"
+}
+# pair_line N NETWORK PEER: PEER's line of host N's last `mesh check NETWORK`.
+pair_line() { grep -E "^  $3  " "$work/check-h$1-$2.txt"; }
 
 # [spec:ars:req:network.throughput/test]
 echo "== the stack firewall and the routes"
@@ -488,6 +509,71 @@ check expect "none of which h2 keeps" "^none none none$" sh -c "
         python3 -c \"import json,sys; d=json.load(open('$work/h2/state/mesh/directory.json'))['arson-4']['networks']; print(d.get(sys.argv[1], {}).get('members', {}).get(sys.argv[2], 'none'))\" \${m%%:*} \${m#*:}
     done | tr '\n' ' ' | sed 's/ $//'"
 
+# [spec:ars:req:mesh.status/test]
+echo "== mesh.status"
+for n in 1 2 3; do
+    arsonist "$n" mesh status >"$work/status-h$n.txt" 2>&1 || true
+    shown "h$n mesh status" "$work/status-h$n.txt"
+done
+check expect "h1 shows arson-2 connected on its direct path, with the RTT and path MTU" \
+    "^arson-2 [0-9a-f]{10}: connected, direct 192\.168\.50\.2:7843, rtt [0-9.]+ ms, path mtu [0-9]+" \
+    grep "^arson-2 " "$work/status-h1.txt"
+check expect "and arson-3 at the address h1 dials" "^arson-3 [0-9a-f]{10}: connected, direct 192\.168\.53\.3:7843, rtt" \
+    grep "^arson-3 " "$work/status-h1.txt"
+check expect "h3 shows arson-1 at the address it connected from" \
+    "^arson-1 [0-9a-f]{10}: connected, direct 192\.168\.51\.1:7843, rtt" grep "^arson-1 " "$work/status-h3.txt"
+check expect "and arson-4, which no mesh runs, disconnected" "^arson-4 [0-9a-f]{10}: disconnected" \
+    grep "^arson-4 " "$work/status-h1.txt"
+check expect "the networks carried and refused with arson-3, and why" \
+    "networks   carries fdb; refuses spare: the two hosts define it differently" status_line 1 arson-3 networks
+check expect "how many members h1's directory holds of arson-3" "directory  fdb 1$" status_line 1 arson-3 directory
+check expect "and h2's of the rogue, from what it accepted" "directory  fdb 1$" status_line 2 arson-4 directory
+status_json() {
+    arsonist "$1" mesh status --json | python3 -c "
+import json, sys
+s = json.load(sys.stdin)
+p = [p for p in s['peers'] if p['name'] == '$2'][0]
+print(p['state'], p['path'], p['remote'], p['rtt_ms'] > 0, p['max_packet'], json.dumps(p['directory']), s['age_secs'] < 5)"
+}
+check expect "mesh status --json gives the same, with the directory's counts and the status's age" \
+    '^connected direct 192\.168\.50\.2:7843 True [0-9]+ \{"fdb": 1\} True$' status_json 1 arson-2
+check expect "the status file is root's alone" "^-rw------- 1 0 0 " ls -ln "$work/h1/state/mesh/status.json"
+
+# [spec:ars:req:mesh.check/test]
+echo "== mesh.check"
+checked 1 fdb
+check expect "h1 and arson-2: a direct path, with its address and RTT" \
+    "^  arson-2  direct 192\.168\.50\.2:7843, rtt [0-9.]+ ms$" pair_line 1 fdb arson-2
+check expect "h1 and arson-3: a direct path" "^  arson-3  direct 192\.168\.53\.3:7843, rtt [0-9.]+ ms$" \
+    pair_line 1 fdb arson-3
+check expect "h1 and arson-4, unlisted in [mesh.addresses], with no relay: why neither" \
+    "^  arson-4  neither: this host has no address for it in \[mesh.addresses\] and no relay" \
+    pair_line 1 fdb arson-4
+check expect "a pair without a path fails the check" "^exit 1$" tail -1 "$work/check-h1-fdb.txt"
+checked 1 spare
+check expect "h1 and arson-3 on spare: the agreement mismatch, though they connect" \
+    "^  arson-3  neither: spare is not carried between them: the two hosts define it differently .*; connected direct 192\.168\.53\.3:7843" \
+    pair_line 1 spare arson-3
+checked 3 fdb
+check expect "h3, with no addresses, reaches arson-1 on the path arson-1 opened" \
+    "^  arson-1  direct 192\.168\.51\.1:7843, rtt [0-9.]+ ms \(the path it opened" pair_line 3 fdb arson-1
+check expect "each host tests its own pairs only" "run \`arsonist mesh check fdb\` on each member host" \
+    grep "pairs only" "$work/check-h3-fdb.txt"
+check expect "h2 logged h1's probe" "arson-1 checked its path to this host" cat "$work/h2/mesh.log"
+mkdir -p "$work/h5/state"
+printf 'state_dir = "%s"\n[stacks]\nkernel = "example.org/kernel@%s"\n[mesh]\nname = "arson-5"\nkey_file = "%s"\n' \
+    "$work/h5/state" "$digest" "$work/h5/mesh.key" >"$work/h5.toml"
+arsonist 5 mesh init >"$work/h5/id"
+# h1's configuration gains arson-5 in [mesh.hosts] and fdb, without a
+# restart of its mesh.
+cp "$work/h1.toml" "$work/h1.toml.running"
+sed -i -e "/^\[mesh.hosts\]$/a arson-5 = \"$(id 5)\"" \
+    -e 's|arson-4 = "10.77.0.48/28" }|arson-4 = "10.77.0.48/28", arson-5 = "10.77.0.64/28" }|' "$work/h1.toml"
+checked 1 fdb
+check expect "a host the running mesh's [mesh.hosts] does not list: why neither" \
+    "^  arson-5  neither: the running mesh's \[mesh.hosts\] does not list it" pair_line 1 fdb arson-5
+mv "$work/h1.toml.running" "$work/h1.toml"
+
 # [spec:ars:req:network.carriage/test]
 echo "== network.carriage"
 check expect "u1 -> u2 over TCP" "^u2 saw 10.77.0.2$" send 1 tcp 10.77.0.18 4500 --tag carried
@@ -500,6 +586,10 @@ if $wan_ready; then
 fi
 # The rogue speaks for arson-4, which h2 lists, but omits logs from its
 # hello, and sends what no checked sender would.
+status_of 2 arson-4 >"$work/rogue-before.txt"
+shown "h2 mesh status, before the rogue sends" "$work/rogue-before.txt"
+check expect "mesh status: h2 has dropped nothing from arson-4 yet" "^  dropped +none$" \
+    grep dropped "$work/rogue-before.txt"
 in_ns "$h1" "$rogue" "$work/h4.toml" arson-2 192.168.50.2:7843 send --omit logs \
     ipv6 \
     udp:10.77.0.2:10.77.0.18:4500:foreign-source \
@@ -515,6 +605,14 @@ for reason in not_ipv4:1 source_outside_block:2 destination_outside_block:1 netw
     check expect "h2 dropped on receipt: ${reason%:*}" "^${reason#*:}$" dropped 2 arson-4 "received_${reason%:*}"
 done
 check expect "none of them reached u2" "^0$" sh -c "grep -cE 'tag (foreign-source|no-block-source|outside-block|not-carried)' '$work/u2.log' || true"
+# [spec:ars:req:mesh.status/test]
+status_of 2 arson-4 >"$work/rogue-after.txt"
+shown "h2 mesh status, after" "$work/rogue-after.txt"
+for reason in "1  received: not IPv4" "2  received: source outside the peer's block" \
+    "1  received: destination outside this block" "1  received: network not carried"; do
+    check expect "mesh status counts it: $reason" " $reason$" grep -F "$reason" "$work/rogue-after.txt"
+done
+check expect "and the datagram it admitted" "received 1," grep packets "$work/rogue-after.txt"
 
 # [spec:ars:req:network.mtu/test]
 # [spec:ars:req:network.datagrams/test]
@@ -558,6 +656,11 @@ check expect "h2 stopped: a new TCP connection to u2 fails at once, from h2's bl
     "^unreachable [0-9.]+ from 10.77.0.16 code 1$" send 1 tcp 10.77.0.18 4500
 check expect "and UDP to u2" "^unreachable [0-9.]+ from 10.77.0.16 code 1$" \
     send 1 udp 10.77.0.18 4500 --tag outage
+# [spec:ars:req:mesh.check/test]
+checked 1 fdb
+check expect "mesh check: h1's probe of the stopped arson-2 times out" \
+    "^  arson-2  neither: no answer in time at its addresses or relays" pair_line 1 fdb arson-2
+check expect "the status shows it disconnected" "^arson-2 [0-9a-f]{10}: disconnected" status_line 1 arson-2
 start_mesh 2
 check soon "h2 is back" 20 connected 1 arson-2
 check expect "h2 back: u1 -> u2 again" "^u2 saw 10.77.0.2$" send 1 udp 10.77.0.18 4500 --tag after
@@ -750,10 +853,32 @@ t=[x for x in r if x['config']=='mesh']
 print('ok' if len(t) == $reps and not any(x['falls'] for x in t) else 'no')"
 fi
 
+# [spec:ars:req:mesh.check/test]
+echo "== mesh.check with a peer that does not list this host"
+stop_mesh 3
+cp "$work/h3.toml" "$work/h3.toml.running"
+sed -i "s/^arson-1 = \".*\"$/arson-1 = \"$(id 5)\"/" "$work/h3.toml"
+start_mesh 3
+wait_until 10 test -e "$work/h3/state/mesh/status.json"
+checked 1 fdb
+check expect "h3, whose [mesh.hosts] lists another key for arson-1, refuses h1's probe" \
+    "^  arson-3  neither: it refused this host: its \[mesh.hosts\] does not list this host's key" \
+    pair_line 1 fdb arson-3
+refused_h1() { [ "$(grep -c "refused a connection from $(id 1)" "$work/h3/mesh.log")" -ge 2 ]; }
+check soon "h3 refuses h1's mesh as well" 20 refused_h1
+check expect "so arson-3 stays disconnected at h1" "^arson-3 [0-9a-f]{10}: disconnected" status_line 1 arson-3
+stop_mesh 3
+mv "$work/h3.toml.running" "$work/h3.toml"
+start_mesh 3
+check soon "h3 is back as it was" 20 connected 1 arson-3
+
 echo "== cleanup"
 for n in 1 2 3; do stop_mesh "$n"; done
 check expect "the device goes with the mesh" "does not exist" in_ns "$h1" ip link show arsmesh0
 check expect "and so does the status file" "^gone$" sh -c "[ -e '$work/h1/state/mesh/status.json' ] || echo gone"
+check expect "and the control socket" "^gone$" sh -c "[ -e '$work/h1/state/mesh/control.sock' ] || echo gone"
+check expect "mesh status says the mesh is not running" "the mesh is not running" arsonist 1 mesh status
+check expect "and so does mesh check" "the mesh is not running" arsonist 1 mesh check fdb
 check expect "but not the directory" "^10.77.0.34 $served$" entry 1 arson-3 fdb u3.arson-3
 
 echo "$passed passed, $failed failed"
