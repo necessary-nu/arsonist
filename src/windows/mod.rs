@@ -2,6 +2,7 @@
 //! (`windows-container` and `windows-hyperv`).
 
 pub mod cache;
+pub mod dispatcher;
 pub mod guest;
 pub mod hv_socket;
 pub mod network;

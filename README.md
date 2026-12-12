@@ -168,6 +168,8 @@ arsonist install
 arsonist status
 ```
 
+`install` registers a Windows service for each slot, the image updater (every five minutes) and, with `[sandbox]`, `arsonist serve`, all started automatically at boot (delayed), restarted ten seconds after a failure, and left stopped after `Stop-Service`. A stop waits for the running job: the service stays `STOP_PENDING` until it has finished, and a host shutdown waits for slots and `serve` the same way. Their logs are in the Application Event Log under source `Arsonist`; `arsonist slot logs <slot>` shows a slot's. To upgrade, rename the running `arsonist.exe` (Windows does not let it be overwritten), put the new one in its place or anywhere else, and run its `install`: each service restarts into it once its job is done.
+
 `setup` and `install` give `C:\ProgramData\arsonist` and the state directory an owner and DACL that admit only `SYSTEM`, which the services run as, and Administrators. The services refuse to start while either lets anyone else in. On a host upgraded from an Arsonist that left them with `ProgramData`'s inherited ACL, run `arsonist setup` or `arsonist install` again: each first searches them for anything a non-administrator made or could have turned into a link, and lists what it finds, changing nothing, for you to remove.
 
 ### 2. Run on-demand sandboxes (optional)

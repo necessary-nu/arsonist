@@ -2721,6 +2721,13 @@ children (
                         kind @note
                         text "From arrowslit.state-dir-acl (cca4c7b) and the errata on arrowslit.host-service: arsonist.exe has no SCM dispatcher, so every service `arsonist install` registers is killed by SCM after 30 s (events 7009, 7000). Add a service entry point (StartServiceCtrlDispatcherW, service main, a control handler reporting SERVICE_RUNNING, handling STOP/SHUTDOWN/PRESHUTDOWN) for each service kind install registers (slots, the image updater, `serve`), so that arrowslit.host.service holds live: started at boot, restarted on failure or upgrade, not restarted after a stop, never killed while a job drains (stop waits for the drain, with SERVICE_STOP_PENDING and wait hints). Verify on jaheira-win11 under SCM: start, stop, stop during a job, kill and restart on failure, reboot not needed if delayed start is shown otherwise; event log entries. Coordinate jaheira turns with cicada through the lead."
                     }
+
+                    {
+                        at 2026-12-12T14:03:46.54679266Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
                 )
             }
 

@@ -114,6 +114,7 @@ impl Signals {
 mod windows_impl {
     use std::sync::{
         Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     };
     use std::time::Duration;
@@ -128,6 +129,9 @@ mod windows_impl {
 
     static STOP_LISTENERS: OnceLock<Mutex<Vec<Sender<ControlEvent>>>> = OnceLock::new();
     static HANDLER_REGISTERED: OnceLock<()> = OnceLock::new();
+    /// Whether a stop came, which a listener that starts listening later
+    /// still hears: a service's stop can come before its command listens.
+    static STOPPED: AtomicBool = AtomicBool::new(false);
 
     fn listeners() -> &'static Mutex<Vec<Sender<ControlEvent>>> {
         STOP_LISTENERS.get_or_init(|| Mutex::new(Vec::new()))
@@ -136,6 +140,7 @@ mod windows_impl {
     /// Broadcast a host stop event (from Console Ctrl handler or SCM stop).
     pub fn notify_stop() {
         let mut guard = listeners().lock().unwrap_or_else(|e| e.into_inner());
+        STOPPED.store(true, Ordering::Release);
         guard.retain(|tx| tx.send(ControlEvent::Stop).is_ok());
     }
 
@@ -174,10 +179,11 @@ mod windows_impl {
         pub fn listen(_watch_children: bool) -> Result<Self> {
             ensure_handler()?;
             let (tx, rx) = mpsc::channel();
-            listeners()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(tx);
+            let mut guard = listeners().lock().unwrap_or_else(|e| e.into_inner());
+            if STOPPED.load(Ordering::Acquire) {
+                let _ = tx.send(ControlEvent::Stop);
+            }
+            guard.push(tx);
             Ok(Self { rx })
         }
 

@@ -22,7 +22,7 @@ fn fingerprint(metadata: &fs::Metadata) -> Fingerprint {
     }
 }
 
-pub(super) struct Executable {
+pub(crate) struct Executable {
     path: PathBuf,
     running: Fingerprint,
 }

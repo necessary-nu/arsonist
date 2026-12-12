@@ -12,7 +12,7 @@ use std::os::windows::io::FromRawHandle;
 use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use windows_sys::Win32::Foundation::{
@@ -512,6 +512,7 @@ impl ComputeSystem<'_> {
     /// Launch one process inside a `windows-container` compute system, relay
     /// host stdin/stdout/stderr to the HCS process pipes, honor graceful stop
     /// signals, and return the guest process exit code.
+    // [spec:ars:req:arrowslit.lifecycle.drain]
     pub fn run_process_with_stdio(
         &self,
         process_params_json: &str,
@@ -548,7 +549,7 @@ impl ComputeSystem<'_> {
         });
 
         let mut stdin_closed = false;
-        let mut drain_started: Option<Instant> = None;
+        let mut signalled = false;
         let exit_code = loop {
             if !stdin_closed && stdin_eof.load(Ordering::Acquire) {
                 stdin_closed = true;
@@ -557,20 +558,15 @@ impl ComputeSystem<'_> {
             if let Some(code) = self.process_exit_code(&process)? {
                 break code;
             }
-            if stop.load(Ordering::Acquire) {
-                match drain_started {
-                    None => {
-                        let sig = wide(r#"{"Signal":0}"#);
-                        let _ = self.api.run_op("HcsSignalProcess", 10_000, |op| unsafe {
-                            (self.api.signal_process)(process.handle, op, sig.as_ptr())
-                        });
-                        drain_started = Some(Instant::now());
-                    }
-                    Some(since) if since.elapsed() >= Duration::from_secs(20) => {
-                        self.terminate_process(&process);
-                    }
-                    Some(_) => {}
-                }
+            // A stop asks the process to finish with Ctrl+C and waits for it
+            // however long it takes: the one that started arrowslit ends a
+            // drain that takes too long by terminating arrowslit.
+            if !signalled && stop.load(Ordering::Acquire) {
+                let sig = wide(r#"{"Signal":0}"#);
+                let _ = self.api.run_op("HcsSignalProcess", 10_000, |op| unsafe {
+                    (self.api.signal_process)(process.handle, op, sig.as_ptr())
+                });
+                signalled = true;
             }
             std::thread::sleep(Duration::from_millis(100));
         };

@@ -340,6 +340,10 @@ struct Daemon {
 #[cfg(windows)]
 impl Daemon {
     fn start(limits: Limits) -> Self {
+        Self::start_with(limits, StubBackend)
+    }
+
+    fn start_with(limits: Limits, backend: impl SandboxBackend) -> Self {
         let pipe = unique_pipe();
         let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let server = {
@@ -349,7 +353,7 @@ impl Daemon {
                 trust: crate::config::DaemonTrust::PerPeer,
             };
             thread::spawn(move || {
-                serve_until(&pipe, Arc::new(StubBackend), access, limits, shutdown).unwrap()
+                serve_until(&pipe, Arc::new(backend), access, limits, shutdown).unwrap()
             })
         };
         let daemon = Self {
@@ -613,4 +617,83 @@ fn pipe_client_sends_nothing_to_other_servers() {
     let mut got = Vec::new();
     conn.file_mut().read_to_end(&mut got).unwrap();
     assert!(got.is_empty(), "the server was sent {got:?}");
+}
+
+/// Runs until the daemon cancels every run, then takes a moment to drain.
+#[cfg(windows)]
+#[derive(Clone, Default)]
+struct Draining(Arc<(Mutex<bool>, std::sync::Condvar, Mutex<bool>)>);
+
+#[cfg(windows)]
+impl SandboxBackend for Draining {
+    fn run(
+        &self,
+        _peer: &Peer,
+        _request: &RunRequest,
+        _io: RunIo,
+        on_started: Box<dyn FnOnce(&arsonist_client::Started) + Send>,
+    ) -> Result<RunOutcome> {
+        on_started(&arsonist_client::Started {
+            id: "run-draining".into(),
+            ..Default::default()
+        });
+        let (cancelled, woken, drained) = &*self.0;
+        let mut guard = cancelled.lock().unwrap();
+        while !*guard {
+            guard = woken.wait(guard).unwrap();
+        }
+        drop(guard);
+        thread::sleep(Duration::from_millis(500));
+        *drained.lock().unwrap() = true;
+        Ok(RunOutcome {
+            exit_code: 0,
+            timed_out: false,
+            cancelled: true,
+        })
+    }
+    fn cancel(&self, _scope: &Scope, _id: &str, _force: bool) -> bool {
+        false
+    }
+    fn cancel_all(&self, _force: bool) {
+        *self.0.0.lock().unwrap() = true;
+        self.0.1.notify_all();
+    }
+    fn list_runs(&self, _scope: &Scope) -> Vec<ActiveRunInfo> {
+        vec![]
+    }
+    fn list_volumes(&self, _scope: &Scope) -> Result<Vec<VolumeInfo>> {
+        Ok(vec![])
+    }
+    fn delete_volume(&self, _scope: &Scope, _name: &str) -> Result<bool> {
+        Ok(false)
+    }
+}
+
+// [spec:ars:req:arrowslit.host.service/test]
+#[cfg(windows)]
+#[test]
+fn pipe_daemon_stops_once_its_runs_have_drained() {
+    let backend = Draining::default();
+    let daemon = Daemon::start_with(
+        Limits {
+            requests: 2,
+            streams: 1,
+            request_timeout: Duration::from_secs(5),
+        },
+        backend.clone(),
+    );
+    let (started, running) = mpsc::channel();
+    let client = daemon.client();
+    let run = thread::spawn(move || {
+        client.run_framed_with_id(&sample_request(), RunIo::discard(), move |_| {
+            let _ = started.send(());
+        })
+    });
+    running.recv_timeout(Duration::from_secs(10)).unwrap();
+    drop(daemon);
+    assert!(
+        *backend.0.2.lock().unwrap(),
+        "the daemon stopped before its run had drained"
+    );
+    assert_eq!(run.join().unwrap().unwrap().1, 0);
 }

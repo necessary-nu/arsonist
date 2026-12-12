@@ -61,9 +61,13 @@ pub fn build_pipe_sddl(allowed_sids: &[String]) -> Result<String> {
     Ok(sddl)
 }
 
+/// Serve until `shutdown`, then drain the runs and return once every
+/// connection's thread has ended, so that a service stop never ends the
+/// process under a run.
 // [spec:ars:req:sandbox.daemon.admission]
 // [spec:ars:req:sandbox.daemon.trust-domain]
 // [spec:ars:req:sandbox.daemon.pipe-identity]
+// [spec:ars:req:arrowslit.host.service]
 #[cfg(windows)]
 fn serve_pipe_loop<B: SandboxBackend>(
     socket_path: &Path,
@@ -80,11 +84,13 @@ fn serve_pipe_loop<B: SandboxBackend>(
     let mut listener = arsonist_client::pipe::PipeListener::bind(socket_path, &sddl)?;
     crate::info!("sandbox daemon listening at {}", socket_path.display());
 
+    let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
     while !shutdown.load(Ordering::Acquire) {
         // Short waits, so that a shutdown needs no client to be noticed.
         let Some(conn) = listener.accept(Some(Duration::from_millis(200)))? else {
             continue;
         };
+        workers.retain(|worker| !worker.is_finished());
         let pipe = conn.into_pipe();
         let Some(admitted) = admission.requests.try_acquire() else {
             refuse(pipe);
@@ -120,11 +126,16 @@ fn serve_pipe_loop<B: SandboxBackend>(
                 // it to be read.
                 drop((pipe, admitted));
             });
-        if let Err(err) = spawned {
-            crate::warn!("daemon could not start a connection handler: {err}");
+        match spawned {
+            Ok(worker) => workers.push(worker),
+            Err(err) => crate::warn!("daemon could not start a connection handler: {err}"),
         }
     }
+    drop(listener);
     backend.cancel_all(false);
+    for worker in workers {
+        let _ = worker.join();
+    }
     Ok(())
 }
 

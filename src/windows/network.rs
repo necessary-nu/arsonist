@@ -243,7 +243,10 @@ pub fn evaluate_vfp_rules(rules: &[VfpAclRule], dest: Ipv4Addr) -> bool {
 pub use arrowslit::hcn::{HcnApi, HnsEndpointLease};
 
 /// Allocate an HNS endpoint on Windows when `policy` permits outbound traffic,
-/// returning `None` for `ResolvedNetwork::None`.
+/// returning `None` for `ResolvedNetwork::None`. A same-named endpoint is
+/// first removed: callers name each endpoint for the boot directory they
+/// have just cleared.
+// [spec:ars:req:arrowslit.lifecycle.recovery]
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 pub fn allocate_hns_endpoint(
@@ -271,6 +274,12 @@ pub fn allocate_hns_endpoint(
     };
     let net_doc = build_hns_network_document(network_name, subnet)?;
     let api = HcnApi::load()?;
+    // Only a boot whose process died leaves an endpoint of this name: a live
+    // one holds the boot directory its caller has just cleared.
+    let stale = api.delete_endpoints_named(endpoint_name)?;
+    if stale > 0 {
+        crate::warn!("removed {stale} HNS endpoint(s) named {endpoint_name} that a dead boot left");
+    }
     let lease = api.create_endpoint(
         network_id,
         &net_doc.to_string(),

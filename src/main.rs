@@ -22,6 +22,11 @@ use indexmap::IndexMap;
 struct Cli {
     #[arg(long, global = true, default_value = DEFAULT_CONFIG_PATH)]
     config: PathBuf,
+    /// Run the command as the Windows service the service control manager
+    /// started this process for, as `arsonist install` registers each one.
+    #[cfg(windows)]
+    #[arg(long, hide = true)]
+    service: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -426,6 +431,31 @@ fn die_on_broken_pipe() {
     }
 }
 
+/// How often the Windows image updater service looks for new releases, as
+/// the systemd timer and the launchd daemon do.
+#[cfg(windows)]
+const IMAGES_EVERY: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The Windows image updater service: `images update` every
+/// [`IMAGES_EVERY`] until the service stops, which waits for the pass under
+/// way. A pass that fails is tried again at the next.
+// [spec:ars:req:arrowslit.host.service]
+#[cfg(windows)]
+fn update_images_until_stopped(config_path: &Path) -> Result<()> {
+    use arsonist::signals::{ControlEvent, Signals};
+
+    log::set_category("images");
+    let signals = Signals::listen(false)?;
+    loop {
+        if let Err(e) = Config::load(config_path).and_then(|config| images::update_all(&config)) {
+            error!("{e:#}");
+        }
+        if signals.wait_control(Some(IMAGES_EVERY))? == Some(ControlEvent::Stop) {
+            return Ok(());
+        }
+    }
+}
+
 fn run_images(config_path: &Path, command: ImagesCommand) -> Result<()> {
     match command {
         ImagesCommand::Update => {
@@ -489,6 +519,8 @@ fn run_images(config_path: &Path, command: ImagesCommand) -> Result<()> {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    #[cfg(windows)]
+    let service = cli.service;
     match cli.command {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         Command::MacosGuest { interface } => arsonist::apple::guest::run(&interface),
@@ -499,6 +531,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Status => {
             die_on_broken_pipe();
             host::status(&Config::load(&cli.config)?)
+        }
+        #[cfg(windows)]
+        Command::Images(ImagesCommand::Update) if service => {
+            update_images_until_stopped(&cli.config)
         }
         Command::Images(command) => run_images(&cli.config, command),
         Command::Network(NetworkCommand::Up) => {
@@ -514,9 +550,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Slot(SlotCommand::Run { slot }) => {
             log::set_category(&log::slot_category(&slot));
             let outcome = slot::run(&cli.config, &slot)?;
-            // launchd restarts failed exits; systemd already restarts a replaced Linux supervisor.
+            // launchd and the Windows service control manager restart failed
+            // exits; systemd already restarts a replaced Linux supervisor.
             return Ok(
-                if cfg!(target_os = "macos") && outcome == slot::supervisor::Exit::Replaced {
+                if cfg!(any(target_os = "macos", windows))
+                    && outcome == slot::supervisor::Exit::Replaced
+                {
                     ExitCode::FAILURE
                 } else {
                     ExitCode::SUCCESS
@@ -647,7 +686,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
 
 fn main() -> ExitCode {
     log::init();
-    match run(Cli::parse()) {
+    let cli = Cli::parse();
+    #[cfg(windows)]
+    if cli.service {
+        // Slots and serve drain jobs, which system shutdown waits for.
+        let waits_at_shutdown = matches!(
+            cli.command,
+            Command::Slot(SlotCommand::Run { .. }) | Command::Serve { .. }
+        );
+        return arsonist::windows::dispatcher::run(waits_at_shutdown, move || run(cli));
+    }
+    match run(cli) {
         Ok(code) => code,
         Err(e) => {
             error!("{e:#}");

@@ -17,70 +17,77 @@ pub const SERVICE_PREFIX: &str = "ArsonistSlot-";
 pub const IMAGES_SERVICE: &str = "ArsonistImages";
 pub const SERVE_SERVICE: &str = "ArsonistServe";
 pub const EVENT_SOURCE: &str = "Arsonist";
+/// What each service's command line carries for `arsonist` to run it under
+/// the service control manager.
+pub const SERVICE_FLAG: &str = "--service";
+/// .NET Framework's message file, whose every message is its first insert,
+/// so that the Event Log shows each event's text as Arsonist wrote it.
+pub const EVENT_MESSAGE_FILE: &str =
+    r"%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\EventLogMessages.dll";
+/// Hyper-V's Host Compute Service, which runs compute systems and
+/// container layers, and its Host Network Service.
+const HCS_SERVICE: &str = "vmcompute";
+const HNS_SERVICE: &str = "hns";
 
 pub fn slot_service_name(slot: &str) -> String {
     format!("{SERVICE_PREFIX}{slot}")
 }
 
+/// One Windows service. Each starts automatically, delayed after the
+/// services Windows starts first at boot, and SCM's failure actions restart
+/// it ten seconds after it fails.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ServiceSpec {
     pub name: String,
     pub display_name: String,
     pub command_line: String,
-    pub auto_start: bool,
-    pub restart_on_failure: bool,
+    /// The services SCM starts before this one.
+    pub depends_on: Vec<&'static str>,
+    /// It drains jobs, so that system shutdown waits for it as a stop does.
+    pub waits_at_shutdown: bool,
 }
 
 /// Render the desired Windows Service specifications for configured slots,
 /// periodic image updates, and `arsonist serve` (when `[sandbox]` is set).
 // [spec:ars:req:arrowslit.host.service]
 pub fn render_services(exe: &Path, config: &Config) -> Result<Vec<ServiceSpec>> {
-    let exe_str = exe.to_string_lossy().into_owned();
-    let cfg_str = config.path.to_string_lossy().into_owned();
+    let command_line = |args: &[&str]| {
+        let mut argv: Vec<String> = vec![
+            exe.to_string_lossy().into_owned(),
+            "--config".into(),
+            config.path.to_string_lossy().into_owned(),
+            SERVICE_FLAG.into(),
+        ];
+        argv.extend(args.iter().map(|arg| arg.to_string()));
+        format_windows_command_line(&argv)
+    };
     let mut specs = Vec::new();
 
     for slot in &config.slots {
-        let cmd = format_windows_command_line(&[
-            exe_str.clone(),
-            "--config".into(),
-            cfg_str.clone(),
-            "slot".into(),
-            "run".into(),
-            slot.name.clone(),
-        ])?;
         specs.push(ServiceSpec {
             name: slot_service_name(&slot.name),
             display_name: format!("Arsonist Slot {}", slot.name),
-            command_line: cmd,
-            auto_start: true,
-            restart_on_failure: true,
+            command_line: command_line(&["slot", "run", &slot.name])?,
+            depends_on: vec![HCS_SERVICE, HNS_SERVICE],
+            waits_at_shutdown: true,
         });
     }
 
-    let images_cmd = format_windows_command_line(&[
-        exe_str.clone(),
-        "--config".into(),
-        cfg_str.clone(),
-        "images".into(),
-        "update".into(),
-    ])?;
     specs.push(ServiceSpec {
         name: IMAGES_SERVICE.into(),
         display_name: "Arsonist Image Updater".into(),
-        command_line: images_cmd,
-        auto_start: true,
-        restart_on_failure: false,
+        command_line: command_line(&["images", "update"])?,
+        depends_on: vec![HCS_SERVICE],
+        waits_at_shutdown: false,
     });
 
     if config.sandbox.is_some() {
-        let serve_cmd =
-            format_windows_command_line(&[exe_str, "--config".into(), cfg_str, "serve".into()])?;
         specs.push(ServiceSpec {
             name: SERVE_SERVICE.into(),
             display_name: "Arsonist Sandbox Daemon".into(),
-            command_line: serve_cmd,
-            auto_start: true,
-            restart_on_failure: true,
+            command_line: command_line(&["serve"])?,
+            depends_on: vec![HCS_SERVICE, HNS_SERVICE],
+            waits_at_shutdown: true,
         });
     }
 
@@ -104,12 +111,17 @@ pub fn stale_services(desired: &[ServiceSpec], installed: &[String]) -> Vec<Stri
     stale
 }
 
+/// Register and reconcile the services. A running service gets
+/// [`crate::windows::dispatcher::UPGRADE_CONTROL`], and restarts if it runs
+/// other than the executable and command line installed for it; a stopped
+/// one is started.
 // [spec:ars:req:arrowslit.host.service]
 #[cfg(windows)]
 pub fn install(config: &Config) -> Result<()> {
-    use crate::{cmd::Cmd, info};
+    use crate::{cmd::Cmd, info, windows::dispatcher};
 
     secure_host_dirs(&config.path, Some(&config.state_dir))?;
+    register_event_source()?;
     let exe = std::env::current_exe()?;
     let specs = render_services(&exe, config)?;
 
@@ -117,55 +129,83 @@ pub fn install(config: &Config) -> Result<()> {
     for obsolete in stale_services(&specs, &installed) {
         let _ = Cmd::new("sc.exe").args(["stop", &obsolete]).run();
         let _ = Cmd::new("sc.exe").args(["delete", &obsolete]).run();
-        info!("removed obsolete Windows service {obsolete}");
+        info!("removing obsolete Windows service {obsolete} once it has stopped");
     }
 
     for spec in &specs {
-        let start_mode = if spec.auto_start { "auto" } else { "demand" };
         let exists = installed.iter().any(|s| s.eq_ignore_ascii_case(&spec.name));
+        let depends = spec.depends_on.join("/");
         // sc.exe takes each option's name, `=` included, and its value as
         // two arguments.
+        let options = [
+            "binPath=",
+            &spec.command_line,
+            "start=",
+            "delayed-auto",
+            "depend=",
+            &depends,
+        ];
         if exists {
             Cmd::new("sc.exe")
-                .args([
-                    "config",
-                    &spec.name,
-                    "binPath=",
-                    &spec.command_line,
-                    "start=",
-                    start_mode,
-                ])
+                .args(["config", &spec.name])
+                .args(options)
                 .run()?;
         } else {
             Cmd::new("sc.exe")
-                .args([
-                    "create",
-                    &spec.name,
-                    "binPath=",
-                    &spec.command_line,
-                    "DisplayName=",
-                    &spec.display_name,
-                    "start=",
-                    start_mode,
-                ])
+                .args(["create", &spec.name])
+                .args(options)
+                .args(["DisplayName=", &spec.display_name])
                 .run()?;
         }
-        if spec.restart_on_failure {
+        Cmd::new("sc.exe")
+            .args([
+                "failure",
+                &spec.name,
+                "reset=",
+                "86400",
+                "actions=",
+                "restart/10000/restart/10000/restart/10000",
+            ])
+            .run()?;
+        // Also when it stops itself with an error, as it does to upgrade.
+        Cmd::new("sc.exe")
+            .args(["failureflag", &spec.name, "1"])
+            .run()?;
+        if spec.waits_at_shutdown {
+            dispatcher::wait_at_shutdown(&spec.name)?;
+        }
+        if service_state(&spec.name) == "active" {
             let _ = Cmd::new("sc.exe")
                 .args([
-                    "failure",
+                    "control",
                     &spec.name,
-                    "reset=",
-                    "86400",
-                    "actions=",
-                    "restart/10000/restart/10000/restart/10000",
+                    &dispatcher::UPGRADE_CONTROL.to_string(),
                 ])
                 .run();
-        }
-        if service_state(&spec.name) != "active" {
+        } else {
             let _ = Cmd::new("sc.exe").args(["start", &spec.name]).run();
         }
         info!("reconciled Windows service {}", spec.name);
+    }
+    Ok(())
+}
+
+/// Register the Application log's `Arsonist` source, without which the
+/// Event Log keeps each event's text but shows none of it, and
+/// `Get-WinEvent` refuses to select the source's events.
+// [spec:ars:req:arrowslit.host.service]
+#[cfg(windows)]
+fn register_event_source() -> Result<()> {
+    let key =
+        format!(r"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\{EVENT_SOURCE}");
+    for (value, kind, data) in [
+        ("EventMessageFile", "REG_EXPAND_SZ", EVENT_MESSAGE_FILE),
+        // Errors, warnings and information.
+        ("TypesSupported", "REG_DWORD", "7"),
+    ] {
+        crate::cmd::Cmd::new("reg.exe")
+            .args(["add", &key, "/v", value, "/t", kind, "/d", data, "/f"])
+            .run()?;
     }
     Ok(())
 }
@@ -529,9 +569,18 @@ mod tests {
                 "ArsonistServe",
             ]
         );
-        assert!(specs[0].restart_on_failure);
-        assert!(!specs[2].restart_on_failure);
-        assert!(specs[0].command_line.contains("slot run win-1"));
+        assert_eq!(
+            specs[0].command_line,
+            r#""C:\Program Files\Arsonist\arsonist.exe" --config C:\ProgramData\arsonist\config.toml --service slot run win-1"#
+        );
+        assert!(specs[2].command_line.ends_with(" --service images update"));
+        assert!(specs[3].command_line.ends_with(" --service serve"));
+        // Slots and serve drain jobs, which shutdown waits for; the image
+        // updater's pass can be cut off and done again.
+        let waits: Vec<bool> = specs.iter().map(|s| s.waits_at_shutdown).collect();
+        assert_eq!(waits, [true, true, false, true]);
+        assert_eq!(specs[0].depends_on, ["vmcompute", "hns"]);
+        assert_eq!(specs[2].depends_on, ["vmcompute"]);
 
         let installed = vec![
             "ArsonistSlot-win-1".into(),

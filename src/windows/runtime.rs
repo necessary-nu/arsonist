@@ -41,6 +41,23 @@ use crate::{
 pub const BOOT_TIMEOUT: Duration = Duration::from_secs(300);
 pub const DISPOSE_GRACE: Duration = Duration::from_secs(30);
 
+/// Write each line the executor writes to `pipe` to the slot's log, which
+/// a service has no console for: the Event Log, and this process's own
+/// output. A line longer than an event holds is split.
+// [spec:ars:req:arrowslit.host.service]
+fn relay_lines(pipe: impl Read + Send + 'static, is_stderr: bool) {
+    const LONGEST: u64 = 16 << 10;
+    thread::spawn(move || {
+        let mut reader = BufReader::new(pipe);
+        let mut line = Vec::new();
+        while matches!((&mut reader).take(LONGEST).read_until(b'\n', &mut line), Ok(n) if n > 0) {
+            let text = String::from_utf8_lossy(&line);
+            crate::log::write_guest_line(is_stderr, text.trim_end_matches(['\r', '\n']));
+            line.clear();
+        }
+    });
+}
+
 /// Generate a fresh RFC 4122 version 4 UUID string for one boot.
 pub fn fresh_vm_uuid() -> Result<String> {
     let seed = protocol::fresh_entropy_seed()?;
@@ -741,7 +758,7 @@ impl SupervisorBoot for WindowsBoot {
             ExecutorInput::File(path) => cmd.arg(path).stdin(Stdio::null()),
             ExecutorInput::Stdin(_) => cmd.arg(arrowslit::CONFIG_FROM_STDIN).stdin(Stdio::piped()),
         };
-        cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -751,6 +768,12 @@ impl SupervisorBoot for WindowsBoot {
         let mut child = cmd
             .spawn()
             .with_context(|| format!("starting {}", self.executor.display()))?;
+        if let Some(stdout) = child.stdout.take() {
+            relay_lines(stdout, false);
+        }
+        if let Some(stderr) = child.stderr.take() {
+            relay_lines(stderr, true);
+        }
         if let ExecutorInput::Stdin(head) = &self.executor_input
             && let Some(mut stdin) = child.stdin.take()
         {

@@ -50,6 +50,7 @@ fn differencing_vhdx_and_dacl_round_trip() {
     runtime::dispose_boot_dir(&dir).unwrap();
 }
 
+// [spec:ars:req:arrowslit.lifecycle.recovery/test]
 #[test]
 fn hns_nat_and_vfp_endpoint_round_trip() {
     let subnet: Subnet = "172.30.0.0/16".parse().unwrap();
@@ -73,11 +74,12 @@ fn hns_nat_and_vfp_endpoint_round_trip() {
     .unwrap();
     assert!(none_lease.is_none());
 
+    let name = format!("arsonist-e2e-ep-{}", std::process::id());
     let lease = network::allocate_hns_endpoint(
         &net_id,
         net_name,
         &ep_id,
-        &format!("arsonist-e2e-ep-{}", std::process::id()),
+        &name,
         &addr,
         subnet,
         &host_ips,
@@ -87,7 +89,25 @@ fn hns_nat_and_vfp_endpoint_round_trip() {
     .expect("HNS endpoint creation with VFP ACLs must succeed")
     .expect("Allowlist policy must allocate an endpoint lease");
     assert_eq!(lease.endpoint_id, ep_id);
-    drop(lease);
+    // A boot whose process died never deletes its endpoint, which keeps the
+    // address; the next boot of the same name takes it back.
+    std::mem::forget(lease);
+    let next_id = runtime::fresh_vm_uuid().unwrap();
+    let next = network::allocate_hns_endpoint(
+        &net_id,
+        net_name,
+        &next_id,
+        &name,
+        &addr,
+        subnet,
+        &host_ips,
+        &[],
+        &ResolvedNetwork::Egress,
+    )
+    .expect("a dead boot's endpoint must not hold its address")
+    .unwrap();
+    assert_eq!(next.endpoint_id, next_id);
+    drop(next);
 }
 
 #[test]

@@ -34,6 +34,8 @@ type FnCreateEndpoint = unsafe extern "system" fn(
 ) -> Hresult;
 type FnDeleteEndpoint = unsafe extern "system" fn(*const [u8; 16], *mut *mut u16) -> Hresult;
 type FnCloseEndpoint = unsafe extern "system" fn(HcnEndpoint) -> Hresult;
+type FnEnumerateEndpoints =
+    unsafe extern "system" fn(*const u16, *mut *mut u16, *mut *mut u16) -> Hresult;
 
 fn wide(text: &str) -> Vec<u16> {
     OsStr::new(text).encode_wide().chain(Some(0)).collect()
@@ -63,6 +65,7 @@ pub struct HcnApi {
     create_endpoint: FnCreateEndpoint,
     delete_endpoint: FnDeleteEndpoint,
     close_endpoint: FnCloseEndpoint,
+    enumerate_endpoints: FnEnumerateEndpoints,
 }
 
 impl HcnApi {
@@ -95,6 +98,7 @@ impl HcnApi {
                 create_endpoint: sym(module, b"HcnCreateEndpoint\0")?,
                 delete_endpoint: sym(module, b"HcnDeleteEndpoint\0")?,
                 close_endpoint: sym(module, b"HcnCloseEndpoint\0")?,
+                enumerate_endpoints: sym(module, b"HcnEnumerateEndpoints\0")?,
             })
         }
     }
@@ -161,6 +165,49 @@ impl HcnApi {
             network_id: network_id.to_owned(),
             endpoint_guid: ep_guid,
         })
+    }
+
+    /// Delete every endpoint named `name`, returning how many there were.
+    /// HNS keeps an endpoint until it is deleted, so one whose boot's
+    /// process died holds its address until then.
+    // [spec:ars:req:arrowslit.lifecycle.recovery]
+    pub fn delete_endpoints_named(&self, name: &str) -> Result<usize> {
+        let filter = serde_json::json!({ "Name": name }).to_string();
+        let query = serde_json::json!({
+            "SchemaVersion": { "Major": 2, "Minor": 0 },
+            "Flags": 0,
+            "Filter": filter,
+        })
+        .to_string();
+        let query_w = wide(&query);
+        let (mut found, mut err_doc): (*mut u16, *mut u16) = (ptr::null_mut(), ptr::null_mut());
+        let hr = unsafe { (self.enumerate_endpoints)(query_w.as_ptr(), &mut found, &mut err_doc) };
+        let detail = unsafe { take_hcn_string(err_doc) };
+        let found = unsafe { take_hcn_string(found) };
+        if hr < 0 {
+            bail!(
+                "HcnEnumerateEndpoints failed (0x{:08x}): {detail}",
+                hr as u32
+            );
+        }
+        let ids: Vec<String> = if found.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&found)?
+        };
+        for id in &ids {
+            let guid = parse_guid_bytes(&id.trim_matches(['{', '}']).to_ascii_lowercase())?;
+            let mut err_doc: *mut u16 = ptr::null_mut();
+            let hr = unsafe { (self.delete_endpoint)(&guid, &mut err_doc) };
+            let detail = unsafe { take_hcn_string(err_doc) };
+            if hr < 0 {
+                bail!(
+                    "HcnDeleteEndpoint {id} failed (0x{:08x}): {detail}",
+                    hr as u32
+                );
+            }
+        }
+        Ok(ids.len())
     }
 
     pub fn delete_network(&self, network_id: &str) -> Result<()> {

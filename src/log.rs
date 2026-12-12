@@ -1,6 +1,7 @@
-//! Log lines on stderr, plus journald priority prefixes on Linux and native
+//! Log lines on stderr, plus journald priority prefixes on Linux, native
 //! Apple Unified Logging (`os_log`) on macOS under subsystem
-//! `nu.necessary.arsonist`.
+//! `nu.necessary.arsonist`, and the Windows Application Event Log under
+//! source `Arsonist`.
 
 use std::fmt;
 use std::io::Write;
@@ -75,10 +76,19 @@ pub fn init() {
     }
 }
 
+/// What a guest line is written under in the Windows Event Log, which
+/// `arsonist slot logs` selects a slot's lines by.
+#[cfg(windows)]
+static CATEGORY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
 pub fn set_category(category: &str) {
     #[cfg(target_os = "macos")]
     macos::set_category(category);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        *CATEGORY.lock().unwrap_or_else(|e| e.into_inner()) = category.to_owned();
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = category;
 }
 
@@ -145,12 +155,20 @@ pub fn write(priority: u8, args: fmt::Arguments) {
 }
 
 /// Forward one line of guest stdout/stderr into the host slot's log stream
-/// (terminal stdio plus `os_log` on macOS).
+/// (terminal stdio plus `os_log` on macOS, or the Event Log on Windows).
 pub fn write_guest_line(is_stderr: bool, line: &str) {
     #[cfg(target_os = "macos")]
     macos::emit(is_stderr, line);
     #[cfg(windows)]
-    arrowslit::event_log::emit(if is_stderr { 3 } else { 6 }, line);
+    {
+        let category = CATEGORY.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let text = if category.is_empty() {
+            line.to_owned()
+        } else {
+            format!("{category}: {line}")
+        };
+        arrowslit::event_log::emit(if is_stderr { 3 } else { 6 }, &text);
+    }
 
     if is_stderr {
         let mut err = std::io::stderr().lock();

@@ -45,7 +45,7 @@ use crate::vm::{self, jail};
 use crate::{elf, firecracker, initramfs};
 
 pub mod cache;
-mod executable;
+pub(crate) mod executable;
 pub mod prepare;
 pub mod supervisor;
 

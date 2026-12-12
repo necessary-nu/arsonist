@@ -170,6 +170,9 @@ ones; nothing is deleted.
     reconciliation, and Event Log queries (`arsonist install`,
     `arsonist setup`, `arsonist status`, `arsonist slot logs`), and
     securing and checking the state and configuration directories.
+  - `dispatcher.rs`: the services' entry point under SCM
+    (`StartServiceCtrlDispatcherW`, the service's main and its control
+    handler), which `arsonist --service <command>` runs.
   - `snapshot.rs`: Host-local warm saved states and per-boot writable
     `state.vmrs` copies.
   - `vm_tests.rs`: Live Hyper-V and container integration tests gated behind
@@ -421,6 +424,75 @@ for the duration of a run.
   update or vTPM key mismatch) deletes the stale snapshot and falls back
   cleanly to a cold boot.
 
+## Windows services
+
+`arsonist install` registers one service per slot (`ArsonistSlot-<slot>`),
+the image updater (`ArsonistImages`) and, with `[sandbox]`, `arsonist serve`
+(`ArsonistServe`), each running as `LocalSystem`:
+
+- **Command line.** `"<arsonist.exe>" --config <config> --service <command>`.
+  `--service` (hidden from `--help`) has `arsonist` call
+  `StartServiceCtrlDispatcherW` and run the command on the service's thread,
+  where an `arsonist` without it would leave SCM waiting for a dispatcher
+  until it killed the process after 30 seconds (System events 7009 and
+  7000). Run from a console, the same commands behave as they always have.
+- **Start.** Automatic and delayed (`start= delayed-auto`), after
+  `vmcompute` (HCS) and, for slots and `serve`, `hns`
+  (`depend= vmcompute/hns`). The service reports `SERVICE_START_PENDING`,
+  allocates a console of its own, and reports `SERVICE_RUNNING` before it
+  runs the command. The console is for its children: `arrowslit` takes a
+  drain as Ctrl+Break on its parent's console, which a service otherwise
+  lacks.
+- **Stop.** `STOP`, `SHUTDOWN` and, for slots and `serve`, `PRESHUTDOWN`
+  reach the command as Ctrl+C does on a console, by
+  `signals::notify_stop`; a command that starts listening after the stop
+  still hears it. A slot drains its job (powering a boot off at once if its
+  job has not started), `serve` drains its runs and waits for every
+  connection's thread, and the image updater finishes its pass. Until the
+  command returns the service reports `SERVICE_STOP_PENDING`, every 10
+  seconds a further checkpoint with a 30-second wait hint, so SCM never
+  takes it for hung, however long the job takes. A drained container slot
+  is asked to finish with Ctrl+C (`HcsSignalProcess`) and waited for:
+  `arrowslit` never terminates the process on its own, so a job that keeps
+  running after the drain is waited for to its end. Slots and `serve` have
+  an infinite pre-shutdown timeout, so a host shutdown waits for their jobs
+  as a stop does; the image updater does not hold shutdown, since an
+  interrupted pass leaves only a staging directory the next pass removes.
+- **Exit codes.** A service that was asked to stop reports
+  `SERVICE_STOPPED` with exit code 0, whatever its command returned, so it
+  stays stopped. A command that fails, panics or ends on its own with a
+  failure (a slot whose `arsonist` was replaced does, to upgrade) reports
+  `ERROR_SERVICE_SPECIFIC_ERROR` with service-specific code 1. Install sets
+  `sc failure ... reset= 86400 actions= restart/10000/restart/10000/restart/10000`
+  and `sc failureflag ... 1`, so SCM restarts it ten seconds later, as it
+  does a process that dies without reporting `SERVICE_STOPPED`; the last
+  action repeats for every later failure.
+- **A killed service.** SCM restarts a service whose process dies ten
+  seconds later. A slot's `arrowslit`, which nothing ties to the dead
+  process, runs its job to the end; the restarted slot retries with backoff
+  until it can clear the boot directory, then deletes the HNS endpoint the
+  dead boot left under the slot's name (`HcnEnumerateEndpoints` by name),
+  which would otherwise hold the slot's address and fail every later boot
+  with "An address provided is invalid or reserved". `serve` does the same
+  for a sandbox slot's endpoint.
+- **Upgrade.** `install` again, from a new `arsonist.exe` or after putting
+  one in the old one's place (Windows lets a running executable be renamed,
+  not overwritten), reconfigures each service and sends each running one
+  control 128. A service whose registered command line differs from its own,
+  or whose executable file was replaced since it started, stops as for a
+  stop and then reports the failure exit code, which has SCM start the new
+  one; any other ignores the control. A slot also notices a replaced
+  executable between boots, as on Linux and macOS.
+- **Image updates.** Under `--service`, `images update` runs every five
+  minutes until the service stops, as the systemd timer and the launchd
+  daemon run it; a failed pass is logged and tried again at the next.
+- **Logs.** `install` registers the Application log's `Arsonist` source with
+  .NET Framework's `EventLogMessages.dll`, whose messages are their first
+  insert, so the Event Log shows each event's text and `Get-WinEvent`, and
+  with it `arsonist slot logs`, can select the source. A slot's own lines
+  name it (`win-1: ...`), and every line `arrowslit` writes for a slot's boot,
+  the container job's output among them, is logged as `slot.<slot>: <line>`.
+
 ## Live host verification
 
 End-to-end validation on Windows 11 Pro (x86_64, Build 26200) with Hyper-V and
@@ -439,3 +511,10 @@ Containers enabled covers:
   `HcsSaveComputeSystem` + `RestoreState` warm restore, virtual SCSI VHDX
   hot-attach, per-VM NTFS DACLs, and Job Object teardown (`--features
   windows-vm-tests`).
+- A `windows-container` slot, the image updater and `serve` as services
+  under SCM: installed delayed-automatic with their failure actions, running,
+  stopped while idle and while a slot's job and a `serve` run went on (each
+  service stayed `SERVICE_STOP_PENDING` until its job had finished), killed
+  with `taskkill` and restarted, left stopped after a stop, restarted by an
+  `install` of a new `arsonist.exe` at another path and in the old one's
+  place, and removed by `install` once no longer configured.
