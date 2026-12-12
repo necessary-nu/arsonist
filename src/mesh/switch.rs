@@ -1214,7 +1214,7 @@ mod tests {
     fn quiet_peers_that_answer_stay_in_wireguard() {
         let t0 = Instant::now();
         let done = probed(t0, 60, true, |_| (0, 0));
-        // Asked each time it has been quiet for QUIET, answered a tick later,
+        // Asked each time it has been quiet for 3 s, answered a tick later,
         // and never taken out, where the passive bound alone would let it be
         // quiet for 15 s each time.
         assert!(done.iter().all(|(_, a)| matches!(a, Action::Ask(_))));
