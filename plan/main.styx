@@ -2642,6 +2642,36 @@ children (
                     }
                 )
             }
+
+            {
+                id arrowslit.state-dir-acl
+                title "Shut unprivileged local users out of the Windows state directory"
+                kind @fix
+                deps (arrowslit.vhdx-acl)
+                log (
+                    {
+                        at 2026-12-12T12:28:14.279438742Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From arrowslit.vhdx-acl (b865c2d), found on jaheira-win11 build 26200: the Windows state directory still inherits ProgramData's ACL, so an unprivileged local user can create entries under state\\boots (and elsewhere in the state dir). Since b865c2d a pre-created boot path makes that boot fail (CreateDirectoryW refuses an existing path) rather than run in a directory someone else made, so this is now a local denial of service and a foothold for planting files the service later reads, not a read of a run's disk. Fix: give the state directory (and any other directory the service creates under ProgramData) a protected DACL granting only SYSTEM, Administrators and the service identity, set at install and verified (and corrected or refused) at service start; check what existing state dirs on upgraded hosts need. Measure live with a temporary unprivileged user, as b865c2d did, and remove it afterwards."
+                    }
+                )
+            }
+
+            {
+                id arrowslit.warm-layer-leak
+                title "Stop snapshot warm leaving an unused sandbox layer on container backends"
+                kind @fix
+                deps (arrowslit.state-dir-acl)
+                log (
+                    {
+                        at 2026-12-12T12:28:21.815178538Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From arrowslit.vhdx-acl (b865c2d): on container backends `snapshot warm` creates a sandbox layer (CreateSandboxLayer) that it never uses, and `prune` deletes it without DestroyLayer, so HCS's layer bookkeeping keeps a record of a layer whose files are gone. Fix: do not create the layer on container backends, or destroy it with DestroyLayer; make prune use DestroyLayer for any layer arsonist made. Check whether earlier runs on jaheira-win11 left such records and clean them up. Also measure whether this explains the earlier unexplained 2.7 GiB free-space drop on the host (b865c2d attributed only 217 MiB to pagefile growth; WinSxS and ProgramData\\Microsoft\\Windows\\Containers were not measured)."
+                    }
+                )
+            }
         )
     }
 
