@@ -2221,6 +2221,14 @@ children (
                         kind @status
                         text "Todo → Doing (nplan start)"
                     }
+
+                    {
+                        at 2026-12-12T13:49:32.183816095Z
+                        author "brendan@necessary.nu"
+                        kind @errata
+                        text "Found by arrowslit.state-dir-acl (cca4c7b) on jaheira-win11 build 26200: the Windows services this node installs cannot run. arsonist.exe has no SCM service dispatcher (StartServiceCtrlDispatcher / service main / control handler), so SCM kills each service after its 30 s start timeout (System log events 7009 and 7000). Also, `install` passed sc.exe \"binPath= ...\" as one argument and could not create any service at all (fixed in cca4c7b), and main did not build on Windows (a unix-only `use std::fs` in main.rs, fixed in cca4c7b). So arrowslit.host.service (\"started at boot, restarted on failure or upgrade, not restarted after a stop, and never killed while a job drains\") was never met on a real host; the Done status came from coverage annotations and unit tests, not a live service. Fix tracked in arrowslit.service-dispatcher."
+                        after_done true
+                    }
                 )
             }
 
@@ -2691,6 +2699,43 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "From arrowslit.vhdx-acl (b865c2d): on container backends `snapshot warm` creates a sandbox layer (CreateSandboxLayer) that it never uses, and `prune` deletes it without DestroyLayer, so HCS's layer bookkeeping keeps a record of a layer whose files are gone. Fix: do not create the layer on container backends, or destroy it with DestroyLayer; make prune use DestroyLayer for any layer arsonist made. Check whether earlier runs on jaheira-win11 left such records and clean them up. Also measure whether this explains the earlier unexplained 2.7 GiB free-space drop on the host (b865c2d attributed only 217 MiB to pagefile growth; WinSxS and ProgramData\\Microsoft\\Windows\\Containers were not measured)."
+                    }
+
+                    {
+                        at 2026-12-12T13:50:06.407670964Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Also from arrowslit.state-dir-acl (cca4c7b): a container warm snapshot's sandbox.vhdx keeps CreateSandboxLayer's read-write entry for every VM worker (NT VIRTUAL MACHINE\\Virtual Machines and the vmWorkerProcess capability), unlike a boot's sandbox.vhdx, which b865c2d strips after create. That exposes the snapshot to other VMs' workers (not to local users). Strip it the same way once the snapshot is made, in the same change as the layer leak, since both are in snapshot warm on container backends."
+                    }
+                )
+            }
+
+            {
+                id arrowslit.service-dispatcher
+                title "Run arsonist under the Windows service control manager"
+                kind @fix
+                deps (arrowslit.state-dir-acl)
+                log (
+                    {
+                        at 2026-12-12T13:49:54.519170843Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From arrowslit.state-dir-acl (cca4c7b) and the errata on arrowslit.host-service: arsonist.exe has no SCM dispatcher, so every service `arsonist install` registers is killed by SCM after 30 s (events 7009, 7000). Add a service entry point (StartServiceCtrlDispatcherW, service main, a control handler reporting SERVICE_RUNNING, handling STOP/SHUTDOWN/PRESHUTDOWN) for each service kind install registers (slots, the image updater, `serve`), so that arrowslit.host.service holds live: started at boot, restarted on failure or upgrade, not restarted after a stop, never killed while a job drains (stop waits for the drain, with SERVICE_STOP_PENDING and wait hints). Verify on jaheira-win11 under SCM: start, stop, stop during a job, kill and restart on failure, reboot not needed if delayed start is shown otherwise; event log entries. Coordinate jaheira turns with cicada through the lead."
+                    }
+                )
+            }
+
+            {
+                id arrowslit.agent-pipe-acl
+                title "Give the Windows ssh-agent pipe a DACL that shuts out other users"
+                kind @fix
+                deps (arrowslit.state-dir-acl)
+                log (
+                    {
+                        at 2026-12-12T13:50:00.681030678Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From arrowslit.state-dir-acl (cca4c7b): the host-side `arsonist ssh-agent serve` named pipe on Windows is created with the default named-pipe DACL, under which Everyone may read (not write, so it cannot be used to sign). Create it with an explicit protected DACL granting only SYSTEM, Administrators and the identity the agent serves (and reject remote clients: PIPE_REJECT_REMOTE_CLIENTS), and check the client's identity on connect if the design calls for it. Verify on jaheira-win11 with a temporary unprivileged user that it cannot open the pipe at all."
                     }
                 )
             }
