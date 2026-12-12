@@ -440,7 +440,7 @@ assertions (
     {id guest-init.protocol, kind @complete, author "brendan@necessary.nu", at 2026-12-10T16:54:46.440097827Z}
     {id guest-init.release, kind @complete, author "brendan@necessary.nu", at 2026-12-10T17:28:14.437261734Z}
     {id host.uid-accounts-library, kind @complete, author "brendan@necessary.nu", at 2026-12-10T15:20:15.531742268Z}
-    {id networks.acceptance, kind @doing, author "brendan@necessary.nu", at 2026-12-12T02:07:35.642328212Z}
+    {id networks.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-12T03:28:55.773882834Z}
     {id networks.benchmark, kind @complete, author "brendan@necessary.nu", at 2026-12-10T19:17:48.132472211Z}
     {id networks.same-host-acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-10T18:55:15.956844404Z}
     {id networks.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-10T16:44:59.649020733Z}
