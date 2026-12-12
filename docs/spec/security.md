@@ -16,3 +16,10 @@
 > The production dependency graph MUST NOT contain the `ring` crate on any
 > target; aws-lc-rs is the only cryptography provider. CI MUST enforce this
 > against the lockfile.
+
+> [spec:ars:req:security.licenses]
+> Every dependency MUST be usable under a permissive licence: one that
+> allows use, modification and redistribution without a copyleft
+> obligation. A GPL-family licence (GPL, LGPL, AGPL) MAY appear only as one
+> alternative of a choice that also offers a permissive one. CI MUST
+> enforce this against the lockfile.

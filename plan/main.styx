@@ -258,6 +258,15 @@ children (
                     main ([spec:ars:syn:host.config.pool-table])
                 }
             }
+
+            {
+                id host.licenses
+                title "Allow only permissively licensed dependencies"
+                kind @build
+                implements {
+                    main ([spec:ars:req:security.licenses])
+                }
+            }
         )
     }
 

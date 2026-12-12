@@ -1,5 +1,5 @@
-# CI runs `cargo deny --locked --workspace check advisories bans` against the
-# committed Cargo.lock (.github/workflows/advisories.yml).
+# CI runs `cargo deny --locked --workspace check advisories bans licenses
+# sources` against the committed Cargo.lock (.github/workflows/advisories.yml).
 
 [graph]
 # No `targets`: every platform's dependencies are checked, not just the host's.
@@ -23,6 +23,31 @@ deny = [
     # [spec:ars:req:security.ring-ban]
     { crate = "ring", reason = "aws-lc-rs is the only cryptography provider" },
 ]
+
+[licenses]
+# Permissive licences only: no copyleft obligation. A GPL-family licence is
+# acceptable only as one side of an OR that also offers one of these.
+# [spec:ars:req:security.licenses]
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+
+[licenses.private]
+# arsonist's own crates (EUPL-1.2, publish = false) are not dependencies.
+ignore = true
 
 [sources]
 # The iroh and noq forks arsonist builds against, and iroh-metrics without

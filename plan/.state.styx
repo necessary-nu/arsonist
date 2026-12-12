@@ -184,6 +184,7 @@ rule_versions (
     {id security.agent.refusals, version 0}
     {id security.agent.versioned-signing, version 0}
     {id security.dependencies, version 0}
+    {id security.licenses, version 0}
     {id security.ring-ban, version 0}
     {id security.transit, version 0}
     {id security.transit.address, version 1}
@@ -289,6 +290,7 @@ derived_priorities (
     {id guest-init.release, priority 3, derived_at 2026-12-10T16:45:04.082126956Z}
     {id host.auth-file, priority 0, derived_at 2026-12-11T16:27:06.336419509Z}
     {id host.config, priority 1, derived_at 2026-12-01T16:51:00.867298Z}
+    {id host.licenses, priority 0, derived_at 2026-12-12T01:31:51.168719161Z}
     {id host.network, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
     {id host.operations, priority 3, derived_at 2026-12-01T16:51:00.867298Z}
     {id host.sandbox-only, priority 0, derived_at 2026-12-11T16:31:04.048567926Z}
@@ -808,6 +810,13 @@ impl_evidence (
         {id host.config.slot-identity, version 0}
         {id host.config.ssh-agent, version 0}
         {id host.config.vm-size, version 0}
+    )}
+    {id host.licenses, covered_rules (
+        security.licenses
+    ), covered_claims (
+        {impl_name main, rule security.licenses}
+    ), rule_versions_seen (
+        {id security.licenses, version 0}
     )}
     {id host.network, covered_rules (
         host.network

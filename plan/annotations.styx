@@ -1,6 +1,7 @@
 sites (
     {path .github/workflows/advisories.yml, symbol cargo-deny, spec (
         [spec:ars:req:security.dependencies/test]
+        [spec:ars:req:security.licenses/test]
         [spec:ars:req:security.ring-ban/test]
     )}
     {path crates/bao-ssh-agent/src/openbao.rs, symbol OpenBao::call, spec (

@@ -19,4 +19,4 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       # 0.x minor releases have changed deny.toml's format: move with it.
       - run: cargo install --locked cargo-deny --version '~0.22'
-      - run: cargo deny --locked --workspace check advisories bans
+      - run: cargo deny --locked --workspace check advisories bans licenses sources
