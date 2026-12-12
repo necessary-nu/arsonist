@@ -555,7 +555,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn install_writes_mesh_sysctl_and_removes_it() {
-        let dir = crate::stack::testing::temp_dir("mesh-sysctl").join("sysctl.d");
+        let root = crate::stack::testing::temp_dir("mesh-sysctl");
+        let dir = root.join("sysctl.d");
         let config = crate::stack::testing::network_host("");
         reconcile_mesh_sysctl(&dir, &config).unwrap();
         let path = dir.join(MESH_SYSCTL);

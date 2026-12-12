@@ -152,7 +152,7 @@ mod tests {
     use crate::stack::testing::temp_dir;
 
     /// A stand-in for /proc/sys/net/ipv4/conf with `all` and `devices`.
-    fn conf(name: &str, all: &str, devices: &[(&str, &str)]) -> PathBuf {
+    fn conf(name: &str, all: &str, devices: &[(&str, &str)]) -> crate::stack::testing::TempDir {
         let dir = temp_dir(name);
         for (device, value) in [("all", all)].iter().chain(devices) {
             fs::create_dir_all(dir.join(device)).unwrap();
@@ -170,7 +170,7 @@ mod tests {
     fn devices_go_back_to_zero_all_stays() {
         let dir = conf("rp-hold", "0", &[("arsmesh0", "2"), ("arswg0", "1")]);
         let mut hold = Hold::new(true);
-        hold.conf = dir.clone();
+        hold.conf = dir.to_path_buf();
         assert_eq!(hold.check(), None);
         assert_eq!(value(&dir, "arsmesh0"), "0");
         assert_eq!(value(&dir, "arswg0"), "0");
@@ -185,7 +185,7 @@ mod tests {
             &[("arsmesh0", "2"), ("arswg0", "2")],
         );
         let mut hold = Hold::new(false);
-        hold.conf = dir.clone();
+        hold.conf = dir.to_path_buf();
         hold.check();
         assert_eq!(value(&dir, "arsmesh0"), "0");
         assert_eq!(value(&dir, "arswg0"), "2", "not the mesh's this run");
@@ -198,7 +198,7 @@ mod tests {
     fn a_nonzero_all_is_warned_of_not_changed() {
         let dir = conf("rp-all", "1", &[("arsmesh0", "0"), ("arswg0", "0")]);
         let mut hold = Hold::new(true);
-        hold.conf = dir.clone();
+        hold.conf = dir.to_path_buf();
         let warning = hold.check().expect("all is 1");
         assert!(warning.starts_with("net.ipv4.conf.all.rp_filter is 1, "));
         assert!(warning.contains("drops a peer's packets on them while the pair moves"));
@@ -207,7 +207,8 @@ mod tests {
         assert_eq!(hold.check(), None);
 
         let mut carriage = Hold::new(false);
-        carriage.conf = conf("rp-all-carriage", "2", &[("arsmesh0", "0")]);
+        let spare = conf("rp-all-carriage", "2", &[("arsmesh0", "0")]);
+        carriage.conf = spare.to_path_buf();
         assert_eq!(carriage.check(), None, "no pair moves without WireGuard");
     }
 }

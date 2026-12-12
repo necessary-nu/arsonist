@@ -307,7 +307,7 @@ mod tests {
         kernel: Version,
         files: ResolvedFiles,
         volumes: Vec<GuestVolume>,
-        dir: PathBuf,
+        dir: crate::stack::testing::TempDir,
     }
 
     impl Host {

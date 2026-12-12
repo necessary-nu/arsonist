@@ -286,7 +286,32 @@ hosts = {{ arson-2 = "10.78.0.0/25" }}
     }
 
     #[cfg(unix)]
-    pub fn temp_dir(name: &str) -> PathBuf {
+    pub struct TempDir(PathBuf);
+
+    #[cfg(unix)]
+    impl std::ops::Deref for TempDir {
+        type Target = std::path::Path;
+        fn deref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    #[cfg(unix)]
+    impl AsRef<std::path::Path> for TempDir {
+        fn as_ref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(unix)]
+    pub fn temp_dir(name: &str) -> TempDir {
         let dir = std::env::temp_dir().join(format!(
             "arsonist-stack-{name}-{}-{:?}",
             std::process::id(),
@@ -294,7 +319,7 @@ hosts = {{ arson-2 = "10.78.0.0/25" }}
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir
+        TempDir(dir)
     }
 }
 
