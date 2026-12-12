@@ -9,16 +9,20 @@ it, as root, with python3 -I:
   stack-acceptance-host.py check CHECK EVENTS [ARG...]
   stack-acceptance-host.py processes ROOT PROBE NETNS_INODES
   stack-acceptance-host.py descendants PID
+  stack-acceptance-host.py snapshot
 
 The first three SIGKILL a unit's supervisor and time its Firecracker, PID,
 against its run lock and a shared volume; each prints lines the script
 reads back. `events` turns journal entries into "UNIT EPOCH MESSAGE"
 lines, and `check` reads those and prints "PASS WHAT (DETAIL)",
-"FAIL WHAT :: DETAIL" and "NOTE TEXT" lines.
+"FAIL WHAT :: DETAIL" and "NOTE TEXT" lines. `snapshot` prints, one
+sorted line each, what a confined run must leave as it found it on the
+host, for a diff of one taken before the run and one after.
 """
 
 import ctypes
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -402,6 +406,126 @@ def descendants(top):
     print(" ".join(found))
 
 
+def run_out(*cmd):
+    """COMMAND's standard output, or "" when it fails or is missing."""
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, check=False).stdout
+    except OSError:
+        return ""
+
+
+def ip_json(*args):
+    try:
+        return json.loads(run_out("ip", "-d", "-j", *args) or "[]")
+    except ValueError:
+        return []
+
+
+def file_sum(path):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()[:16]
+    except OSError as e:
+        return f"unreadable ({e.strerror})"
+
+
+def tree(root):
+    """Every entry under ROOT: a link's target, a file's mode and digest,
+    a directory as such."""
+    for d, dirs, files in os.walk(root):
+        dirs.sort()
+        for name in sorted(dirs + files):
+            p = os.path.join(d, name)
+            if os.path.islink(p):
+                yield f"{p} -> {os.readlink(p)}"
+            elif os.path.isfile(p):
+                yield f"{p} {oct(os.lstat(p).st_mode & 0o7777)} {file_sum(p)}"
+            elif os.path.isdir(p):
+                yield f"{p}/"
+            else:
+                yield f"{p} (special)"
+
+
+# Counters the kernel moves on its own.
+VOLATILE_SYSCTLS = ("/proc/sys/net/netfilter/nf_conntrack_count",)
+
+
+def snapshot():
+    """The host's own network namespace (links, addresses, routes, rules,
+    the nftables ruleset without counters, net sysctls), the network
+    namespaces, the systemd unit trees in /etc and /run and the units
+    systemd has loaded, accounts, mounts, kernel modules, cgroups, and
+    what lies in /var/tmp, /usr/local/bin and /usr/local/sbin."""
+    out = []
+    for link in ip_json("link", "show"):
+        info = link.get("linkinfo", {})
+        out.append(" ".join(str(x) for x in (
+            "link", link.get("ifname"), "mtu", link.get("mtu"), "master", link.get("master", "-"),
+            "kind", info.get("info_kind", "-"), "flags", ",".join(sorted(link.get("flags", []))))))
+    for link in ip_json("addr", "show"):
+        for a in link.get("addr_info", []):
+            out.append(f"addr {link.get('ifname')} {a.get('local')}/{a.get('prefixlen')}")
+    for family in ("-4", "-6"):
+        for r in ip_json(family, "route", "show", "table", "all"):
+            r.pop("expires", None)
+            out.append(f"route {family} {json.dumps(r, sort_keys=True)}")
+        for r in ip_json(family, "rule", "show"):
+            out.append(f"rule {family} {json.dumps(r, sort_keys=True)}")
+    where = []
+    for line in run_out("nft", "-s", "list", "ruleset").splitlines():
+        line = " ".join(line.split())
+        if line.endswith("{"):
+            where.append(line[:-1].strip())
+        elif line == "}":
+            where = where[:-1]
+        elif line:
+            out.append(f"nft {' / '.join(where)}: {line}")
+    for d, _, files in os.walk("/proc/sys/net"):
+        for name in files:
+            p = os.path.join(d, name)
+            if p in VOLATILE_SYSCTLS:
+                continue
+            try:
+                with open(p) as f:
+                    out.append(f"sysctl {p[len('/proc/sys/'):]} = {' '.join(f.read().split())}")
+            except OSError:
+                pass
+    out.extend(f"netns {n}" for n in run_out("ip", "netns", "list").split("\n") if n)
+    try:
+        out.extend(f"run/netns {n}" for n in os.listdir("/run/netns"))
+    except OSError:
+        pass
+    for root in ("/etc/systemd/system", "/run/systemd/system"):
+        out.extend(f"unitfile {line}" for line in tree(root))
+    for line in run_out("systemctl", "list-units", "--all", "--plain", "--no-legend").splitlines():
+        unit = line.split()[0] if line.split() else ""
+        if re.search(r"arson|arsacc|firecracker|openbao|iroh", unit):
+            out.append(f"unit {line}")
+    for path in ("/etc/passwd", "/etc/group", "/etc/shadow", "/etc/gshadow", "/etc/subuid", "/etc/subgid"):
+        out.append(f"accounts {path} {file_sum(path)}")
+    with open("/proc/self/mountinfo") as f:
+        for line in f:
+            fields = line.split()
+            point, fstype = fields[4], fields[fields.index("-") + 1]
+            if not point.startswith(("/var/lib/docker", "/run/docker")):
+                out.append(f"mount {point} {fstype}")
+    with open("/proc/modules") as f:
+        out.extend(f"module {line.split()[0]}" for line in f)
+    for d, dirs, _ in os.walk("/sys/fs/cgroup"):
+        rel = d[len("/sys/fs/cgroup"):] or "/"
+        if re.search(r"arson|firecracker|jailer|openbao|iroh", rel):
+            out.append(f"cgroup {rel}")
+        if rel.count("/") >= 3:
+            dirs.clear()
+    for root in ("/var/tmp", "/usr/local/bin", "/usr/local/sbin"):
+        try:
+            out.extend(f"dir {root}/{n}" for n in os.listdir(root))
+        except OSError:
+            pass
+    for line in sorted(set(out)):
+        print(line)
+
+
 def main():
     command, args = sys.argv[1], sys.argv[2:]
     if command == "lock-window":
@@ -418,6 +542,8 @@ def main():
         processes(*args)
     elif command == "descendants":
         descendants(*args)
+    elif command == "snapshot":
+        snapshot()
     else:
         sys.exit(f"unknown command {command}")
 
