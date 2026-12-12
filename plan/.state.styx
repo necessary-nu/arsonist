@@ -437,7 +437,7 @@ assertions (
     {id arrowslit.host-wiring, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:34:43.993994417Z}
     {id arrowslit.snapshot-wiring, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:39:22.50921044Z}
     {id arrowslit.spec, kind @complete, author unknown, at 2026-12-08T13:59:13.503386944Z}
-    {id arrowslit.state-dir-acl, kind @doing, author "brendan@necessary.nu", at 2026-12-12T12:29:04.676122723Z}
+    {id arrowslit.state-dir-acl, kind @complete, author "brendan@necessary.nu", at 2026-12-12T13:41:38.034123502Z}
     {id arrowslit.unreported-exit, kind @complete, author "brendan@necessary.nu", at 2026-12-10T13:47:15.746250631Z}
     {id arrowslit.vhdx-acl, kind @complete, author "brendan@necessary.nu", at 2026-12-11T16:33:20.952536894Z}
     {id arrowslit.win32-ffi, kind @complete, author "brendan@necessary.nu", at 2026-12-08T15:26:44.120227432Z}
