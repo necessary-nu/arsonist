@@ -19,9 +19,9 @@
 # the LAN, in turn with that tool's prototype of the carriage on an
 # identical veth pair, and fixed-rate UDP over the lossy WAN, with that
 # tool's load generator and link emulator, and compares the MTU the WAN
-# keeps under
-# the mesh's QUIC transport with and without its black-hole tuning
-# (examples/mesh_mtu_loss.rs, MESH_NETNS_MTU_LOSS, built with --release).
+# keeps under the mesh's QUIC transport with its size-selective black-hole
+# detection and with noq's (examples/mesh_mtu_loss.rs, MESH_NETNS_MTU_LOSS,
+# built with --release).
 # MESH_NETNS_REPS sets the runs of each lossy measurement (5).
 #
 # Like the other netns harnesses it runs as init of a PID namespace of its
@@ -29,7 +29,8 @@
 # the namespaces with them.
 #
 #   h1 arson-1 eth0 192.168.50.1 ==LAN veth, MTU 1500== 192.168.50.2 eth0 h2 arson-2
-#      eth1 192.168.51.1 -- r13 -- 192.168.53.3 eth1 (MTU 1300)       h3 arson-3
+#      eth1 192.168.51.1 -- r1 ==MTU 1300== r3 -- 192.168.53.3 eth1   h3 arson-3
+#      (every host's uplink is 1500 bytes; only the hop between r1 and r3 is narrower)
 #   h2 wan0 192.168.54.2 ==emulated WAN: 25 ms each way, 0.5% loss== wan0 192.168.54.3 h3
 #   uN: unit of host N on arsvc0, 172.31.0.2, member uN.arson-N of network fdb
 #   arson-4: listed by every host, run only by the rogue
@@ -131,7 +132,8 @@ soon() {
 newns h1
 newns h2
 newns h3
-newns r13
+newns r1
+newns r3
 newns u1
 newns u2
 newns u3
@@ -139,9 +141,14 @@ hosts=("" "$h1" "$h2" "$h3")
 units=("" "$u1" "$u2" "$u3")
 
 pair "$h1" eth0 192.168.50.1/24 "$h2" eth0 192.168.50.2/24
-pair "$h1" eth1 192.168.51.1/24 "$r13" a 192.168.51.254/24
-pair "$r13" b 192.168.53.254/24 "$h3" eth1 192.168.53.3/24 1300
-in_ns "$r13" sh -c 'echo 1 >/proc/sys/net/ipv4/ip_forward'
+# A path narrower than the uplinks at both ends: each host derives the full
+# route MTU from its own uplink, and only MTU discovery learns the path's.
+pair "$h1" eth1 192.168.51.1/24 "$r1" a 192.168.51.254/24
+pair "$r1" m 192.168.52.1/24 "$r3" m 192.168.52.3/24 1300
+pair "$r3" b 192.168.53.254/24 "$h3" eth1 192.168.53.3/24
+for r in "$r1" "$r3"; do in_ns "$r" sh -c 'echo 1 >/proc/sys/net/ipv4/ip_forward'; done
+in_ns "$r1" ip route add 192.168.53.0/24 via 192.168.52.3
+in_ns "$r3" ip route add 192.168.51.0/24 via 192.168.52.1
 in_ns "$h1" ip route add 192.168.53.0/24 via 192.168.51.254
 in_ns "$h3" ip route add 192.168.51.0/24 via 192.168.53.254
 # Like real hosts, a default route out of the uplink, where the stack
@@ -510,8 +517,12 @@ done
 check expect "none of them reached u2" "^0$" sh -c "grep -cE 'tag (foreign-source|no-block-source|outside-block|not-carried)' '$work/u2.log' || true"
 
 # [spec:ars:req:network.mtu/test]
+# [spec:ars:req:network.datagrams/test]
 echo "== network.mtu, on the path to h3 that carries only 1300-byte packets"
-narrow() { [ "$(peer_field 1 arson-3 max_packet)" -gt 1162 ] 2>/dev/null; }
+wide() { [ "$(peer_field 1 arson-2 max_packet)" = 1414 ] 2>/dev/null; }
+check soon "on the LAN, MTU discovery reached what the uplink carries" 20 wide
+# Over IPv4 the 1300-byte hop takes 1272 bytes of UDP payload, 1234 of datagram.
+narrow() { local m; m=$(peer_field 1 arson-3 max_packet) && [ "$m" -gt 1162 ] && [ "$m" -le 1234 ]; }
 check soon "MTU discovery found the narrow path's size" 20 narrow
 max13=$(peer_field 1 arson-3 max_packet)
 say INFO "the path from h1 to h3 carries packets of up to $max13 bytes; the route MTU is 1414"
@@ -522,8 +533,11 @@ check expect "u3 got all 1300 bytes in one datagram" "from 10.77.0.2 len 1300 ta
 check expect "1328 bytes with DF get fragmentation-needed with the size, from h3's block" \
     "^unreachable [0-9.]+ from 10.77.0.32 code 4 mtu $max13$" send 1 udp 10.77.0.34 4500 --size 1300 --df
 in_ns "$u1" ip route flush cache
+shrunk_before=$(peer_field 1 arson-3 shrunk)
 check expect "TCP with DF is re-segmented to fit, and its sender told the size" \
     "^unreachable [0-9.]+ from 10.77.0.32 code 4 mtu $max13$" send 1 tcp 10.77.0.34 4500 --size 1360 --tag resegmented
+resegmented() { [ "$(peer_field 1 arson-3 shrunk)" -gt "$shrunk_before" ] 2>/dev/null; }
+check soon "h1 counted the re-segmented TCP" 3 resegmented
 check soon "and the segment arrived all the same" 3 grep -q "tcp 4500 from 10.77.0.2 len [0-9]* tag resegmented" "$work/u3.log"
 
 # [spec:ars:req:network.transport/test]
@@ -702,7 +716,8 @@ print(f\"{r.get('goodput_bps',0)/1e6:.0f} Mbit/s, loss {r.get('udp_loss_pct',flo
     say INFO "the path MTU fell $drops time(s) in $reps runs; runs with any sample below 1414: $low_runs"
     check expect "after every run the path carried 1414 bytes again within 5 s" "^$reps$" echo "$recovered"
 
-    echo "== black-hole tuning: 500 Mbit/s of 1400-byte datagrams over the lossy WAN, $reps runs each"
+    # [spec:ars:req:network.datagrams/test]
+    echo "== black-hole detection: 500 Mbit/s of 1400-byte datagrams over the lossy WAN, $reps runs each"
     for rep in $(seq "$reps"); do
         for cfg in default mesh; do
             nsenter --target "$h3" --net --mount -- "$mtu_loss" listen 192.168.54.3:7901 "$cfg" \
@@ -728,11 +743,11 @@ for cfg in ("default", "mesh"):
     falls = sum(x["falls"] for x in r)
     print(f"{cfg}: MTU fell {falls} time(s), in {len(fell)} of {len(r)} runs; below {ceiling} bytes for {times}; lowest {lowest}")
 EOF
-    check expect "with the mesh's tuning, every fall recovered within 2 s" "^ok$" python3 -c "
+    check expect "with the mesh's detection, random loss never lowered the MTU" "^ok$" python3 -c "
 import json
 r=[json.loads(l) for l in open('$work/mtu-loss.jsonl') if l.strip()]
 t=[x for x in r if x['config']=='mesh']
-print('ok' if t and all(x['below_ms']<=2000*max(x['falls'],1) for x in t) else 'no')"
+print('ok' if len(t) == $reps and not any(x['falls'] for x in t) else 'no')"
 fi
 
 echo "== cleanup"

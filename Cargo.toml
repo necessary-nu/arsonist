@@ -67,3 +67,19 @@ strip = true
 
 [workspace]
 members = ["crates/arrowslit", "crates/arsonist-boot", "crates/arsonist-client", "crates/arsonist-init", "crates/bao-ssh-agent", "crates/crabapple"]
+
+# iroh and noq from the necessary-nu forks, branch `necessary/mesh`, pinned
+# by revision (plan/decisions/mesh-data-plane.md): iroh 1.6 with the changes
+# that let ring be banned, and the noq revision those use, each with one
+# patch series on top. A workspace's own [patch] does not reach the crates
+# that depend on it, so this repeats the iroh branch's: noq from the fork,
+# and iroh-metrics without ring.
+[patch.crates-io]
+iroh = { git = "https://github.com/necessary-nu/iroh", rev = "237e4ed1fca19f8fc014af9fd16aee934be620c8" }
+iroh-base = { git = "https://github.com/necessary-nu/iroh", rev = "237e4ed1fca19f8fc014af9fd16aee934be620c8" }
+iroh-dns = { git = "https://github.com/necessary-nu/iroh", rev = "237e4ed1fca19f8fc014af9fd16aee934be620c8" }
+iroh-relay = { git = "https://github.com/necessary-nu/iroh", rev = "237e4ed1fca19f8fc014af9fd16aee934be620c8" }
+iroh-metrics = { git = "https://github.com/necessary-nu/iroh-metrics", rev = "95e7b3a0abf181d4d726f7c45004337b74beb8d8" }
+noq = { git = "https://github.com/necessary-nu/noq", rev = "182dae91feca829bfa10a501497cf8ca7374da18" }
+noq-proto = { git = "https://github.com/necessary-nu/noq", rev = "182dae91feca829bfa10a501497cf8ca7374da18" }
+noq-udp = { git = "https://github.com/necessary-nu/noq", rev = "182dae91feca829bfa10a501497cf8ca7374da18" }

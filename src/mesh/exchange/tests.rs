@@ -56,6 +56,7 @@ async fn host(name: &str, key: &SecretKey, other: &str, other_key: &SecretKey) -
         relay_tls: None,
         members: Membership::new(vec![other_key.public()]),
         transport: transport::config(1500, true),
+        max_udp_payload: transport::max_udp_payload(1500, &[]),
     })
     .await
     .unwrap();

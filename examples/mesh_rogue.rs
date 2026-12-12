@@ -89,6 +89,7 @@ mod rogue {
             relay_tls: None,
             members: Membership::new(vec![peer]),
             transport: transport::config(1500, true),
+            max_udp_payload: transport::max_udp_payload(1500, &[]),
         })
         .await?;
         let conn = ep

@@ -1024,6 +1024,13 @@ impl_evidence (
         {id network.isolation, version 0}
         {id network.same-host, version 0}
     )}
+    {id networks.forks, covered_rules (
+        network.datagrams
+    ), covered_claims (
+        {impl_name main, rule network.datagrams}
+    ), rule_versions_seen (
+        {id network.datagrams, version 0}
+    )}
     {id networks.guest, covered_rules (
         network.guest
     ), covered_claims (

@@ -75,6 +75,7 @@ fn peer_ids(table: &Table) -> Result<Vec<EndpointId>> {
         .collect()
 }
 
+// [spec:ars:req:network.datagrams]
 fn endpoint_options(
     mesh: &Mesh,
     key: SecretKey,
@@ -94,6 +95,7 @@ fn endpoint_options(
     };
     Ok(Options {
         key,
+        max_udp_payload: transport::max_udp_payload(uplink_mtu, &bind),
         bind,
         relays: endpoint::relay_mode(&mesh.relays)?,
         relay_tls,

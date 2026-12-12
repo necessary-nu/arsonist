@@ -118,12 +118,16 @@ pub struct Options {
     pub relay_tls: Option<CaTlsConfig>,
     pub members: Membership,
     pub transport: QuicTransportConfig,
+    /// The largest UDP payload to take from peers, from
+    /// [`super::transport::max_udp_payload`].
+    pub max_udp_payload: u16,
 }
 
 /// Binds the endpoint. It looks up no addresses: a peer is reached at the
 /// addresses `[mesh.addresses]` gives, or through a listed relay.
 // [spec:ars:req:mesh.membership]
 // [spec:ars:req:mesh.relays+2]
+// [spec:ars:req:network.datagrams]
 pub async fn bind(options: Options) -> Result<Endpoint> {
     let mut builder = Endpoint::builder(presets::Minimal)
         .secret_key(options.key)
@@ -133,6 +137,7 @@ pub async fn bind(options: Options) -> Result<Endpoint> {
         .relay_mode(options.relays)
         .hooks(options.members)
         .transport_config(options.transport)
+        .max_udp_payload_size(options.max_udp_payload)
         .clear_ip_transports();
     for addr in options.bind {
         builder = builder

@@ -69,6 +69,7 @@ fn options(key: SecretKey, members: Vec<EndpointId>) -> Options {
         relay_tls: None,
         members: Membership::new(members),
         transport: transport::config(1500, true),
+        max_udp_payload: transport::max_udp_payload(1500, &[loopback()]),
     }
 }
 

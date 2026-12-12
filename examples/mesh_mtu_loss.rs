@@ -1,5 +1,5 @@
 //! Measures whether a lossy path keeps its MTU under the mesh's QUIC
-//! transport, with the mesh's black-hole tuning or with noq's defaults,
+//! transport, with the mesh's black-hole detection or with noq's defaults,
 //! for scripts/mesh-netns-test.sh.
 //!
 //!   mesh_mtu_loss listen ADDRESS TUNING
@@ -58,6 +58,7 @@ mod loss {
             relay_tls: None,
             members: Membership::new(vec![SecretKey::from_bytes(&peer).public()]),
             transport: transport::config(1500, tuned),
+            max_udp_payload: transport::max_udp_payload(1500, &[at]),
         })
         .await
     }

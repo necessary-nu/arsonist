@@ -23,3 +23,14 @@ deny = [
     # [spec:ars:req:security.ring-ban]
     { crate = "ring", reason = "aws-lc-rs is the only cryptography provider" },
 ]
+
+[sources]
+# The iroh and noq forks arsonist builds against, and iroh-metrics without
+# ring, as the iroh fork's branch patches it (plan/decisions/mesh-data-plane.md).
+# Each is pinned by revision in Cargo.toml's [patch.crates-io].
+unknown-git = "deny"
+allow-git = [
+    "https://github.com/necessary-nu/iroh",
+    "https://github.com/necessary-nu/iroh-metrics",
+    "https://github.com/necessary-nu/noq",
+]

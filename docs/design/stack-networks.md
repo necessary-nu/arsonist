@@ -263,13 +263,18 @@ forks of both under `necessary-nu`: iroh's `necessary/mesh` branch sits on
 without ring so that ring can be banned, and noq's on the noq revision that
 branch uses. Each adds one small patch series:
 
-- iroh lets the endpoint's largest UDP payload follow the uplink, so path
-  MTU discovery can find jumbo-frame paths.
+- iroh lets the endpoint's largest UDP payload follow the uplink (its MTU
+  less 48 bytes when the endpoint also takes IPv6, less 28 when only IPv4),
+  so path MTU discovery can find jumbo-frame paths.
 - noq fills each UDP send up to 64 KiB, capped so no send exceeds it.
-- noq's black-hole detection declares a black hole only when large
-  datagrams are lost while base-size ones around them arrive.
-- noq can drop datagrams still queued when the connection's path turns to a
-  relay, so nothing for a `direct` network leaves on one.
+- noq's black-hole detection, as the mesh configures it, declares a black
+  hole only when large datagrams are lost while base-size ones around them
+  arrive, so random loss leaves the path MTU alone.
+- noq drops the datagrams still queued when the connection's datagrams
+  start leaving on another path, at the moment it first schedules them
+  there, so none queued for a `direct` network leave on a relay. The mesh
+  still learns of the switch from iroh's path events a moment later and
+  stops queuing for the relay only then, as it always has.
 
 #### Kernel WireGuard on jumbo-frame direct paths
 
