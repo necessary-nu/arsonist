@@ -4214,6 +4214,13 @@ children (
                         kind @note
                         text "The relay's TLS certificate comes from a local OpenBao dev server with the PKI engine enabled (run the bao binary directly, no Docker), and the mesh trusts only that CA through relay_ca. Check that a relay with a certificate from another CA is refused."
                     }
+
+                    {
+                        at 2026-12-12T02:01:22.749341101Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From networks.cli (f5b79b0): arsonist-mesh.service has never been started; only its text, `systemd-analyze verify` and the offline security score (2.5) were checked. It runs with only CAP_NET_ADMIN, DevicePolicy=closed with /dev/net/tun, ProtectSystem=strict and the @system-service syscall filter. Acceptance must run the real unit under systemd, in a confined root run like the stack acceptance, and show the mesh, `ip` and `nft` work under that hardening, WireGuard included. Also cover what the netns harness could not: relay paths and relay CA failures end to end (OpenBao dev PKI), `mesh check` reporting relay-only and TLS failures, and send-buffer drops."
+                    }
                 )
             }
 
