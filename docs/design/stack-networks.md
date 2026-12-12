@@ -384,21 +384,40 @@ In detail:
   - at once (within 100 ms) when the connection closes, the selected path
     is no longer direct or carries 1472 bytes or less, or the peer comes
     back with another key;
-  - when nothing authenticated has arrived from the peer for 5 s
-    (WireGuard's `REKEY_TIMEOUT`, the time it gives a handshake before
-    trying again), against a keepalive each second: four or five lost in a
-    row;
-  - when the last handshake is over 132 s old: a session's initiator starts
-    a new one on its first send after `REKEY_AFTER_TIME` (120 s), within a
-    keepalive, and this allows that attempt and one retransmission
-    `REKEY_TIMEOUT` later, each up to a third of a second late;
+  - when nothing authenticated (data, keepalive or handshake) has arrived
+    from the peer for 15 s: WireGuard's `KEEPALIVE_TIMEOUT` (10 s) and
+    `REKEY_TIMEOUT` (5 s), as long as WireGuard itself waits for an answer
+    to data it sent before it starts a new handshake. A working peer can
+    be quiet for most of that. WireGuard sends the keepalive only when
+    nothing authenticated has crossed either way for a second, so what a
+    peer receives holds its own back: one that receives data and has none
+    to send answers only after `KEEPALIVE_TIMEOUT`, and between keepalives
+    alone either side's can hold the other's back for a few seconds. On
+    9000-byte veths in network namespaces, peers receiving one-way UDP
+    sent nothing back for 10.1 to 11.9 s, and with nothing but keepalives
+    a peer stayed quiet for up to 6.1 s, with 90 busy loops on 30 CPUs.
+    With 5 s, these pairs fell back and flapped. A pair whose path drops
+    WireGuard alone still returns within 15 s, and one whose iroh
+    connection is lost too sooner, when the connection times out (6 s). A
+    reading of the device that fails, or that does not list the peer,
+    decides nothing (the counters only grow, so the next reading that
+    lists it shows whether anything came meanwhile); the latter is logged,
+    and a peer the device has not listed for 15 s returns too;
+  - when the last handshake is over 141 s old: a session's initiator starts
+    a new one on its first send after `REKEY_AFTER_TIME` (120 s), which,
+    while it only receives, is its keepalive `KEEPALIVE_TIMEOUT` (10 s)
+    after data arrived (measured: 124.3 to 124.5 s, against 120.0 s for
+    pairs whose initiator was sending), and this allows that wait, the
+    attempt and one retransmission `REKEY_TIMEOUT` later, each up to a
+    third of a second late;
   - when a newly added peer has not completed a handshake within 10 s (the
     first attempt and one retransmission).
 
   The last three hold the pair on the carriage for 30 s, or until a new
   connection, before it is tried again; a failure that repeats is logged
   once. Removing the peer stops this host's keepalives, so a peer that
-  still sends over WireGuard sees silence and follows within 5 s.
+  still sends over WireGuard sees silence and follows within 15 s; what
+  it sends over WireGuard meanwhile is lost.
 - **MTU.** `arswg0`'s MTU is the largest UDP payload the mesh's endpoint
   takes less WireGuard's 32 bytes: the uplink's MTU less 60, or less 80
   with IPv6 bound (8920 on a 9000-byte uplink). The routes to a peer's

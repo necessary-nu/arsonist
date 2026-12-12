@@ -26,6 +26,11 @@ use crate::{info, warn};
 /// (drivers/net/wireguard/messages.h).
 pub const REKEY_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long WireGuard waits, after data arrives from a peer it has sent
+/// nothing back to, before it answers with a keepalive (its passive
+/// keepalive, drivers/net/wireguard/messages.h).
+pub const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How old a session gets before its initiator makes a new one, on its
 /// next send.
 pub const REKEY_AFTER_TIME: Duration = Duration::from_secs(120);

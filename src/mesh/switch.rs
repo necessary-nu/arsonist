@@ -25,7 +25,9 @@ use super::hello::WireGuard;
 use super::link::IrohLink;
 use super::peers::Peers;
 use super::wireguard::netlink::{self, PeerConfig};
-use super::wireguard::{Device, REKEY_AFTER_TIME, REKEY_TIMEOUT, route_mtu};
+use super::wireguard::{
+    DEVICE, Device, KEEPALIVE_TIMEOUT, REKEY_AFTER_TIME, REKEY_TIMEOUT, route_mtu,
+};
 use crate::net::Subnet;
 use crate::stack::networks::{
     WIREGUARD_ROUTE_METRIC, WIREGUARD_STANDBY_METRIC, wireguard_routes_down, wireguard_routes_up,
@@ -36,9 +38,10 @@ use crate::{info, warn};
 /// carry more for WireGuard to carry the pair.
 pub const JUMBO: u16 = 1472;
 
-/// Seconds between the keepalives each host sends a WireGuard peer when it
-/// has nothing else to send it, so that either side hears from the other
-/// at least this often while WireGuard gets through.
+/// Seconds after which WireGuard sends the peer a keepalive, when nothing
+/// authenticated has crossed in either direction meanwhile. What arrives
+/// from the peer counts too, so a peer that keeps receiving from this
+/// host, keepalives included, may send none (see [`SILENCE`]).
 pub const KEEPALIVE: u16 = 1;
 
 /// How long a newly configured peer has to complete a first handshake:
@@ -49,19 +52,23 @@ pub const KEEPALIVE: u16 = 1;
 pub const CONFIRM: Duration = Duration::from_secs(2 * REKEY_TIMEOUT.as_secs());
 
 /// How long WireGuard may go without delivering anything from the peer
-/// before the pair returns to the carriage: [`REKEY_TIMEOUT`], the time
-/// WireGuard itself gives a handshake before trying again. With the peer
-/// sending at least every [`KEEPALIVE`], that many keepalives in a row
-/// have been lost or refused.
-pub const SILENCE: Duration = REKEY_TIMEOUT;
+/// before the pair returns to the carriage. A working peer that receives
+/// data from this host and has none to send back sends no keepalive (see
+/// [`KEEPALIVE`]) until [`KEEPALIVE_TIMEOUT`] has passed; this waits
+/// [`REKEY_TIMEOUT`] longer, as WireGuard itself does for an answer to data
+/// it sent before it starts a new handshake.
+pub const SILENCE: Duration =
+    Duration::from_secs(KEEPALIVE_TIMEOUT.as_secs() + REKEY_TIMEOUT.as_secs());
 
 /// How old the last completed handshake may get before the pair returns
 /// to the carriage. The session's initiator starts a new one on its first
-/// send after [`REKEY_AFTER_TIME`], within a [`KEEPALIVE`]; this allows
-/// that attempt and one retransmission, each up to a third of a second
-/// late, so that a pair goes back only once two in a row have failed.
+/// send after [`REKEY_AFTER_TIME`], which, while it only receives, is its
+/// passive keepalive, up to [`KEEPALIVE_TIMEOUT`] later. This allows that
+/// wait, the attempt and one retransmission, each up to a third of a
+/// second late, so that a pair goes back only once two in a row have
+/// failed.
 pub const STALE: Duration = Duration::from_secs(
-    REKEY_AFTER_TIME.as_secs() + KEEPALIVE as u64 + 2 * REKEY_TIMEOUT.as_secs() + 1,
+    REKEY_AFTER_TIME.as_secs() + KEEPALIVE_TIMEOUT.as_secs() + 2 * REKEY_TIMEOUT.as_secs() + 1,
 );
 
 /// How long a pair stays on the carriage after WireGuard failed it before
@@ -84,6 +91,7 @@ pub enum Why {
     Restarted,
     NoHandshake,
     Silent,
+    Unlisted,
     Stale,
 }
 
@@ -105,6 +113,11 @@ impl fmt::Display for Why {
             Why::Silent => write!(
                 f,
                 "nothing came from it over WireGuard for {} s",
+                SILENCE.as_secs()
+            ),
+            Why::Unlisted => write!(
+                f,
+                "{DEVICE} has not listed it as a peer for {} s",
                 SILENCE.as_secs()
             ),
             Why::Stale => write!(
@@ -146,10 +159,12 @@ pub enum State {
         endpoint: SocketAddr,
         mtu: u32,
         heard: Heard,
-        /// When the peer was last heard from, and when its last handshake
-        /// was first seen, by this host's monotonic clock.
+        /// When the peer was last heard from, when its last handshake was
+        /// first seen, and when the device last listed it, by this host's
+        /// monotonic clock.
         heard_at: Instant,
         handshake_at: Instant,
+        listed_at: Instant,
     },
     /// WireGuard failed the pair; it is not tried again until then.
     HeldOff { until: Instant },
@@ -169,7 +184,8 @@ pub enum Action {
 }
 
 /// The pair's next state, given whether WireGuard may carry it (`path`)
-/// and what the device says of its peer (`heard`, while configured).
+/// and what the device says of its peer (`heard`: none while the peer is
+/// not configured, or the device was not read or did not list it).
 // [spec:ars:req:network.wireguard]
 pub fn next(
     state: State,
@@ -208,6 +224,7 @@ pub fn next(
                         heard,
                         heard_at: now,
                         handshake_at: now,
+                        listed_at: now,
                     },
                     Action::Route(d.mtu),
                 ),
@@ -221,26 +238,29 @@ pub fn next(
             heard: last,
             heard_at,
             handshake_at,
+            listed_at,
         } => {
             let d = match path {
                 Ok(d) => d,
                 Err(why) => return (State::Carriage, Action::Fallback(why)),
             };
+            // No reading, or one that does not list the peer, decides
+            // nothing until that has gone on for SILENCE: the counters only
+            // grow, so the next reading that lists it shows whether
+            // anything came meanwhile.
+            let listed = heard.is_some();
+            if !listed && now >= listed_at + SILENCE {
+                return (held, Action::Fallback(Why::Unlisted));
+            }
             let heard = heard.unwrap_or(last);
-            let heard_at = if heard.rx_bytes != last.rx_bytes {
-                now
-            } else {
-                heard_at
-            };
-            let handshake_at = if heard.last_handshake != last.last_handshake {
-                now
-            } else {
-                handshake_at
-            };
-            if now >= heard_at + SILENCE {
+            let renewed = |changed: bool, at| if changed { now } else { at };
+            let heard_at = renewed(heard.rx_bytes != last.rx_bytes, heard_at);
+            let handshake_at = renewed(heard.last_handshake != last.last_handshake, handshake_at);
+            let listed_at = renewed(listed, listed_at);
+            if listed && now >= heard_at + SILENCE {
                 return (held, Action::Fallback(Why::Silent));
             }
-            if now >= handshake_at + STALE {
+            if listed && now >= handshake_at + STALE {
                 return (held, Action::Fallback(Why::Stale));
             }
             let carrying = |endpoint, mtu| State::Carrying {
@@ -249,6 +269,7 @@ pub fn next(
                 heard,
                 heard_at,
                 handshake_at,
+                listed_at,
             };
             if d.endpoint != endpoint {
                 (carrying(d.endpoint, mtu), Action::Configure(d.endpoint))
@@ -277,6 +298,9 @@ struct Pair {
     /// What was last logged of the pair failing WireGuard, so that the
     /// same failure on each retry is not logged again.
     failed: Option<String>,
+    /// Whether the device's last reading left the pair's peer out, so that
+    /// a peer that stays out is logged once.
+    unlisted: bool,
 }
 
 /// A peer's connection, and its WireGuard if it has one.
@@ -299,6 +323,7 @@ impl Switch {
                 setup: None,
                 held_on: Weak::new(),
                 failed: None,
+                unlisted: false,
             })
             .collect();
         let mut unread = String::new();
@@ -311,9 +336,35 @@ impl Switch {
         &self.peers.table.peers[peer].name
     }
 
+    /// What `device` says of the pair's peer, if the pair has one and
+    /// `device` lists it. A reading that does not list it is logged, once
+    /// until one lists it again.
+    // [spec:ars:req:network.wireguard]
+    fn heard(
+        &self,
+        peer: usize,
+        pair: &mut Pair,
+        device: Option<&netlink::Device>,
+    ) -> Option<Heard> {
+        let key = pair.setup.as_ref()?.public_key;
+        let device = device?;
+        let listed = device.peers.iter().find(|p| p.public_key == key);
+        if listed.is_none() != pair.unlisted {
+            pair.unlisted = listed.is_none();
+            let (name, n) = (self.name(peer), device.peers.len());
+            match listed {
+                None => {
+                    warn!("mesh: {DEVICE} does not list {name}'s WireGuard peer, among its {n}")
+                }
+                Some(_) => info!("mesh: {DEVICE} lists {name}'s WireGuard peer again"),
+            }
+        }
+        listed.map(heard_of)
+    }
+
     /// One look at every pair. `unread` is why the device could not be
     /// read last time, so that the same failure is logged once; a pair
-    /// that hears nothing because of it soon returns to the carriage.
+    /// whose peer goes unread for [`SILENCE`] returns to the carriage.
     fn tick(&self, pairs: &mut [Pair], unread: &mut String, now: Instant) {
         let current: Vec<Current> = (0..pairs.len()).map(|p| self.peers.current(p)).collect();
         let mut device = None;
@@ -330,12 +381,7 @@ impl Switch {
         for (peer, pair) in pairs.iter_mut().enumerate() {
             self.follow_connection(peer, pair, &current[peer]);
             let path = self.eligible(peer, &current);
-            let heard = pair
-                .setup
-                .as_ref()
-                .zip(device.as_ref())
-                .and_then(|(s, d)| d.peers.iter().find(|p| p.public_key == s.public_key))
-                .map(heard_of);
+            let heard = self.heard(peer, pair, device.as_ref());
             let before = pair.state;
             let (state, action) = next(before, path, heard, now);
             pair.state = state;
@@ -504,6 +550,7 @@ impl Switch {
     /// carry it.
     fn tear_down(&self, peer: usize, pair: &mut Pair) {
         self.peers.carry(peer, false);
+        pair.unlisted = false;
         let Some(setup) = pair.setup.take() else {
             return;
         };
@@ -673,16 +720,49 @@ mod tests {
         let (_, action) = next(state, direct(PEER, 8920), heard(300, Some(220)), t0 + STALE);
         assert_eq!(action, Action::None);
 
-        // Nothing at all from the peer.
+        // A peer that only receives sends nothing until KEEPALIVE_TIMEOUT.
+        let quiet = t0 + KEEPALIVE_TIMEOUT + Duration::from_secs(1);
         let (state, action) = next(
             carrying(t0),
             direct(PEER, 8920),
             heard(148, Some(100)),
-            t0 + SILENCE - TICK,
+            quiet,
         );
         assert_eq!(action, Action::None);
-        let (_, action) = next(state, direct(PEER, 8920), None, t0 + SILENCE);
+        let (_, action) = next(
+            state,
+            direct(PEER, 8920),
+            heard(148, Some(100)),
+            t0 + SILENCE,
+        );
         assert_eq!(action, Action::Fallback(Why::Silent));
+    }
+
+    // [spec:ars:req:network.wireguard/test]
+    #[test]
+    fn unlisted_peers_are_not_silence_by_themselves() {
+        let t0 = Instant::now();
+        let path = direct(PEER, 8920);
+        // Last heard from at t0, last listed at t1.
+        let t1 = t0 + Duration::from_secs(10);
+        let (state, _) = next(carrying(t0), path, heard(148, Some(100)), t1);
+        let (state, action) = next(state, path, None, t0 + SILENCE);
+        assert_eq!(action, Action::None);
+        // Listed again, its counter shows whether anything came meanwhile.
+        let later = t0 + SILENCE + TICK;
+        let (_, action) = next(state, path, heard(212, Some(100)), later);
+        assert_eq!(action, Action::None);
+        let (_, action) = next(state, path, heard(148, Some(100)), later);
+        assert_eq!(action, Action::Fallback(Why::Silent));
+        // Unlisted for SILENCE, the pair cannot be watched: back it goes.
+        let (state, action) = next(state, path, None, t1 + SILENCE);
+        assert_eq!(action, Action::Fallback(Why::Unlisted));
+        assert_eq!(
+            state,
+            State::HeldOff {
+                until: t1 + SILENCE + RETRY
+            }
+        );
     }
 
     // [spec:ars:req:network.wireguard/test]
@@ -725,14 +805,18 @@ mod tests {
     #[test]
     fn the_bounds_come_from_wireguards_timers() {
         assert_eq!(CONFIRM, Duration::from_secs(10));
-        assert_eq!(SILENCE, Duration::from_secs(5));
-        assert_eq!(STALE, Duration::from_secs(132));
-        assert!(SILENCE > Duration::from_secs(KEEPALIVE.into()) * 4);
+        assert_eq!(SILENCE, Duration::from_secs(15));
+        assert_eq!(STALE, Duration::from_secs(141));
+        assert!(SILENCE > KEEPALIVE_TIMEOUT);
         assert_eq!(
             Why::Narrow(1472).to_string(),
             "the path carries UDP payloads of only 1472 bytes"
         );
-        assert!(Why::Silent.to_string().contains("5 s"));
-        assert!(Why::Stale.to_string().contains("132 s"));
+        assert!(Why::Silent.to_string().contains("15 s"));
+        assert_eq!(
+            Why::Unlisted.to_string(),
+            "arswg0 has not listed it as a peer for 15 s"
+        );
+        assert!(Why::Stale.to_string().contains("141 s"));
     }
 }

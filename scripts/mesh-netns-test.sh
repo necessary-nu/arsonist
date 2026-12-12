@@ -938,9 +938,16 @@ checked 1 fdb
 check expect "h3, whose [mesh.hosts] lists another key for arson-1, refuses h1's probe" \
     "^  arson-3  neither: it refused this host: its \[mesh.hosts\] does not list this host's key" \
     pair_line 1 fdb arson-3
-refused_h1() { [ "$(grep -c "refused a connection from $(id 1)" "$work/h3/mesh.log")" -ge 2 ]; }
-check soon "h3 refuses h1's mesh as well" 20 refused_h1
-check expect "so arson-3 stays disconnected at h1" "^arson-3 [0-9a-f]{10}: disconnected" status_line 1 arson-3
+refusals_h1() { grep -c "refused a connection from $(id 1)" "$work/h3/mesh.log"; }
+refused_h1() { [ "$(refusals_h1)" -ge "$1" ]; }
+check soon "h3 refuses h1's mesh as well" 20 refused_h1 2
+# h1 writes its status each second, and the last it wrote may predate h3's
+# restart: wait for one that has h1 disconnected, then for h1 to be
+# refused again, still disconnected.
+disconnected_at_h1() { status_line 1 arson-3 | grep -qE "^arson-3 [0-9a-f]{10}: disconnected"; }
+check soon "so arson-3 is disconnected at h1" 10 disconnected_at_h1
+check soon "h1 dials h3 again and is refused again" 40 refused_h1 $(($(refusals_h1) + 1))
+check expect "and arson-3 stays disconnected at h1" "^arson-3 [0-9a-f]{10}: disconnected" status_line 1 arson-3
 stop_mesh 3
 mv "$work/h3.toml.running" "$work/h3.toml"
 start_mesh 3

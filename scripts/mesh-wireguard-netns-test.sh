@@ -331,9 +331,12 @@ table inet wgblock {
 }
 EOF
 done
-check soon "with WireGuard's port blocked, hA returns to the carriage within 5 s, a tick and a status write" 8 not_wireguard 1
-check soon "and so does hB" 2 not_wireguard 2
-check expect "saying why" "arson-2 is back on the iroh carriage: nothing came from it over WireGuard for 5 s" \
+blocked=$SECONDS
+check soon "with WireGuard's port blocked, hA returns to the carriage within 15 s, a tick and a status write" 18 not_wireguard 1
+# Either side may have last heard from the other a few seconds before the
+# block, while the other's keepalives held its own back.
+check soon "and so does hB, as soon after the block" $((blocked + 19 - SECONDS)) not_wireguard 2
+check expect "saying why" "arson-2 is back on the iroh carriage: nothing came from it over WireGuard for 15 s" \
     cat "$work/h1/mesh.log"
 check expect "hB's blocks are routed to arsmesh0 alone again" "^;?$" wg_routes "$hA"
 check expect "and hA has no WireGuard peer" "^none$" wgpeer 1 "p['public_key']"
@@ -356,7 +359,10 @@ print(("ok " if ratios["1"] > 1 and ratios["4"] >= 1.2 else "no ") + ", ".join(
 EOF
 check soon "a retry that cannot get through is logged once and moves nothing" 45 \
     grep -q "arson-2 stays on the iroh carriage: no WireGuard handshake completed within 10 s" "$work/h1/mesh.log"
-check expect "the carriage carried on meanwhile" "^u2 saw 10.77.0.2$" send 1 udp 10.77.0.18 4500 --tag held
+# hB retries on a clock of its own, and one datagram may be lost: wait for
+# one that gets an answer.
+carried() { [ "$(send 1 udp 10.77.0.18 4500 --tag held)" = "u2 saw 10.77.0.2" ]; }
+check soon "the carriage carried on meanwhile" 10 carried
 for h in "$hA" "$hB"; do in_ns "$h" nft delete table inet wgblock; done
 check soon "unblocked, the pair moves back into WireGuard" 45 link_is 1 wireguard
 check expect "the failed retries were logged once" "^1$" \
@@ -365,8 +371,8 @@ check expect "the failed retries were logged once" "^1$" \
 # [spec:ars:req:network.wireguard/test]
 echo "== the path goes away"
 in_ns "$hA" ip link set eth0 down
-check soon "hA leaves WireGuard as soon as it hears nothing" 8 not_wireguard 1
-check soon "and hB too" 8 not_wireguard 2
+check soon "hA leaves WireGuard as its connection to hB times out" 10 not_wireguard 1
+check soon "and hB too" 10 not_wireguard 2
 check expect "no route to arswg0 is left at hA" "^;?$" wg_routes "$hA"
 check soon "the iroh connection goes too" 10 sh -c "! grep -q '\"state\": \"connected\"' '$work/h1/state/mesh/status.json'"
 check expect "then a new connection to uB fails at once" "^(unreachable [0-9.]+ from 10.77.0.16 code 1|error EHOSTUNREACH .*)$" \

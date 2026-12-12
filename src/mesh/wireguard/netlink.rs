@@ -711,8 +711,12 @@ mod tests {
             (&[1; 32], Some(1234), &[("10.77.0.16", 28)]),
             (&[2; 32], Some(0), &[]),
         ]);
-        // A peer whose allowed addresses did not all fit comes again.
-        let second = dump(&[(&[1; 32], None, &[("10.79.0.8", 29)])]);
+        // A peer whose allowed addresses did not all fit comes again, and
+        // the next peer starts in the next message.
+        let second = dump(&[
+            (&[1; 32], None, &[("10.79.0.8", 29)]),
+            (&[3; 32], Some(96), &[]),
+        ]);
         let mut device = Device::default();
         for msg in [&first, &second] {
             for (seq, reply) in replies(msg) {
@@ -725,7 +729,8 @@ mod tests {
         }
         assert_eq!(device.public_key, Some([0x66; 32]));
         assert_eq!(device.listen_port, 7844);
-        assert_eq!(device.peers.len(), 2);
+        assert_eq!(device.peers.len(), 3);
+        assert_eq!(device.peers[2].rx_bytes, 96);
         let one = &device.peers[0];
         assert_eq!(one.rx_bytes, 1234);
         assert_eq!(one.last_handshake, Some(Duration::new(1_700_000_000, 5)));
