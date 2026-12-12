@@ -315,6 +315,7 @@ derived_priorities (
     {id networks.guest, priority 5, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.harness-load, priority 10, derived_at 2026-12-12T07:50:22.588042762Z}
     {id networks.hello-compat, priority 0, derived_at 2026-12-12T02:51:25.360239402Z}
+    {id networks.iroh-twin-paths, priority 11, derived_at 2026-12-12T09:56:07.011557604Z}
     {id networks.jumbo-members, priority 6, derived_at 2026-12-12T03:11:08.532996139Z}
     {id networks.mesh, priority 3, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.mesh-config-rules, priority 4, derived_at 2026-12-11T14:04:24.521903871Z}
@@ -325,6 +326,7 @@ derived_priorities (
     {id networks.switch-reverse-path, priority 8, derived_at 2026-12-12T06:51:18.482718009Z}
     {id networks.wireguard, priority 5, derived_at 2026-12-11T14:04:24.521903871Z}
     {id networks.wireguard-false-fallback, priority 6, derived_at 2026-12-12T03:35:20.617664604Z}
+    {id networks.wireguard-fast-detect, priority 11, derived_at 2026-12-12T09:56:07.011557604Z}
     {id networks.wireguard-liveness, priority 7, derived_at 2026-12-12T04:56:49.495459611Z}
     {id ops.ci-macos, priority 0, derived_at 2026-12-05T14:56:54.8194Z}
     {id ops.daemon-ops, priority 0, derived_at 2026-12-05T14:56:54.8194Z}

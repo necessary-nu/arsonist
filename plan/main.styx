@@ -4588,6 +4588,36 @@ children (
                     }
                 )
             }
+
+            {
+                id networks.wireguard-fast-detect
+                title "Detect a WireGuard-only drop within about a second when the pair is busy"
+                kind @perf
+                deps (networks.harness-load)
+                log (
+                    {
+                        at 2026-12-12T09:55:51.00849313Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From cicada's multi-host proof (fleet.stack.split, pair cp-1/db-1, arsonist 57e5a1a, 2026-12-12 10:47-10:54, load 1.6-2.4). Switching into WireGuard: 5/5 switches, max stall 23-44 ms, no errors. Falling back to the carriage with WireGuard's port blocked stalled FoundationDB for as long as the mesh took to notice: 5.2-5.5 s; longest stall 4.7-6.0 s, one commit_unknown_result (1021) in 3 of 5 runs, no recovery. Steady state p50/p99 read-write: WireGuard 6.2/13.1 ms, carriage 6.7/17.1 ms. The ~5.5 s is the liveness design from ef06a4b: 3 s quiet before asking, then two asks each with a 1 s answer timeout. A pair that is sending to each other over WireGuard is a stronger signal than an idle one: if this host has sent over WireGuard recently and received nothing for a few hundred ms, ask then. Target: detection in about 1 s for a busy pair, without false fallbacks under 60-90 busy loops (the 235 ms worst re-arm-to-keepalive measured under 90 loops bounds how short the answer timeout can be), and unchanged behaviour for idle pairs. Keep wire compatibility with 57e5a1a peers."
+                    }
+                )
+            }
+
+            {
+                id networks.iroh-twin-paths
+                title "Stop the carriage alternating between two paths with the same addresses"
+                kind @fix
+                deps (networks.harness-load)
+                log (
+                    {
+                        at 2026-12-12T09:55:55.366090304Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Found by networks.harness-load (diagnostic build, not yet shown to cause a lost signal). When a host's local addresses change (the harness adds and deletes addresses on lo), iroh runs a hole-punching round and noq's open_path_ensure opens a second path to the same remote because is_probably_same_path fails when the local IPs differ. iroh gives both paths the same four-tuple, both are Available, and noq alternates between them; with our fork's drop_datagrams_on_path_switch each alternation drops the queued datagrams. Seen: a path \"1:Ip(192.168.70.2:7843)\" appeared ~3 s after the address deletions; hA counted 744 and 275 path-switch drops during carriage bulk; it lasted 51-57 s. On a real host this would be carriage loss for about a minute after any local address change (DHCP renewal, an interface coming up). Fix belongs in the necessary-nu iroh/noq forks (necessary/mesh branches): do not open, or do not alternate onto, a path whose four-tuple equals an existing one. Reproduction details are in the harness-load node's note."
+                    }
+                )
+            }
         )
     }
 
