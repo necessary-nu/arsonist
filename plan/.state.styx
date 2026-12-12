@@ -313,10 +313,12 @@ derived_priorities (
     {id networks.firewall, priority 2, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.forks, priority 4, derived_at 2026-12-11T14:04:24.521903871Z}
     {id networks.guest, priority 5, derived_at 2026-12-10T16:45:04.082126956Z}
+    {id networks.harness-load, priority 10, derived_at 2026-12-12T07:50:22.588042762Z}
     {id networks.hello-compat, priority 0, derived_at 2026-12-12T02:51:25.360239402Z}
     {id networks.jumbo-members, priority 6, derived_at 2026-12-12T03:11:08.532996139Z}
     {id networks.mesh, priority 3, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.mesh-config-rules, priority 4, derived_at 2026-12-11T14:04:24.521903871Z}
+    {id networks.mesh-rp-filter, priority 9, derived_at 2026-12-12T07:50:22.588042762Z}
     {id networks.names, priority 5, derived_at 2026-12-12T02:22:05.64633451Z}
     {id networks.same-host-acceptance, priority 4, derived_at 2026-12-10T16:47:36.257051512Z}
     {id networks.spec, priority 0, derived_at 2026-12-10T16:45:04.082126956Z}
