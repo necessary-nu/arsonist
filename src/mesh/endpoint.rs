@@ -2,6 +2,7 @@
 //! configured relays, trusted only through `relay_ca`, no address lookup
 //! of any kind, and connections only with the hosts `[mesh.hosts]` lists.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -62,6 +63,39 @@ pub fn relay_tls(pem: &[u8], source: &Path) -> Result<CaTlsConfig> {
         bail!("{} holds no PEM certificate", source.display());
     }
     Ok(CaTlsConfig::custom_roots(roots))
+}
+
+/// A relay's connection as the mesh last logged it: connected, or the
+/// error its last attempt to connect failed with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RelayState {
+    Connected,
+    Failed(String),
+}
+
+/// What to log of the relays' connections given `now`, each relay's URL
+/// and state, and what `logged` holds of them, which this brings up to
+/// date: a relay that connected, and one whose attempts fail, again
+/// whenever its error changes. A relay refused because its certificate
+/// does not chain to `relay_ca` is named only here: the peers behind it
+/// merely time out. `true` marks a warning.
+// [spec:ars:req:mesh.relays+2]
+pub fn relay_changes(
+    logged: &mut BTreeMap<String, RelayState>,
+    now: impl IntoIterator<Item = (String, RelayState)>,
+) -> Vec<(bool, String)> {
+    let mut lines = vec![];
+    for (url, state) in now {
+        if logged.get(&url) == Some(&state) {
+            continue;
+        }
+        lines.push(match &state {
+            RelayState::Connected => (false, format!("mesh: connected to the relay {url}")),
+            RelayState::Failed(why) => (true, format!("mesh: the relay {url}: {why}")),
+        });
+        logged.insert(url, state);
+    }
+    lines
 }
 
 /// Admits only the listed hosts, both ways: the endpoint dials no other

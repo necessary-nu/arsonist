@@ -2,20 +2,21 @@
 //! mesh's device and endpoint, keeps its connections, and carries packets
 //! until it is told to stop.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use iroh::{EndpointId, RelayUrl, SecretKey};
+use iroh::{Endpoint, EndpointId, RelayUrl, SecretKey, Watcher};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
 use super::carriage::Carriage;
 use super::control::{self, socket_file};
 use super::directory::{self, Directory, directory_file};
-use super::endpoint::{self, Membership, Options};
+use super::endpoint::{self, Membership, Options, RelayState, relay_changes};
 use super::exchange::Exchange;
 use super::hello::WireGuard;
 use super::key;
@@ -307,6 +308,35 @@ impl Drop for Switching {
     }
 }
 
+/// Logs each listed relay's connection, and why attempts to connect fail,
+/// as they change, until the endpoint closes.
+// [spec:ars:req:mesh.relays+2]
+async fn log_relays(ep: Endpoint) {
+    let mut relays = ep.home_relay_status();
+    let mut logged = BTreeMap::new();
+    loop {
+        let now = relays.get().into_iter().filter_map(|r| {
+            let state = if r.is_connected() {
+                RelayState::Connected
+            } else {
+                RelayState::Failed(format!("{:#}", r.last_error()?))
+            };
+            Some((r.url().to_string(), state))
+        });
+        for (warning, line) in relay_changes(&mut logged, now) {
+            if warning {
+                warn!("{line}");
+            } else {
+                info!("{line}");
+            }
+        }
+        tokio::select! {
+            changed = relays.updated() => if changed.is_err() { return },
+            _ = ep.closed() => return,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn serve(
     config: &Config,
@@ -352,6 +382,7 @@ async fn serve(
         exchange,
     );
     peers.start();
+    tokio::spawn(log_relays(ep.clone()));
     let _switching = Switching::start(&peers, &wg)?;
     let socket = socket_file(&config.state_dir);
     match control::bind(&socket) {

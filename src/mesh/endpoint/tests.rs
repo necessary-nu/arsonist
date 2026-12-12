@@ -219,3 +219,44 @@ async fn only_listed_endpoints_connect_either_way() {
         e.close().await;
     }
 }
+
+// [spec:ars:req:mesh.relays+2/test]
+#[test]
+fn relay_connections_are_logged_as_they_change() {
+    let url = "https://relay.test/".to_string();
+    let refused = RelayState::Failed("invalid peer certificate: UnknownIssuer".into());
+    let mut logged = BTreeMap::new();
+    assert_eq!(
+        relay_changes(&mut logged, [(url.clone(), refused.clone())]),
+        [(
+            true,
+            "mesh: the relay https://relay.test/: invalid peer certificate: UnknownIssuer"
+                .to_string()
+        )],
+        "a refused relay is named, with why"
+    );
+    assert!(
+        relay_changes(&mut logged, [(url.clone(), refused)]).is_empty(),
+        "each retry that fails alike is not logged again"
+    );
+    let lines = relay_changes(
+        &mut logged,
+        [(url.clone(), RelayState::Failed("timed out".into()))],
+    );
+    assert_eq!(
+        lines,
+        [(
+            true,
+            "mesh: the relay https://relay.test/: timed out".to_string()
+        )]
+    );
+    let lines = relay_changes(&mut logged, [(url.clone(), RelayState::Connected)]);
+    assert_eq!(
+        lines,
+        [(
+            false,
+            "mesh: connected to the relay https://relay.test/".to_string()
+        )]
+    );
+    assert!(relay_changes(&mut logged, [(url, RelayState::Connected)]).is_empty());
+}
