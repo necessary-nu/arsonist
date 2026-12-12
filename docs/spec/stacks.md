@@ -92,15 +92,56 @@ publishes and the links other units declare. The
 > unreachable in both modes, other than the networks the unit joins along
 > their links, and a unit's tap MUST carry no IPv6.
 
-> [spec:ars:req:stack.network.publish]
+> [spec:ars:req:stack.network.publish+1]
 > A service's `publish` entries have the form `[HOSTPORT:]PORT/PROTO`, with
-> protocol `tcp` or `udp`; an omitted host port equals the guest port.
-> Arsonist MUST forward a new connection addressed to a local address of
-> the host on a published host port to the service's guest address and
-> port, keeping the client's source address, when it arrives on the
-> uplink, from a slot or sandbox run's tap, or from a unit in `egress`
-> mode. Registration MUST fail when two units on the host publish the same
-> host port and protocol.
+> protocol `tcp`, `udp` or `tls`; an omitted host port equals the guest
+> port. Arsonist MUST forward a new connection addressed to a local address
+> of the host on a host port published as `tcp` or `udp` to the service's
+> guest address and port, keeping the client's source address, when it
+> arrives on the uplink, from a slot or sandbox run's tap, or from a unit in
+> `egress` mode. A host port published as `tls` is a TCP port that several
+> services may share, each reached by TLS server name. Registration MUST
+> fail when two units on the host publish the same host port and protocol
+> other than `tls`, when one unit publishes a host port twice, or when a
+> host port is published as both `tcp` and `tls`.
+
+> [spec:ars:req:stack.network.tls]
+> Arsonist MUST accept a new connection to a host port published as `tls`
+> on the same addresses and from the same sources as a `tcp` publish, read
+> the TLS ClientHello it opens with, and pass the whole stream, the
+> ClientHello included and unaltered, to the guest address and port of the
+> service its server name picks, without terminating TLS. It MUST open that
+> connection from the client's source address and port, so that the
+> service sees the client as a `tcp` publish would show it, and carry both
+> directions until each side closes its own. Under Encrypted Client Hello
+> the server name is the outer, public one. It MUST close a connection
+> without reaching any unit when the connection does not open with TLS
+> handshake records holding a well-formed ClientHello, when the ClientHello
+> is not whole within its first 16 KiB or within 10 seconds, or when its
+> server name picks no service. It MUST bound the connections waiting for
+> their ClientHello or their unit, in all and per client address. The
+> process that reads ClientHellos MUST run in a network namespace of its
+> own, as a user other than root with no capabilities but CAP_NET_RAW and
+> CAP_NET_BIND_SERVICE, and the host MUST let it open connections to
+> nothing but the guest ports of `tls` publishes. When `stack up`,
+> `stack down` or `stack network up` change where server names lead, the
+> change MUST take effect within five seconds and leave the connections
+> already passed on in place.
+
+> [spec:ars:req:stack.network.tls.names]
+> Server names are the host's to give. A stack's grant MAY list, in
+> `server_names`, the names each of its services answers to on its `tls`
+> publishes, and MAY name, in `tls_default`, a service for each host port
+> that takes a ClientHello naming no server or a name no service on that
+> port answers to; without one such connections are closed. A name is a DNS
+> name, or `*.` followed by a DNS name of at least two labels, which stands
+> for any one label. Matching MUST ignore ASCII case and a trailing dot,
+> and MUST prefer an exact name to a wildcard. Loading the configuration
+> MUST fail when the host gives one name twice, when two grants name a
+> default for one port, or when a grant names a default for a port its
+> `publish` does not list as `tls`. `stack up` MUST refuse a service with a
+> `tls` publish that its grant gives no server names and does not make that
+> port's default.
 
 > [spec:ars:req:stack.network.links]
 > A unit's `links` table is keyed by services of the same stack. Each

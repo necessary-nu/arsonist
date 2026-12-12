@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 
 use super::config::{StackGrant, Stacks};
 use super::file::{NetworkMode, Stack};
+use super::port::Publish;
 
 /// Refuses a stack the host has not granted, or one that asks for more than
 /// its grant: unpublished host ports, egress, vCPUs, memory, volume space,
@@ -32,6 +33,8 @@ pub fn check_grant(stack: &Stack, stacks: &Stacks) -> Result<()> {
                 publish.host()
             );
         }
+        reachable_by_name(grant, name, unit_name, unit.publish())
+            .with_context(|| format!("{field}.publish"))?;
         if unit.network == NetworkMode::Egress && !grant.egress {
             bail!("{field}.network: [stacks.grants.{name}] does not grant egress");
         }
@@ -67,6 +70,32 @@ pub fn check_grant(stack: &Stack, stacks: &Stacks) -> Result<()> {
             volume_bytes >> 20,
             granted >> 20
         );
+    }
+    Ok(())
+}
+
+/// Refuses a service's tls publish that no ClientHello could reach: one
+/// whose service the grant gives no server names and that is not its
+/// port's default.
+// [spec:ars:req:stack.network.tls.names]
+fn reachable_by_name(
+    grant: &StackGrant,
+    stack: &str,
+    service: &str,
+    publish: &[Publish],
+) -> Result<()> {
+    if !grant.names_of(service).is_empty() {
+        return Ok(());
+    }
+    let defaults = grant.tls_defaults()?;
+    for p in publish.iter().filter(|p| p.is_tls()) {
+        if !defaults.contains(&(p.host_port, service)) {
+            bail!(
+                "{} reaches {service} by server name, but [stacks.grants.{stack}] gives it no server_names and tls_default does not name it for port {}",
+                p.host(),
+                p.host_port
+            );
+        }
     }
     Ok(())
 }
@@ -282,6 +311,57 @@ mod tests {
         let egress = host("[stacks.grants.s]\negress = true\nvcpus = 2\nmemory = \"1G\"\n");
         assert!(check_grant(&stack(&root, "network = \"egress\""), &egress).is_ok());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    // [spec:ars:req:stack.network.tls.names/test]
+    #[test]
+    fn a_tls_publish_needs_names_or_the_default() {
+        let stacks = host(
+            "[stacks.grants.s]\nvcpus = 8\nmemory = \"8G\"\npublish = [\"443/tls\", \"8443/tls\", \"80/tcp\"]\nserver_names = { named = [\"ci.example.com\"] }\ntls_default = { 443 = \"fallback\" }\n",
+        );
+        let two = |service: &str, publish: &str| {
+            let text = format!(
+                "name = \"s\"\n[services.{service}]\nimage = \"x@{DIGEST}\"\npublish = [{publish}]\n"
+            );
+            Stack::parse(&text, Path::new("/srv/stack.toml")).unwrap()
+        };
+        let cases = [
+            ("named", "\"443/tls\", \"8443/tls\"", None),
+            ("fallback", "\"443:9000/tls\"", None),
+            ("plain", "\"80/tcp\"", None),
+            (
+                "fallback",
+                "\"443/tls\", \"8443/tls\"",
+                Some(
+                    "services.fallback.publish: 8443/tls reaches fallback by server name, but [stacks.grants.s] gives it no server_names and tls_default does not name it for port 8443",
+                ),
+            ),
+            (
+                "nameless",
+                "\"443/tls\"",
+                Some("services.nameless.publish: 443/tls reaches nameless"),
+            ),
+            (
+                "named",
+                "\"443/tcp\"",
+                Some("host port 443/tcp is not in [stacks.grants.s] publish"),
+            ),
+            (
+                "named",
+                "\"9443/tls\"",
+                Some("host port 9443/tls is not in"),
+            ),
+        ];
+        for (service, publish, expected) in cases {
+            let result = check_grant(&two(service, publish), &stacks);
+            match expected {
+                None => assert!(result.is_ok(), "{service} {publish}: {result:?}"),
+                Some(text) => {
+                    let e = format!("{:#}", result.unwrap_err());
+                    assert!(e.contains(text), "{service} {publish}: {e}");
+                }
+            }
+        }
     }
 
     // [spec:ars:req:stack.grants/test]

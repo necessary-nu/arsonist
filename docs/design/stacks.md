@@ -60,7 +60,9 @@ the host grants each stack by name what it may claim: host ports to
 publish, host directories its `files` and `env_files` may read from (checked
 after resolving symbolic links, at `stack up` and again at every boot),
 whether any unit may use `egress`, and totals for vCPUs, memory and volume
-sizes. `stack up` refuses a stack without a grant or beyond it.
+sizes. `stack up` refuses a stack without a grant or beyond it. The grant
+also gives the server names a stack's services answer to on ports they
+publish by server name ([Publishing by server name](#publishing-by-server-name)).
 
 A host with a `[stacks]` table needs no pools. Stacks need the Firecracker
 backend. The kernel is pinned like unit images, so a stack's kernel changes
@@ -239,6 +241,164 @@ as the slot rules do for builders, and unit taps have IPv6 disabled.
 
 Published ports are IPv4 only. The host itself reaches units at their guest
 addresses; DNAT does not apply to traffic the host originates.
+
+## Publishing by server name
+
+A `PORT/tls` publish is a TCP port several services share, in one stack or
+across stacks, each reached by the server name in the TLS ClientHello that
+opens a connection. cicada's UI and its iroh relay both answer on 443, each
+with its own certificate from Let's Encrypt, while the relay's QUIC stays a
+plain `udp` publish and port 80 a plain `tcp` one to the server:
+
+```toml
+# stack.toml, as cicada ships it
+[services.ui]
+publish = ["443/tls"]
+
+[services.relay]
+publish = ["443:3340/tls", "7842/udp"]
+
+[services.server]
+publish = ["80/tcp", "8433/tcp"]
+```
+
+```toml
+# /etc/arsonist/config.toml, as the operator fills it in
+[stacks.grants.cicada]
+publish = ["80/tcp", "443/tls", "7842/udp", "8433/tcp"]
+server_names = { ui = ["ci.example.com"], relay = ["relay.ci.example.com"] }
+tls_default = { 443 = "ui" }
+```
+
+Server names are the deployment's, so they live in the host configuration
+beside the ports, not in the stack file, as network names do
+([dec:ars:network-names]). A name is exact, or `*.` and a name of at least
+two labels, standing for one label: `*.example.com` takes
+`a.example.com` but neither `example.com` nor `a.b.example.com`. Names
+match whatever their ASCII case, an exact name before a wildcard, and one
+name belongs to one service on the whole host; loading the configuration
+fails otherwise, so `stack up` never meets two units claiming one name. A
+port's default, at most one on the host, takes a ClientHello naming no
+server or a name nobody on that port answers to; without one, such
+connections are closed. `stack up` refuses a service with a `tls` publish
+that has no server names and is not its port's default, since nothing could
+reach it. A host port is either `tcp` or `tls`, never both.
+
+### The publish proxy
+
+`arsonist-publish.service` runs `stack publish run`, the publish proxy,
+while any registered stack publishes a tls port: `stack up` writes, enables
+and starts it, and `stack down` stops and removes it with the last tls
+publish. It reads a connection's first bytes, the TLS records holding its
+ClientHello, takes the `host_name` from its `server_name` extension (under
+Encrypted Client Hello, the outer, public name), opens a connection to the
+unit the name picks, writes the bytes it read, and then moves everything
+both ways with splice(2) until each side has closed its half. It never
+terminates TLS: the unit gets the ClientHello as the client sent it, holds
+its own keys and does its own ACME. TLS-ALPN-01's validation handshake is a
+ClientHello naming the domain with ALPN `acme-tls/1`, so it reaches the
+unit that answers to the domain like any other.
+
+The proxy closes a connection without reaching a unit when:
+
+- its first record is not a handshake record, or the handshake is not a
+  well-formed ClientHello: a length running past its end, a second
+  `server_name`, a second host name, an extension twice;
+- the ClientHello is not whole within its first 16 KiB, record headers
+  included, or within 10 seconds;
+- its name picks no unit, on a port with no default;
+- the unit does not accept within 10 seconds.
+
+At most 1024 connections wait for their ClientHello or their unit at once,
+64 of them from one client address; a connection beyond either limit is
+closed as it is accepted. A minute's refusals are counted in one line of
+the journal.
+
+### Where the proxy runs
+
+The proxy runs in a network namespace of its own, joined to the host by a
+veth whose host side is named and addressed like a unit's tap, in a /30
+block of `stacks.subnet` the proxy keeps from the first tls publish on
+(`addresses.json`'s `publish`). To the firewall it is one more unit: the
+publish chain translates a new connection to a tls host port on the host's
+own addresses to the proxy's address, keeping the port, from the same
+places a `tcp` publish takes, and the forward chain lets it through from
+the uplink, slot and sandbox taps and `egress` units. So a builder slot
+reaches `ci.example.com:443` through the slot table's existing exception
+for translated connections to `arsvc` taps, nothing of the host but its
+forwarding sees the connection, and the proxy, which parses what any
+client sends, has no host network to reach.
+
+```text
+host (arsonist_stacks)                       proxy's namespace
+  publish:  tcp dport { 443 } dnat to 172.31.0.14
+  forward:  vmbr0, arsonist*, egress taps -> arsvc3, ct status dnat
+            arsvc3 -> arsvc1 172.31.0.6 tcp dport 443        eth0 172.31.0.14/30
+            arsvc3 -> arsvc2 172.31.0.10 tcp dport 3340      default via 172.31.0.13
+  sources:  arsvc3 may send as anyone to those two           rule iif eth0 lookup 1443
+  steer:    new from arsvc3: ct mark |= 0x20000000           table 1443:
+            replies on arsvc*: mark |= 0x20000000              local 0.0.0.0/0 dev lo
+  rule 1443: fwmark 0x20000000/0x20000000 lookup 1443
+  table 1443: default via 172.31.0.14 dev arsvc3
+```
+
+The proxy opens its connection to the unit with IP_TRANSPARENT, bound to
+the client's address and port, so the unit sees the client exactly as a
+`tcp` publish's translation shows it; should that port be taken, as when
+one client reaches two of the host's addresses from one port, the kernel
+picks another. The unit's answers are addressed to the client, and the
+host's routes would send them towards it. So the stack table marks every
+connection the proxy opens, in conntrack, and every answer to one, and the
+rule at preference 1443 routes marked packets to the proxy's veth. In the
+proxy's namespace every packet arriving on its veth is delivered locally,
+where the kernel finds the proxy's socket by its four addresses and ports.
+The sources chain lets the proxy's veth send under any address, but only to
+the tls units' guest addresses and ports; the forward chain's reverse-path
+check passes it for the same reason; and nothing else from it is accepted,
+so a proxy that went wrong could at most open connections to those ports.
+The host side of the veth must not have strict reverse-path filtering,
+which systemd's default loose mode is not.
+
+The routing table lives in `state_dir/stacks/publish/routes.json`, which
+`stack up`, `stack down` and `stack network up` rewrite under the stacks
+lock whenever they load the firewall, from the registrations and the
+grants as the configuration has them then. A unit whose grant has since
+lost its names is left out, and the journal says so. The proxy looks at the
+file's inode, size and modification time every second and rereads it on a
+change, or every 30 seconds in any case; it swaps the table, opens
+listeners for new ports and closes those for ports gone. A connection it
+has passed on is two sockets and two pipes in a task of its own, which
+nothing in a reload touches.
+
+```ini
+# arsonist-publish.service
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/arsonist --config /etc/arsonist/config.toml stack publish run --routes /run/arsonist-publish
+ExecStartPost=+/usr/local/bin/arsonist --config /etc/arsonist/config.toml stack publish wire $MAINPID
+Restart=always
+PrivateNetwork=yes
+DynamicUser=yes
+BindReadOnlyPaths=/var/lib/arsonist/stacks/publish:/run/arsonist-publish
+AmbientCapabilities=CAP_NET_RAW CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_BIND_SERVICE
+RestrictAddressFamilies=AF_INET AF_UNIX
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+...
+```
+
+systemd makes the namespace (`PrivateNetwork=`), and `stack publish wire`,
+which the `+` runs as root on the host's network, outside the sandbox, makes
+the veth into it and the routes, under the stacks lock and only while the
+stack table is loaded, as a unit's tap is made. The proxy runs as a user of
+its own with two capabilities, both of which act only in its namespace:
+CAP_NET_RAW for IP_TRANSPARENT and CAP_NET_BIND_SERVICE for ports below
+1024. It reads nothing but its routes, bound read-only into its namespace,
+and writes nothing. When it exits, its namespace goes, and the veth and the
+route with it; the rule stays until the next `wire` or `stack network down`.
+While the veth exists, `stack network down` refuses, as it does for a
+unit's tap.
 
 ## Sharing a host with another Arsonist
 
@@ -568,6 +728,6 @@ a volume of the same name.
 
 ## Not covered
 
-IPv6, growing a volume in place, restarting a service that stops answering
+IPv6, server names for UDP or QUIC publishes, growing a volume in place, restarting a service that stops answering
 its readiness check, links between hosts, running a command in a running
 unit, and stacks on macOS ([dec:ars:macos-linux-guests]).

@@ -659,7 +659,7 @@ mod tests {
         let uplink_networks = ["144.76.103.128/26".parse().unwrap()];
         let subnet = config.stacks().unwrap().subnet;
         let networks = network_rules(config);
-        stack_ruleset(subnet, "vmbr0", &uplink_networks, &networks, units)
+        stack_ruleset(subnet, "vmbr0", &uplink_networks, &networks, units, None)
     }
 
     fn remote(entries: &[(&str, &str, &str)]) -> RemoteMembers {

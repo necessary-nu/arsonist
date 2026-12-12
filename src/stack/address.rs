@@ -65,6 +65,10 @@ pub struct Assignments {
     stacks: BTreeMap<String, BTreeMap<String, u32>>,
     #[serde(default, skip_serializing_if = "MemberAddresses::is_empty")]
     members: MemberAddresses,
+    /// The publish proxy's block, from the first tls publish on.
+    // [spec:ars:req:stack.network.tls]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publish: Option<u32>,
 }
 
 impl Assignments {
@@ -106,6 +110,9 @@ impl Assignments {
     pub fn register(&mut self, stack: &Stack, subnet: Subnet) -> Result<()> {
         let previous = self.stacks.get(&stack.name).cloned().unwrap_or_default();
         let mut holders: BTreeMap<u32, String> = BTreeMap::new();
+        if let Some(block) = self.publish {
+            holders.insert(block, "the publish proxy".into());
+        }
         for (other, units) in self.stacks.iter().filter(|(s, _)| **s != stack.name) {
             for (unit, &block) in units {
                 holders.insert(block, format!("{other}:{unit}"));
@@ -175,6 +182,33 @@ impl Assignments {
 
     pub fn members(&self) -> &MemberAddresses {
         &self.members
+    }
+
+    pub fn publish_block(&self) -> Option<u32> {
+        self.publish
+    }
+
+    /// Gives the publish proxy the lowest block no unit holds, unless it
+    /// has one already, and keeps it there: the proxy's address is where
+    /// the firewall sends tls publishes, and its tap must never be a
+    /// unit's.
+    // [spec:ars:req:stack.network.tls]
+    pub fn register_publish(&mut self, subnet: Subnet) -> Result<u32> {
+        if let Some(block) = self.publish {
+            return Ok(block);
+        }
+        let held: Vec<u32> = self
+            .stacks
+            .values()
+            .flat_map(|u| u.values().copied())
+            .collect();
+        let block = (0..subnet.blocks())
+            .find(|b| !held.contains(b))
+            .with_context(|| {
+                format!("stacks.subnet {subnet} has no free block left for the publish proxy")
+            })?;
+        self.publish = Some(block);
+        Ok(block)
     }
 
     /// [`MemberAddresses::register`], for this host's `blocks` by network.
@@ -272,6 +306,35 @@ mod tests {
         );
         assert!(e.contains("such as 172.31.0.10"), "{e}");
         assert!(guest_block(subnet, Ipv4Addr::new(10, 0, 0, 2)).is_err());
+    }
+
+    // [spec:ars:req:stack.network.tls/test]
+    #[test]
+    fn the_proxy_keeps_a_block_of_its_own() {
+        let subnet: Subnet = "172.31.0.0/24".parse().unwrap();
+        let mut a = Assignments::default();
+        a.register(&stack("one", &[("x", None), ("y", Some(10))]), subnet)
+            .unwrap();
+        assert_eq!(a.publish_block(), None);
+        assert_eq!(a.register_publish(subnet).unwrap(), 1);
+        assert_eq!(a.register_publish(subnet).unwrap(), 1, "kept");
+        a.register(&stack("two", &[("p", None), ("q", None)]), subnet)
+            .unwrap();
+        assert_eq!(blocks(&a, "two"), pairs(&[("p", 3), ("q", 4)]));
+        let e = format!(
+            "{:#}",
+            a.register(&stack("three", &[("r", Some(6))]), subnet)
+                .unwrap_err()
+        );
+        assert!(e.contains("172.31.0.6 belongs to the publish proxy"), "{e}");
+        assert!(a.release("one") && a.release("two"));
+        assert_eq!(a.publish_block(), Some(1));
+        let json = serde_json::to_string(&a).unwrap();
+        assert_eq!(serde_json::from_str::<Assignments>(&json).unwrap(), a);
+        let full: Subnet = "172.31.0.0/30".parse().unwrap();
+        let mut b = Assignments::default();
+        b.register(&stack("one", &[("x", None)]), full).unwrap();
+        assert!(b.register_publish(full).is_err());
     }
 
     // [spec:ars:req:stack.address/test]

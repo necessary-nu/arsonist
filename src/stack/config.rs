@@ -9,7 +9,8 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 
 use super::images::check_pinned;
-use super::port::PortProto;
+use super::port::{HostPort, PublishProto};
+use super::server_name::ServerName;
 use crate::backend::Backend;
 use crate::config::{MAX_POOL_NAME, NetworkDefinition, Size, valid_pool_name};
 use crate::net::Subnet;
@@ -49,7 +50,18 @@ fn default_stacks_uid_base() -> u32 {
 #[serde(deny_unknown_fields)]
 pub struct StackGrant {
     #[serde(default)]
-    pub publish: Vec<PortProto>,
+    pub publish: Vec<HostPort>,
+    /// Per service, the server names its tls publishes answer to. These
+    /// are the deployment's, so they live here rather than in the stack
+    /// file.
+    // [spec:ars:req:stack.network.tls.names]
+    #[serde(default)]
+    pub server_names: IndexMap<String, Vec<ServerName>>,
+    /// Per host port, written as a string key, the service that takes a
+    /// ClientHello naming no server or one no unit answers to.
+    // [spec:ars:req:stack.network.tls.names]
+    #[serde(default)]
+    pub tls_default: IndexMap<String, String>,
     /// Host directories or files its `files` and `env_files` may read from.
     #[serde(default)]
     pub paths: Vec<PathBuf>,
@@ -64,6 +76,32 @@ pub struct StackGrant {
     // [spec:ars:req:network.grant]
     #[serde(default)]
     pub networks: Vec<String>,
+}
+
+impl StackGrant {
+    /// `tls_default` with its keys read as ports.
+    // [spec:ars:req:stack.network.tls.names]
+    pub fn tls_defaults(&self) -> Result<Vec<(u16, &str)>> {
+        let mut defaults: Vec<(u16, &str)> = vec![];
+        for (port, service) in &self.tls_default {
+            let parsed = format!("{port}/tls")
+                .parse::<HostPort>()
+                .with_context(|| format!("{port:?} is not a port"))?;
+            if defaults.iter().any(|(p, _)| *p == parsed.port) {
+                bail!("port {} is listed twice", parsed.port);
+            }
+            defaults.push((parsed.port, service.as_str()));
+        }
+        Ok(defaults)
+    }
+
+    /// The server names the grant gives `service`.
+    pub fn names_of(&self, service: &str) -> &[ServerName] {
+        self.server_names
+            .get(service)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
 }
 
 impl Stacks {
@@ -133,6 +171,47 @@ impl Stacks {
             }
             if let Some(net) = grant.networks.iter().find(|n| !networks.contains_key(*n)) {
                 bail!("stacks.grants.{name}.networks: the host has no [networks.{net}]");
+            }
+        }
+        self.validate_server_names()
+    }
+
+    /// Each server name belongs to one service on the whole host, and each
+    /// host port has at most one default, which its grant lets it publish
+    /// as tls; so no two units can claim one name, or one port's strays,
+    /// whatever their stack files publish.
+    // [spec:ars:req:stack.network.tls.names]
+    fn validate_server_names(&self) -> Result<()> {
+        let mut owners: IndexMap<&ServerName, String> = IndexMap::new();
+        let mut defaults: IndexMap<u16, String> = IndexMap::new();
+        for (stack, grant) in &self.grants {
+            for (service, names) in &grant.server_names {
+                let field = format!("stacks.grants.{stack}.server_names.{service}");
+                if !valid_pool_name(service) {
+                    bail!("{field}: {service:?} is not a service name");
+                }
+                for name in names {
+                    let owner = format!("{stack}:{service}");
+                    if let Some(other) = owners.insert(name, owner) {
+                        bail!("{field}: {name} is already the server name of {other}");
+                    }
+                }
+            }
+            let field = format!("stacks.grants.{stack}.tls_default");
+            for (port, service) in grant.tls_defaults().with_context(|| field.clone())? {
+                if !valid_pool_name(service) {
+                    bail!("{field}: {service:?} is not a service name");
+                }
+                let granted = HostPort {
+                    port,
+                    proto: PublishProto::Tls,
+                };
+                if !grant.publish.contains(&granted) {
+                    bail!("{field}: {granted} is not in the grant's publish");
+                }
+                if let Some(other) = defaults.insert(port, format!("{stack}:{service}")) {
+                    bail!("{field}: {other} is already the default for port {port}");
+                }
             }
         }
         Ok(())
@@ -299,6 +378,85 @@ volumes = "400G"
             800_000..816_384
         );
         assert!(parse(&stacks("uid_base = 4294967232")).is_ok());
+    }
+
+    // [spec:ars:req:stack.network.tls.names/test]
+    #[test]
+    fn server_names_belong_to_one_service_per_host() {
+        let kernel = "kernel = \"ghcr.io/a/k@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n";
+        let grant = |name: &str, extra: &str| {
+            format!(
+                "[stacks.grants.{name}]\nvcpus = 2\nmemory = \"1G\"\npublish = [\"443/tls\", \"8443/tls\", \"80/tcp\"]\n{extra}\n"
+            )
+        };
+        let host = |grants: &str| parse(&format!("[stacks]\n{kernel}{grants}"));
+        let cicada = grant(
+            "cicada",
+            "server_names = { ui = [\"CI.example.com\"], relay = [\"relay.ci.example.com\", \"*.relay.example.com\"] }\ntls_default = { 443 = \"ui\" }",
+        );
+        let c = host(&cicada).unwrap();
+        let g = &c.stacks.as_ref().unwrap().grants["cicada"];
+        let names: Vec<&str> = g.names_of("relay").iter().map(|n| n.as_str()).collect();
+        assert_eq!(names, ["relay.ci.example.com", "*.relay.example.com"]);
+        assert_eq!(g.names_of("ui")[0].as_str(), "ci.example.com");
+        assert!(g.names_of("server").is_empty());
+        assert_eq!(g.tls_defaults().unwrap(), [(443, "ui")]);
+        let docs = |extra: &str| grant("docs", extra);
+        let refused = [
+            (
+                docs("server_names = { web = [\"ci.example.com\"] }"),
+                "ci.example.com is already the server name of cicada:ui",
+            ),
+            (
+                docs("server_names = { web = [\"Relay.CI.example.com\"] }"),
+                "already the server name of cicada:relay",
+            ),
+            (
+                docs("server_names = { a = [\"x.example\"], b = [\"x.example\"] }"),
+                "docs.server_names.b: x.example is already the server name of docs:a",
+            ),
+            (
+                docs("server_names = { web = [\"x.example\", \"X.example\"] }"),
+                "already the server name of docs:web",
+            ),
+            (
+                docs("server_names = { web = [\"bad_name\"] }"),
+                "not a server name",
+            ),
+            (
+                docs("server_names = { Web = [\"x.example\"] }"),
+                "\"Web\" is not a service name",
+            ),
+            (
+                docs("tls_default = { 443 = \"web\" }"),
+                "docs.tls_default: cicada:ui is already the default for port 443",
+            ),
+            (
+                docs("tls_default = { 8443 = \"web\", \"08443\" = \"api\" }"),
+                "port 8443 is listed twice",
+            ),
+            (
+                docs("tls_default = { 80 = \"web\" }"),
+                "80/tls is not in the grant's publish",
+            ),
+            (
+                docs("tls_default = { http = \"web\" }"),
+                "\"http\" is not a port",
+            ),
+            (
+                docs("tls_default = { 8443 = \"Web\" }"),
+                "is not a service name",
+            ),
+            (docs("server_names = [\"x.example\"]"), "server_names"),
+        ];
+        for (docs, expected) in refused {
+            let e = format!("{:#}", host(&format!("{cicada}{docs}")).unwrap_err());
+            assert!(e.contains(expected), "{expected}: {e}");
+        }
+        let fine = docs(
+            "server_names = { web = [\"docs.example.org\"] }\ntls_default = { 8443 = \"web\" }",
+        );
+        assert!(host(&format!("{cicada}{fine}")).is_ok());
     }
 
     // [spec:ars:req:stack.host/test]

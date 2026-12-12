@@ -215,8 +215,10 @@ rule_versions (
     {id stack.network.isolation, version 1}
     {id stack.network.links, version 0}
     {id stack.network.modes, version 2}
-    {id stack.network.publish, version 0}
+    {id stack.network.publish, version 1}
     {id stack.network.rules, version 0}
+    {id stack.network.tls, version 0}
+    {id stack.network.tls.names, version 0}
     {id stack.ready, version 0}
     {id stack.ready.attempt, version 0}
     {id stack.units, version 0}
@@ -1565,6 +1567,19 @@ impl_evidence (
         {id stack.cli.ops, version 0}
         {id stack.cli.up, version 0}
         {id stack.units, version 0}
+    )}
+    {id stacks.tls-publish, covered_rules (
+        stack.network.publish
+        stack.network.tls
+        stack.network.tls.names
+    ), covered_claims (
+        {impl_name main, rule stack.network.publish}
+        {impl_name main, rule stack.network.tls}
+        {impl_name main, rule stack.network.tls.names}
+    ), rule_versions_seen (
+        {id stack.network.publish, version 1}
+        {id stack.network.tls, version 0}
+        {id stack.network.tls.names, version 0}
     )}
     {id stacks.volume-lock-lifetime, covered_rules (
         stack.volumes.lock-lifetime

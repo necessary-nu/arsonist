@@ -18,13 +18,18 @@ use anyhow::{Context, Result, bail};
 use super::address::{Assignments, TAP_PREFIX, unit_address};
 use super::config::Stacks;
 use super::file::{NetworkMode, Stack, UnitKind};
-use super::host::{MESH_DEVICE, WIREGUARD_DEVICE, is_mesh_device};
+use super::host::{MESH_DEVICE, MESH_DEVICES, WIREGUARD_DEVICE, is_mesh_device};
 use super::networks::{
-    MemberRules, NetworkRules, RemoteMembers, local_members, member_rules, mesh_devices,
-    mesh_mss_chain, network_chains, network_forward_rules, network_input_rules,
-    network_isolation_rules, network_rules, remote_members, subnets, sync_routes,
+    MemberRules, NetworkRules, RemoteMembers, local_members, member_rules, mesh_mss_chain,
+    network_chains, network_forward_rules, network_input_rules, network_isolation_rules,
+    network_rules, remote_members, subnets, sync_routes,
 };
-use super::port::{PortProto, Protocol, Publish};
+use super::port::{HostPort, PortProto, Protocol, Publish};
+use super::proxy_rules::{
+    ProxyRules, proxy_forward_rules, proxy_publish_rules, proxy_source_rules, steer_chain,
+    unchecked_sources,
+};
+use super::tls_routes::{Routes, routes_dir};
 use super::{StacksLock, registration};
 use crate::cmd::Cmd;
 use crate::config::Config;
@@ -42,7 +47,10 @@ pub struct UnitRules {
     pub tap: String,
     pub guest: Ipv4Addr,
     pub network: NetworkMode,
+    /// Its tcp and udp publishes, which the firewall translates.
     pub publish: Vec<Publish>,
+    /// Its tls publishes, which reach it through the publish proxy.
+    pub tls: Vec<Publish>,
     pub links: Vec<LinkRules>,
     /// Its memberships of the host's networks.
     pub members: Vec<MemberRules>,
@@ -57,22 +65,30 @@ pub struct LinkRules {
 }
 
 /// Each host port and protocol the stacks publish, with the unit that does.
-/// Two units publishing the same one, or one unit publishing it twice, is
-/// an error that names the later.
-// [spec:ars:req:stack.network.publish]
+/// Two units publishing the same one, but for tls, one unit publishing a
+/// host port twice, or a TCP host port published as both tcp and tls, is an
+/// error that names the later.
+// [spec:ars:req:stack.network.publish+1]
 fn published<'a>(stacks: impl IntoIterator<Item = &'a Stack>) -> Result<()> {
-    let mut owners = BTreeMap::new();
+    let mut owners: Vec<(HostPort, String)> = vec![];
     for stack in stacks {
         for (name, kind, unit) in stack.units() {
+            let owner = format!("{}:{name}", stack.name);
             for publish in unit.publish() {
-                let owner = format!("{}:{name}", stack.name);
-                if let Some(other) = owners.insert(publish.host(), owner) {
+                let host = publish.host();
+                let taken = owners.iter().find(|(port, other)| {
+                    host.clashes_with(port)
+                        || (*other == owner
+                            && port.port == host.port
+                            && port.proto.transport() == host.proto.transport())
+                });
+                if let Some((port, other)) = taken {
                     bail!(
-                        "{}.{name}.publish: host port {} is already published by {other}",
+                        "{}.{name}.publish: host port {host} is already published as {port} by {other}",
                         kind.table(),
-                        publish.host()
                     );
                 }
+                owners.push((host, owner.clone()));
             }
         }
     }
@@ -80,10 +96,10 @@ fn published<'a>(stacks: impl IntoIterator<Item = &'a Stack>) -> Result<()> {
 }
 
 /// Refuses to register `candidate` when one of its units publishes a host
-/// port and protocol that another unit on the host publishes. `registered`
-/// is every registered stack; an earlier registration of the candidate is
-/// the one it replaces, so it does not count.
-// [spec:ars:req:stack.network.publish]
+/// port and protocol that another unit on the host publishes, but for tls.
+/// `registered` is every registered stack; an earlier registration of the
+/// candidate is the one it replaces, so it does not count.
+// [spec:ars:req:stack.network.publish+1]
 pub fn check_published(candidate: &Stack, registered: &[Stack]) -> Result<()> {
     let others = registered.iter().filter(|s| s.name != candidate.name);
     published(others.chain([candidate])).with_context(|| format!("stack {}", candidate.name))
@@ -156,7 +172,18 @@ pub fn unit_rules(
                 tap,
                 guest,
                 network: unit.network,
-                publish: unit.publish().to_vec(),
+                publish: unit
+                    .publish()
+                    .iter()
+                    .filter(|p| !p.is_tls())
+                    .copied()
+                    .collect(),
+                tls: unit
+                    .publish()
+                    .iter()
+                    .filter(|p| p.is_tls())
+                    .copied()
+                    .collect(),
                 links: link_rules(stacks, assignments, stack, name)?,
                 members: member_rules(config, &local, remote, stack, name),
             });
@@ -207,11 +234,17 @@ fn egress(units: &[UnitRules]) -> impl Iterator<Item = &UnitRules> {
 /// addresses, so a tap no registered unit owns sends nothing at all.
 // [spec:ars:req:stack.network.isolation+1]
 // [spec:ars:req:network.access]
-fn source_check_rules(units: &[UnitRules], networks: &[NetworkRules]) -> String {
+// [spec:ars:req:stack.network.tls]
+fn source_check_rules(
+    units: &[UnitRules],
+    networks: &[NetworkRules],
+    proxy: Option<&ProxyRules>,
+) -> String {
     if units.is_empty() {
         return format!("    iifname \"{TAP_PREFIX}*\" drop\n");
     }
     let mut owners = vec![];
+    owners.extend(proxy.map(|p| format!("\"{}\" . {}", p.tap, p.guest)));
     for unit in units {
         owners.push(format!("\"{}\" . {}", unit.tap, unit.guest));
         for member in &unit.members {
@@ -223,29 +256,49 @@ fn source_check_rules(units: &[UnitRules], networks: &[NetworkRules]) -> String 
         subnets => format!(" ip saddr != {}", one_or_set(subnets)),
     };
     format!(
-        r#"    iifname "{TAP_PREFIX}*" fib saddr . iif oif missing drop
+        r#"{}    iifname "{TAP_PREFIX}*" fib saddr . iif oif missing drop
     iifname "{TAP_PREFIX}*"{spared} ip saddr & 0.0.0.3 != 0.0.0.2 drop
     iifname "{TAP_PREFIX}*" iifname . ip saddr != {{ {} }} drop
 "#,
+        proxy_source_rules(proxy, units),
         owners.join(", ")
+    )
+}
+
+/// Where a new connection to a published port may come in: the uplink, a
+/// slot or sandbox run's tap, or a unit's. The forward chain narrows units
+/// to those in `egress` mode.
+fn publish_sources(uplink: &str) -> Vec<String> {
+    let slot_taps = format!("{}*", net::TAP_PREFIX);
+    let unit_taps = format!("{TAP_PREFIX}*");
+    quoted([uplink, slot_taps.as_str(), unit_taps.as_str()])
+}
+
+/// Where a translated connection to a published port may be forwarded
+/// from: the uplink, a slot or sandbox run's tap, or a unit in `egress`
+/// mode.
+fn forward_sources(uplink: &str, units: &[UnitRules]) -> Vec<String> {
+    let slot_taps = format!("{}*", net::TAP_PREFIX);
+    quoted(
+        [uplink, slot_taps.as_str()]
+            .into_iter()
+            .chain(egress(units).map(|u| u.tap.as_str())),
     )
 }
 
 /// Translates a new connection to a published host port on any of the
 /// host's own addresses to the service. Where it may come from is the
 /// forward chain's to decide, so this matches every unit's tap.
-// [spec:ars:req:stack.network.publish]
-fn publish_rules(uplink: &str, units: &[UnitRules]) -> String {
-    let slot_taps = format!("{}*", net::TAP_PREFIX);
-    let unit_taps = format!("{TAP_PREFIX}*");
-    let sources = quoted([uplink, slot_taps.as_str(), unit_taps.as_str()]);
-    let mut rules = String::new();
+// [spec:ars:req:stack.network.publish+1]
+fn publish_rules(uplink: &str, units: &[UnitRules], proxy: Option<&ProxyRules>) -> String {
+    let sources = publish_sources(uplink);
+    let mut rules = proxy_publish_rules(&sources, proxy);
     for unit in units {
         for p in &unit.publish {
             rules += &format!(
                 "    iifname {} fib daddr type local {} dport {} dnat to {}:{}\n",
                 one_or_set(&sources),
-                p.proto,
+                p.proto.transport(),
                 p.host_port,
                 unit.guest,
                 p.port
@@ -274,22 +327,18 @@ fn link_forward_rules(units: &[UnitRules]) -> String {
 /// Connections the publish chain translated, to the service's published
 /// guest ports, from the uplink, a slot or sandbox run's tap, or a unit in
 /// `egress` mode.
-// [spec:ars:req:stack.network.publish]
+// [spec:ars:req:stack.network.publish+1]
 // [spec:ars:req:stack.network.modes+2]
-fn published_forward_rules(uplink: &str, units: &[UnitRules]) -> String {
-    let slot_taps = format!("{}*", net::TAP_PREFIX);
-    let sources = quoted(
-        [uplink, slot_taps.as_str()]
-            .into_iter()
-            .chain(egress(units).map(|u| u.tap.as_str())),
-    );
-    let mut rules = String::new();
+// [spec:ars:req:stack.network.tls]
+fn published_forward_rules(
+    uplink: &str,
+    units: &[UnitRules],
+    proxy: Option<&ProxyRules>,
+) -> String {
+    let sources = forward_sources(uplink, units);
+    let mut rules = proxy_forward_rules(&sources, proxy, units);
     for unit in units {
-        let ports = unit.publish.iter().map(|p| PortProto {
-            port: p.port,
-            proto: p.proto,
-        });
-        for ports in port_matches(ports) {
+        for ports in port_matches(unit.publish.iter().map(Publish::guest)) {
             rules += &format!(
                 "    iifname {} oifname \"{}\" ip daddr {} {ports} ct status dnat accept\n",
                 one_or_set(&sources),
@@ -347,8 +396,9 @@ fn forward_rules(
     uplink_networks: &[Ipv4Cidr],
     networks: &[NetworkRules],
     units: &[UnitRules],
+    proxy: Option<&ProxyRules>,
 ) -> String {
-    let mesh = mesh_devices();
+    let mesh = unchecked_sources(&MESH_DEVICES, proxy);
     format!(
         r#"    ip saddr {subnet} iifname != "{TAP_PREFIX}*" drop
     ip daddr {subnet} oifname != "{TAP_PREFIX}*" drop
@@ -361,7 +411,7 @@ fn forward_rules(
         network_isolation_rules(networks),
         network_forward_rules(networks),
         link_forward_rules(units),
-        published_forward_rules(uplink, units),
+        published_forward_rules(uplink, units, proxy),
         egress_rules(subnet, uplink, uplink_networks, units),
     )
 }
@@ -387,12 +437,14 @@ fn masquerade_rules(uplink: &str, units: &[UnitRules]) -> String {
 // [spec:ars:req:stack.network.rules]
 // [spec:ars:req:stack.network.isolation+1]
 // [spec:ars:req:network.isolation]
+// [spec:ars:req:stack.network.tls]
 pub fn stack_ruleset(
     subnet: Subnet,
     uplink: &str,
     uplink_networks: &[Ipv4Cidr],
     networks: &[NetworkRules],
     units: &[UnitRules],
+    proxy: Option<&ProxyRules>,
 ) -> String {
     format!(
         r#"table ip {TABLE}
@@ -404,7 +456,7 @@ table ip {TABLE} {{
   chain publish {{
     type nat hook prerouting priority dstnat; policy accept;
 {}  }}
-{}{}  chain forward {{
+{}{}{}  chain forward {{
     type filter hook forward priority filter; policy accept;
 {}  }}
   chain input {{
@@ -417,11 +469,12 @@ table ip {TABLE} {{
 {}  }}
 }}
 "#,
-        source_check_rules(units, networks),
-        publish_rules(uplink, units),
+        source_check_rules(units, networks, proxy),
+        publish_rules(uplink, units, proxy),
+        steer_chain(proxy),
         network_chains(networks, units),
         mesh_mss_chain(networks),
-        forward_rules(subnet, uplink, uplink_networks, networks, units),
+        forward_rules(subnet, uplink, uplink_networks, networks, units, proxy),
         network_input_rules(networks),
         masquerade_rules(uplink, units),
     )
@@ -457,15 +510,17 @@ pub(super) fn check_uplink(uplink: &str) -> Result<()> {
     Ok(())
 }
 
-/// Replaces the stack table with the rules for every registered unit.
-/// `stack up` and `stack down` call it while still holding the lock they
-/// changed the registrations under. Once the table is in place, it routes
+/// Replaces the stack table with the rules for every registered unit, and
+/// the publish proxy's routes with theirs. `stack up` and `stack down`
+/// call it while still holding the lock they changed the registrations
+/// under. Once the table is in place, it routes
 /// the network addresses of members whose taps exist to those taps, and
 /// other hosts' blocks to the mesh's TUN device if it exists. A route it
 /// cannot add is only reported: the table already matches the
 /// registrations, and a missing route only leaves traffic dropped.
 // [spec:ars:req:stack.network.rules]
 // [spec:ars:req:network.access]
+// [spec:ars:req:stack.network.tls]
 pub fn apply(lock: &StacksLock, config: &Config) -> Result<()> {
     crate::backend::Backend::Firecracker.check_host()?;
     let stacks = config.stacks()?;
@@ -475,6 +530,8 @@ pub fn apply(lock: &StacksLock, config: &Config) -> Result<()> {
     let assignments = Assignments::load(lock)?;
     let remote = remote_members(lock)?;
     let units = unit_rules(config, &registered, &assignments, &remote)?;
+    let (routes, unreachable) = Routes::build(stacks, &units)?;
+    let proxy = ProxyRules::new(stacks, &assignments, &routes)?;
     let networks = network_rules(config);
     let mut rules = stack_ruleset(
         stacks.subnet,
@@ -482,6 +539,7 @@ pub fn apply(lock: &StacksLock, config: &Config) -> Result<()> {
         &net::uplink_networks(&uplink)?,
         &networks,
         &units,
+        proxy.as_ref(),
     );
     if net::host_has_ipv6() {
         rules.push_str(&stack_ipv6_ruleset());
@@ -491,6 +549,10 @@ pub fn apply(lock: &StacksLock, config: &Config) -> Result<()> {
         "stack firewall loaded for {} unit(s), out through {uplink}",
         units.len()
     );
+    for why in unreachable {
+        warn!("{why}");
+    }
+    routes.save(&routes_dir(&config.state_dir))?;
     if let Err(e) = sync_routes(config, &units) {
         warn!("stack networks: {e:#}");
     }
@@ -543,6 +605,8 @@ pub fn down(config: &Config) -> Result<()> {
             .ok_codes(&[1])
             .run()?;
     }
+    #[cfg(target_os = "linux")]
+    super::proxy_wire::remove_rule()?;
     Ok(())
 }
 
@@ -603,7 +667,7 @@ mod tests {
 
     fn ruleset(units: &[UnitRules]) -> String {
         let uplink_networks = ["144.76.103.128/26".parse().unwrap()];
-        stack_ruleset(host().subnet, "vmbr0", &uplink_networks, &[], units)
+        stack_ruleset(host().subnet, "vmbr0", &uplink_networks, &[], units, None)
     }
 
     fn one_service(name: &str, fields: &str) -> Stack {
@@ -614,7 +678,7 @@ mod tests {
 
     // [spec:ars:req:stack.network.rules/test]
     // [spec:ars:req:stack.network.links/test]
-    // [spec:ars:req:stack.network.publish/test]
+    // [spec:ars:req:stack.network.publish+1/test]
     #[test]
     fn the_design_stack_gets_the_designed_rules() {
         let rules = ruleset(&register(&[parse(&cicada())]));
@@ -880,7 +944,7 @@ mod tests {
         assert!(unit_rules(&plain_host(), &[stack], &assignments, &RemoteMembers::new()).is_err());
     }
 
-    // [spec:ars:req:stack.network.publish/test]
+    // [spec:ars:req:stack.network.publish+1/test]
     #[test]
     fn published_ports_translate_to_the_guest_port() {
         let units = register(&[one_service("s", "publish = [\"8080:80/tcp\", \"53/udp\"]")]);
@@ -893,7 +957,7 @@ mod tests {
         assert!(!forward.iter().any(|r| r.contains("dport 8080")));
     }
 
-    // [spec:ars:req:stack.network.publish/test]
+    // [spec:ars:req:stack.network.publish+1/test]
     #[test]
     fn a_host_port_is_published_once_per_host() {
         let web = one_service("web", "publish = [\"80/tcp\", \"443/tcp\"]");
@@ -912,7 +976,7 @@ mod tests {
         );
         assert!(
             e.contains(
-                "stack clash: services.a.publish: host port 443/tcp is already published by web:a"
+                "stack clash: services.a.publish: host port 443/tcp is already published as 443/tcp by web:a"
             ),
             "{e}"
         );
@@ -921,11 +985,38 @@ mod tests {
         ));
         let e = format!("{:#}", check_published(&twice, &[]).unwrap_err());
         assert!(
-            e.contains("services.b.publish: host port 81/tcp is already published by twice:a"),
+            e.contains(
+                "services.b.publish: host port 81/tcp is already published as 81/tcp by twice:a"
+            ),
             "{e}"
         );
         let same_unit = one_service("same", "publish = [\"90/tcp\", \"90:91/tcp\"]");
         assert!(check_published(&same_unit, &[]).is_err());
+
+        // Any number of units share a tls port, but not with tcp, and no
+        // unit publishes one port twice.
+        let ui = one_service("ui", "publish = [\"8443/tls\", \"8443/udp\"]");
+        let relay = one_service("relay", "publish = [\"8443:3340/tls\"]");
+        check_published(&relay, std::slice::from_ref(&ui)).unwrap();
+        let plain = one_service("plain", "publish = [\"8443:443/tcp\"]");
+        let e = format!(
+            "{:#}",
+            check_published(&plain, &[ui.clone(), relay]).unwrap_err()
+        );
+        assert!(
+            e.contains("host port 8443/tcp is already published as 8443/tls by ui:a"),
+            "{e}"
+        );
+        let e = format!(
+            "{:#}",
+            check_published(&ui, std::slice::from_ref(&plain)).unwrap_err()
+        );
+        assert!(
+            e.contains("host port 8443/tls is already published as 8443/tcp by plain:a"),
+            "{e}"
+        );
+        let tls_twice = one_service("twice", "publish = [\"8443/tls\", \"8443:9000/tls\"]");
+        assert!(check_published(&tls_twice, &[]).is_err());
 
         // The firewall refuses to load a host's registrations that clash.
         let mut assignments = Assignments::default();

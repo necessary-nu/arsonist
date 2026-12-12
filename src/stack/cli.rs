@@ -82,6 +82,11 @@ pub enum StackCommand {
     /// The stack firewall, which every unit needs before it boots.
     #[command(subcommand)]
     Network(StackNetworkCommand),
+    /// The publish proxy, which passes tls publishes to their units by
+    /// server name.
+    #[cfg(target_os = "linux")]
+    #[command(subcommand)]
+    Publish(StackPublishCommand),
     /// List, export, import or remove a stack's volumes.
     #[command(subcommand)]
     Volume(StackVolumeCommand),
@@ -101,6 +106,26 @@ pub enum StackNetworkCommand {
     Up,
     /// Remove the stack firewall; refused while any unit's tap exists.
     Down,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+pub enum StackPublishCommand {
+    /// Listen on every host port published as tls and pass each connection
+    /// to the unit its ClientHello's server name picks, following the
+    /// routes stack commands write, until SIGTERM.
+    /// arsonist-publish.service runs this.
+    Run {
+        /// The routes' directory to read, the one under the configured
+        /// state directory unless given; given, the configuration is not
+        /// read.
+        #[arg(long)]
+        routes: Option<PathBuf>,
+    },
+    /// Join the proxy, running as process PID in a network namespace of
+    /// its own, to the host: arsonist-publish.service runs this as root
+    /// once the proxy has started.
+    Wire { pid: u32 },
 }
 
 #[derive(Debug, Subcommand)]
@@ -184,6 +209,19 @@ pub fn run(config_path: &Path, command: StackCommand) -> Result<ExitCode> {
             network::down(&Config::load(config_path)?)
         }
         StackCommand::Volume(command) => run_volume(config_path, command),
+        // [spec:ars:req:stack.network.tls]
+        #[cfg(target_os = "linux")]
+        StackCommand::Publish(StackPublishCommand::Run { routes }) => {
+            let dir = match routes {
+                Some(dir) => dir,
+                None => super::tls_routes::routes_dir(&Config::load(config_path)?.state_dir),
+            };
+            super::proxy::run(&dir)
+        }
+        #[cfg(target_os = "linux")]
+        StackCommand::Publish(StackPublishCommand::Wire { pid }) => {
+            super::proxy_wire::wire(&Config::load(config_path)?, pid)
+        }
         // [spec:ars:req:stack.lifecycle]
         #[cfg(target_os = "linux")]
         StackCommand::Run { unit } => {

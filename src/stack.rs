@@ -6,6 +6,7 @@ pub mod address;
 pub mod boots;
 #[cfg(unix)]
 pub mod cli;
+pub mod client_hello;
 pub mod config;
 pub mod file;
 pub mod grants;
@@ -24,9 +25,18 @@ pub mod ops;
 #[cfg(target_os = "linux")]
 pub mod plan;
 pub mod port;
+#[cfg(target_os = "linux")]
+pub mod proxy;
+pub mod proxy_rules;
+#[cfg(target_os = "linux")]
+pub mod proxy_wire;
 pub mod registration;
+pub mod server_name;
+#[cfg(target_os = "linux")]
+pub mod splice;
 #[cfg(target_os = "linux")]
 pub mod supervisor;
+pub mod tls_routes;
 #[cfg(target_os = "linux")]
 pub mod units;
 #[cfg(unix)]
@@ -49,7 +59,8 @@ pub use member_address::{HeldAddress, MemberAddresses};
 pub use members::{
     Joined, LinkTarget, MemberName, Membership, check_member_names, check_network_grant,
 };
-pub use port::{PortProto, Protocol, Publish};
+pub use port::{HostPort, PortProto, Protocol, Publish, PublishProto};
+pub use server_name::ServerName;
 #[cfg(unix)]
 pub use volumes::{AttachedVolume, Endpoint, StackVolumes, StillWritten};
 

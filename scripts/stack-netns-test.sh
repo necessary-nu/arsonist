@@ -25,11 +25,20 @@
 #                arsvc2    172.31.0.9/30  -> web   172.31.0.10 none
 #                (arsvc3   ghost, registered, no tap)
 #                arsvc4    172.31.0.17/30 -> rogue 172.31.0.18 unregistered
+#                arsvc5    172.31.0.21/30 -> the publish proxy 172.31.0.22,
+#                          in a namespace of its own, as `stack publish
+#                          wire` joins it
+#
+# web and api also serve TLS on 9443, published by server name: web as
+# 443/tls (web.example.com, and the default for 443), api as 443/tls and
+# 10443/tls (api.example.com and *.api.example.com). The real publish
+# proxy runs for them, and real TLS clients check what reaches whom.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 bin=$(realpath "${1:-$here/../target/debug/arsonist}")
 probe="$here/netns-probe.py"
+tls_probe="$here/tls-publish-probe.py"
 export PATH="/usr/sbin:/sbin:$PATH"
 
 if [ "${STACK_NETNS_INNER:-}" != 1 ]; then
@@ -130,8 +139,19 @@ subnet = "172.30.0.0/16"
 [stacks]
 kernel = "example.org/kernel@$digest"
 subnet = "172.31.0.0/24"
+[stacks.grants.t]
+publish = ["80/tcp", "8443/tcp", "4433/udp", "8080/tcp", "9090/udp", "443/tls", "10443/tls"]
+server_names = { web = ["web.example.com"], api = ["api.example.com", "*.api.example.com"] }
+tls_default = { 443 = "web" }
+egress = true
+vcpus = 8
+memory = "8G"
 EOF
+# register API_PUBLISH [none]: stack t with api's publish entries, and
+# web's tls publish unless the second argument is "none".
 register() {
+    local web_tls=', "443:9443/tls"'
+    [ "${2:-}" != none ] || web_tls=
     cat >"$work/state/stacks/t/stack.json" <<EOF
 {
   "name": "t",
@@ -140,12 +160,12 @@ register() {
     "api": {
       "image": "example.org/api@$digest",
       "network": "egress",
-      "publish": [$1],
+      "publish": [$1, "443:9443/tls", "10443:9443/tls"],
       "links": { "db": ["4500/tcp"] }
     },
     "web": {
       "image": "example.org/web@$digest",
-      "publish": ["8080/tcp"],
+      "publish": ["8080/tcp"$web_tls],
       "links": { "api": { "ports": ["443/tcp"], "names": ["api.example.org"] } }
     },
     "ghost": { "image": "example.org/ghost@$digest", "publish": ["9090/udp"] }
@@ -154,7 +174,7 @@ register() {
 EOF
 }
 register '"80/tcp", "8443:443/tcp", "4433/udp"'
-echo '{"stacks":{"t":{"db":0,"api":1,"web":2,"ghost":3}}}' >"$work/state/stacks/addresses.json"
+echo '{"stacks":{"t":{"db":0,"api":1,"web":2,"ghost":3}},"publish":5}' >"$work/state/stacks/addresses.json"
 
 arsonist() { "$bin" --config "$work/config.toml" "$@"; }
 arsonist network up
@@ -176,11 +196,41 @@ serve "$slot" slot tcp:22
 serve "$db" db tcp:4500 tcp:4501 udp:4500 tcp6:4500
 serve "$api" api tcp:80 tcp:443 udp:4433 tcp6:80
 serve "$web" web tcp:8080
-for name in inet host slot db api web; do
+
+# A CA, and a certificate from it for each of web and api.
+pki=$work/pki
+mkdir -p "$pki"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+    -subj "/CN=netns test CA" -keyout "$pki/ca.key" -out "$pki/ca.pem" 2>/dev/null
+for leaf in "web web.example.com DNS:web.example.com" \
+    "api api.example.com DNS:api.example.com,DNS:*.api.example.com"; do
+    # shellcheck disable=SC2086
+    set -- $leaf
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$2" \
+        -keyout "$pki/$1.key" -out "$pki/$1.csr" 2>/dev/null
+    openssl x509 -req -in "$pki/$1.csr" -CA "$pki/ca.pem" -CAkey "$pki/ca.key" -CAcreateserial \
+        -days 1 -out "$pki/$1.pem" -extfile <(echo "subjectAltName=$3") 2>/dev/null
+done
+tls_serve() {
+    in_ns "$1" python3 -I "$tls_probe" serve "$2" 9443 "$pki/$2.pem" "$pki/$2.key" >"$work/$2-tls.log" 2>&1 &
+}
+tls_serve "$api" api
+tls_serve "$web" web
+# The publish proxy, in a network namespace of its own, joined to this
+# one as arsonist-publish.service's ExecStartPost joins it.
+unshare --net -- "$bin" stack publish run --routes "$work/state/stacks/publish" >"$work/proxy.log" 2>&1 &
+proxy=$!
+while [ "$(readlink "/proc/$proxy/ns/net")" = "$(readlink /proc/self/ns/net)" ]; do sleep 0.01; done
+arsonist stack publish wire "$proxy"
+for name in inet host slot db api web api-tls web-tls; do
     for _ in $(seq 50); do
         grep -q listening "$work/$name.log" 2>/dev/null && break
         sleep 0.1
     done
+done
+for _ in $(seq 50); do
+    grep -q "listening on port 10443" "$work/proxy.log" && break
+    sleep 0.1
 done
 
 passed=0
@@ -322,6 +372,74 @@ blocked "$inet" "internet -> api [fd01::2]:80" tcp fd01::2 80
 db_ll=$(ip -6 -o addr show dev arsvc0 scope link | awk '{print $4}' | cut -d/ -f1)
 blocked "$db" "db -> host link-local [$db_ll]:7000" tcp "$db_ll%eth0" 7000
 
+# tls FROM_PID DESCRIPTION REGEX HOST PORT [tls-publish-probe connect options]
+tls() {
+    local pid=$1 what=$2 want=$3
+    shift 3
+    local out
+    out=$(in_ns "$pid" python3 -I "$tls_probe" connect "$@" 2>&1)
+    if [[ "$out" =~ $want ]]; then result ok "$what: $out"; else result fail "$what" "$out"; fi
+}
+ca=(--ca "$pki/ca.pem")
+echo "== publish by server name"
+tls "$client" "internet -> host:443 web.example.com -> web, client address and port kept" \
+    '^web saw 12\.0\.2\.2:40001 sni=web\.example\.com alpn=- cn=web\.example\.com$' \
+    11.0.0.1 443 --sni web.example.com "${ca[@]}" --sport 40001
+tls "$client" "internet -> host:443 acme-tls/1 to api.example.com -> api" \
+    '^api saw 12\.0\.2\.2:[0-9]+ sni=api\.example\.com alpn=acme-tls/1 cn=api\.example\.com$' \
+    11.0.0.1 443 --sni api.example.com "${ca[@]}" --alpn acme-tls/1
+tls "$client" "API.Example.COM, in mixed case -> api" '^api saw .* sni=API\.Example\.COM .*cn=api\.example\.com$' \
+    11.0.0.1 443 --sni API.Example.COM "${ca[@]}"
+tls "$client" "x.api.example.com -> api, by its wildcard" '^api saw .* sni=x\.api\.example\.com .*cn=api\.example\.com$' \
+    11.0.0.1 443 --sni x.api.example.com "${ca[@]}"
+tls "$client" "no server name on 443 -> web, its default" '^web saw 12\.0\.2\.2:[0-9]+ sni=- ' 11.0.0.1 443 --ca none
+tls "$client" "an unknown name on 443 -> web, its default" '^web saw .* sni=other\.example\.net ' \
+    11.0.0.1 443 --sni other.example.net --ca none
+tls "$client" "internet -> host:10443 api.example.com -> api" '^api saw 12\.0\.2\.2:.*cn=api\.example\.com$' \
+    11.0.0.1 10443 --sni api.example.com "${ca[@]}"
+tls "$client" "10443 has no default: web.example.com is closed" '^CLOSED$' 11.0.0.1 10443 --sni web.example.com --ca none
+tls "$client" "10443 has no default: no server name is closed" '^CLOSED$' 11.0.0.1 10443 --ca none
+out=$(in_ns "$client" python3 -I "$tls_probe" raw 11.0.0.1 443 474554202f20485454502f312e310d0a0d0a)
+if [ "$out" = CLOSED ]; then result ok "HTTP on 443 is closed"; else result fail "HTTP on 443" "$out"; fi
+tls "$slot" "slot -> host:443 api.example.com -> api (hairpin)" '^api saw 172\.30\.0\.2:[0-9]+ .*cn=api\.example\.com$' \
+    11.0.0.1 443 --sni api.example.com "${ca[@]}"
+tls "$slot" "slot -> its tap's host address:443 -> web" '^web saw 172\.30\.0\.2:' \
+    172.30.0.1 443 --sni web.example.com "${ca[@]}"
+tls "$api" "api (egress) -> host:443 web.example.com -> web" '^web saw 172\.31\.0\.6:[0-9]+ .*cn=web\.example\.com$' \
+    11.0.0.1 443 --sni web.example.com "${ca[@]}"
+tls "$db" "db (none) -> host:443: dropped" '^TIMEOUT$' 11.0.0.1 443 --sni web.example.com --ca none --timeout 1.5
+tls "$web" "web (none) -> host:443: dropped" '^TIMEOUT$' 11.0.0.1 443 --sni api.example.com --ca none --timeout 1.5
+tls "$client" "internet -> the proxy's own address:443: dropped" '^TIMEOUT$' 172.31.0.22 443 --ca none --timeout 1.5
+tls "$slot" "slot -> the proxy's own address:443: dropped" '^TIMEOUT$' 172.31.0.22 443 --ca none --timeout 1.5
+tls "$client" "internet -> web's guest TLS port: dropped" '^TIMEOUT$' 172.31.0.10 9443 --ca none --timeout 1.5
+blocked "$proxy" "the proxy -> db:4500, not a tls port" tcp 172.31.0.2 4500
+blocked "$proxy" "the proxy -> internet:7777" tcp 12.0.0.1 7777
+blocked "$proxy" "the proxy -> its veth's host address:7000" tcp 172.31.0.21 7000
+blocked "$proxy" "the proxy -> web:8080, published, but not as tls" tcp 172.31.0.10 8080
+
+echo "== changing the routes keeps connections already passed on"
+in_ns "$client" python3 -I "$tls_probe" connect 11.0.0.1 443 --sni api.example.com "${ca[@]}" --hold 4 \
+    >"$work/tls-held.out" &
+held=$!
+sleep 1
+register '"80/tcp", "8443:443/tcp", "4433/udp"' none
+arsonist stack network up
+sleep 2
+tls "$client" "once web no longer publishes 443/tls, 443 has no default: web.example.com is closed" '^CLOSED$' \
+    11.0.0.1 443 --sni web.example.com --ca none
+wait "$held"
+held_out=$(cat "$work/tls-held.out")
+if [[ "$held_out" =~ ^api\ saw\ .*\ /\ api\ echo\ after\ the\ hold$ ]]; then
+    result ok "a connection to api held across the change still works: $held_out"
+else
+    result fail "connection held across the routes change" "$held_out"
+fi
+register '"80/tcp", "8443:443/tcp", "4433/udp"'
+arsonist stack network up
+sleep 2
+tls "$client" "web.example.com reaches web again once it publishes 443/tls again" '^web saw ' \
+    11.0.0.1 443 --sni web.example.com "${ca[@]}"
+
 echo "== replacing the table keeps established connections"
 in_ns "$client" python3 -I "$probe" connect tcp 11.0.0.1 80 --hold 3 >"$work/held.out" &
 held=$!
@@ -346,7 +464,20 @@ else
     result ok "stack network down refused while unit taps exist: $(tail -1 "$work/down.err")"
 fi
 for tap in arsvc0 arsvc1 arsvc2 arsvc4; do ip link del "$tap"; done
+if arsonist stack network down 2>"$work/down.err"; then
+    result fail "stack network down with the proxy's veth up" "it removed the table"
+else
+    result ok "stack network down refused while the proxy's veth exists: $(tail -1 "$work/down.err")"
+fi
+kill "$proxy"
+wait "$proxy" || true
+for _ in $(seq 50); do ip link show arsvc5 >/dev/null 2>&1 || break; sleep 0.1; done
 arsonist stack network down
+if [ -z "$(ip rule show pref 1443)" ]; then
+    result ok "stack network down removed the rule that routes answers to the proxy"
+else
+    result fail "the proxy's rule" "$(ip rule show pref 1443)"
+fi
 if nft list tables | grep -q arsonist_stacks; then
     result fail "stack network down without taps" "$(nft list tables)"
 else

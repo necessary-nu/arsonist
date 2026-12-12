@@ -551,7 +551,7 @@ pub fn tap_up(addr: &SlotAddress, uid: u32) -> Result<()> {
 /// Done before the link comes up, so the host side never gets a link-local
 /// address a guest could reach the host through.
 // [spec:ars:req:host.network.destination-isolation]
-fn disable_ipv6(tap: &str) -> Result<()> {
+pub(crate) fn disable_ipv6(tap: &str) -> Result<()> {
     if !host_has_ipv6() {
         return Ok(());
     }

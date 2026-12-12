@@ -17,6 +17,7 @@ use super::members::joined_subnets;
 use super::networks::{RemoteMembers, remote_members};
 use super::plan::{self, Progress, UnitState, UpPlan};
 use super::supervisor::{RunningRecord, jail_base};
+use super::tls_routes::{Routes, routes_dir};
 use super::units::{UnitFiles, instance, stop_waves, with_dependents};
 use super::{
     Assignments, Stack, StackVolumes, StacksLock, check_grant, check_member_names,
@@ -26,7 +27,7 @@ use super::{
 use crate::backend::Backend;
 use crate::cmd::Cmd;
 use crate::config::{Config, MAX_POOL_NAME, valid_pool_name};
-use crate::systemd::STACK_NETWORK_UNIT;
+use crate::systemd::{PUBLISH_UNIT, STACK_NETWORK_UNIT, render_publish_unit};
 use crate::{info, warn};
 
 const WAIT_POLL: Duration = Duration::from_secs(1);
@@ -172,6 +173,38 @@ pub fn install_units(
     )
 }
 
+/// Writes, enables and starts the publish proxy's unit while the routes
+/// the firewall was last loaded with route a port, and stops, disables and
+/// removes it once they route none. A running proxy is left running, since
+/// it follows its routes itself and a restart would cut its connections.
+// [spec:ars:req:stack.network.tls]
+pub fn reconcile_publish(
+    sd: &mut dyn Systemctl,
+    dir: &Path,
+    exe: &Path,
+    config: &Path,
+    state_dir: &Path,
+) -> Result<()> {
+    let routes_dir = routes_dir(state_dir);
+    let path = dir.join(PUBLISH_UNIT);
+    if !Routes::load(&routes_dir)?.ports.is_empty() {
+        let (_, text) = render_publish_unit(exe, config, &routes_dir);
+        if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+            fs::write(&path, &text).with_context(|| format!("writing {}", path.display()))?;
+            sd.run(&["daemon-reload"])?;
+        }
+        return sd
+            .run(&["enable", "--now", "--no-block", PUBLISH_UNIT])
+            .map(drop);
+    }
+    if path.exists() {
+        sd.run(&["disable", "--now", "--no-block", PUBLISH_UNIT])?;
+        fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+        sd.run(&["daemon-reload"])?;
+    }
+    Ok(())
+}
+
 // [spec:ars:req:stack.cli.down]
 pub fn uninstall_units(
     sd: &mut dyn Systemctl,
@@ -275,6 +308,12 @@ fn register(config: &Config, stack: &Stack) -> Result<Option<Stack>> {
     let before = Assignments::load(&lock)?;
     let mut assignments = before.clone();
     assignments.register(stack, host.subnet)?;
+    if stack
+        .units()
+        .any(|(_, _, u)| u.publish().iter().any(|p| p.is_tls()))
+    {
+        assignments.register_publish(host.subnet)?;
+    }
     assignments.register_members(stack, &config.network_blocks())?;
     registration::save(&lock, stack)?;
     assignments.save(&lock)?;
@@ -375,6 +414,7 @@ pub fn up(config_path: &Path, file: &Path, wait: bool, units: &[String]) -> Resu
         pull_stack(&config, &stack)?;
         prune(&config, &StacksLock::acquire(&config.state_dir)?)
     })?;
+    reconcile_publish(sd, &files.dir, &exe, &config_file, &config.state_dir)?;
     let plan = observe(sd, &config, &stack, units)?;
     report(&stack.name, &plan);
     execute_up(sd, &stack, &plan)?;
@@ -457,13 +497,23 @@ pub fn down(config_path: &Path, name: &str, volumes: bool) -> Result<()> {
     let config = Config::load(config_path)?;
     config.stacks()?;
     let mut firewall = |lock: &StacksLock| network::apply(lock, &config);
+    let files = UnitFiles::host();
     take_down(
         &mut HostSystemctl,
-        &UnitFiles::host(),
+        &files,
         &config,
         name,
         volumes,
         &mut firewall,
+    )?;
+    let exe = std::env::current_exe()?;
+    let config_file = fs::canonicalize(&config.path)?;
+    reconcile_publish(
+        &mut HostSystemctl,
+        &files.dir,
+        &exe,
+        &config_file,
+        &config.state_dir,
     )?;
     info!("stack {name}: down");
     Ok(())
@@ -647,3 +697,83 @@ pub fn pull(config_path: &Path, file: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod publish_tests {
+    use std::net::SocketAddrV4;
+
+    use super::*;
+    use crate::stack::testing::temp_dir;
+    use crate::stack::tls_routes::{PortRoutes, Target};
+
+    struct Calls(Vec<String>);
+
+    impl Systemctl for Calls {
+        fn run(&mut self, args: &[&str]) -> Result<String> {
+            self.0.push(args.join(" "));
+            Ok(String::new())
+        }
+    }
+
+    // [spec:ars:req:stack.network.tls/test]
+    #[test]
+    fn the_proxy_runs_while_a_port_is_routed() {
+        let root = temp_dir("publish-unit");
+        let (units, state) = (root.join("units"), root.join("state"));
+        fs::create_dir_all(&units).unwrap();
+        let (exe, config) = (Path::new("/bin/arsonist"), Path::new("/etc/a.toml"));
+        let mut sd = Calls(vec![]);
+        let reconcile =
+            |sd: &mut Calls| reconcile_publish(sd, &units, exe, config, &state).unwrap();
+        reconcile(&mut sd);
+        assert!(sd.0.is_empty(), "no routes, no proxy: {:?}", sd.0);
+
+        let mut routes = Routes::default();
+        let target = Target {
+            unit: "s:ui".into(),
+            address: SocketAddrV4::new([172, 31, 0, 2].into(), 443),
+        };
+        routes.ports.insert(
+            443,
+            PortRoutes {
+                names: Default::default(),
+                default: Some(target),
+            },
+        );
+        routes.save(&routes_dir(&state)).unwrap();
+        reconcile(&mut sd);
+        let unit = units.join(PUBLISH_UNIT);
+        let text = fs::read_to_string(&unit).unwrap();
+        assert!(text.contains(&format!(
+            "BindReadOnlyPaths={}:",
+            routes_dir(&state).display()
+        )));
+        assert_eq!(
+            sd.0,
+            [
+                "daemon-reload",
+                "enable --now --no-block arsonist-publish.service"
+            ]
+        );
+        sd.0.clear();
+        reconcile(&mut sd);
+        assert_eq!(
+            sd.0,
+            ["enable --now --no-block arsonist-publish.service"],
+            "no restart"
+        );
+
+        sd.0.clear();
+        Routes::default().save(&routes_dir(&state)).unwrap();
+        reconcile(&mut sd);
+        assert_eq!(
+            sd.0,
+            [
+                "disable --now --no-block arsonist-publish.service",
+                "daemon-reload"
+            ]
+        );
+        assert!(!unit.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

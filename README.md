@@ -74,6 +74,24 @@ sudo arsonist stack down cicada                            # keeps volumes unles
 
 `stack up` writes `arsonist-stack@<stack>:<unit>.service` instances of one template, with a drop-in per unit, and enables them so they come back after a reboot; services restart five seconds after an exit, backing off to five minutes. See the [stack spec](docs/spec/stacks.md) and [design](docs/design/stacks.md).
 
+Several services, in one stack or several, can share a host TCP port by TLS server name. A service publishes `443/tls`, and the host's grant gives it the names it answers to, with at most one default per port for a ClientHello that names no server or an unknown one:
+
+```toml
+# stack.toml
+[services.ui]
+publish = ["443/tls"]
+[services.relay]
+publish = ["443:3340/tls", "7842/udp"]
+
+# /etc/arsonist/config.toml
+[stacks.grants.cicada]
+publish = ["443/tls", "7842/udp"]
+server_names = { ui = ["ci.example.com"], relay = ["relay.ci.example.com"] }
+tls_default = { 443 = "ui" }
+```
+
+`arsonist-publish.service` then reads each connection's ClientHello and passes the whole stream, unterminated, to the unit its name picks, from the client's own address; each unit keeps its keys and does its own ACME, TLS-ALPN-01 included. See [Publishing by server name](docs/design/stacks.md#publishing-by-server-name).
+
 ### OpenBao SSH signing (`[ssh_agent]`)
 
 With `[ssh_agent]` configured, guests get `SSH_AUTH_SOCK` (or `\\.\pipe\openssh-ssh-agent` on Windows) backed by an Ed25519 key in OpenBao's transit engine via [bao-ssh-agent](crates/bao-ssh-agent). The private key and AppRole credentials never enter any VM, and every signature is logged under the requesting slot.
@@ -288,6 +306,12 @@ scripts/qemu-boot.sh out/vmlinux target/x86_64-unknown-linux-musl/debug/arsonist
 # (root and /dev/kvm; confined to network namespaces unless --host)
 cargo build --release --locked --target x86_64-unknown-linux-musl -p arsonist -p arsonist-init
 sudo scripts/stack-acceptance.sh
+
+# Check the stack firewall and the publish proxy with real traffic in
+# unprivileged namespaces, then publishing by server name on real
+# Firecracker with real TLS (root and /dev/kvm; confined to namespaces)
+scripts/stack-netns-test.sh
+sudo scripts/tls-publish-acceptance.sh
 
 # Boot real macOS guests end to end on Apple silicon (see src/apple/vm_tests.rs)
 cargo build --workspace --bins --examples
