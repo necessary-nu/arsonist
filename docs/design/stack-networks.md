@@ -332,7 +332,18 @@ branch uses. Each adds one small patch series:
   start leaving on another path, at the moment it first schedules them
   there, so none queued for a `direct` network leave on a relay. The mesh
   still learns of the switch from iroh's path events a moment later and
-  stops queuing for the relay only then, as it always has.
+  stops queuing for the relay only then, as it always has. This assumes
+  one path carries the datagrams at a time, as iroh selects one.
+- noq opens no second path to a remote beside an existing path whose
+  local address a network change has just cleared. A change of the host's
+  addresses, such as a DHCP renewal or an interface coming up, makes iroh
+  probe the peer's addresses again, and the answer to the probe of the
+  current path's address arrives with the local address set. Stock noq took
+  that for another path and opened one, which had the same addresses as
+  the first once that learned its local address again. iroh then let data
+  leave on both, alternating between them, and each alternation dropped
+  the queue: for a minute or more after the change the carriage lost
+  packets, and some of WireGuard's liveness signals were lost with them.
 
 #### Kernel WireGuard on jumbo-frame direct paths
 

@@ -157,13 +157,11 @@ impl Owed {
 
 /// How many times more a host that left WireGuard and holds the pair off
 /// sends [`Signal::Left`], and how far apart: at each look at the pair for
-/// a second. While iroh holds more than one path to the peer's one
-/// address, all of them available, noq drops the datagrams it has queued
-/// whenever it next sends on another: in the netns harness, 5 of 53
-/// signals a host sent then, each counted in
-/// `datagrams_dropped_on_path_switch`, and none of 25 sent over one path.
-/// A peer that misses every repeat learns once it has gone quiet long
-/// enough to ask.
+/// a second. One datagram can be lost on the way, or dropped from noq's
+/// queue when the connection's datagrams move to another path
+/// (`datagrams_dropped_on_path_switch`), as between a relay and a direct
+/// path. A peer that misses every repeat learns once it has gone quiet
+/// long enough to ask.
 pub const RETELL: u8 = 9;
 pub const RETELL_EVERY: Duration = Duration::from_millis(100);
 

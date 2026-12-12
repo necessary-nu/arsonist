@@ -2642,6 +2642,36 @@ children (
                     }
                 )
             }
+
+            {
+                id arrowslit.state-dir-acl
+                title "Shut unprivileged local users out of the Windows state directory"
+                kind @fix
+                deps (arrowslit.vhdx-acl)
+                log (
+                    {
+                        at 2026-12-12T12:28:14.279438742Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From arrowslit.vhdx-acl (b865c2d), found on jaheira-win11 build 26200: the Windows state directory still inherits ProgramData's ACL, so an unprivileged local user can create entries under state\\boots (and elsewhere in the state dir). Since b865c2d a pre-created boot path makes that boot fail (CreateDirectoryW refuses an existing path) rather than run in a directory someone else made, so this is now a local denial of service and a foothold for planting files the service later reads, not a read of a run's disk. Fix: give the state directory (and any other directory the service creates under ProgramData) a protected DACL granting only SYSTEM, Administrators and the service identity, set at install and verified (and corrected or refused) at service start; check what existing state dirs on upgraded hosts need. Measure live with a temporary unprivileged user, as b865c2d did, and remove it afterwards."
+                    }
+                )
+            }
+
+            {
+                id arrowslit.warm-layer-leak
+                title "Stop snapshot warm leaving an unused sandbox layer on container backends"
+                kind @fix
+                deps (arrowslit.state-dir-acl)
+                log (
+                    {
+                        at 2026-12-12T12:28:21.815178538Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From arrowslit.vhdx-acl (b865c2d): on container backends `snapshot warm` creates a sandbox layer (CreateSandboxLayer) that it never uses, and `prune` deletes it without DestroyLayer, so HCS's layer bookkeeping keeps a record of a layer whose files are gone. Fix: do not create the layer on container backends, or destroy it with DestroyLayer; make prune use DestroyLayer for any layer arsonist made. Check whether earlier runs on jaheira-win11 left such records and clean them up. Also measure whether this explains the earlier unexplained 2.7 GiB free-space drop on the host (b865c2d attributed only 217 MiB to pagefile growth; WinSxS and ProgramData\\Microsoft\\Windows\\Containers were not measured)."
+                    }
+                )
+            }
         )
     }
 
@@ -4646,12 +4676,34 @@ children (
                 title "Stop the carriage alternating between two paths with the same addresses"
                 kind @fix
                 deps (networks.harness-load)
+                sealed true
                 log (
                     {
                         at 2026-12-12T09:55:55.366090304Z
                         author "brendan@necessary.nu"
                         kind @note
                         text "Found by networks.harness-load (diagnostic build, not yet shown to cause a lost signal). When a host's local addresses change (the harness adds and deletes addresses on lo), iroh runs a hole-punching round and noq's open_path_ensure opens a second path to the same remote because is_probably_same_path fails when the local IPs differ. iroh gives both paths the same four-tuple, both are Available, and noq alternates between them; with our fork's drop_datagrams_on_path_switch each alternation drops the queued datagrams. Seen: a path \"1:Ip(192.168.70.2:7843)\" appeared ~3 s after the address deletions; hA counted 744 and 275 path-switch drops during carriage bulk; it lasted 51-57 s. On a real host this would be carriage loss for about a minute after any local address change (DHCP renewal, an interface coming up). Fix belongs in the necessary-nu iroh/noq forks (necessary/mesh branches): do not open, or do not alternate onto, a path whose four-tuple equals an existing one. Reproduction details are in the harness-load node's note."
+                    }
+
+                    {
+                        at 2026-12-12T10:45:35.98638653Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-12T11:52:45.211694815Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Delivery record.\n\nCause, in noq (necessary/mesh 182dae9 = n0 main 0c53d8f + 3 patches): Connection::handle_network_change clears every path's local_ip, to learn it again from the next packet. iroh runs a NAT traversal round on the same network change (RemoteStateActor NetworkChange -> trigger_holepunching). Its probes leave with src_ip None, so the PATH_RESPONSE for the current path's remote arrives with local_ip set (192.168.70.1). open_nat_traversed_paths -> open_path_ensure compared that four-tuple with the existing path's, whose local_ip was still None: FourTuple::is_probably_same_path(candidate, existing) matches only an unspecified *candidate* local IP or an equal one, so it opened path N. The existing path then learned 192.168.70.1 again from its next packet, and both had the same four-tuple. iroh registered both as Ip(192.168.70.1->192.168.70.2:7843); path_status_for_addr made both Available, apply_selected_path closes only IP paths whose four-tuple differs from the selected one, and noq's scheduling sends data on every validated Available path, so DatagramState::switch_path dropped the queue at each alternation. Traced in the base run's logs: \"network changed\" then, 0.8 ms later, \"Opened NAT traversal path path_id=1 network_path=(local: 192.168.70.1, remote: [::ffff:192.168.70.2]:7843) new_path=true\", and iroh's set_status Available for path 1. Twins ended by path idle timeout (58 s, 135 s, 629 s), and each round added one: up to 8 paths. A race: the twin needs the response before the old path's next packet, so not every change makes one (base2: 9 of 21 network changes at hA).\n\nFix: necessary-nu/noq necessary/mesh c46f490274661448f40d73b17dabea1ea32b5e49, \"fix(proto): match a path whose local IP is unknown in open_path_ensure\": an existing path to the same remote whose local IP is unknown also matches (is_probably_same_path either way round). Test noq-proto tests::multipath::nat_traversal_after_network_change_reuses_path: fails before ([PathId(0), PathId(1)]), passes after. noq-proto 487 pass, noq 43 pass (3 ignored upstream), clippy -D warnings clean. necessary-nu/iroh necessary/mesh 17b199cd295cb8563cee71f99856e86a3fdea23a only moves its [patch] noq pin to c46f4902 (Cargo.toml, Cargo.lock); iroh lib 148 pass, 1 ignored. drop_datagrams_on_path_switch is unchanged: relay<->direct switches still drop, as designed.\n\nReproduction: scratchpad twinpaths/twin.sh (WireGuard harness sections through the carriage bulk, then 3x churn + carriage bulk with WireGuard blocked, then 15 one-way blocks each after churn), diagnostic build (paths with local addresses, signals tx/rx with datagrams_dropped_on_path_switch, ARS_TRACE tracing). Load 31-83 on 30 CPUs throughout (other sessions).\n- Base (417ab1d pins), base2: hA up to 8 paths to 192.168.70.2:7843; path-switch drops in carriage bulk: 991 (harness bulk), 2102 (C1), 3927 (C2), 0 (C3, no twin); liveness signals lost 9 of 222 (Ask 6/39, Proven 3/33; Left repeats not separable), all sent with 2+ paths, sender's counter rising with each. base1 (partial): 1237 and 1106 drops.\n- Fix, fix1: 1 path throughout at both hosts, 19 network changes at hA, 29 NAT responses all matched path 0 (new_path=false), 0 path-switch drops, 0 of 210 signals lost (Ask 0/30, Proven 0/30, Left 0/150).\n- Carriage bulk A/B (bulk.sh/ab.sh, interleaved, 2x3 rounds): throughput follows load, not build: at load 9-15 base 5.2-6.9 (1 stream) / 4.4-5.2 (4), fix 2.6-8.5 / 3.2-4.2; at load 48-102 base 0.8-1.9, fix 0.6-2.0.\n- scripts/mesh-netns-test.sh with the final release binary: 257 passed, 0 failed (WireGuard part 98 passed), goodput margin skipped as busy (28.5 CPUs), load 55 -> 20.\n\narsonist: Cargo.toml/Cargo.lock pins moved; cargo deny bans/licenses/sources ok; no ring. docs/design/stack-networks.md names the noq patch; liveness.rs RETELL comment no longer cites twin paths (RETELL kept: one datagram can still be lost or dropped on a relay/direct switch). plan/decisions/mesh-data-plane.md lists no patches, unchanged."
+                    }
+
+                    {
+                        at 2026-12-12T11:54:57.832291384Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }
