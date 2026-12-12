@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use iroh::endpoint::{Connection, VarInt};
+use iroh::endpoint::{Connection, SendStream, VarInt};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl};
 use n0_future::StreamExt;
 use tokio::runtime::Handle;
@@ -269,7 +269,7 @@ impl Peers {
             networks: self.table.offer(peer),
         };
         let theirs = match tokio::time::timeout(HELLO_TIMEOUT, exchange(&conn, &ours)).await {
-            Ok(Ok(theirs)) => theirs,
+            Ok(Ok((theirs, _))) => theirs,
             outcome => {
                 conn.close(VarInt::from_u32(CLOSE_BAD_HELLO), b"no hello");
                 let why = match outcome {
@@ -482,13 +482,15 @@ pub(super) fn selected(conn: &Connection) -> (Option<PathKind>, Option<String>, 
 }
 
 /// Sends `ours` and reads the peer's hello, each on a stream of its own.
+/// Returns theirs, and the stream ours went on, whose `stopped` completes
+/// once the peer has acknowledged all of it.
 // [spec:ars:req:network.agreement+1]
-pub(super) async fn exchange(conn: &Connection, ours: &Hello) -> Result<Hello> {
+pub(super) async fn exchange(conn: &Connection, ours: &Hello) -> Result<(Hello, SendStream)> {
     let send = async {
         let mut stream = conn.open_uni().await?;
         stream.write_all(&ours.encode()).await?;
         stream.finish()?;
-        anyhow::Ok(())
+        anyhow::Ok(stream)
     };
     let receive = async {
         let mut stream = conn.accept_uni().await?;
@@ -496,8 +498,8 @@ pub(super) async fn exchange(conn: &Connection, ours: &Hello) -> Result<Hello> {
         Hello::decode(&bytes)
     };
     let (sent, theirs) = tokio::join!(send, receive);
-    sent.context("sending the hello")?;
-    theirs
+    let sent = sent.context("sending the hello")?;
+    Ok((theirs?, sent))
 }
 
 #[cfg(test)]

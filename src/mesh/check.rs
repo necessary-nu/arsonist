@@ -7,11 +7,12 @@
 //! hosts' own connection: the peer exchanges hellos on it, so that the
 //! network's agreement is compared afresh, and holds it until the checker
 //! closes it, never carrying packets on it or letting it replace their
-//! connection. The probe shares the running endpoint, and with it iroh's
-//! knowledge of the peer's paths. A second endpoint with the host's key
-//! would not: the peer would hold paths for one key at two addresses, and
-//! a second run's hello on the mesh's protocol replaces the hosts'
-//! connection.
+//! connection. The checker closes it only once the peer has acknowledged
+//! the whole of the checker's hello, so that the peer reads it too. The
+//! probe shares the running endpoint, and with it iroh's knowledge of the
+//! peer's paths. A second endpoint with the host's key would not: the peer
+//! would hold paths for one key at two addresses, and a second run's hello
+//! on the mesh's protocol replaces the hosts' connection.
 //!
 //! A host tests only its own pairs. Run on each member host, the checks
 //! cover every pair of the network.
@@ -34,8 +35,9 @@ use super::peers::{Peers, exchange, selected};
 use crate::config::Transport;
 use crate::{info, warn};
 
-/// How long a probe waits to connect, for the peer's hello, and for a
-/// direct path once connected over a relay.
+/// How long a probe waits to connect, for the peer's hello and for the
+/// peer to acknowledge this host's, and for a direct path once connected
+/// over a relay.
 pub struct Limits {
     pub connect: Duration,
     pub hello: Duration,
@@ -227,21 +229,35 @@ pub async fn probe(
         Ok(Err(e)) => return (None, Some(not_connected(&e))),
         Err(_) => return (None, Some(Failure::Timeout)),
     };
-    let failure = match tokio::time::timeout(limits.hello, exchange(&conn, ours)).await {
-        Ok(Ok(theirs)) => agreement(ours, &theirs, network),
-        Ok(Err(e)) => Some(match conn.close_reason() {
-            Some(why) => closed(&why),
-            None => Failure::Other(format!("its hello: {e:#}")),
-        }),
-        Err(_) => Some(Failure::Other(format!(
-            "no hello within {} s",
-            limits.hello.as_secs()
-        ))),
+    let exchanged = tokio::time::timeout(limits.hello, exchange(&conn, ours)).await;
+    let (failure, sent) = match exchanged {
+        Ok(Ok((theirs, sent))) => (agreement(ours, &theirs, network), Some(sent)),
+        Ok(Err(e)) => (
+            Some(match conn.close_reason() {
+                Some(why) => closed(&why),
+                None => Failure::Other(format!("its hello: {e:#}")),
+            }),
+            None,
+        ),
+        Err(_) => (
+            Some(Failure::Other(format!(
+                "no hello within {} s",
+                limits.hello.as_secs()
+            ))),
+            None,
+        ),
     };
     let path = match conn.close_reason() {
         Some(_) => None,
         None => settle(&conn, limits.direct).await,
     };
+    // The peer's hello having arrived says nothing of this host's: a packet
+    // of it lost, or not sent before the close, fails the peer's read when
+    // the connection closes, while what the peer has acknowledged stays
+    // readable after. The wait is bounded as the one for the peer's hello.
+    if let Some(sent) = sent {
+        let _ = tokio::time::timeout(limits.hello, sent.stopped()).await;
+    }
     conn.close(VarInt::from_u32(CLOSE_CHECKED), b"checked");
     (path, failure)
 }

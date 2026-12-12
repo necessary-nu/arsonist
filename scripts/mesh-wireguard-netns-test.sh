@@ -431,6 +431,21 @@ measure() {
         done
     done
 }
+# busy_cpus: how many CPUs' worth of the machine were busy over the next
+# 2 s, from /proc/stat, which no namespace narrows: while the pair is idle,
+# what other work keeps busy.
+busy_cpus() {
+    python3 -I -c '
+import os, time
+def read():
+    times = [int(t) for t in open("/proc/stat").readline().split()[1:]]
+    return sum(times), times[3] + times[4]
+total, idle = read()
+time.sleep(2)
+total2, idle2 = read()
+print(f"{(1 - (idle2 - idle) / (total2 - total)) * os.cpu_count():.1f}")'
+}
+busy_before=$(busy_cpus)
 measure wireguard
 # Block WireGuard's port both ways: the iroh path stays direct and jumbo.
 for h in "$hA" "$hB"; do
@@ -451,22 +466,48 @@ check expect "saying why" "is back on the iroh carriage: nothing came over WireG
 check expect "hB's blocks are routed to arsmesh0 alone again" "^;?$" wg_routes "$hA"
 check expect "and hA has no WireGuard peer" "^none$" wgpeer 1 "p['public_key']"
 check expect "traffic carries on over the carriage" "^u2 saw 10.77.0.2$" send 1 tcp 10.77.0.18 4500 --tag after
+busy_between=$(busy_cpus)
 measure carriage
+busy_after=$(busy_cpus)
 # With the iroh and noq forks the carriage reaches 60-70% of WireGuard on
 # 9000-byte frames (bench/mesh-carriage/RESULTS.md, `-patched`), not the
 # third that stock iroh did. One connection's protocol work runs on one
 # core, while WireGuard spreads its crypto over all of them, so the margin
-# shows with several streams.
-check expect "WireGuard carried bulk TCP faster than the carriage on the same path, 1.2 times with 4 streams" "^ok" \
-    python3 - "$work/goodput" <<'EOF'
-import sys
+# shows with several streams. Both need CPUs to spare, and other work on
+# the machine takes them from each unevenly. On 30 CPUs otherwise near
+# idle (load average 1-3), 12 runs gave 1.2-1.3 times with 1 stream and
+# 1.6-1.8 with 4; with about 15 CPUs' worth of other work, 4 streams gave
+# 1.15 times, and with 90, 1 stream gave 0.9, while with 20 the carriage
+# fell further and both passed. So the margin is checked only while other
+# work kept at most GOODPUT_BUSY_CPUS busy, an eighth of the CPUs by
+# default, sampled while the pair was idle before, between and after the
+# runs; otherwise it is skipped, saying how busy the machine was and what
+# was measured. A run that measured nothing fails it either way.
+ratio=$(python3 - "$work/goodput" "${GOODPUT_BUSY_CPUS:-}" "$busy_before" "$busy_between" "$busy_after" <<'EOF'
+import os, sys
+limit = float(sys.argv[2]) if sys.argv[2] else os.cpu_count() / 8
 best = {}
 for label, streams, gbit in (l.split() for l in open(sys.argv[1]) if l.strip()):
     best[label, streams] = max(best.get((label, streams), 0), float(gbit))
-ratios = {s: best["wireguard", s] / max(best["carriage", s], 1e-9) for s in ("1", "4")}
-print(("ok " if ratios["1"] > 1 and ratios["4"] >= 1.2 else "no ") + ", ".join(
-    f"{s} stream(s): {best['wireguard', s]:.1f} against {best['carriage', s]:.1f} Gbit/s, {r:.1f}x" for s, r in ratios.items()))
+busy = max(float(b) for b in sys.argv[3:])
+measured = ", ".join(
+    f"{s} stream(s): {best['wireguard', s]:.1f} against {best['carriage', s]:.1f} Gbit/s, "
+    f"{best['wireguard', s] / max(best['carriage', s], 1e-9):.2f}x" for s in ("1", "4"))
+if not all(best.values()):
+    print(f"no, a run measured nothing: {measured}")
+elif busy > limit:
+    print(f"busy: {busy:.1f} CPUs' worth were busy with other work around the runs, "
+          f"more than the {limit:.1f} that leave the margin meaningful; measured {measured}")
+else:
+    r1, r4 = (best["wireguard", s] / best["carriage", s] for s in ("1", "4"))
+    print(("ok " if r1 > 1 and r4 >= 1.2 else "no ") + f"{measured}; other work kept {busy:.1f} CPUs busy")
 EOF
+)
+case $ratio in
+busy:*) say SKIP "the margin of WireGuard's bulk TCP over the carriage's: ${ratio#busy: }" ;;
+*) check expect "WireGuard carried bulk TCP faster than the carriage on the same path, 1.2 times with 4 streams" \
+    "^ok" echo "$ratio" ;;
+esac
 # The host that set the pair up first gives up first, and tells the other.
 check soon "a retry that cannot get through is logged once and moves nothing" 45 \
     grep -qE "arson-[12] stays on the iroh carriage: no WireGuard handshake completed within 10 s" \
@@ -498,15 +539,27 @@ check expect "hB says why" \
 check expect "and hA that hB told it" "arson-2 is back on the iroh carriage: it left WireGuard" cat "$work/h1/mesh.log"
 check soon "the carriage carries uA -> uB" 10 carried
 in_ns "$hB" nft delete table inet wgblock
-check soon "unblocked, the pair moves back into WireGuard" 45 link_is 1 wireguard
+unblocked=$(date +%s.%N)
+# A status hA wrote before it left still says wireguard, for a second or
+# more: only one written since counts.
+moved_back() {
+    python3 -c 'import os, sys; sys.exit(os.stat(sys.argv[1]).st_mtime <= float(sys.argv[2]))' \
+        "$work/h1/state/mesh/status.json" "$unblocked" && link_is 1 wireguard
+}
+check soon "unblocked, the pair moves back into WireGuard" 45 moved_back
 
 # [spec:ars:req:network.wireguard/test]
 echo "== the path goes away"
 in_ns "$hA" ip link set eth0 down
+down=$SECONDS
 check soon "hA leaves WireGuard as its connection to hB times out" 10 not_wireguard 1
 check soon "and hB too" 10 not_wireguard 2
 check expect "no route to arswg0 is left at hA" "^;?$" wg_routes "$hA"
-check soon "the iroh connection goes too" 10 sh -c "! grep -q '\"state\": \"connected\"' '$work/h1/state/mesh/status.json'"
+# The path goes once nothing has come on it for the idle timeout, 6 s, and
+# the connection, left without one, 6 s after that: counted from the link
+# going down, not from when hA left WireGuard, which it may have already.
+check soon "the iroh connection goes too, within 16 s of the link" $((down + 16 - SECONDS)) \
+    sh -c "! grep -q '\"state\": \"connected\"' '$work/h1/state/mesh/status.json'"
 check expect "then a new connection to uB fails at once" "^(unreachable [0-9.]+ from 10.77.0.16 code 1|error EHOSTUNREACH .*)$" \
     send 1 tcp 10.77.0.18 4500 --tag gone
 in_ns "$hA" ip link set eth0 up

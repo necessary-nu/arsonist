@@ -17,8 +17,9 @@
 //! A datagram can be lost, so no signal is needed for anything to work. A
 //! lost [`Signal::Ask`] or [`Signal::Proven`] decides nothing, and a pair
 //! whose peer's [`Signal::Left`] was lost goes quiet, so the host asks, and
-//! the peer answers that it left. [`Signal::Left`] only ever takes a pair
-//! out of WireGuard: only a completed handshake moves one in.
+//! the peer answers that it left. A host that left says so [`RETELL`] times
+//! more, so that the peer seldom has to ask. [`Signal::Left`] only ever
+//! takes a pair out of WireGuard: only a completed handshake moves one in.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -55,6 +56,18 @@ pub const MISSES: u8 = 2;
 /// The most often this host answers one peer's requests: twice as often as
 /// a peer that waits [`GRACE`] between them asks.
 pub const ANSWER_EVERY: Duration = Duration::from_millis(500);
+
+/// How many times more a host that left WireGuard and holds the pair off
+/// sends [`Signal::Left`], and how far apart: at each look at the pair for
+/// a second. While iroh holds more than one path to the peer's one
+/// address, all of them available, noq drops the datagrams it has queued
+/// whenever it next sends on another: in the netns harness, 5 of 53
+/// signals a host sent then, each counted in
+/// `datagrams_dropped_on_path_switch`, and none of 25 sent over one path.
+/// A peer that misses every repeat learns once it has gone [`QUIET`] and
+/// asks.
+pub const RETELL: u8 = 9;
+pub const RETELL_EVERY: Duration = Duration::from_millis(100);
 
 /// The first byte of every signal; a carried packet's is 0x4_.
 pub const TAG: u8 = 0;
@@ -148,6 +161,37 @@ pub fn sort_out(datagrams: &mut [Bytes], inbox: &Inbox) -> usize {
         }
     }
     packets
+}
+
+/// The repeats of this host's [`Signal::Left`] to one peer still to send:
+/// when the last went, and how many are left.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Retell(Option<(Instant, u8)>);
+
+impl Retell {
+    /// Owes the peer [`RETELL`] repeats of a [`Signal::Left`] sent at `now`.
+    pub fn start(&mut self, now: Instant) {
+        self.0 = Some((now, RETELL));
+    }
+
+    /// Whether to send [`Signal::Left`] again at `now`: each
+    /// [`RETELL_EVERY`], [`RETELL`] times, while the pair is `held` off, and
+    /// never after a look at which it is not.
+    pub fn due(&mut self, held: bool, now: Instant) -> bool {
+        match self.0 {
+            Some((at, more)) if held && more > 0 => {
+                let due = now >= at + RETELL_EVERY;
+                if due {
+                    self.0 = Some((now, more - 1));
+                }
+                due
+            }
+            _ => {
+                self.0 = None;
+                false
+            }
+        }
+    }
 }
 
 /// What to do about a quiet peer.
@@ -392,6 +436,26 @@ mod tests {
         assert_eq!(other.step(t0, true, None, said + GRACE), Step::Wait);
     }
 
+    // [spec:ars:req:network.wireguard/test]
+    #[test]
+    fn left_is_said_again_while_held_off() {
+        let t0 = Instant::now();
+        let mut retell = Retell::default();
+        retell.start(t0);
+        let sent: Vec<u32> = (1..=20)
+            .map(|n| t0 + n * Duration::from_millis(100))
+            .filter(|&now| retell.due(true, now))
+            .map(|now| (now - t0).as_millis() as u32)
+            .collect();
+        assert_eq!(sent, [100, 200, 300, 400, 500, 600, 700, 800, 900]);
+        assert!(!retell.due(true, t0 + QUIET));
+        // A pair that is not held off is owed nothing, however soon after.
+        retell.start(t0);
+        assert!(!retell.due(false, t0 + RETELL_EVERY));
+        assert!(!retell.due(true, t0 + 2 * RETELL_EVERY));
+        assert!(!Retell::default().due(true, t0 + QUIET));
+    }
+
     #[test]
     fn the_bounds_sit_inside_the_passive_one() {
         use crate::mesh::switch::{KEEPALIVE, SILENCE};
@@ -401,5 +465,8 @@ mod tests {
         assert!(QUIET > 2 * Duration::from_secs(KEEPALIVE.into()));
         assert!(QUIET + u32::from(MISSES) * (ANSWER + GRACE) < SILENCE);
         assert!(ANSWER_EVERY * 2 <= GRACE);
+        // The repeats of Left are all sent before a peer that missed them
+        // would ask.
+        assert!(RETELL_EVERY * (u32::from(RETELL) + 1) < QUIET);
     }
 }

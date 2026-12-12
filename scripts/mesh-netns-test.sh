@@ -1014,7 +1014,9 @@ echo "== kernel WireGuard on a jumbo-frame direct path (scripts/mesh-wireguard-n
 "$here/mesh-wireguard-netns-test.sh" "$bin" | tee "$work/wireguard.out" || true
 read -r wg_passed wg_failed < <(sed -n 's/^\([0-9]*\) passed, \([0-9]*\) failed$/\1 \2/p' "$work/wireguard.out" | tail -1) ||
     wg_passed=0 wg_failed=1
-grep -q '^SKIP' "$work/wireguard.out" && wg_failed=0
+# Only a host without the module skips it whole; a check it skips within
+# leaves its failures counted.
+grep -q '^SKIP  the wireguard module is not loaded' "$work/wireguard.out" && wg_failed=0
 passed=$((passed + ${wg_passed:-0}))
 failed=$((failed + ${wg_failed:-1}))
 

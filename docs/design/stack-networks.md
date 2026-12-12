@@ -467,7 +467,13 @@ In detail:
     into WireGuard, which only a completed handshake does, and it holds a
     pair off for at most 30 s, and for all 30 s when the peer took it out
     the same way within the last 30 s, so that a peer cannot make the
-    host's routes churn.
+    host's routes churn. A host that leaves and holds the pair off sends
+    it again at each look for a second, ten in all, which a peer that left
+    already ignores: while iroh holds more than one path to the peer's
+    one address, all of them available, noq drops the datagrams it has
+    queued whenever it next sends on another, which in the netns harness
+    lost 5 of 53 signals sent then (and none of 25 sent over one path),
+    `left` among them, leaving the peer to find the pair quiet and ask.
   - `ask <nonce>`: sent once the peer has sent nothing over WireGuard for
     3 s. The peer has WireGuard send a keepalive at once and answers
     `proven <nonce>`, or, with no WireGuard peer for the host, `left`.
@@ -734,7 +740,14 @@ the peer's paths and leaves the hosts' connection alone.
 
 - A probe is a connection under its own ALPN, `arsonist/mesh-check/1`. The
   peer exchanges hellos on it, so that the network's agreement is compared
-  afresh, holds it until the checker closes it, and never installs it.
+  afresh, holds it until the checker closes it, and never installs it. The
+  checker closes it only once the peer has acknowledged the whole of the
+  checker's hello, waiting at most as long as for the peer's own: closed
+  as soon as the checker has the peer's hello, a packet of its own not yet
+  sent or lost leaves the peer's read failing at the close, which in the
+  netns harness was a fifth of all probes. QUIC keeps what the peer has
+  acknowledged readable after the close, and the acknowledgement is the
+  transport's, so a peer of an older version is waited for no differently.
 - For each other host the configuration's network lists, the mesh
   connects (10 s), exchanges hellos (5 s) and waits up to 5 s for a direct
   path when it first has a relay one, then reports a direct path with the

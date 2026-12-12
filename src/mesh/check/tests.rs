@@ -1,6 +1,7 @@
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 
 use iroh::{EndpointId, RelayMode, SecretKey};
+use tokio::sync::mpsc;
 
 use super::*;
 use crate::mesh::endpoint::{self, Membership, Options};
@@ -35,19 +36,49 @@ fn hello(networks: &[(&str, u8)]) -> Hello {
     }
 }
 
-/// Answers every probe on `ep` with `ours`, as a peer's mesh does.
-fn answering(ep: &Endpoint, ours: Hello) {
+/// Answers every probe on `ep` with `ours`, as a peer's mesh does; each
+/// answer's outcome comes on the returned channel.
+fn answering(ep: &Endpoint, ours: Hello) -> mpsc::UnboundedReceiver<Result<()>> {
+    let (answered, answers) = mpsc::unbounded_channel();
     let ep = ep.clone();
     tokio::spawn(async move {
         while let Some(incoming) = ep.accept().await {
-            let ours = ours.clone();
+            let (ours, answered) = (ours.clone(), answered.clone());
             tokio::spawn(async move {
                 if let Ok(conn) = incoming.await {
-                    let _ = answer(conn, ours).await;
+                    let _ = answered.send(answer(conn, ours).await);
                 }
             });
         }
     });
+    answers
+}
+
+/// A UDP relay to `to`, at the address it returns, that drops the QUIC
+/// packets with a short header from its client for `hold` after the first:
+/// what the client sends once its handshake is done, its hello among them,
+/// while the handshake itself goes through.
+async fn lossy(to: SocketAddr, hold: Duration) -> SocketAddr {
+    let socket = tokio::net::UdpSocket::bind(loopback()).await.unwrap();
+    let at = socket.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut buf, mut client, mut first) = (vec![0; 65_536], None, None);
+        while let Ok((n, from)) = socket.recv_from(&mut buf).await {
+            let short = buf[0] & 0x80 == 0;
+            let dest = if from == to {
+                client
+            } else if short && first.get_or_insert_with(Instant::now).elapsed() < hold {
+                None
+            } else {
+                client = Some(from);
+                Some(to)
+            };
+            if let Some(dest) = dest {
+                let _ = socket.send_to(&buf[..n], dest).await;
+            }
+        }
+    });
+    at
 }
 
 fn at(ep: &Endpoint) -> EndpointAddr {
@@ -76,6 +107,32 @@ async fn a_reachable_peer_gives_a_direct_path() {
     assert_eq!(path.remote, eb.bound_sockets()[0].to_string());
     assert!(path.rtt_ms >= 0.0);
     assert_eq!(result(&probed), "direct");
+    for e in [ea, eb] {
+        e.close().await;
+    }
+}
+
+// [spec:ars:req:mesh.check/test]
+#[tokio::test]
+async fn the_peer_reads_the_hello_before_the_close() {
+    let (a, b) = (SecretKey::generate(), SecretKey::generate());
+    let (ea, eb) = (
+        bind(a.clone(), vec![b.public()]).await,
+        bind(b, vec![a.public()]).await,
+    );
+    let mut answers = answering(&eb, hello(&[("fdb", 1)]));
+    // The prober's hello is lost until the relay lets it through, while the
+    // peer's arrives at once.
+    let relay = lossy(eb.bound_sockets()[0], Duration::from_millis(300)).await;
+    let addr = EndpointAddr::new(eb.id()).with_ip_addr(relay);
+    let probed = probe(&ea, addr, &hello(&[("fdb", 1)]), "fdb", &QUICK).await;
+    assert_eq!((result(&probed), &probed.1), ("direct", &None));
+    let answered = tokio::time::timeout(Duration::from_secs(10), answers.recv()).await;
+    let answered = answered.expect("the peer answered").unwrap();
+    assert!(
+        answered.is_ok(),
+        "the peer's side of the probe: {answered:?}"
+    );
     for e in [ea, eb] {
         e.close().await;
     }

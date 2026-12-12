@@ -25,7 +25,7 @@ use anyhow::Result;
 use super::directory;
 use super::hello::WireGuard;
 use super::link::IrohLink;
-use super::liveness::{ANSWER_EVERY, MISSES, Probe, Signal, Step};
+use super::liveness::{ANSWER_EVERY, MISSES, Probe, Retell, Signal, Step};
 use super::peers::Peers;
 use super::reverse_path;
 use super::wireguard::netlink::{self, PeerConfig};
@@ -384,6 +384,8 @@ struct Pair {
     /// and last left WireGuard because the peer said it had.
     answered_at: Option<Instant>,
     left_at: Option<Instant>,
+    /// The repeats of the `Left` this host sent when it left WireGuard.
+    retell: Retell,
 }
 
 /// A peer's connection, and its WireGuard if it has one.
@@ -409,6 +411,7 @@ impl Switch {
                 unlisted: false,
                 answered_at: None,
                 left_at: None,
+                retell: Retell::default(),
             })
             .collect();
         let mut unread = String::new();
@@ -471,12 +474,16 @@ impl Switch {
             let before = pair.state;
             let (state, action) = next(before, path, heard, told, now);
             pair.state = state;
+            if pair.retell.due(matches!(state, State::HeldOff { .. }), now) {
+                signal(&current[peer], Signal::Left(hold_of(state, now)));
+            }
             match action {
                 Action::Fallback(Why::Left) => pair.left_at = Some(now),
                 // Sent before `apply` moves the routes, so that it leaves
                 // ahead of the carriage's packets for the peer.
                 Action::Fallback(_) if pair.setup.is_some() => {
-                    signal(&current[peer], Signal::Left(hold_of(state, now)))
+                    signal(&current[peer], Signal::Left(hold_of(state, now)));
+                    pair.retell.start(now);
                 }
                 _ => {}
             }
@@ -710,6 +717,7 @@ impl Switch {
         self.failed(peer, pair, why);
         if configured {
             signal(current, Signal::Left(RETRY));
+            pair.retell.start(now);
         }
     }
 

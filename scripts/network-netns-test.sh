@@ -235,11 +235,17 @@ in_ns "$remote" ip route add default dev arsmesh0 src 10.77.0.17
 arsonist() { "$bin" --config "$work/config.toml" "$@"; }
 arsonist network up
 arsonist stack network up
+nft list ruleset >"$work/ruleset.nft"
+# restore: loads the tables whole again, as they were before the mutations,
+# and fails, saying so, if they are not.
 restore() {
     arsonist network up >/dev/null 2>&1
     arsonist stack network up >/dev/null 2>&1
+    if ! nft list ruleset | cmp -s - "$work/ruleset.nft"; then
+        failed=$((failed + 1))
+        say FAIL "the tables did not load as they were before"
+    fi
 }
-nft list ruleset >"$work/ruleset.nft"
 
 host=$$
 serve() {
@@ -456,28 +462,41 @@ check reach "$server" "server -> fdb:4500 once stack network up routes it again"
 echo "$passed passed, $failed failed"
 [ -n "${NETWORK_NETNS_DUMP:-}" ] && nft -a list ruleset >"$NETWORK_NETNS_DUMP"
 
+# rules SPEC: the handles of the rules SPEC names: FAMILY TABLE CHAIN::TEXT,
+# the rules of that chain whose listing contains TEXT.
+rules() {
+    # shellcheck disable=SC2086
+    nft -a list chain ${1%%::*} | grep -F -- "${1#*::}" | sed -n 's/.* # handle \([0-9]*\)$/\1/p'
+}
+# names SPEC: fails, saying so, unless SPEC names a rule of the loaded tables.
+names() {
+    [ -n "$(rules "$1")" ] || {
+        echo "no rule of ${1%%::*} contains: ${1#*::}"
+        return 1
+    }
+}
 # without SPEC...: deletes, from the loaded tables, every rule each SPEC
-# names: FAMILY TABLE CHAIN::TEXT, the rules of that chain whose listing
-# contains TEXT. Fails unless each SPEC names at least one.
+# names. Fails unless each SPEC names at least one and the ruleset changed:
+# a SPEC written for a listing that has since changed names nothing, and
+# would leave the check it guards passing for no reason.
 without() {
-    local spec location text handles handle
+    local spec handle before
+    before=$(nft list ruleset)
     for spec in "$@"; do
-        location=${spec%%::*}
-        text=${spec#*::}
-        # shellcheck disable=SC2086
-        handles=$(nft -a list chain $location | grep -F -- "$text" | sed -n 's/.* # handle \([0-9]*\)$/\1/p')
-        if [ -z "$handles" ]; then
-            echo "no rule of $location contains: $text"
-            return 1
-        fi
-        for handle in $handles; do
+        names "$spec" || return 1
+        for handle in $(rules "$spec"); do
             # shellcheck disable=SC2086
-            nft delete rule $location handle "$handle"
+            nft delete rule ${spec%%::*} handle "$handle" || return 1
         done
     done
+    if [ "$(nft list ruleset)" = "$before" ]; then
+        echo "deleting the rules they name changed nothing"
+        return 1
+    fi
 }
 killed=0
 alive=0
+hollow=0
 # mutant DESCRIPTION SPEC... -- CHECK...: CHECK must fail without the rules
 # the SPECs name. The tables are loaded whole again after.
 mutant() {
@@ -488,7 +507,10 @@ mutant() {
         shift
     done
     shift
-    if out=$(without "${specs[@]}") && ! out=$("$@" 2>&1); then
+    if ! out=$(without "${specs[@]}"); then
+        hollow=$((hollow + 1))
+        say HOLLOW "without $what: $(tail -1 <<<"$out")"
+    elif ! out=$("$@" 2>&1); then
         killed=$((killed + 1))
         say GONE "without $what: $(tail -1 <<<"$out")"
     else
@@ -510,7 +532,10 @@ layers() {
     mutant "$what (all ${#specs[@]} layers)" "${specs[@]}" -- "$@"
     for i in "${!specs[@]}"; do
         local others=("${specs[@]:0:i}" "${specs[@]:i+1}")
-        if out=$(without "${others[@]}") && out=$("$@" 2>&1); then
+        if ! out=$(names "${specs[i]}") || ! out=$(without "${others[@]}"); then
+            hollow=$((hollow + 1))
+            say HOLLOW "$what with only ${specs[i]#*::}: $(tail -1 <<<"$out")"
+        elif out=$("$@" 2>&1); then
             killed=$((killed + 1))
             say HOLDS "$what with only ${specs[i]#*::}"
         else
@@ -524,16 +549,18 @@ layers() {
 st="ip arsonist_stacks"
 slots="ip arsonist"
 all="{ 10.77.0.0/24, 10.79.0.0/24 }"
+# The mesh's devices, as nft lists the set the rules name them by.
+mesh='{ "arswg0", "arsmesh0" }'
 echo "== each rule a check depends on"
 mutant "server's link to fdb" "$st network_links::ip saddr 10.77.0.2 ip daddr 10.77.0.1 tcp dport" \
     -- reach "$server" "server -> fdb:4500/tcp" 10.77.0.2 tcp 10.77.0.1 4500
 mutant "server's UDP link to fdb" "$st network_links::ip saddr 10.77.0.2 ip daddr 10.77.0.1 udp dport" \
     -- reach "$server" "server -> fdb:4500/udp" 10.77.0.2 udp 10.77.0.1 4500
 mutant "fdb's served TCP port, for a member on this host" \
-    "$st network_serve::ip daddr 10.77.0.1 iifname { \"arsvc1\", \"arsmesh0\" } ip saddr 10.77.0.0/24 tcp dport 4500" \
+    "$st network_serve::ip daddr 10.77.0.1 iifname { \"arswg0\", \"arsvc1\", \"arsmesh0\" } ip saddr 10.77.0.0/24 tcp dport 4500" \
     -- reach "$server" "server -> fdb:4500/tcp" 10.77.0.2 tcp 10.77.0.1 4500
 mutant "fdb's served TCP port, for a member through the mesh" \
-    "$st network_serve::ip daddr 10.77.0.1 iifname { \"arsvc1\", \"arsmesh0\" } ip saddr 10.77.0.0/24 tcp dport 4500" \
+    "$st network_serve::ip daddr 10.77.0.1 iifname { \"arswg0\", \"arsvc1\", \"arsmesh0\" } ip saddr 10.77.0.0/24 tcp dport 4500" \
     -- reach "$remote" "fdb-3.arson-2 -> fdb:4500/tcp" 10.77.0.17 tcp 10.77.0.1 4500
 mutant "fdb's link to server" "$st network_links::ip saddr 10.77.0.1 ip daddr 10.77.0.2 tcp dport 8080" \
     -- reach "$fdb" "fdb -> server:8080/tcp" 10.77.0.1 tcp 10.77.0.2 8080
@@ -562,17 +589,17 @@ layers "a member's spoofed source into another's flow" \
     -- injected
 layers "arson-2 sending as this host's member" \
     "$st forward::fib saddr oifname != {" \
-    "$st forward::iifname \"arsmesh0\" ip saddr {" \
+    "$st forward::iifname $mesh ip saddr {" \
     -- spoofing "$remote" 10.77.0.2 \
     dropped "$remote" "arson-2 as server -> fdb:4500/udp" fdb "udp 4500 from 10.77.0.2" \
     udp 10.77.0.1 4500 --source 10.77.0.2
 layers "the mesh to the internet" \
-    "$st forward::iifname \"arsmesh0\" oifname != \"arsvc*\" drop" \
-    "$st forward::iifname \"arsmesh0\" ip daddr != {" \
+    "$st forward::iifname $mesh oifname != \"arsvc*\" drop" \
+    "$st forward::iifname $mesh ip daddr != {" \
     "$st forward::ip saddr $all oifname != \"arsvc*\"" \
     "$st forward::ip saddr 10.77.0.0/24 ip daddr != 10.77.0.0/24 drop" \
     "$st forward::ip saddr $all drop" \
-    "$st forward::iifname \"arsmesh0\" drop" \
+    "$st forward::iifname $mesh drop" \
     -- dropped "$remote" "fdb-3.arson-2 -> internet:7777/udp" inet "udp 7777 from 10.77.0.17" \
     udp 12.0.0.1 7777
 layers "a member's network address to the internet" \
@@ -605,20 +632,20 @@ layers "a slot to a member" \
     "$st forward::oifname \"arsvc*\" drop" \
     -- dropped "$slot" "slot -> fdb:4500/udp" fdb "udp 4500 from 172.30.0.2" udp 10.77.0.1 4500
 layers "a slot to the mesh" \
-    "$slots forward::iifname \"arsonist*\" oifname \"arsmesh0\" drop" \
+    "$slots forward::iifname \"arsonist*\" oifname $mesh drop" \
     "$slots forward::iifname \"arsonist*\" ip daddr $all drop" \
     "$slots forward::iifname \"arsonist*\" oifname != \"vmbr0\" drop" \
     "$slots forward::iifname \"arsonist*\" meta mark" \
-    "$st forward::oifname \"arsmesh0\" iifname != \"arsvc*\" drop" \
-    "$st forward::oifname \"arsmesh0\" ip saddr != {" \
+    "$st forward::oifname $mesh iifname != \"arsvc*\" drop" \
+    "$st forward::oifname $mesh ip saddr != {" \
     "$st forward::ip daddr $all iifname != \"arsvc*\"" \
     "$st forward::ip daddr 10.77.0.0/24 ip saddr != 10.77.0.0/24 drop" \
     "$st forward::ip daddr $all drop" \
-    "$st forward::oifname \"arsmesh0\" drop" \
+    "$st forward::oifname $mesh drop" \
     -- not_through_mesh "a slot" "^out 172\.30\.0\.2 " \
     blocked "$slot" "slot -> fdb-3.arson-2:4500/udp" udp 10.77.0.17 4500
 layers "the mesh to the host" \
-    "$st input::iifname \"arsmesh0\" drop" \
+    "$st input::iifname $mesh drop" \
     "$st input::ip saddr $all drop" \
     -- blocked "$remote" "fdb-3.arson-2 -> host:7000" tcp 11.0.0.1 7000
 layers "a member's network address to the host" \
@@ -626,7 +653,7 @@ layers "a member's network address to the host" \
     "$st input::iifname \"arsvc*\" drop" \
     -- blocked "$fdb" "fdb as 10.77.0.1 -> its tap's host address:7000" tcp 172.31.0.1 7000 --source 10.77.0.1
 
-echo "$passed passed, $failed failed; $killed mutants failed their check or layers held, $alive did not"
+echo "$passed passed, $failed failed; $killed mutants failed their check or layers held, $alive did not, $hollow named no rule"
 echo "the loaded ruleset was:"
 cat "$work/ruleset.nft"
-[ "$failed" = 0 ] && [ "$alive" = 0 ]
+[ "$failed" = 0 ] && [ "$alive" = 0 ] && [ "$hollow" = 0 ]
