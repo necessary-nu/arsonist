@@ -239,6 +239,7 @@ derived_priorities (
     {id arrowslit.acceptance, priority 7, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.agent-pipe-acl, priority 2, derived_at 2026-12-12T13:50:32.077616747Z}
     {id arrowslit.child-layer-import, priority 1, derived_at 2026-12-10T12:19:14.416842343Z}
+    {id arrowslit.confinement-wording, priority 2, derived_at 2026-12-12T15:08:29.741347517Z}
     {id arrowslit.container-files, priority 0, derived_at 2026-12-10T19:04:07.500799635Z}
     {id arrowslit.container-live, priority 12, derived_at 2026-12-08T18:15:46.804096833Z}
     {id arrowslit.docs, priority 13, derived_at 2026-12-08T18:24:10.06104016Z}

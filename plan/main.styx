@@ -2109,7 +2109,6 @@ children (
                         [spec:ars:req:arrowslit.host.compatibility]
                         [spec:ars:req:arrowslit.executor.config]
                         [spec:ars:req:arrowslit.executor.process]
-                        [spec:ars:req:arrowslit.confinement.identity]
                     )
                 }
                 deps (arrowslit.portability)
@@ -2751,6 +2750,24 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "From arrowslit.state-dir-acl (cca4c7b): a Windows container layer's Files and UtilityVM\\Files trees keep the image's own DACLs (Users may create folders in Files and files in Files\\ProgramData; UtilityVM\\Files\\EFI grants Authenticated Users modify). Local users bypass traverse checking and the paths are predictable, so the state directory's protected DACL does not cover them: a temporary Users-only account planted a folder and a file by full path, and both appeared in a container's C:\\. The layer DACLs cannot simply be tightened, because containers use them for their own access checks and BUILTIN\\Users is the same SID inside and outside. Brendan approved (2026-12-12) an investigation before choosing a design. Questions: (1) Can a VM worker process (NT VIRTUAL MACHINE\\<id>, a sibling container's utility VM worker, or a VM's vmwp) write into a layer's Files or UtilityVM\\Files, e.g. through Authenticated Users on EFI? Test with the workers' own tokens as b865c2d did. If yes, a compromised VM could tamper with every container from that image or every utility VM, which makes this urgent. (2) Can layers be kept where unprivileged local users cannot reach them while containers still see the image's own DACLs: e.g. a VHDX only Arsonist attaches (mounted without a drive letter or under a protected mount point; check whether volume device and mount point ACLs stop a local user who knows the volume GUID), or another place HCS (vSMB for Hyper-V isolation, wcifs for process isolation) accepts. (3) Any other cheap option, e.g. tightening only directories containers never need to write and measuring what breaks. Output: a written finding in docs/design (the Windows design doc) with evidence and a recommendation for Brendan; no product change in this node."
+                    }
+                )
+            }
+
+            {
+                id arrowslit.confinement-wording
+                title "State the confinement rule as HCS and the host directories allow"
+                kind @docs
+                implements {
+                    main ([spec:ars:req:arrowslit.confinement.identity])
+                }
+                deps (arrowslit.state-dir-acl)
+                log (
+                    {
+                        at 2026-12-12T15:05:30.18951893Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "Brendan approved (2026-12-12) moving arrowslit.confinement.identity to version 1 with the wording the lead drafted: a container's worker runs under the account HCS assigns to its utility VM at create, not the boot's VM ID; the state directory and the default configuration directory are kept under a protected DACL for SYSTEM and Administrators only, and Arsonist refuses to use either while it grants anyone else (implemented in cca4c7b); the boot's directory and disks grant only Arsonist and the boot's VM account; the one exception is a container's sandbox VHDX while HCS creates the container, when HCS requires any VM worker may open it, and Arsonist removes that access as soon as create returns (b865c2d). The rule moves here from arrowslit.executor so the bump does not mark that node stale; the code annotations move to +1 in the same commit."
                     }
                 )
             }
