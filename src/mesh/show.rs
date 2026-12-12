@@ -276,6 +276,7 @@ mod tests {
             id: "a1".repeat(32),
             device_mtu: 1414,
             uso: true,
+            wireguard: Default::default(),
             tally: Arc::default(),
             peers: vec![peer("arson-2", "b2"), peer("arson-4", "d4")],
         };

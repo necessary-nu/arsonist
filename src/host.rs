@@ -122,6 +122,12 @@ pub fn setup(config_path: &Path, init: Option<&Path>) -> Result<()> {
     {
         check_windows_kvm_prerequisites(&config)?;
     }
+    #[cfg(target_os = "linux")]
+    if let Ok(config) = Config::load(config_path)
+        && config.mesh.is_some()
+    {
+        crate::mesh::wireguard::report_setup();
+    }
     #[cfg(target_os = "macos")]
     if let Ok(config) = Config::load(config_path)
         && config.backend == Backend::Crabapple

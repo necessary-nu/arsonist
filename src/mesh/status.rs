@@ -144,6 +144,9 @@ pub struct Connection {
     pub state: &'static str,
     /// "direct" or "relay".
     pub path: Option<&'static str>,
+    /// What carries the pair's packets: "carriage" or "wireguard".
+    // [spec:ars:req:network.wireguard]
+    pub link: Option<&'static str>,
     /// The peer's address, or the relay's URL.
     pub remote: Option<String>,
     pub rtt_ms: Option<f64>,
@@ -187,12 +190,27 @@ struct PeerReport {
     dropped: Vec<(String, u64)>,
 }
 
+/// The host's kernel WireGuard: its device's port and MTU, or why it has
+/// none.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct WireGuardStatus {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+}
+
 #[derive(Serialize)]
 struct Report<'a> {
     host: &'a str,
     id: &'a str,
     device_mtu: u32,
     uso: bool,
+    wireguard: &'a WireGuardStatus,
     peers: Vec<PeerReport>,
     dropped: Vec<(String, u64)>,
 }
@@ -203,6 +221,7 @@ pub struct Status {
     pub id: String,
     pub device_mtu: u32,
     pub uso: bool,
+    pub wireguard: WireGuardStatus,
     /// Drops that belong to no peer.
     pub tally: Arc<Tally>,
     pub peers: Vec<PeerStatus>,
@@ -232,6 +251,7 @@ impl Status {
             id: &self.id,
             device_mtu: self.device_mtu,
             uso: self.uso,
+            wireguard: &self.wireguard,
             peers,
             dropped: self.tally.report(),
         };

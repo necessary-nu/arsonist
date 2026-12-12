@@ -4,10 +4,15 @@
   mesh-netns-probe.py serve NAME SPEC...
       SPEC is tcp:PORT or udp:PORT. Logs "NAME PROTO PORT from PEER len N
       tag TAG" for each message (TAG: its first word) and answers
-      "NAME saw PEER".
+      "NAME saw PEER". sink:PORT takes TCP connections and discards what
+      they carry.
+
+  mesh-netns-probe.py bulk HOST PORT [--seconds S] [--streams N]
+      Sends as much as it can to a sink over N TCP connections for S
+      seconds and prints the goodput in Gbit/s.
 
   mesh-netns-probe.py send PROTO HOST PORT [--size N] [--df | --no-df]
-                      [--tag TAG] [--timeout S]
+                      [--tag TAG] [--timeout S] [--from ADDRESS]
       Sends one message of N bytes starting with TAG (for TCP, after
       connecting) and prints the first of:
         saw PEER                       the listener's answer
@@ -72,10 +77,47 @@ def serve_udp(name, port):
             pass
 
 
+def serve_sink(_name, port):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("0.0.0.0", port))
+    sock.listen(64)
+    while True:
+        conn, _ = sock.accept()
+        threading.Thread(target=drain, args=(conn,), daemon=True).start()
+
+
+def drain(conn):
+    buf = bytearray(1 << 20)
+    with conn:
+        while conn.recv_into(buf):
+            pass
+
+
+def bulk(args):
+    stop = time.monotonic() + args.seconds
+    sent = [0] * args.streams
+
+    def stream(i):
+        sock = socket.create_connection((args.host, args.port), timeout=5)
+        data = memoryview(bytearray(1 << 20))
+        with sock:
+            while time.monotonic() < stop:
+                sent[i] += sock.send(data)
+
+    start = time.monotonic()
+    threads = [threading.Thread(target=stream, args=(i,)) for i in range(args.streams)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    print(f"{sum(sent) * 8 / (time.monotonic() - start) / 1e9:.2f}")
+
+
 def serve(name, specs):
     for spec in specs:
         proto, port = spec.split(":")
-        target = serve_tcp if proto == "tcp" else serve_udp
+        target = {"tcp": serve_tcp, "udp": serve_udp, "sink": serve_sink}[proto]
         threading.Thread(target=target, args=(name, int(port)), daemon=True).start()
     log(f"{name} listening")
     while True:
@@ -104,6 +146,8 @@ def send(args):
     raw = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
     kind = socket.SOCK_STREAM if args.proto == "tcp" else socket.SOCK_DGRAM
     sock = socket.socket(socket.AF_INET, kind)
+    if args.source:
+        sock.bind((args.source, 0))
     if args.df is not None:
         mode = IP_PMTUDISC_DO if args.df else IP_PMTUDISC_DONT
         sock.setsockopt(socket.IPPROTO_IP, IP_MTU_DISCOVER, mode)
@@ -160,6 +204,14 @@ def send(args):
 def main():
     if len(sys.argv) > 2 and sys.argv[1] == "serve":
         serve(sys.argv[2], sys.argv[3:])
+    if len(sys.argv) > 1 and sys.argv[1] == "bulk":
+        parser = argparse.ArgumentParser()
+        parser.add_argument("command", choices=["bulk"])
+        parser.add_argument("host")
+        parser.add_argument("port", type=int)
+        parser.add_argument("--seconds", type=float, default=8)
+        parser.add_argument("--streams", type=int, default=1)
+        return bulk(parser.parse_args())
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["send"])
     parser.add_argument("proto", choices=["tcp", "udp"])
@@ -170,6 +222,7 @@ def main():
     parser.add_argument("--no-df", dest="df", action="store_false")
     parser.add_argument("--tag", default="probe")
     parser.add_argument("--timeout", type=float, default=2.0)
+    parser.add_argument("--from", dest="source")
     send(parser.parse_args())
 
 

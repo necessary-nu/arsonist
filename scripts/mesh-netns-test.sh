@@ -5,8 +5,11 @@
 # member VM, and checks what the mesh carries, refuses and answers, what
 # each host learns of the others' members, and what `mesh status` and
 # `mesh check` report. A rogue peer (examples/mesh_rogue.rs) sends and
-# announces what a well-behaved mesh never would. Needs no root: unshare, nsenter, iproute2, nft, flock and
-# Python 3.12 or later, as an ordinary user.
+# announces what a well-behaved mesh never would. Then
+# scripts/mesh-wireguard-netns-test.sh checks kernel WireGuard on a
+# jumbo-frame path of its own. Needs no root: unshare, nsenter, iproute2,
+# nft, flock and Python 3.12 or later, as an ordinary user, and for
+# WireGuard the wireguard module already loaded.
 #
 #   scripts/mesh-netns-test.sh [path/to/arsonist [path/to/mesh_rogue]]
 #
@@ -438,8 +441,8 @@ check expect "arsmesh0 has the route MTU" "mtu 1414" in_ns "$h1" ip link show ar
 offloads() { in_ns "$h1" ethtool -k arsmesh0 | grep -E '^(tcp-segmentation-offload|tx-udp-segmentation|tx-checksumming):' | tr -s '\n ' ' '; }
 check expect "and TCP and UDP segmentation offload with checksums" \
     "tx-checksumming: on .*tcp-segmentation-offload: on .*tx-udp-segmentation: on" offloads
-check expect "stack network down refuses while arsmesh0 exists" "mesh's device still exist" \
-    arsonist 1 stack network down
+check expect "stack network down refuses while arsmesh0 and arswg0 exist" \
+    "mesh's devices still exist \(.*arsmesh0, arswg0" arsonist 1 stack network down
 
 # [spec:ars:req:mesh.membership/test]
 # [spec:ars:req:network.agreement/test]
@@ -451,6 +454,18 @@ check soon "h3 connected to h1" 20 connected 3 arson-1
 check expect "with no relays listed, h1's path to h2 is direct" '^"direct"$' peer_field 1 arson-2 path
 check expect "and to h3" '^"direct"$' peer_field 1 arson-3 path
 check expect "h1 and h2 carry fdb" '^\["fdb"\]$' peer_field 1 arson-2 carried
+# [spec:ars:req:network.wireguard/test]
+if [ -e /sys/module/wireguard ]; then
+    check expect "both have kernel WireGuard, arswg0 at the uplink's MTU less 80" "^1420$" \
+        in_ns "$h1" cat /sys/class/net/arswg0/mtu
+    on_carriage() { [ "$(peer_field 1 arson-2 link)" = '"carriage"' ]; }
+    wg_peers() {
+        in_ns "$h1" python3 -I "$here/mesh-netns-wg.py" show |
+            python3 -c 'import json,sys; print(json.load(sys.stdin)["peers"])'
+    }
+    check soon "but on their 1500-byte LAN the pair stays on the carriage" 20 on_carriage
+    check expect "with no WireGuard peer configured" '^\[\]$' wg_peers
+fi
 check expect "h1 and h3 carry fdb only" '^\["fdb"\]$' peer_field 1 arson-3 carried
 check expect "h1 refuses spare with h3 and reports it" 'spare.*differently' peer_field 1 arson-3 refused
 check expect "h3 refuses it too" 'spare.*differently' peer_field 3 arson-1 refused
@@ -527,6 +542,9 @@ check expect "and arson-4, which no mesh runs, disconnected" "^arson-4 [0-9a-f]{
 check expect "the networks carried and refused with arson-3, and why" \
     "networks   carries fdb; refuses spare: the two hosts define it differently" status_line 1 arson-3 networks
 check expect "how many members h1's directory holds of arson-3" "directory  fdb 1$" status_line 1 arson-3 directory
+# [spec:ars:req:network.wireguard/test]
+check expect "and what carries its packets: on 1500-byte paths, the carriage" "link +carriage$" \
+    status_line 1 arson-3 link
 check expect "and h2's of the rogue, from what it accepted" "directory  fdb 1$" status_line 2 arson-4 directory
 status_json() {
     arsonist "$1" mesh status --json | python3 -c "
@@ -574,7 +592,7 @@ check expect "a host the running mesh's [mesh.hosts] does not list: why neither"
     "^  arson-5  neither: the running mesh's \[mesh.hosts\] does not list it" pair_line 1 fdb arson-5
 mv "$work/h1.toml.running" "$work/h1.toml"
 
-# [spec:ars:req:network.carriage/test]
+# [spec:ars:req:network.carriage+1/test]
 echo "== network.carriage"
 check expect "u1 -> u2 over TCP" "^u2 saw 10.77.0.2$" send 1 tcp 10.77.0.18 4500 --tag carried
 check expect "u2 -> u1 over UDP" "^u1 saw 10.77.0.18$" send 2 udp 10.77.0.2 4500 --tag carried
@@ -875,11 +893,20 @@ check soon "h3 is back as it was" 20 connected 1 arson-3
 echo "== cleanup"
 for n in 1 2 3; do stop_mesh "$n"; done
 check expect "the device goes with the mesh" "does not exist" in_ns "$h1" ip link show arsmesh0
+check expect "and so does arswg0" "does not exist" in_ns "$h1" ip link show arswg0
 check expect "and so does the status file" "^gone$" sh -c "[ -e '$work/h1/state/mesh/status.json' ] || echo gone"
 check expect "and the control socket" "^gone$" sh -c "[ -e '$work/h1/state/mesh/control.sock' ] || echo gone"
 check expect "mesh status says the mesh is not running" "the mesh is not running" arsonist 1 mesh status
 check expect "and so does mesh check" "the mesh is not running" arsonist 1 mesh check fdb
 check expect "but not the directory" "^10.77.0.34 $served$" entry 1 arson-3 fdb u3.arson-3
+
+echo "== kernel WireGuard on a jumbo-frame direct path (scripts/mesh-wireguard-netns-test.sh)"
+"$here/mesh-wireguard-netns-test.sh" "$bin" | tee "$work/wireguard.out" || true
+read -r wg_passed wg_failed < <(sed -n 's/^\([0-9]*\) passed, \([0-9]*\) failed$/\1 \2/p' "$work/wireguard.out" | tail -1) ||
+    wg_passed=0 wg_failed=1
+grep -q '^SKIP' "$work/wireguard.out" && wg_failed=0
+passed=$((passed + ${wg_passed:-0}))
+failed=$((failed + ${wg_failed:-1}))
 
 echo "$passed passed, $failed failed"
 if [ "$failed" != 0 ] || [ -n "${MESH_NETNS_LOGS:-}" ]; then

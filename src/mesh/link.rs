@@ -2,13 +2,15 @@
 //! peer host: the carriage asks a [`PeerLink`] which path it has and hands
 //! it packets; how they travel, and how received ones reach
 //! [`super::carriage::Carriage::deliver`], is the link's business. An iroh
-//! connection is one kind of link; kernel WireGuard on a direct path
-//! could be another.
+//! connection is one kind of link; kernel WireGuard on a jumbo-frame
+//! direct path is the other.
 
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, RwLock};
 
 use bytes::Bytes;
+use iroh::TransportAddr;
 use iroh::endpoint::{Connection, SendDatagramError};
 
 use super::status::{Reason, Tally};
@@ -42,6 +44,10 @@ pub trait PeerLink: Send + Sync {
     /// Sends `packets`, none larger than [`Self::max_packet`], never
     /// waiting for room; returns how many it could not send.
     fn send(&self, packets: &[Bytes]) -> usize;
+    /// What carries the pair's packets, as the status file names it.
+    fn name(&self) -> &'static str {
+        "carriage"
+    }
 }
 
 /// Why a packet's owning host has no usable path for it.
@@ -86,6 +92,10 @@ impl Links {
     pub fn set(&self, peer: usize, link: Option<Arc<dyn PeerLink>>) {
         self.slots.write().expect("links lock")[peer] = link;
         self.generation.fetch_add(1, Relaxed);
+    }
+
+    pub fn get(&self, peer: usize) -> Option<Arc<dyn PeerLink>> {
+        self.slots.read().expect("links lock")[peer].clone()
     }
 
     /// Brings `view` up to date if any link changed since it was taken.
@@ -170,9 +180,29 @@ impl IrohLink {
     pub fn carried(&self) -> &[bool] {
         &self.carried
     }
+
+    /// The peer's address on the connection's selected path, and the
+    /// largest UDP payload that path carries, if it is a direct path.
+    // [spec:ars:req:network.wireguard]
+    pub fn direct_path(&self) -> Option<(SocketAddr, u16)> {
+        let paths = self.conn.paths();
+        let path = paths.iter().find(|p| p.is_selected())?;
+        let TransportAddr::Ip(addr) = path.remote_addr() else {
+            return None;
+        };
+        // An IPv4 peer on a dual-stack socket shows as IPv4-mapped; a
+        // link-local IPv6 one keeps its scope.
+        let addr = match addr {
+            SocketAddr::V6(v6) if v6.ip().to_ipv4_mapped().is_some() => {
+                SocketAddr::new(v6.ip().to_canonical(), v6.port())
+            }
+            addr => *addr,
+        };
+        Some((addr, path.stats().current_mtu))
+    }
 }
 
-// [spec:ars:req:network.carriage]
+// [spec:ars:req:network.carriage+1]
 impl PeerLink for IrohLink {
     fn path(&self) -> Option<PathKind> {
         match self.path.load(Relaxed) {
@@ -212,6 +242,36 @@ impl PeerLink for IrohLink {
         self.queued.fetch_add(sent, Relaxed);
         self.tally.sent.fetch_add(sent, Relaxed);
         failed
+    }
+}
+
+/// A peer host whose pair kernel WireGuard carries. Routing takes the
+/// packets for its blocks to `arswg0`, past the carriage; any that reach
+/// the carriage all the same, read from `arsmesh0` before the routes
+/// moved, still leave over the iroh connection.
+// [spec:ars:req:network.carriage+1]
+// [spec:ars:req:network.wireguard]
+pub struct WireGuardLink(pub Arc<IrohLink>);
+
+impl PeerLink for WireGuardLink {
+    fn path(&self) -> Option<PathKind> {
+        self.0.path()
+    }
+
+    fn max_packet(&self) -> Option<usize> {
+        self.0.max_packet()
+    }
+
+    fn carries(&self, network: usize) -> bool {
+        self.0.carries(network)
+    }
+
+    fn send(&self, packets: &[Bytes]) -> usize {
+        self.0.send(packets)
+    }
+
+    fn name(&self) -> &'static str {
+        "wireguard"
     }
 }
 

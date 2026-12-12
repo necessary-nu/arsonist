@@ -181,7 +181,7 @@ env = { BUILDKITE_AGENT_TAGS = "queue=linux" }
 # [mesh]
 # name = "arson-1"                       # this host's name; other hosts list it
 # key_file = "/etc/arsonist/mesh.key"    # created by `arsonist mesh init`
-# port = 7843                            # UDP port for direct paths
+# port = 7843                            # UDP port for direct paths; kernel WireGuard takes the next
 # relays = ["https://relay.example.org"] # self-hosted iroh-relay; none: direct only
 # relay_ca = "/etc/arsonist/relay-ca.pem" # the relays' CA (OpenBao PKI), trusted alone
 # [mesh.hosts]                           # each other host: its EndpointId, as `arsonist mesh id` prints it there

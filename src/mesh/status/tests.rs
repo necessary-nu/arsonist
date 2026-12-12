@@ -8,6 +8,12 @@ fn status() -> Status {
         id: "ab".repeat(32),
         device_mtu: 1414,
         uso: true,
+        wireguard: WireGuardStatus {
+            device: Some("arswg0"),
+            port: Some(7844),
+            mtu: Some(8920),
+            unavailable: None,
+        },
         tally: Arc::default(),
         peers: vec![PeerStatus {
             name: "arson-2".into(),
@@ -41,6 +47,7 @@ fn the_status_file_reports_refused_networks() {
         let mut c = s.peers[0].connection.lock().unwrap();
         c.state = "connected";
         c.path = Some("direct");
+        c.link = Some("wireguard");
         c.agreed(&Agreement {
             carried: vec!["fdb".into()],
             refused: vec![("spare".into(), Disagreement::Differs)],
@@ -88,5 +95,29 @@ fn status_file_is_root_only_with_plain_paths() {
     assert_eq!(
         describe(&TransportAddr::Relay(relay)),
         "https://relay.example.org/"
+    );
+}
+
+// [spec:ars:req:network.wireguard/test]
+#[test]
+fn the_status_file_names_each_peers_link() {
+    let mut s = status();
+    s.peers[0].connection.lock().unwrap().link = Some("wireguard");
+    let v: serde_json::Value = serde_json::from_str(&s.json()).unwrap();
+    assert_eq!(v["peers"][0]["link"], "wireguard");
+    assert_eq!(
+        v["wireguard"],
+        serde_json::json!({"device": "arswg0", "port": 7844, "mtu": 8920})
+    );
+    s.wireguard = WireGuardStatus {
+        unavailable: Some("the wireguard kernel module is not loaded".into()),
+        ..Default::default()
+    };
+    *s.peers[0].connection.lock().unwrap() = Connection::default();
+    let v: serde_json::Value = serde_json::from_str(&s.json()).unwrap();
+    assert_eq!(v["peers"][0]["link"], serde_json::Value::Null);
+    assert_eq!(
+        v["wireguard"],
+        serde_json::json!({"unavailable": "the wireguard kernel module is not loaded"})
     );
 }

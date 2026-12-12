@@ -72,7 +72,7 @@ impl Carriage {
 
     /// Writes into the device what `peer` sent, minus what fails the
     /// receipt checks, given which networks the two carry.
-    // [spec:ars:req:network.carriage]
+    // [spec:ars:req:network.carriage+1]
     // [spec:ars:req:network.throughput]
     pub fn deliver(
         &self,
@@ -162,7 +162,7 @@ impl Outbound<'_> {
             .get_or_insert_with(|| link.map_or((None, None), |l| (l.path(), l.max_packet())))
     }
 
-    // [spec:ars:req:network.carriage]
+    // [spec:ars:req:network.carriage+1]
     // [spec:ars:req:network.transport]
     // [spec:ars:req:network.failure]
     // [spec:ars:req:network.mtu]

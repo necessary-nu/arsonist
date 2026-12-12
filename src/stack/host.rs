@@ -145,7 +145,19 @@ pub fn conflicts(subnet: Subnet, addresses: &[HostAddress], routes: &[HostRoute]
 /// routes to this host's members go to their stack taps.
 pub const MESH_DEVICE: &str = "arsmesh0";
 
-/// What the host has, outside stack taps and the mesh's device, that
+/// The mesh's kernel WireGuard device, which carries the pairs of hosts
+/// on jumbo-frame direct paths. Everything that confines the mesh's device
+/// confines it alike.
+pub const WIREGUARD_DEVICE: &str = "arswg0";
+
+/// The devices that carry networks between hosts.
+pub const MESH_DEVICES: [&str; 2] = [MESH_DEVICE, WIREGUARD_DEVICE];
+
+pub fn is_mesh_device(dev: &str) -> bool {
+    MESH_DEVICES.contains(&dev)
+}
+
+/// What the host has, outside stack taps and the mesh's devices, that
 /// shares addresses with a network's `subnet`.
 // [spec:ars:syn:network.definition]
 pub fn network_conflicts(
@@ -154,7 +166,7 @@ pub fn network_conflicts(
     routes: &[HostRoute],
 ) -> Vec<String> {
     conflicts_outside(subnet, addresses, routes, |dev| {
-        is_stack_tap(dev) || dev == MESH_DEVICE
+        is_stack_tap(dev) || is_mesh_device(dev)
     })
 }
 
@@ -172,7 +184,7 @@ fn host_addresses_and_routes() -> Result<(Vec<HostAddress>, Vec<HostRoute>)> {
 
 /// Refuses each network subnet, given with its field, that overlaps an
 /// IPv4 address or route the host has outside stack taps and the mesh's
-/// device. `stack up` checks the networks a stack joins; the mesh checks
+/// devices. `stack up` checks the networks a stack joins; the mesh checks
 /// every network it carries when it starts.
 // [spec:ars:syn:network.definition]
 pub fn check_networks_unused(subnets: &[(String, Subnet)]) -> Result<()> {
@@ -184,7 +196,7 @@ pub fn check_networks_unused(subnets: &[(String, Subnet)]) -> Result<()> {
         let found = network_conflicts(*subnet, &addresses, &routes);
         if !found.is_empty() {
             bail!(
-                "{field} {subnet} overlaps what the host already has outside stack taps and {MESH_DEVICE}: {}",
+                "{field} {subnet} overlaps what the host already has outside stack taps, {MESH_DEVICE} and {WIREGUARD_DEVICE}: {}",
                 found.join("; ")
             );
         }
@@ -366,7 +378,7 @@ garbage line here
         ));
         let mut routes = parse_routes(ROUTES);
         routes.extend(parse_routes(
-            "10.77.0.16/28 dev arsmesh0 scope link\n10.77.0.1 dev arsvc3 scope link\n",
+            "10.77.0.16/28 dev arsmesh0 scope link metric 20\n10.77.0.16/28 dev arswg0 scope link metric 10 mtu 8920\n10.77.0.1 dev arsvc3 scope link\n",
         ));
         // The network's own routes: to other hosts' blocks through the mesh,
         // and to this host's members through their taps.
@@ -375,7 +387,7 @@ garbage line here
             Vec::<String>::new()
         );
         let found = conflicts(subnet("10.77.0.0/24"), &addresses, &routes);
-        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found.len(), 3, "{found:?}");
         let cases = [
             ("10.99.0.0/24", "route \"unreachable 10.99.0.0/16"),
             ("100.100.0.0/16", "route \"100.64.0.0/10 dev tailscale0"),
@@ -390,10 +402,12 @@ garbage line here
                 "{text}: {expected} in {found:?}"
             );
         }
-        let lookalike = parse_routes("10.77.0.32/28 dev arsmesh01 scope link\n");
+        let lookalikes = parse_routes(
+            "10.77.0.32/28 dev arsmesh01 scope link\n10.77.0.48/28 dev arswg01 scope link\n",
+        );
         assert_eq!(
-            network_conflicts(subnet("10.77.0.0/24"), &[], &lookalike).len(),
-            1
+            network_conflicts(subnet("10.77.0.0/24"), &[], &lookalikes).len(),
+            2
         );
         assert!(check_networks_unused(&[]).is_ok());
     }

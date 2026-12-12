@@ -66,9 +66,11 @@ fn views_follow_link_changes_only_when_they_happen() {
     let link = view.1[1].as_ref().unwrap();
     assert_eq!(link.path(), Some(PathKind::Relay));
     assert!(link.carries(0) && !link.carries(1));
+    assert_eq!(links.get(1).map(|l| l.name()), Some("carriage"));
     links.set(1, None);
     links.refresh(&mut view);
     assert!(view.1[1].is_none());
+    assert!(links.get(1).is_none());
     assert_eq!(PathKind::Direct.name(), "direct");
 }
 

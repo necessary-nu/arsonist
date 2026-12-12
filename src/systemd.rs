@@ -10,6 +10,7 @@ use anyhow::Result;
 use crate::cmd::Cmd;
 use crate::config::{Config, Mesh};
 use crate::info;
+use crate::stack::host::WIREGUARD_DEVICE;
 
 pub const UNIT_DIR: &str = "/etc/systemd/system";
 pub const WANTS_DIR: &str = "/etc/systemd/system/multi-user.target.wants";
@@ -208,6 +209,9 @@ Requires={STACK_NETWORK_UNIT}
 [Service]
 Type=exec
 ExecStart={} --config {} mesh run
+# The mesh takes its WireGuard device away when it stops; a run that was
+# killed leaves it, with routes to the peers' blocks, until this does.
+ExecStopPost=-/bin/sh -c 'ip link show dev {WIREGUARD_DEVICE} >/dev/null 2>&1 && ip link delete dev {WIREGUARD_DEVICE}'
 Restart=on-failure
 RestartSec=5
 # The device, its routes and the stack firewall take CAP_NET_ADMIN, and
@@ -445,6 +449,7 @@ mod tests {
             "Requires=arsonist-stack-network.service",
             "After=network-online.target arsonist-network.service arsonist-stack-network.service",
             "Restart=on-failure",
+            "ExecStopPost=-/bin/sh -c 'ip link show dev arswg0 >/dev/null 2>&1 && ip link delete dev arswg0'",
             "CapabilityBoundingSet=CAP_NET_ADMIN",
             "DevicePolicy=closed",
             "DeviceAllow=/dev/net/tun rw",

@@ -1,7 +1,8 @@
 //! What two hosts tell each other when they connect: which run of the
-//! mesh each is, and the networks each defines with both of them in it,
-//! by name and digest. A network is carried between them only if both
-//! offer it with the same digest.
+//! mesh each is, its WireGuard public key and port if it has kernel
+//! WireGuard, and the networks each defines with both of them in it, by
+//! name and digest. A network is carried between them only if both offer
+//! it with the same digest.
 
 use std::fmt;
 
@@ -13,11 +14,21 @@ const MAGIC: &str = "arsonist-mesh 1";
 
 pub const MAX_HELLO: usize = 64 << 10;
 
+/// A host's kernel WireGuard: the public half of the key its mesh made
+/// for this run, and the UDP port the device listens on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WireGuard {
+    pub public_key: [u8; 32],
+    pub port: u16,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hello {
     /// Random for each run of the mesh, so that a peer can tell a restart
     /// from a second connection of the same run.
     pub boot: u64,
+    /// None on a host without kernel WireGuard.
+    pub wireguard: Option<WireGuard>,
     /// The networks that list both hosts, as the sender defines them.
     pub networks: Vec<(String, [u8; 32])>,
 }
@@ -40,6 +51,9 @@ fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
 impl Hello {
     pub fn encode(&self) -> Vec<u8> {
         let mut text = format!("{MAGIC}\nboot {}\n", hex(&self.boot.to_be_bytes()));
+        if let Some(wg) = &self.wireguard {
+            text += &format!("wireguard {} {}\n", hex(&wg.public_key), wg.port);
+        }
         for (name, digest) in &self.networks {
             text += &format!("network {name} {}\n", hex(digest));
         }
@@ -61,6 +75,11 @@ impl Hello {
             .and_then(unhex::<8>)
             .map(u64::from_be_bytes)
             .context("a hello names its boot")?;
+        let mut lines = lines.peekable();
+        let wireguard = match lines.next_if(|l| l.starts_with("wireguard ")) {
+            Some(line) => Some(wireguard(line).with_context(|| format!("a hello line {line:?}"))?),
+            None => None,
+        };
         let mut networks: Vec<(String, [u8; 32])> = vec![];
         for line in lines {
             let mut words = line.split(' ');
@@ -76,8 +95,30 @@ impl Hello {
             }
             networks.push((name, digest));
         }
-        Ok(Hello { boot, networks })
+        Ok(Hello {
+            boot,
+            wireguard,
+            networks,
+        })
     }
+}
+
+/// `wireguard KEY PORT`: the key in hex and a port that is not 0.
+fn wireguard(line: &str) -> Option<WireGuard> {
+    let mut words = line.split(' ');
+    let (Some("wireguard"), Some(key), Some(port), None) =
+        (words.next(), words.next(), words.next(), words.next())
+    else {
+        return None;
+    };
+    let port = port
+        .parse()
+        .ok()
+        .filter(|p| *p != 0 && !port.starts_with('0'))?;
+    Some(WireGuard {
+        public_key: unhex::<32>(key)?,
+        port,
+    })
 }
 
 /// Why a network one host defines with the other is not carried between

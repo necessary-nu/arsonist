@@ -63,7 +63,7 @@ fn the_table_follows_the_configuration() {
     );
 }
 
-// [spec:ars:req:network.carriage/test]
+// [spec:ars:req:network.carriage+1/test]
 #[test]
 fn packets_route_to_the_host_owning_the_destination() {
     let t = design();
@@ -128,7 +128,7 @@ fn hosts_offer_the_networks_they_share() {
     assert_eq!(t.carried(&["spare".into()]), [false, true]);
 }
 
-// [spec:ars:req:network.carriage/test]
+// [spec:ars:req:network.carriage+1/test]
 #[test]
 fn receipt_admits_only_the_senders_block_to_ours() {
     let t = design();

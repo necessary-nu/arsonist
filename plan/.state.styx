@@ -1100,6 +1100,16 @@ impl_evidence (
         {id mesh.addresses, version 0}
         {id mesh.relays, version 2}
     )}
+    {id networks.wireguard, covered_rules (
+        network.carriage
+        network.wireguard
+    ), covered_claims (
+        {impl_name main, rule network.carriage}
+        {impl_name main, rule network.wireguard}
+    ), rule_versions_seen (
+        {id network.carriage, version 1}
+        {id network.wireguard, version 0}
+    )}
     {id runner.oci-guest, covered_rules (
         runtime.guest.oci-config
     ), covered_claims (

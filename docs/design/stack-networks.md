@@ -68,7 +68,7 @@ process reaches it there, from any host.
 [mesh]
 name = "arson-1"                      # this host's identity
 key_file = "/etc/arsonist/mesh.key"   # the default; created by `arsonist mesh init`, mode 0600
-port = 7843                           # UDP port for direct paths
+port = 7843                           # UDP port for direct paths; kernel WireGuard takes the next
 relays = ["https://relay.example.org"]   # self-hosted iroh-relay only; none means direct only
 relay_ca = "/etc/arsonist/relay-ca.pem" # OpenBao PKI CA; relays are trusted against it alone
 
@@ -307,6 +307,80 @@ handshakes stop completing. Names, blocks, `serve`, `links`, isolation and
 failure behaviour are the same on either device, so stack files and host
 configurations do not change.
 
+In detail:
+
+- **Device and key.** The mesh makes `arswg0` when it makes `arsmesh0`,
+  under the stacks lock and only with the stack firewall loaded, replacing
+  any a killed run left. Its private key is 32 bytes from `getrandom`,
+  clamped, handed to the kernel over WireGuard's generic netlink family
+  and wiped; the public half is read back from the kernel. Requests that
+  held the key, and every reply (reading the device returns the private
+  key too), are wiped before their buffers are reused or freed.
+  WireGuard listens on the mesh's port plus one (7844 by default).
+- **Key exchange.** The hello gains a line `wireguard <public key> <port>`
+  after `boot`, which a host without kernel WireGuard leaves out. A peer
+  whose key is this host's or another peer's is not given WireGuard.
+- **When.** Each host decides for itself, every 100 ms: both hosts have
+  WireGuard, the two carry at least one network, and the selected path is
+  direct and carries UDP payloads above 1472 bytes (noq's current path
+  MTU). It then adds the peer, with the endpoint at the peer's address on
+  that path, its blocks as allowed addresses, and a keepalive each second.
+  Routes move only once a handshake has completed: a host whose WireGuard
+  cannot get through costs the carriage nothing.
+- **Routes.** `arsmesh0` carries every other host's blocks at metric 20.
+  From when the peer is added, its blocks are also routed to `arswg0` at
+  metric 30, never used to send but enough for the firewall's reverse-path
+  check to pass what the peer sends over WireGuard before this host has
+  switched too; once WireGuard carries the pair, at metric 10, which wins.
+  Falling back removes both, leaving the carriage's in place, and
+  reloading the firewall, which rewrites the metric-20 routes, never
+  touches them.
+- **Back to the carriage**, removing the peer and its routes:
+  - at once (within 100 ms) when the connection closes, the selected path
+    is no longer direct or carries 1472 bytes or less, or the peer comes
+    back with another key;
+  - when nothing authenticated has arrived from the peer for 5 s
+    (WireGuard's `REKEY_TIMEOUT`, the time it gives a handshake before
+    trying again), against a keepalive each second: four or five lost in a
+    row;
+  - when the last handshake is over 132 s old: a session's initiator starts
+    a new one on its first send after `REKEY_AFTER_TIME` (120 s), within a
+    keepalive, and this allows that attempt and one retransmission
+    `REKEY_TIMEOUT` later, each up to a third of a second late;
+  - when a newly added peer has not completed a handshake within 10 s (the
+    first attempt and one retransmission).
+
+  The last three hold the pair on the carriage for 30 s, or until a new
+  connection, before it is tried again; a failure that repeats is logged
+  once. Removing the peer stops this host's keepalives, so a peer that
+  still sends over WireGuard sees silence and follows within 5 s.
+- **MTU.** `arswg0`'s MTU is the largest UDP payload the mesh's endpoint
+  takes less WireGuard's 32 bytes: the uplink's MTU less 60, or less 80
+  with IPv6 bound (8920 on a 9000-byte uplink). The routes to a peer's
+  blocks through it carry the path's current UDP payload less 32, never
+  more than the device: on a narrower path a member's larger packet gets
+  fragmentation-needed from the host, or is fragmented, as on the
+  carriage. Members' routes keep the network's MTU, the uplink's less 86,
+  under both.
+- **Firewall.** Every rule that names `arsmesh0` names `arswg0` with it, as
+  one set: the isolation drops (only to and from members' taps, sources
+  routed back through it and outside this host's blocks, destinations in
+  them, the same network on both sides), the input drop, served ports'
+  sources, links leaving the host, the MSS clamp, the IPv6 drops and the
+  slot firewall's. No peer can use the host as a router through either.
+- **Status.** Each peer in `status.json` has `link`, `carriage` or
+  `wireguard`, from the link the carriage holds for it, and the file's
+  `wireguard` gives the device, port and MTU, or why there is none.
+- **Without the module.** A host whose `/sys/module/wireguard` is absent
+  (the module neither loaded nor built in) never asks the kernel for
+  WireGuard, which would load it; it runs on the carriage alone, logs so
+  once and says so in `status.json`, and `arsonist setup` reports it with
+  how to load the module.
+- **Teardown.** The mesh removes `arswg0` however it ends, error included;
+  unlike its TUN device, the device outlives a killed process, so the next
+  run removes it first, and the unit's `ExecStopPost=` does when systemd
+  stops a mesh that did not. `stack network down` refuses while it exists.
+
 ### MTU
 
 The MTU follows each path instead of being fixed at a floor:
@@ -404,7 +478,8 @@ both. Without `[mesh]` it stops, disables and removes the mesh's unit.
   and `stack network down` refuses while `arsmesh0` exists, so stopping the
   firewall stops the mesh first.
 - `Restart=on-failure`, five seconds apart. A clean stop (SIGTERM) closes
-  the endpoint, so peers answer their units at once.
+  the endpoint, so peers answer their units at once, and removes
+  `arswg0`; `ExecStopPost=` removes one a killed run left.
 - It runs as root, sandboxed down to what opening `/dev/net/tun`, managing
   routes and the stack firewall (`ip`, `nft`) and writing its state take:
   `CapabilityBoundingSet=CAP_NET_ADMIN` (and `CAP_NET_BIND_SERVICE` for a

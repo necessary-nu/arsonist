@@ -15,8 +15,8 @@ use tokio::sync::Notify;
 use super::carriage::Carriage;
 use super::endpoint::{ALPN, CHECK_ALPN, CLOSE_BAD_HELLO, CLOSE_DUPLICATE, CLOSE_REPLACED};
 use super::exchange::Exchange;
-use super::hello::{Agreement, Hello, MAX_HELLO, agree};
-use super::link::{IrohLink, PathKind};
+use super::hello::{Agreement, Hello, MAX_HELLO, WireGuard, agree};
+use super::link::{IrohLink, PathKind, PeerLink, WireGuardLink};
 use super::offload::Coalescer;
 use super::status::{Status, describe};
 use super::table::Table;
@@ -34,6 +34,8 @@ struct Current {
     link: Arc<IrohLink>,
     /// The peer's boot, from its hello.
     boot: u64,
+    /// The peer's kernel WireGuard, from its hello.
+    wireguard: Option<WireGuard>,
     we_dialed: bool,
 }
 
@@ -53,6 +55,8 @@ pub struct Peers {
     pub endpoint: Endpoint,
     /// This run's boot, sent in every hello.
     pub boot: u64,
+    /// This run's kernel WireGuard, sent in every hello.
+    pub wireguard: Option<WireGuard>,
     /// The EndpointIds of the table's peers, in its order.
     pub ids: Vec<EndpointId>,
     pub relays: Vec<RelayUrl>,
@@ -71,6 +75,7 @@ impl Peers {
         table: Arc<Table>,
         endpoint: Endpoint,
         boot: u64,
+        wireguard: Option<WireGuard>,
         ids: Vec<EndpointId>,
         relays: Vec<RelayUrl>,
         carriage: Arc<Carriage>,
@@ -83,6 +88,7 @@ impl Peers {
             table,
             endpoint,
             boot,
+            wireguard,
             ids,
             relays,
             carriage,
@@ -137,6 +143,37 @@ impl Peers {
             addr = addr.with_relay_url(relay.clone());
         }
         Some(addr)
+    }
+
+    /// `peer`'s connection while it is open, and its kernel WireGuard.
+    pub fn current(&self, peer: usize) -> Option<(Arc<IrohLink>, Option<WireGuard>)> {
+        let current = self.current[peer].lock().expect("peer lock");
+        let c = current
+            .as_ref()
+            .filter(|c| c.link.conn.close_reason().is_none())?;
+        Some((c.link.clone(), c.wireguard))
+    }
+
+    /// Has the carriage treat `peer`'s connection as one kernel WireGuard
+    /// carries, or as a plain iroh connection again. Only the current
+    /// connection's link is ever replaced, under the lock that guards
+    /// which connection that is.
+    // [spec:ars:req:network.wireguard]
+    pub fn carry(&self, peer: usize, wireguard: bool) {
+        let current = self.current[peer].lock().expect("peer lock");
+        let Some(c) = current.as_ref() else {
+            return;
+        };
+        let carried = self.carriage.links.get(peer);
+        if carried.is_some_and(|l| (l.name() == "wireguard") == wireguard) {
+            return;
+        }
+        let link: Arc<dyn PeerLink> = if wireguard {
+            Arc::new(WireGuardLink(c.link.clone()))
+        } else {
+            c.link.clone()
+        };
+        self.carriage.links.set(peer, Some(link));
     }
 
     fn live(&self, peer: usize) -> bool {
@@ -227,6 +264,7 @@ impl Peers {
         };
         let ours = Hello {
             boot: self.boot,
+            wireguard: self.wireguard,
             networks: self.table.offer(peer),
         };
         let theirs = match tokio::time::timeout(HELLO_TIMEOUT, exchange(&conn, &ours)).await {
@@ -241,7 +279,8 @@ impl Peers {
             }
         };
         let agreement = agree(&ours.networks, &theirs.networks);
-        self.install(peer, conn, (theirs.boot, we_dialed), agreement);
+        let new = (theirs.boot, we_dialed);
+        self.install(peer, conn, new, theirs.wireguard, agreement);
         Ok(())
     }
 
@@ -256,6 +295,7 @@ impl Peers {
         peer: usize,
         conn: Connection,
         new: (u64, bool),
+        wireguard: Option<WireGuard>,
         agreement: Agreement,
     ) {
         let mut current = self.current[peer].lock().expect("peer lock");
@@ -278,6 +318,7 @@ impl Peers {
         *current = Some(Current {
             link: link.clone(),
             boot: new.0,
+            wireguard,
             we_dialed: new.1,
         });
         drop(current);
@@ -318,7 +359,7 @@ impl Peers {
 
     /// Hands what `peer` sends on `link` to the carriage, on a thread of
     /// its own, until the connection closes.
-    // [spec:ars:req:network.carriage]
+    // [spec:ars:req:network.carriage+1]
     fn receive(&self, peer: usize, link: Arc<IrohLink>) {
         let (carriage, runtime) = (self.carriage.clone(), self.runtime.clone());
         let Ok(tun) = self.tun.try_clone() else {
@@ -412,6 +453,7 @@ impl Peers {
             }
         }
         c.path = path.map(PathKind::name);
+        c.link = self.carriage.links.get(peer).map(|l| l.name());
         c.remote = remote;
         c.rtt_ms = rtt.map(|r| r.as_secs_f64() * 1000.0);
         c.max_packet = mtu;

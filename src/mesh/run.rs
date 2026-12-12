@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -17,14 +17,17 @@ use super::control::{self, socket_file};
 use super::directory::{self, Directory, directory_file};
 use super::endpoint::{self, Membership, Options};
 use super::exchange::Exchange;
+use super::hello::WireGuard;
 use super::key;
 use super::link::Links;
 use super::peers::Peers;
 use super::registered;
-use super::status::{PeerStatus, Status, status_file};
+use super::status::{PeerStatus, Status, WireGuardStatus, status_file};
+use super::switch::Switch;
 use super::table::Table;
 use super::transport;
 use super::tun::{self, Tun};
+use super::wireguard::{self, Device};
 use crate::config::{Config, Mesh};
 use crate::stack::host::{MESH_DEVICE, check_networks_unused};
 use crate::stack::{StacksLock, mtu, network, networks};
@@ -32,14 +35,26 @@ use crate::{info, net, warn};
 
 const STATUS_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Creates the mesh's device under the stacks lock, only while the stack
+/// The mesh's kernel WireGuard device, or why it has none.
+pub type WireGuardDevice = Result<Arc<Device>, String>;
+
+/// Creates the mesh's devices under the stacks lock, only while the stack
 /// firewall is loaded (`stack network down` removes it under the same
-/// lock and refuses while the device exists), after checking that no
+/// lock and refuses while either device exists), after checking that no
 /// network it carries is in use elsewhere on the host; then routes the
-/// other hosts' blocks to it.
+/// other hosts' blocks to the TUN device. The WireGuard device replaces
+/// any a killed run left, once opening the TUN device has shown that no
+/// other mesh runs, and goes when the guard returned with it is dropped;
+/// a host without kernel WireGuard runs without it.
 // [spec:ars:req:network.throughput]
 // [spec:ars:req:network.mtu]
-pub fn open_device(config: &Config, table: &Table, mtu: u32) -> Result<Tun> {
+// [spec:ars:req:network.wireguard]
+pub fn open_device(
+    config: &Config,
+    table: &Table,
+    mtu: u32,
+    wireguard: (u16, u32),
+) -> Result<(Tun, WireGuardDevice, RemoveWireGuard)> {
     let lock = StacksLock::acquire(&config.state_dir)?;
     if !network::table_present()? {
         bail!("the stack firewall is not loaded; `arsonist stack network up` loads it");
@@ -51,10 +66,39 @@ pub fn open_device(config: &Config, table: &Table, mtu: u32) -> Result<Tun> {
         .collect();
     check_networks_unused(&subnets)?;
     let device = Tun::open(MESH_DEVICE)?;
+    let remove = RemoveWireGuard;
     tun::bring_up(MESH_DEVICE, mtu)?;
+    let (port, wg_mtu) = wireguard;
+    let wg = match wireguard::missing() {
+        Some(why) => {
+            wireguard::remove()?;
+            Err(why)
+        }
+        None => Device::create(port, wg_mtu)
+            .map(Arc::new)
+            .map_err(|e| format!("{e:#}")),
+    };
     networks::mesh_routes_up(config)?;
     drop(lock);
-    Ok(device)
+    Ok((device, wg, remove))
+}
+
+/// Takes the WireGuard device away however the mesh ends, so that no
+/// route to a peer outlives the run that made it.
+pub struct RemoveWireGuard;
+
+impl Drop for RemoveWireGuard {
+    fn drop(&mut self) {
+        if let Err(e) = wireguard::remove() {
+            warn!("mesh: {e:#}");
+        }
+    }
+}
+
+/// Where WireGuard listens: the port after the mesh's, or wherever the
+/// kernel picks if there is none.
+pub fn wireguard_port(mesh: &Mesh) -> u16 {
+    mesh.port.checked_add(1).unwrap_or(0)
 }
 
 fn random_boot() -> u64 {
@@ -148,7 +192,20 @@ pub fn run(config: &Config) -> Result<()> {
     let device_mtu = mtu::network_mtu(uplink_mtu);
     let options = endpoint_options(mesh, key, &ids, uplink_mtu)?;
     let relays: Vec<RelayUrl> = options.relays.relay_map().urls();
-    let device = open_device(config, &table, device_mtu)?;
+    let wg_mtu = wireguard::device_mtu(uplink_mtu, &options.bind);
+    let wg_device = (wireguard_port(mesh), wg_mtu);
+    let (device, wg, _remove_wg) = open_device(config, &table, device_mtu, wg_device)?;
+    match &wg {
+        Ok(d) => info!(
+            "mesh: kernel WireGuard on {}, port {}, mtu {}",
+            wireguard::DEVICE,
+            d.port,
+            d.mtu
+        ),
+        Err(why) => warn!(
+            "mesh: no kernel WireGuard ({why}); the iroh carriage carries every pair, jumbo-frame direct paths included"
+        ),
+    }
     let directory = Arc::new(last_directory(config, &table));
     let (local, announced) = watch::channel(None);
     let (host, blocks) = (table.host.clone(), config.network_blocks());
@@ -173,17 +230,39 @@ pub fn run(config: &Config) -> Result<()> {
             local: announced,
         };
         runtime.block_on(serve(
-            config, table, ids, relays, options, device, device_mtu, exchange,
+            config, table, ids, relays, options, device, device_mtu, wg, exchange,
         ))
     })
 }
 
-fn status(table: &Table, id: &EndpointId, device_mtu: u32, uso: bool) -> Status {
+fn wireguard_status(wg: &WireGuardDevice) -> WireGuardStatus {
+    match wg {
+        Ok(d) => WireGuardStatus {
+            device: Some(wireguard::DEVICE),
+            port: Some(d.port),
+            mtu: Some(d.mtu),
+            unavailable: None,
+        },
+        Err(why) => WireGuardStatus {
+            unavailable: Some(why.clone()),
+            ..Default::default()
+        },
+    }
+}
+
+fn status(
+    table: &Table,
+    id: &EndpointId,
+    device_mtu: u32,
+    uso: bool,
+    wg: &WireGuardDevice,
+) -> Status {
     Status {
         host: table.host.clone(),
         id: id.to_string(),
         device_mtu,
         uso,
+        wireguard: wireguard_status(wg),
         tally: Arc::default(),
         peers: table
             .peers
@@ -198,6 +277,36 @@ fn status(table: &Table, id: &EndpointId, device_mtu: u32, uso: bool) -> Status 
     }
 }
 
+/// Moves pairs between the carriage and WireGuard on a thread of its own,
+/// stopping it however [`serve`] ends.
+struct Switching(Option<(mpsc::Sender<()>, std::thread::JoinHandle<()>)>);
+
+impl Switching {
+    fn start(peers: &Arc<Peers>, wg: &WireGuardDevice) -> Result<Switching> {
+        let Ok(device) = wg else {
+            return Ok(Switching(None));
+        };
+        let switch = Switch {
+            peers: peers.clone(),
+            device: device.clone(),
+        };
+        let (stop, stopped) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("mesh-wireguard".into())
+            .spawn(move || switch.follow(&stopped))?;
+        Ok(Switching(Some((stop, thread))))
+    }
+}
+
+impl Drop for Switching {
+    fn drop(&mut self) {
+        if let Some((stop, thread)) = self.0.take() {
+            drop(stop);
+            let _ = thread.join();
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn serve(
     config: &Config,
@@ -207,10 +316,11 @@ async fn serve(
     options: Options,
     device: Tun,
     device_mtu: u32,
+    wg: WireGuardDevice,
     exchange: Exchange,
 ) -> Result<()> {
     let ep = endpoint::bind(options).await?;
-    let status = Arc::new(status(&table, &ep.id(), device_mtu, device.uso));
+    let status = Arc::new(status(&table, &ep.id(), device_mtu, device.uso, &wg));
     info!(
         "mesh: {} ({}) on {:?}, {MESH_DEVICE} mtu {device_mtu}{}",
         table.host,
@@ -225,10 +335,15 @@ async fn serve(
         peers: status.peers.iter().map(|p| p.tally.clone()).collect(),
     });
     let tx_device = device.try_clone()?;
+    let offer = wg.as_ref().ok().map(|d| WireGuard {
+        public_key: d.public_key,
+        port: d.port,
+    });
     let peers = Peers::new(
         table,
         ep.clone(),
         random_boot(),
+        offer,
         ids,
         relays,
         carriage.clone(),
@@ -237,6 +352,7 @@ async fn serve(
         exchange,
     );
     peers.start();
+    let _switching = Switching::start(&peers, &wg)?;
     let socket = socket_file(&config.state_dir);
     match control::bind(&socket) {
         Ok(listener) => drop(tokio::spawn(control::serve(listener, peers.clone()))),
@@ -270,8 +386,8 @@ async fn serve(
         }
     };
     info!("mesh: stopping");
-    // Peers hear of it at once and answer their units with unreachables,
-    // rather than after their idle timeout.
+    // Peers hear of it at once, leave WireGuard and answer their units with
+    // unreachables, rather than after their idle timeout.
     ep.close().await;
     let _ = fs::remove_file(&path);
     let _ = fs::remove_file(&socket);

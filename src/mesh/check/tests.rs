@@ -27,6 +27,7 @@ async fn bind(key: SecretKey, members: Vec<EndpointId>) -> Endpoint {
 fn hello(networks: &[(&str, u8)]) -> Hello {
     Hello {
         boot: 7,
+        wireguard: None,
         networks: networks
             .iter()
             .map(|(n, d)| (n.to_string(), [*d; 32]))

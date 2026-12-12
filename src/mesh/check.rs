@@ -286,6 +286,7 @@ async fn check_pair(peers: &Peers, host: String, network: &str) -> Pair {
     let addr = addr.unwrap_or_else(|| EndpointAddr::new(peers.ids[peer]));
     let ours = Hello {
         boot: peers.boot,
+        wireguard: peers.wireguard,
         networks: peers.table.offer(peer),
     };
     let (path, mut failure) = probe(&peers.endpoint, addr, &ours, network, &LIMITS).await;
@@ -364,6 +365,7 @@ pub async fn answer_peer(peers: &Peers, conn: Connection) {
     };
     let ours = Hello {
         boot: peers.boot,
+        wireguard: peers.wireguard,
         networks: peers.table.offer(peer),
     };
     let name = &peers.table.peers[peer].name;

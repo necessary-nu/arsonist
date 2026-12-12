@@ -146,7 +146,7 @@ impl Table {
             .collect()
     }
 
-    // [spec:ars:req:network.carriage]
+    // [spec:ars:req:network.carriage+1]
     pub fn route(&self, dst: Ipv4Addr) -> Route {
         for (i, network) in self.networks.iter().enumerate() {
             if !network.subnet.contains(dst) {
@@ -190,7 +190,7 @@ impl Table {
     /// device: an IPv4 packet to this host's block in a network, which
     /// `carried` (by network index) says the two hosts both carry, from
     /// the peer's block in that network.
-    // [spec:ars:req:network.carriage]
+    // [spec:ars:req:network.carriage+1]
     pub fn admit(&self, peer: usize, carried: &[bool], p: &[u8]) -> Result<(), Refused> {
         let (src, dst) = packet::whole(p).ok_or(Refused::NotIpv4)?;
         let network = self

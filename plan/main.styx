@@ -4317,6 +4317,20 @@ children (
                         kind @note
                         text "From networks.directory (921ff45): after the hello, the directory takes the connection's next incoming stream (header `arsonist-directory 1`). Carry the WireGuard public key and port in the hello itself if possible. If WireGuard needs its own stream, add a small dispatcher on the stream header first, rather than racing the directory for the next stream."
                     }
+
+                    {
+                        at 2026-12-12T01:22:09.040002012Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-12T02:34:32.280094032Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Results (rebased on main 2d59631, networks.cli included). Design: arswg0 made with arsmesh0 under the stacks lock; per-run key = 32 bytes of getrandom, clamped, handed to the kernel over WireGuard's genetlink family and wiped (requests that held it and every GET_DEVICE reply are wiped too); public half read back from the kernel; WireGuard listens on [mesh] port + 1. Key and port travel in a new optional hello line `wireguard <key> <port>` (no stream dispatcher needed). A switch thread (src/mesh/switch.rs) looks at each pair every 100 ms: both have WireGuard, at least one network carried, selected path direct with noq current_mtu > 1472 -> add the peer (endpoint = peer's address on that path + its port, allowed IPs = its blocks in carried networks, keepalive 1 s) and standby routes at metric 30; once a handshake completes, routes at metric 10 (arsmesh0's are now metric 20, untouched by firewall reloads) and the carriage's PeerLink becomes a WireGuardLink. Back to the carriage: at once on connection close / path not direct / path <= 1472 / new key; after 5 s with nothing authenticated from the peer (REKEY_TIMEOUT, against a 1 s keepalive); handshake older than 132 s (REKEY_AFTER_TIME + keepalive + two REKEY_TIMEOUT attempts + jitter); no first handshake within 10 s. Those three hold the pair off 30 s or until a new connection. Firewall: every arsmesh0 rule names { arsmesh0, arswg0 }; stack network down refuses while arswg0 exists; unit gains ExecStopPost removing a leftover arswg0. MTU: arswg0 = uplink - 60 (v4) / - 80 (v6 bound); WG routes carry min(device, path payload - 32). Status: per-peer `link` (carriage|wireguard), top-level `wireguard` {device, port, mtu} or {unavailable}. Without /sys/module/wireguard: never asks the kernel (no autoload), carriage only, logged once, setup reports it. Harness: scripts/mesh-wireguard-netns-test.sh (73 checks, 9000-byte veths), run by mesh-netns-test.sh: 212 passed, 0 failed (twice; one earlier run had a 1 s status-staleness flake in the networks.cli mesh-check section under load 38). Goodput uA->uB, best of two 8 s runs, quietest run: WireGuard 11.6 / 14.7 Gbit/s (1 / 4 streams) vs carriage on the same path 9.3 / 8.8 (1.3x / 1.7x; with the forks the carriage is no longer at a third); under heavy host load 2.2/4.2 vs 1.0/1.1. Fallback with the WG port blocked by nft: 6.1-6.8 s to status.json (5 s bound + tick + 1 s status write), carriage carries on; veth down: 5.0 s; peer mesh stopped: < 1 s. Cryptokey routing dropped a source outside the peer's block (rx_errors up, unit saw nothing); arswg0 packets to the unit's tap address (forward) and to the host (input) counted arriving and dropped. Key: absent from every file under the harness's work dir (raw, hex, base64), environ, cmdline, log, and the mesh process's whole memory (/proc/PID/mem scan: 0 copies). Teardown: TERM and error exits remove arswg0; KILL leaves it (stack network down refuses) and the next run replaces it with a new key. 1500-byte pairs in the main harness stay on the carriage with no WG peer."
+                    }
                 )
             }
 

@@ -13,7 +13,7 @@ use crate::cmd::Cmd;
 use crate::info;
 use crate::sandbox::network::Ipv4Cidr;
 use crate::stack::address::TAP_PREFIX as STACK_TAP_PREFIX;
-use crate::stack::host::MESH_DEVICE;
+use crate::stack::host::{MESH_DEVICES, is_mesh_device};
 
 /// Every slot's tap is this plus the slot index; the firewall matches on it.
 pub const TAP_PREFIX: &str = "arsonist";
@@ -192,15 +192,16 @@ fn source_check_rules(tap_prefix: &str) -> String {
 }
 
 /// Slots and sandbox runs never reach a stack network's subnet, nor the
-/// mesh's device that carries networks between hosts, in either direction,
+/// mesh's devices that carry networks between hosts, in either direction,
 /// whatever the stack table holds or whether it is loaded. These come
 /// before the exception for stack taps, so that no translation can carry a
 /// slot's connection onto a network.
 // [spec:ars:req:network.isolation]
 fn network_rules(networks: &[Subnet]) -> String {
+    let mesh = MESH_DEVICES.map(|d| format!("\"{d}\"")).join(", ");
     let mut rules = format!(
-        r#"    iifname "{TAP_PREFIX}*" oifname "{MESH_DEVICE}" drop
-    iifname "{MESH_DEVICE}" oifname "{TAP_PREFIX}*" drop
+        r#"    iifname "{TAP_PREFIX}*" oifname {{ {mesh} }} drop
+    iifname {{ {mesh} }} oifname "{TAP_PREFIX}*" drop
 "#
     );
     if !networks.is_empty() {
@@ -463,8 +464,8 @@ pub fn network_up(
 ) -> Result<()> {
     crate::backend::Backend::Firecracker.check_host()?;
     let uplink = uplink(configured_uplink)?;
-    if uplink == MESH_DEVICE {
-        bail!("the uplink cannot be the mesh's device {MESH_DEVICE}");
+    if is_mesh_device(&uplink) {
+        bail!("the uplink cannot be the mesh's device {uplink}");
     }
     enable_ipv4_forwarding()?;
     let mut rules = nft_ruleset(subnet, &uplink, &uplink_networks(&uplink)?, networks);
@@ -787,7 +788,7 @@ mod tests {
         assert!(!chain(&rules, "input").contains("arsvc"));
         assert!(chain(&rules, "prerouting").contains("fib saddr . iif oif missing drop"));
 
-        // Nor any stack network or the mesh's device, with or without the
+        // Nor any stack network or the mesh's devices, with or without the
         // stack table.
         let networks: Vec<Subnet> = ["10.77.0.0/24", "10.79.0.0/24"]
             .iter()
@@ -795,8 +796,8 @@ mod tests {
             .collect();
         let with = nft_ruleset("172.30.0.0/16".parse().unwrap(), "vmbr0", &[], &networks);
         let mesh = [
-            r#"iifname "arsonist*" oifname "arsmesh0" drop"#,
-            r#"iifname "arsmesh0" oifname "arsonist*" drop"#,
+            r#"iifname "arsonist*" oifname { "arsmesh0", "arswg0" } drop"#,
+            r#"iifname { "arsmesh0", "arswg0" } oifname "arsonist*" drop"#,
         ];
         let subnets = [
             r#"iifname "arsonist*" ip daddr { 10.77.0.0/24, 10.79.0.0/24 } drop"#,

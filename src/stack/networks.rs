@@ -1,10 +1,12 @@
 //! The host's stack networks in the stack table: which members this host
 //! admits, where their link targets are, and the rules and routes that
 //! confine them. A member's traffic on a network uses its network address
-//! on its own tap; the mesh's device `arsmesh0` carries networks between
-//! hosts. Traffic on a network passes only between members' taps and the
-//! mesh, along a link at the source host and to a served port at the
-//! target host, both checked when the two members share this host.
+//! on its own tap; the mesh's devices carry networks between hosts:
+//! `arsmesh0`, and `arswg0` for pairs of hosts kernel WireGuard carries,
+//! which every rule treats alike. Traffic on a network passes only
+//! between members' taps and the mesh, along a link at the source host and
+//! to a served port at the target host, both checked when the two members
+//! share this host.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -15,7 +17,7 @@ use anyhow::{Context, Result};
 use super::StacksLock;
 use super::address::{Assignments, TAP_PREFIX};
 use super::file::Stack;
-use super::host::MESH_DEVICE;
+use super::host::{MESH_DEVICE, MESH_DEVICES, WIREGUARD_DEVICE};
 use super::member_address::check_member_address;
 use super::members::MemberName;
 use super::network::{UnitRules, address_of, guarded_devices, one_or_set, port_matches, quoted};
@@ -247,6 +249,11 @@ pub(super) fn subnets(networks: &[NetworkRules]) -> Vec<String> {
     networks.iter().map(|n| n.subnet.to_string()).collect()
 }
 
+/// The mesh's devices, as one nft match.
+fn mesh_devices() -> String {
+    one_or_set(&quoted(MESH_DEVICES))
+}
+
 fn blocks(networks: &[NetworkRules]) -> Vec<String> {
     networks
         .iter()
@@ -256,27 +263,31 @@ fn blocks(networks: &[NetworkRules]) -> Vec<String> {
 }
 
 /// Drops that hold for every packet, established or not, so that they
-/// also cut connections an earlier table accepted. The mesh's device carries only network traffic between this host's
-/// members and other hosts' blocks: never to or from a slot or sandbox run,
-/// the host, the uplink or the host's own block, and only from sources it
-/// routes back to. A network's addresses appear only on members' taps and
-/// the mesh's device, and only together with addresses of the same network.
+/// also cut connections an earlier table accepted. The mesh's devices
+/// carry only network traffic between this host's members and other
+/// hosts' blocks: never to or from a slot or sandbox run, the host, the
+/// uplink or the host's own block, and only from sources they route back
+/// to. So no peer can use this host as a router, over the carriage or
+/// over WireGuard. A network's addresses appear only on members' taps and
+/// the mesh's devices, and only together with addresses of the same
+/// network.
 // [spec:ars:req:network.isolation]
 // [spec:ars:req:network.same-host]
+// [spec:ars:req:network.wireguard]
 pub(super) fn network_isolation_rules(networks: &[NetworkRules]) -> String {
-    let mesh = MESH_DEVICE;
+    let mesh = mesh_devices();
     let mut rules = match blocks(networks).as_slice() {
-        [] => format!("    iifname \"{mesh}\" drop\n    oifname \"{mesh}\" drop\n"),
+        [] => format!("    iifname {mesh} drop\n    oifname {mesh} drop\n"),
         blocks => {
             let blocks = one_or_set(blocks);
             format!(
-                r#"    iifname "{mesh}" oifname != "{TAP_PREFIX}*" drop
-    oifname "{mesh}" iifname != "{TAP_PREFIX}*" drop
-    iifname "{mesh}" fib saddr . iif oif missing drop
-    iifname "{mesh}" ip saddr {blocks} drop
-    iifname "{mesh}" ip daddr != {blocks} drop
-    oifname "{mesh}" ip saddr != {blocks} drop
-    oifname "{mesh}" ip daddr {blocks} drop
+                r#"    iifname {mesh} oifname != "{TAP_PREFIX}*" drop
+    oifname {mesh} iifname != "{TAP_PREFIX}*" drop
+    iifname {mesh} fib saddr . iif oif missing drop
+    iifname {mesh} ip saddr {blocks} drop
+    iifname {mesh} ip daddr != {blocks} drop
+    oifname {mesh} ip saddr != {blocks} drop
+    oifname {mesh} ip daddr {blocks} drop
 "#
             )
         }
@@ -293,7 +304,7 @@ pub(super) fn network_isolation_rules(networks: &[NetworkRules]) -> String {
         ("daddr", "oifname"),
     ] {
         rules += &format!(
-            "    ip {field} {all} {direction} != \"{TAP_PREFIX}*\" {direction} != \"{mesh}\" drop\n"
+            "    ip {field} {all} {direction} != \"{TAP_PREFIX}*\" {direction} != {mesh} drop\n"
         );
     }
     for network in networks {
@@ -309,7 +320,7 @@ pub(super) fn network_isolation_rules(networks: &[NetworkRules]) -> String {
 /// member's tap they must follow a link, and to a member's tap they must
 /// reach a served port, so that both hold when the two members share this
 /// host. Whatever else carries a network address, or crosses the mesh's
-/// device, is dropped.
+/// devices, is dropped.
 // [spec:ars:req:network.access]
 // [spec:ars:req:network.isolation]
 pub(super) fn network_forward_rules(networks: &[NetworkRules]) -> String {
@@ -326,8 +337,8 @@ pub(super) fn network_forward_rules(networks: &[NetworkRules]) -> String {
 "#
     );
     if !blocks(networks).is_empty() {
-        rules +=
-            &format!("    iifname \"{MESH_DEVICE}\" drop\n    oifname \"{MESH_DEVICE}\" drop\n");
+        let mesh = mesh_devices();
+        rules += &format!("    iifname {mesh} drop\n    oifname {mesh} drop\n");
     }
     rules
 }
@@ -336,7 +347,7 @@ pub(super) fn network_forward_rules(networks: &[NetworkRules]) -> String {
 /// network address must be one of its links, to the target's address and
 /// port. One to a member on this host leaves by that member's tap and
 /// returns to be checked against its served ports; one to another host's
-/// member leaves by the mesh's device, whose host checks those.
+/// member leaves by either of the mesh's devices, whose host checks those.
 // [spec:ars:req:network.access]
 // [spec:ars:req:network.same-host]
 fn network_link_rules(units: &[UnitRules]) -> String {
@@ -345,12 +356,12 @@ fn network_link_rules(units: &[UnitRules]) -> String {
         for member in &unit.members {
             for link in &member.links {
                 let (leaves, verdict) = match &link.tap {
-                    Some(tap) => (tap.as_str(), "return"),
-                    None => (MESH_DEVICE, "accept"),
+                    Some(tap) => (format!("\"{tap}\""), "return"),
+                    None => (mesh_devices(), "accept"),
                 };
                 for ports in port_matches(link.ports.iter().copied()) {
                     rules += &format!(
-                        "    iifname \"{}\" oifname \"{leaves}\" ip saddr {} ip daddr {} {ports} {verdict}\n",
+                        "    iifname \"{}\" oifname {leaves} ip saddr {} ip daddr {} {ports} {verdict}\n",
                         unit.tap, member.address, link.address
                     );
                 }
@@ -362,7 +373,7 @@ fn network_link_rules(units: &[UnitRules]) -> String {
 
 /// The target host's half: each new connection to a member's network
 /// address must be to one of its served ports, from an address of that
-/// network arriving from the mesh's device or another member's tap on
+/// network arriving from the mesh's devices or another member's tap on
 /// this host.
 // [spec:ars:req:network.access]
 fn network_serve_rules(networks: &[NetworkRules], units: &[UnitRules]) -> String {
@@ -377,7 +388,7 @@ fn network_serve_rules(networks: &[NetworkRules], units: &[UnitRules]) -> String
                 .filter(|u| u.tap != unit.tap)
                 .filter(|u| u.members.iter().any(|m| m.network == member.network))
                 .map(|u| u.tap.as_str());
-            let sources = quoted([MESH_DEVICE].into_iter().chain(peers));
+            let sources = quoted(MESH_DEVICES.into_iter().chain(peers));
             for ports in port_matches(member.serve.iter().copied()) {
                 rules += &format!(
                     "    oifname \"{}\" ip daddr {} iifname {} ip saddr {} {ports} accept\n",
@@ -393,11 +404,12 @@ fn network_serve_rules(networks: &[NetworkRules], units: &[UnitRules]) -> String
 }
 
 /// The host is never a member of a network: nothing from the mesh's
-/// device, and nothing to or from a network address, reaches it, even as
+/// devices, and nothing to or from a network address, reaches it, even as
 /// a reply.
 // [spec:ars:req:network.isolation]
+// [spec:ars:req:network.wireguard]
 pub(super) fn network_input_rules(networks: &[NetworkRules]) -> String {
-    let mut rules = format!("    iifname \"{MESH_DEVICE}\" drop\n");
+    let mut rules = format!("    iifname {} drop\n", mesh_devices());
     let subnets = subnets(networks);
     if !subnets.is_empty() {
         let all = one_or_set(&subnets);
@@ -406,7 +418,7 @@ pub(super) fn network_input_rules(networks: &[NetworkRules]) -> String {
     rules
 }
 
-/// Clamps the MSS of each TCP SYN and SYN-ACK into the mesh's device to
+/// Clamps the MSS of each TCP SYN and SYN-ACK into the mesh's devices to
 /// its route's MTU, at mangle priority, so that a member's connection to
 /// another host never relies on path MTU discovery alone.
 pub(super) fn mesh_mss_chain(networks: &[NetworkRules]) -> String {
@@ -416,9 +428,10 @@ pub(super) fn mesh_mss_chain(networks: &[NetworkRules]) -> String {
     format!(
         r#"  chain mesh_mss {{
     type filter hook forward priority mangle; policy accept;
-    oifname "{MESH_DEVICE}" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
+    oifname {} tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
   }}
-"#
+"#,
+        mesh_devices()
     )
 }
 
@@ -510,6 +523,21 @@ pub fn mesh_routes(config: &Config) -> Vec<Subnet> {
         .collect()
 }
 
+/// The metric of the routes [`mesh_routes_up`] adds. A pair of hosts
+/// that kernel WireGuard carries has its blocks routed to `arswg0` at
+/// [`WIREGUARD_ROUTE_METRIC`] as well, which wins while it is there; taking
+/// it away leaves this one in use at once, and reloading the firewall,
+/// which calls [`mesh_routes_up`], never touches it.
+// [spec:ars:req:network.wireguard]
+pub const MESH_ROUTE_METRIC: u32 = 20;
+pub const WIREGUARD_ROUTE_METRIC: u32 = 10;
+
+/// The metric of a peer's routes to `arswg0` from when it is configured
+/// there: never used to send, as the carriage's win, but enough for the
+/// firewall's reverse-path check to pass what the peer sends over
+/// WireGuard before this host has switched too.
+pub const WIREGUARD_STANDBY_METRIC: u32 = 30;
+
 /// Routes [`mesh_routes`] to the mesh's device, if it exists; the mesh
 /// calls it once it has brought the device up, and `stack network up`
 /// calls it too. This host's own block is never routed there.
@@ -523,12 +551,55 @@ pub fn mesh_routes_up(config: &Config) -> Result<()> {
     {
         return Ok(());
     }
+    let metric = MESH_ROUTE_METRIC.to_string();
     for block in blocks {
         Cmd::new("ip")
             .args(["route", "replace", &block.to_string(), "dev", MESH_DEVICE])
+            .args(["metric", &metric])
             .run()?;
     }
     Ok(())
+}
+
+/// Routes `blocks`, a peer's, to the mesh's WireGuard device at `metric`
+/// and `mtu`; again with another `mtu` when the path's changes.
+// [spec:ars:req:network.wireguard]
+// [spec:ars:req:network.mtu]
+pub fn wireguard_routes_up(blocks: &[Subnet], metric: u32, mtu: u32) -> Result<()> {
+    let (metric, mtu) = (metric.to_string(), mtu.to_string());
+    for block in blocks {
+        Cmd::new("ip")
+            .args([
+                "route",
+                "replace",
+                &block.to_string(),
+                "dev",
+                WIREGUARD_DEVICE,
+            ])
+            .args(["metric", &metric, "mtu", &mtu])
+            .run()?;
+    }
+    Ok(())
+}
+
+/// Takes the routes [`wireguard_routes_up`] added for `blocks` away,
+/// leaving those to the mesh's TUN device. One already gone is no error.
+// [spec:ars:req:network.wireguard]
+pub fn wireguard_routes_down(blocks: &[Subnet]) -> Result<()> {
+    let mut failed = None;
+    for block in blocks {
+        for metric in [WIREGUARD_ROUTE_METRIC, WIREGUARD_STANDBY_METRIC] {
+            let removed = Cmd::new("ip")
+                .args(["route", "del", &block.to_string(), "dev", WIREGUARD_DEVICE])
+                .args(["metric", &metric.to_string()])
+                .ok_codes(&[2])
+                .run();
+            if let Err(e) = removed {
+                failed.get_or_insert(e);
+            }
+        }
+    }
+    failed.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
@@ -640,8 +711,8 @@ mod tests {
         assert_eq!(
             chain(&rules, "network_links"),
             [
-                r#"iifname "arsvc0" oifname "arsmesh0" ip saddr 10.77.0.1 ip daddr 10.77.0.33 tcp dport 4500 accept"#,
-                r#"iifname "arsvc1" oifname "arsmesh0" ip saddr 10.77.0.2 ip daddr 10.77.0.33 tcp dport 4500 accept"#,
+                r#"iifname "arsvc0" oifname { "arsmesh0", "arswg0" } ip saddr 10.77.0.1 ip daddr 10.77.0.33 tcp dport 4500 accept"#,
+                r#"iifname "arsvc1" oifname { "arsmesh0", "arswg0" } ip saddr 10.77.0.2 ip daddr 10.77.0.33 tcp dport 4500 accept"#,
                 r#"iifname "arsvc1" oifname "arsvc0" ip saddr 10.77.0.2 ip daddr 10.77.0.1 tcp dport 4500 return"#,
                 "drop",
             ]
@@ -649,7 +720,7 @@ mod tests {
         assert_eq!(
             chain(&rules, "network_serve"),
             [
-                r#"oifname "arsvc0" ip daddr 10.77.0.1 iifname { "arsmesh0", "arsvc1" } ip saddr 10.77.0.0/24 tcp dport 4500 accept"#,
+                r#"oifname "arsvc0" ip daddr 10.77.0.1 iifname { "arsmesh0", "arswg0", "arsvc1" } ip saddr 10.77.0.0/24 tcp dport 4500 accept"#,
                 "drop",
             ]
         );
@@ -657,7 +728,7 @@ mod tests {
         assert_eq!(
             chain(&rules, "mesh_mss"),
             [
-                r#"oifname "arsmesh0" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu"#
+                r#"oifname { "arsmesh0", "arswg0" } tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu"#
             ]
         );
 
@@ -670,17 +741,25 @@ mod tests {
             r#"ip saddr 172.31.0.0/24 iifname != "arsvc*" drop"#.to_string(),
             r#"ip daddr 172.31.0.0/24 oifname != "arsvc*" drop"#.into(),
             r#"oifname "arsvc*" fib saddr . iif oif missing drop"#.into(),
-            r#"iifname "arsmesh0" oifname != "arsvc*" drop"#.into(),
-            r#"oifname "arsmesh0" iifname != "arsvc*" drop"#.into(),
-            r#"iifname "arsmesh0" fib saddr . iif oif missing drop"#.into(),
-            format!(r#"iifname "arsmesh0" ip saddr {blocks} drop"#),
-            format!(r#"iifname "arsmesh0" ip daddr != {blocks} drop"#),
-            format!(r#"oifname "arsmesh0" ip saddr != {blocks} drop"#),
-            format!(r#"oifname "arsmesh0" ip daddr {blocks} drop"#),
-            format!(r#"ip saddr {all} iifname != "arsvc*" iifname != "arsmesh0" drop"#),
-            format!(r#"ip saddr {all} oifname != "arsvc*" oifname != "arsmesh0" drop"#),
-            format!(r#"ip daddr {all} iifname != "arsvc*" iifname != "arsmesh0" drop"#),
-            format!(r#"ip daddr {all} oifname != "arsvc*" oifname != "arsmesh0" drop"#),
+            r#"iifname { "arsmesh0", "arswg0" } oifname != "arsvc*" drop"#.into(),
+            r#"oifname { "arsmesh0", "arswg0" } iifname != "arsvc*" drop"#.into(),
+            r#"iifname { "arsmesh0", "arswg0" } fib saddr . iif oif missing drop"#.into(),
+            format!(r#"iifname {{ "arsmesh0", "arswg0" }} ip saddr {blocks} drop"#),
+            format!(r#"iifname {{ "arsmesh0", "arswg0" }} ip daddr != {blocks} drop"#),
+            format!(r#"oifname {{ "arsmesh0", "arswg0" }} ip saddr != {blocks} drop"#),
+            format!(r#"oifname {{ "arsmesh0", "arswg0" }} ip daddr {blocks} drop"#),
+            format!(
+                r#"ip saddr {all} iifname != "arsvc*" iifname != {{ "arsmesh0", "arswg0" }} drop"#
+            ),
+            format!(
+                r#"ip saddr {all} oifname != "arsvc*" oifname != {{ "arsmesh0", "arswg0" }} drop"#
+            ),
+            format!(
+                r#"ip daddr {all} iifname != "arsvc*" iifname != {{ "arsmesh0", "arswg0" }} drop"#
+            ),
+            format!(
+                r#"ip daddr {all} oifname != "arsvc*" oifname != {{ "arsmesh0", "arswg0" }} drop"#
+            ),
         ];
         for subnet in ["10.78.0.0/24", "10.77.0.0/24", "10.79.0.0/24"] {
             forward.push(format!("ip saddr {subnet} ip daddr != {subnet} drop"));
@@ -693,8 +772,8 @@ mod tests {
             format!(r#"oifname "arsvc*" ip daddr {all} ct state new jump network_serve"#),
             format!("ip saddr {all} drop"),
             format!("ip daddr {all} drop"),
-            r#"iifname "arsmesh0" drop"#.into(),
-            r#"oifname "arsmesh0" drop"#.into(),
+            r#"iifname { "arsmesh0", "arswg0" } drop"#.into(),
+            r#"oifname { "arsmesh0", "arswg0" } drop"#.into(),
             format!(r#"iifname "arsvc*" ip daddr {{ {} }} drop"#, denied.special),
             format!(r#"iifname "arsvc*" ip daddr {{ {} }} drop"#, denied.private),
             r#"iifname "arsvc*" drop"#.into(),
@@ -704,7 +783,7 @@ mod tests {
         assert_eq!(
             chain(&rules, "input"),
             [
-                r#"iifname "arsmesh0" drop"#.to_string(),
+                r#"iifname { "arsmesh0", "arswg0" } drop"#.to_string(),
                 format!("ip saddr {all} drop"),
                 format!("ip daddr {all} drop"),
                 r#"iifname "arsvc*" ct state established,related accept"#.into(),
@@ -740,6 +819,52 @@ mod tests {
     }
 
     // [spec:ars:req:network.isolation/test]
+    // [spec:ars:req:network.wireguard/test]
+    #[test]
+    fn wireguard_peers_cannot_route_through_this_host() {
+        let config = network_host("");
+        let stacks = design_networks();
+        let assignments = register_members(&config, &stacks);
+        let directory = remote(&[("fdb", "fdb-3.arson-3", "10.77.0.33")]);
+        let units = unit_rules(&config, &stacks, &assignments, &directory).unwrap();
+        let rules = network_ruleset(&config, &units);
+        let forward = chain(&rules, "forward");
+        let first_accept = forward.iter().position(|r| r.ends_with(" accept")).unwrap();
+        let from_wg = |rule: &str| {
+            let at = forward.iter().position(|r| *r == rule);
+            assert!(
+                at.is_some_and(|at| at < first_accept),
+                "{rule} before any accept"
+            );
+            assert!(rule.contains(r#""arswg0""#));
+        };
+        // Whatever arrives on arswg0 goes only to a member's tap, at an
+        // address in this host's own blocks, from a source outside them
+        // that is routed back through it, as on arsmesh0.
+        let blocks = "{ 10.77.0.0/28, 10.79.0.0/29 }";
+        from_wg(r#"iifname { "arsmesh0", "arswg0" } oifname != "arsvc*" drop"#);
+        from_wg(&format!(
+            r#"iifname {{ "arsmesh0", "arswg0" }} ip daddr != {blocks} drop"#
+        ));
+        from_wg(r#"iifname { "arsmesh0", "arswg0" } fib saddr . iif oif missing drop"#);
+        from_wg(&format!(
+            r#"iifname {{ "arsmesh0", "arswg0" }} ip saddr {blocks} drop"#
+        ));
+        // Nor does it reach the host, even as a reply.
+        assert_eq!(
+            chain(&rules, "input")[0],
+            r#"iifname { "arsmesh0", "arswg0" } drop"#
+        );
+        // New connections from it reach only served ports, as from arsmesh0.
+        let serve = chain(&rules, "network_serve");
+        assert!(
+            serve[..serve.len() - 1]
+                .iter()
+                .all(|r| r.contains(r#""arswg0""#))
+        );
+    }
+
+    // [spec:ars:req:network.isolation/test]
     #[test]
     fn hosts_in_no_network_drop_all_mesh_traffic() {
         let mut config = network_host("");
@@ -751,14 +876,15 @@ mod tests {
         let forward = chain(&rules, "forward");
         assert_eq!(
             forward[3..5],
-            [r#"iifname "arsmesh0" drop"#, r#"oifname "arsmesh0" drop"#]
+            [
+                r#"iifname { "arsmesh0", "arswg0" } drop"#,
+                r#"oifname { "arsmesh0", "arswg0" } drop"#
+            ]
         );
         assert!(!rules.contains("mesh_mss"));
-        assert!(
-            forward.contains(
-                &r#"ip daddr 10.78.0.0/24 iifname != "arsvc*" iifname != "arsmesh0" drop"#
-            )
-        );
+        assert!(forward.contains(
+            &r#"ip daddr 10.78.0.0/24 iifname != "arsvc*" iifname != { "arsmesh0", "arswg0" } drop"#
+        ));
         assert!(forward.contains(&"ip saddr 10.78.0.0/24 drop"));
         assert_eq!(chain(&rules, "network_links"), ["drop"]);
         assert_eq!(chain(&rules, "network_serve"), ["drop"]);
@@ -784,7 +910,7 @@ mod tests {
                 && chain(rules, "network_serve") == ["drop"]
                 && chain(rules, "network_links")
                     == [
-                        r#"iifname "arsvc1" oifname "arsmesh0" ip saddr 10.77.0.2 ip daddr 10.77.0.33 tcp dport 4500 accept"#,
+                        r#"iifname "arsvc1" oifname { "arsmesh0", "arswg0" } ip saddr 10.77.0.2 ip daddr 10.77.0.33 tcp dport 4500 accept"#,
                         "drop",
                     ]
         };
@@ -854,7 +980,9 @@ mod tests {
             found
                 .iter()
                 .filter(|r| r.contains(&to("10.77.0.46")))
-                .all(|r| { r.contains(r#"oifname "arsmesh0""#) && r.ends_with(" accept") })
+                .all(|r| {
+                    r.contains(r#"oifname { "arsmesh0", "arswg0" }"#) && r.ends_with(" accept")
+                })
         );
     }
 
@@ -977,6 +1105,15 @@ mod tests {
             .trim_matches('"')
     }
 
+    /// The interface or set of interfaces after `key` in `rule`.
+    fn devices_after(rule: &str, key: &str) -> String {
+        let rest = &rule[rule.find(&format!("{key} ")).unwrap() + key.len() + 1..];
+        match rest.strip_prefix('{') {
+            Some(set) => format!("{{{}", &set[..=set.find('}').unwrap()]),
+            None => word_after(rule, key).to_string(),
+        }
+    }
+
     /// `PROTO dport PORT` or `PROTO dport { PORT, ... }` at the end of
     /// `rule`, before its verdict, as (protocol, port) pairs.
     fn rule_ports(rule: &str) -> Vec<(String, u16)> {
@@ -1062,7 +1199,7 @@ mod tests {
                                     owned_by(joined.network, &target.host)
                                         .is_some_and(|b| usable(b, **a))
                                 })
-                                .map(|a| (*a, MESH_DEVICE.to_string(), "accept"))
+                                .map(|a| (*a, mesh_devices(), "accept"))
                         };
                         let Some((to, out, verdict)) = leads else {
                             continue;
@@ -1084,7 +1221,7 @@ mod tests {
                         .filter(|((n, _), (_, t))| *n == joined.network && t != tap)
                         .map(|(_, (_, t))| t.clone())
                         .collect();
-                    sources.insert(MESH_DEVICE.into());
+                    sources.extend(MESH_DEVICES.map(String::from));
                     for port in &joined.membership.serve {
                         serves.insert((
                             tap.clone(),
@@ -1107,10 +1244,11 @@ mod tests {
                 } else {
                     "accept"
                 };
-                let out = word_after(rule, "oifname");
+                let out = devices_after(rule, "oifname");
                 // Only a target on this host returns for its served ports;
-                // only one on another host leaves by the mesh.
-                assert_eq!(out == MESH_DEVICE, verdict == "accept", "{rule}");
+                // only one on another host leaves by the mesh, by either
+                // of its devices.
+                assert_eq!(out == mesh_devices(), verdict == "accept", "{rule}");
                 for (proto, port) in rule_ports(rule) {
                     found.insert((
                         word_after(rule, "iifname").to_string(),
@@ -1181,7 +1319,8 @@ mod tests {
             assert!(
                 forward
                     .iter()
-                    .all(|r| !r.contains("arsmesh0") || r.ends_with(" drop"))
+                    .all(|r| !r.contains("arsmesh0") && !r.contains("arswg0")
+                        || r.ends_with(" drop"))
             );
         }
         assert!(

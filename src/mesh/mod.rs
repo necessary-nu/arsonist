@@ -4,7 +4,9 @@
 //! iroh endpoint and the TUN device `arsmesh0`. It connects only to the hosts
 //! `[mesh.hosts]` lists, agrees with each which networks they both carry,
 //! and forwards each IPv4 packet routed into `arsmesh0` as one QUIC datagram
-//! on the connection to the host whose block holds its destination.
+//! on the connection to the host whose block holds its destination. Pairs of
+//! hosts on jumbo-frame direct paths move into kernel WireGuard on `arswg0`
+//! instead, with iroh as the control plane.
 
 pub mod announce;
 pub mod carriage;
@@ -25,6 +27,8 @@ pub mod registered;
 pub mod run;
 pub mod show;
 pub mod status;
+pub mod switch;
 pub mod table;
 pub mod transport;
 pub mod tun;
+pub mod wireguard;

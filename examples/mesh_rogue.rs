@@ -192,7 +192,12 @@ mod rogue {
         let (_ep, conn) = connect(key::load(&mesh.key_file)?, id, at).await?;
         let mut networks = table.offer(index);
         networks.retain(|(name, _)| !omit.contains(name));
-        let theirs = hello(&conn, &Hello { boot: 4, networks }).await?;
+        let ours = Hello {
+            boot: 4,
+            wireguard: None,
+            networks,
+        };
+        let theirs = hello(&conn, &ours).await?;
         println!(
             "connected; {peer} offers {:?}",
             theirs.networks.iter().map(|(n, _)| n).collect::<Vec<_>>()

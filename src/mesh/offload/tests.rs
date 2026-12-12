@@ -236,7 +236,7 @@ fn options_fragments_and_other_flows_stay_apart() {
     assert_eq!(w[0].len() - VNET_HDR_LEN, 52 + 2000);
 }
 
-// [spec:ars:req:network.carriage/test]
+// [spec:ars:req:network.carriage+1/test]
 #[test]
 fn only_ipv4_is_carried() {
     let mut v6 = vec![0u8; 60];

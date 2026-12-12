@@ -18,7 +18,7 @@ use anyhow::{Context, Result, bail};
 use super::address::{Assignments, TAP_PREFIX, unit_address};
 use super::config::Stacks;
 use super::file::{NetworkMode, Stack, UnitKind};
-use super::host::MESH_DEVICE;
+use super::host::{MESH_DEVICE, WIREGUARD_DEVICE, is_mesh_device};
 use super::networks::{
     MemberRules, NetworkRules, RemoteMembers, local_members, member_rules, mesh_mss_chain,
     network_chains, network_forward_rules, network_input_rules, network_isolation_rules,
@@ -424,18 +424,18 @@ table ip {TABLE} {{
     )
 }
 
-/// No IPv6 to or from a unit's tap or the mesh's device: networks are
+/// No IPv6 to or from a unit's tap or the mesh's devices: networks are
 /// IPv4 only.
 // [spec:ars:req:stack.network.modes+2]
 // [spec:ars:req:network.isolation]
 pub fn stack_ipv6_ruleset() -> String {
     let taps = format!("{TAP_PREFIX}*");
-    net::ipv6_drop_ruleset(TABLE, &[&taps, MESH_DEVICE])
+    net::ipv6_drop_ruleset(TABLE, &[&taps, MESH_DEVICE, WIREGUARD_DEVICE])
 }
 
 /// The uplink's name goes into the rules as a string. Refuses one that a
-/// tap pattern would also match, the mesh's device, or one that holds
-/// anything but the characters interface names are made of.
+/// tap pattern would also match, one of the mesh's devices, or one that
+/// holds anything but the characters interface names are made of.
 pub(super) fn check_uplink(uplink: &str) -> Result<()> {
     let plain = !uplink.is_empty()
         && uplink.len() <= 15
@@ -448,8 +448,8 @@ pub(super) fn check_uplink(uplink: &str) -> Result<()> {
     if uplink.starts_with(TAP_PREFIX) || uplink.starts_with(net::TAP_PREFIX) {
         bail!("the uplink {uplink} is named like a VM tap");
     }
-    if uplink == MESH_DEVICE {
-        bail!("the uplink cannot be the mesh's device {MESH_DEVICE}");
+    if is_mesh_device(uplink) {
+        bail!("the uplink cannot be the mesh's device {uplink}");
     }
     Ok(())
 }
@@ -458,7 +458,7 @@ pub(super) fn check_uplink(uplink: &str) -> Result<()> {
 /// `stack up` and `stack down` call it while still holding the lock they
 /// changed the registrations under. Once the table is in place, it routes
 /// the network addresses of members whose taps exist to those taps, and
-/// other hosts' blocks to the mesh's device if it exists. A route it
+/// other hosts' blocks to the mesh's TUN device if it exists. A route it
 /// cannot add is only reported: the table already matches the
 /// registrations, and a missing route only leaves traffic dropped.
 // [spec:ars:req:stack.network.rules]
@@ -503,7 +503,7 @@ pub fn up(config: &Config) -> Result<()> {
     net::enable_ipv4_forwarding()
 }
 
-/// The units' taps and the mesh's device among `ip -o link show`'s
+/// The units' taps and the mesh's devices among `ip -o link show`'s
 /// devices: those only this table confines.
 pub(super) fn guarded_devices(links: &str) -> Vec<String> {
     links
@@ -511,15 +511,15 @@ pub(super) fn guarded_devices(links: &str) -> Vec<String> {
         .filter_map(|line| line.split_whitespace().nth(1))
         .map(|name| name.trim_end_matches(':'))
         .map(|name| name.split('@').next().unwrap_or(name))
-        .filter(|name| super::host::is_stack_tap(name) || *name == MESH_DEVICE)
+        .filter(|name| super::host::is_stack_tap(name) || is_mesh_device(name))
         .map(String::from)
         .collect()
 }
 
 /// `stack network down`: removes the stack table. Without it a unit's tap
 /// would reach the host, other units and the uplink unchecked, and the
-/// mesh's device would forward whatever another host sent, so it refuses
-/// while any unit's tap or the mesh's device exists.
+/// mesh's devices would forward whatever another host sent, so it refuses
+/// while any unit's tap or either of the mesh's devices exists.
 // [spec:ars:req:stack.network.rules]
 // [spec:ars:req:stack.network.isolation+1]
 // [spec:ars:req:network.isolation]
@@ -530,7 +530,7 @@ pub fn down(config: &Config) -> Result<()> {
     let devices = guarded_devices(&links);
     if !devices.is_empty() {
         bail!(
-            "stack units' taps or the mesh's device still exist ({}); stop them before removing the stack firewall",
+            "stack units' taps or the mesh's devices still exist ({}); stop them before removing the stack firewall",
             devices.join(", ")
         );
     }
@@ -545,10 +545,10 @@ pub fn down(config: &Config) -> Result<()> {
 
 /// Whether the stack table is loaded, with its IPv6 counterpart on a host
 /// with IPv6. A unit must not boot without it, nor the mesh bring up its
-/// device; anything `nft` cannot confirm counts as absent. `down` checks
-/// for taps and the mesh's device and removes the table under the
+/// devices; anything `nft` cannot confirm counts as absent. `down` checks
+/// for taps and the mesh's devices and removes the table under the
 /// [`StacksLock`], so either must hold that lock from this check until its
-/// device is up, or the table may go between the two.
+/// devices are up, or the table may go between the two.
 // [spec:ars:req:stack.network.rules]
 pub fn table_present() -> Result<bool> {
     let families: &[&str] = if net::host_has_ipv6() {
@@ -629,8 +629,8 @@ mod tests {
                 r#"ip saddr 172.31.0.0/24 iifname != "arsvc*" drop"#,
                 r#"ip daddr 172.31.0.0/24 oifname != "arsvc*" drop"#,
                 r#"oifname "arsvc*" fib saddr . iif oif missing drop"#,
-                r#"iifname "arsmesh0" drop"#,
-                r#"oifname "arsmesh0" drop"#,
+                r#"iifname { "arsmesh0", "arswg0" } drop"#,
+                r#"oifname { "arsmesh0", "arswg0" } drop"#,
                 r#"iifname "arsvc*" ct state established,related accept"#,
                 r#"oifname "arsvc*" ct state established,related accept"#,
                 r#"iifname "arsvc2" oifname "arsvc0" ip daddr 172.31.0.2 tcp dport 4500 ct state new accept"#,
@@ -690,7 +690,7 @@ mod tests {
         assert_eq!(
             chain(&rules, "input"),
             [
-                r#"iifname "arsmesh0" drop"#,
+                r#"iifname { "arsmesh0", "arswg0" } drop"#,
                 r#"iifname "arsvc*" ct state established,related accept"#,
                 r#"iifname "arsvc*" drop"#,
             ]
@@ -983,7 +983,11 @@ mod tests {
         assert!(v6.starts_with("table ip6 arsonist_stacks\ndelete table ip6 arsonist_stacks\n"));
         assert_eq!(
             chain(&v6, "input"),
-            [r#"iifname "arsvc*" drop"#, r#"iifname "arsmesh0" drop"#]
+            [
+                r#"iifname "arsvc*" drop"#,
+                r#"iifname "arsmesh0" drop"#,
+                r#"iifname "arswg0" drop"#
+            ]
         );
         assert_eq!(
             chain(&v6, "forward"),
@@ -991,7 +995,9 @@ mod tests {
                 r#"iifname "arsvc*" drop"#,
                 r#"oifname "arsvc*" drop"#,
                 r#"iifname "arsmesh0" drop"#,
-                r#"oifname "arsmesh0" drop"#
+                r#"oifname "arsmesh0" drop"#,
+                r#"iifname "arswg0" drop"#,
+                r#"oifname "arswg0" drop"#
             ]
         );
     }
@@ -1054,6 +1060,7 @@ mod tests {
             "arsvc0",
             "arsonist",
             "arsmesh0",
+            "arswg0",
             "a\"b",
             "has space",
             "sixteen-chars-xx",
@@ -1068,7 +1075,12 @@ mod tests {
                      10: arsvcx: <BROADCAST> mtu 1500\n\
                      11: arsonist3: <BROADCAST> mtu 1500\n\
                      12: arsmesh0: <POINTOPOINT,NOARP,UP> mtu 1420\n\
-                     13: arsmesh01: <POINTOPOINT> mtu 1420\n";
-        assert_eq!(guarded_devices(links), ["arsvc0", "arsvc12", "arsmesh0"]);
+                     13: arsmesh01: <POINTOPOINT> mtu 1420\n\
+                     14: arswg0: <POINTOPOINT,NOARP,UP> mtu 8920\n\
+                     15: arswg01: <POINTOPOINT,NOARP> mtu 1420\n";
+        assert_eq!(
+            guarded_devices(links),
+            ["arsvc0", "arsvc12", "arsmesh0", "arswg0"]
+        );
     }
 }
