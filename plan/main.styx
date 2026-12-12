@@ -4707,6 +4707,21 @@ children (
                     }
                 )
             }
+
+            {
+                id networks.test-temp-dirs
+                title "Remove the directories unit tests make under the temp directory"
+                kind @test
+                deps (networks.wireguard-fast-detect)
+                log (
+                    {
+                        at 2026-12-12T13:00:00.372721048Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "crate::stack::testing::temp_dir (src/stack.rs) makes /tmp/arsonist-stack-<name>-<pid>-<thread> and nothing removes it; 119 call sites. On the lead's workstation 656 such directories (336 MB) had accumulated by 2026-12-12, about 45 per kind per test run (mesh-key-*, mesh-status*, mesh-show, mesh-control-*, rp-hold-*, ...). Fix the helper so every directory is removed when the test ends, pass or fail (a guard that removes on drop, dereferencing to Path, keeps call sites small), and check no other test helper leaks (e.g. src/images/windows/bundle.rs temp_dir)."
+                    }
+                )
+            }
         )
     }
 
