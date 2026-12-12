@@ -250,6 +250,7 @@ derived_priorities (
     {id arrowslit.host-service, priority 5, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.host-wiring, priority 9, derived_at 2026-12-08T15:28:10.815436289Z}
     {id arrowslit.images, priority 2, derived_at 2026-12-08T13:59:30.744221206Z}
+    {id arrowslit.layer-exposure, priority 3, derived_at 2026-12-12T14:08:15.352830483Z}
     {id arrowslit.network, priority 3, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.portability, priority 1, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.runtime, priority 4, derived_at 2026-12-08T13:59:30.744221206Z}
