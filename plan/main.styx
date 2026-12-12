@@ -2786,6 +2786,36 @@ children (
                     }
                 )
             }
+
+            {
+                id arrowslit.guest-service-dispatcher
+                title "Run the Windows guest agent under the service control manager"
+                kind @fix
+                deps (arrowslit.service-dispatcher)
+                log (
+                    {
+                        at 2026-12-12T15:14:53.720120217Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From arrowslit.service-dispatcher (8873193): scripts/build-windows-kvm-uvm.sh registers ArsonistGuest (`arsonist windows-guest`) as an SCM service inside the windows-kvm utility VM image, but the guest binary has no service dispatcher, so SCM should kill it after its 30 s start timeout, as it did the host services. Reuse src/windows/dispatcher.rs (`--service` flag), make windows-guest report RUNNING and handle STOP/SHUTDOWN, and change the script to register it with the flag. Verification needs a KVM host with a Server 2025 UVM image (the same blocker as arrowslit.uvm-config-stdin); until then, at least run the guest under SCM on jaheira-win11 and show it stays RUNNING."
+                    }
+                )
+            }
+
+            {
+                id arrowslit.slot-orphan
+                title "End a slot's arrowslit when its service process dies"
+                kind @fix
+                deps (arrowslit.service-dispatcher)
+                log (
+                    {
+                        at 2026-12-12T15:15:04.267575337Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From arrowslit.service-dispatcher (8873193), seen live on jaheira-win11: when a slot's service process is killed (taskkill, a crash), its child arrowslit keeps running and runs its job to the end, because nothing ties it to the slot's process (no job object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). SCM restarts the slot service after 10 s, and the new slot retries until the orphaned job finishes. Put arrowslit (and anything else the slot spawns) in a kill-on-close job object, and make sure the compute system it created is terminated and its HNS endpoint removed when arrowslit dies that way, so the restarted slot starts clean. Also in scope, small items from the same report: `install` never removes the image updater service when it is no longer configured; `arsonist slot logs <slot>` matches any Event Log message containing the slot name (test temp paths included), so it should match its own `slot.<slot>:` prefix only."
+                    }
+                )
+            }
         )
     }
 
