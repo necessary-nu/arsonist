@@ -395,6 +395,8 @@ pub fn prune_all(config: &Config) -> Result<usize> {
 // [spec:ars:req:arrowslit.snapshot]
 pub fn warm_all(config: &Config, image_override: Option<&str>) -> Result<usize> {
     config.backend.check_host()?;
+    #[cfg(windows)]
+    super::service::check_host_dirs(config)?;
     let mode = match config.backend {
         Backend::WindowsContainer => Mode::WindowsContainer,
         Backend::WindowsHyperv => Mode::WindowsHyperv,

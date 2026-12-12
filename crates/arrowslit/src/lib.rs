@@ -10,6 +10,7 @@ pub mod hcn;
 #[cfg(windows)]
 pub mod hcs;
 pub mod hcs_schema;
+pub mod host_dir;
 pub mod hv_socket;
 #[cfg(windows)]
 pub mod job;

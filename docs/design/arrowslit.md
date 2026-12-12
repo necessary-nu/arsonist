@@ -141,6 +141,8 @@ ones; nothing is deleted.
   - `confinement.rs`: `NT VIRTUAL MACHINE\<VM-GUID>` SID resolution and
     protected NTFS DACLs, plus `VirtDisk.dll` differencing and NTFS VHDX
     creation.
+  - `host_dir.rs`: the owner and DACL of Arsonist's host directories, and
+    reading an entry's owner, DACL and links without following them.
   - `hcn.rs`: `computenetwork.dll` (HNS) NAT network and VFP endpoint lifecycle.
   - `hv_socket.rs`: `AF_HYPERV` socket primitives (`HV_GUID_VSOCK_TEMPLATE`).
   - `job.rs`: Windows Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) for
@@ -166,7 +168,8 @@ ones; nothing is deleted.
     and scoped bridges, spawn workload in a Windows Job Object, handle drain).
   - `service.rs`: Windows Service Control Manager (SCM) installation,
     reconciliation, and Event Log queries (`arsonist install`,
-    `arsonist setup`, `arsonist status`, `arsonist slot logs`).
+    `arsonist setup`, `arsonist status`, `arsonist slot logs`), and
+    securing and checking the state and configuration directories.
   - `snapshot.rs`: Host-local warm saved states and per-boot writable
     `state.vmrs` copies.
   - `vm_tests.rs`: Live Hyper-V and container integration tests gated behind
@@ -188,6 +191,73 @@ whose device emulation runs in a dedicated `vmwp.exe` process authenticated as
 | Chroot | App Sandbox container | Per-boot directory + explicit NTFS DACL scoped to VM GUID SID |
 | Netns + TAP + nftables | No network entitlement + `smoltcp` Link | No NIC (`none`) or HNS endpoint + VFP outbound ACLs |
 | Clean env / FDs | `HOME`/`USER`, stdio, fd 3 | Explicit HCS JSON devices only; zero inherited host handles |
+
+### The host directories
+
+Arsonist's Windows services run as `SYSTEM` (`arsonist install` registers
+them with no other account), and they trust what they find in the state
+directory and, at the default path, in the configuration directory,
+`C:\ProgramData\arsonist`. A directory made under `C:\ProgramData`
+inherits its ACL: every local user may read everything in it and make files
+and directories in it, which they then own. On build 26200, with the state
+directory under that ACL, an unprivileged local user read `config.toml`,
+`image.json` and `layerchain.json`; made `auth.json` and
+`openbao-approle.json` where the configuration expects them, a cache disk
+before the slot's first boot, a volume store and an image directory; made a
+slot's boot path first, private to itself, after which the slot failed
+every boot ("clearing previous boot dir: Access is denied"); and turned an
+empty directory an administrator had made into a junction, which the ACL's
+`Users` entry allows.
+
+So these directories get `arrowslit::host_dir::HOST_DIR_SDDL`: owned by
+`Administrators`, with a protected DACL granting full control to `SYSTEM`
+and `Administrators` only, which everything made inside inherits unless
+Arsonist gives it a DACL of its own (a boot's, a snapshot's, a base disk's).
+
+- **Setup and install.** `arsonist setup` and `arsonist install` give both
+  directories that security (`install` before it registers a service),
+  making those missing with `CreateDirectoryW` and the DACL already on
+  them.
+- **Start.** A slot (`slot run`), `serve`, `run --direct`, `images`,
+  `snapshot warm` and `auth login` (for the default credentials file) check
+  them before using them: a missing state directory is made as at install,
+  and one that lets anyone else in, or is a link, is refused, naming why
+  and saying to run `arsonist setup` or `arsonist install`. They refuse
+  rather than correct it: services start together at boot, and each would
+  rewrite the tree's ACLs under the others; correcting an existing
+  directory needs the search below, which can end in an administrator's
+  decision; and a directory that lost its protection after install was
+  changed by an administrator, which a refusal shows and a silent
+  correction would hide.
+- **Upgraded hosts.** A directory an older Arsonist made under the
+  inherited ACL may hold what a local user made. Before changing it,
+  `setup` or `install` searches it for entries owned by anyone but
+  `SYSTEM`, `Administrators`, `TrustedInstaller` or an account in
+  `Administrators` (directly or through other groups, so a file an
+  administrator copied in from an unelevated prompt passes), for links,
+  and for files with more than one name outside a container layer's folder
+  (HCS gives a base layer's hives a second name). It looks inside every
+  directory whose DACL is inherited; one with a protected DACL kept out
+  what its parent let in, and a container layer's `Files` (and its utility
+  VM's) hold the image's own files, owned as the image says. Finding any,
+  it changes nothing and fails, listing each, for an administrator to
+  remove. It does not reset ACLs down the tree and carry on, which would
+  leave a local user owning what they planted and so able to grant
+  themselves access again; nor does it quarantine, which would move things
+  whose meaning it cannot judge, such as a volume. With nothing found, it
+  sets the owner and DACL, which Windows passes on to every entry that
+  inherits, stopping at protected DACLs (so no image file changes) and at
+  links, which it does not follow.
+
+What this does not reach: a container layer's `Files` and
+`UtilityVM\Files` keep the DACLs the image gives them, and Windows images
+let `Users` make directories in the root of `C:\` and files below it, and
+in `ProgramData`. Local users bypass traverse checking, so they can open
+those directories by full path whatever the state directory's DACL, and
+the image's directory names are predictable. On build 26200 a local user
+made a directory in a nanoserver layer's `Files` and a file in its
+`Files\ProgramData`, and both appeared in every container booted from that
+image, before this change and after it.
 
 ### The boot directory
 

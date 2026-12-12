@@ -180,6 +180,8 @@ pub fn resolve_daemon_socket(
 // [spec:ars:req:sandbox.daemon.socket-group]
 pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
     let config = Arc::new(Config::load(config_path)?);
+    #[cfg(windows)]
+    crate::windows::service::check_host_dirs(&config)?;
     let sandbox = config
         .sandbox
         .clone()
@@ -293,6 +295,8 @@ pub fn run_command(
     let daemon_sock = resolve_daemon_socket(config_path, socket, direct);
     let direct_manager = if daemon_sock.is_none() {
         let config = Arc::new(Config::load(config_path)?);
+        #[cfg(windows)]
+        crate::windows::service::check_host_dirs(&config)?;
         Some(Arc::new(SandboxManager::new(config)?))
     } else {
         None

@@ -1,6 +1,4 @@
-#[cfg(unix)]
-use std::fs;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufWriter};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;

@@ -545,6 +545,7 @@ pub fn run(config_path: &Path, slot_name: &str) -> Result<supervisor::Exit> {
         "{:?} is not supported on Windows",
         config.backend
     );
+    crate::windows::service::check_host_dirs(&config)?;
     let mut runtime = crate::windows::runtime::WindowsRuntime::default();
     supervisor::run(config_path, slot_name, &mut runtime)
 }

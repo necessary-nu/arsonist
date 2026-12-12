@@ -168,6 +168,8 @@ arsonist install
 arsonist status
 ```
 
+`setup` and `install` give `C:\ProgramData\arsonist` and the state directory an owner and DACL that admit only `SYSTEM`, which the services run as, and Administrators. The services refuse to start while either lets anyone else in. On a host upgraded from an Arsonist that left them with `ProgramData`'s inherited ACL, run `arsonist setup` or `arsonist install` again: each first searches them for anything a non-administrator made or could have turned into a link, and lists what it finds, changing nothing, for you to remove.
+
 ### 2. Run on-demand sandboxes (optional)
 
 Add a `[sandbox]` block to your config:

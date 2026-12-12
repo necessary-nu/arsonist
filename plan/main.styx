@@ -2655,6 +2655,20 @@ children (
                         kind @note
                         text "From arrowslit.vhdx-acl (b865c2d), found on jaheira-win11 build 26200: the Windows state directory still inherits ProgramData's ACL, so an unprivileged local user can create entries under state\\boots (and elsewhere in the state dir). Since b865c2d a pre-created boot path makes that boot fail (CreateDirectoryW refuses an existing path) rather than run in a directory someone else made, so this is now a local denial of service and a foothold for planting files the service later reads, not a read of a run's disk. Fix: give the state directory (and any other directory the service creates under ProgramData) a protected DACL granting only SYSTEM, Administrators and the service identity, set at install and verified (and corrected or refused) at service start; check what existing state dirs on upgraded hosts need. Measure live with a temporary unprivileged user, as b865c2d did, and remove it afterwards."
                     }
+
+                    {
+                        at 2026-12-12T12:29:04.676122723Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-12T13:35:22.963459473Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Windows evidence, jaheira-win11 build 26200. Before (old binaries, C:\\ProgramData\\arsonist made by an admin under ProgramData's inherited ACL, as the README's copy step leaves it): a temporary Users-only local user read config.toml, current, image.json, layerchain.json; created auth.json and openbao-approle.json in the config dir, state\\cache\\win-1.vhdx, state\\volumes, an image key dir, a .partial beside a generation, a file in a layer folder; made state\\boots\\win-1 private to itself with a file inside, after which the old slot failed every boot (\"clearing previous boot dir: Access is denied\", retrying with backoff); and set a junction on an empty directory an administrator made (the inherited (A;CI;DCLCRPCR;;;BU) entry allows it). Design: HOST_DIR_SDDL O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA) (services run as LocalSystem) on the state dir and, at the default path, the config dir; setup/install secure (create with CreateDirectoryW + SD, or audit then SetNamedSecurityInfoW owner+protected DACL), slot run/serve/run --direct/images/snapshot warm/auth login refuse an exposed dir. Measured: SetNamedSecurityInfoW propagation follows no junction and changes nothing below a protected child (layer Files untouched; only 8 HCS/Arsonist-made inheriting entries per layer change). Upgrade: new binaries refused to start on the old dir; install listed 9 planted entries and changed nothing; after removing them install secured both dirs; the user was then denied every read/create above and the junction; container run OK. Fresh: setup secured a config dir whose config.toml was owned by the admin's own account (Authz membership check), install created state protected; user denied everything; serve as SYSTEM (scheduled task) ran 2 concurrent pipe runs (exit 11/12); snapshot warm + slot boot restored the warm snapshot twice, Ctrl+Break drained cleanly; windows-hyperv vm_tests 8/8 (new host_dirs test included); native clippy with/without windows-vm-tests; arrowslit lib 31, windows:: 50. Not reached: image layer Files/UtilityVM\\Files keep the image's DACLs (Users may create dirs in Files and files in Files\\ProgramData); via bypass traverse a local user planted both by full path before and after the fix, and they appeared in a container's C:\\. Pre-existing, found on the way: sc.exe create got \"binPath= value\" as one argument and failed (fixed); arsonist.exe implements no SCM dispatcher, so the installed services are killed after 30 s (event 7009/7000), not fixed; main did not build on Windows (main.rs fs import unix-only, fixed)."
+                    }
                 )
             }
 

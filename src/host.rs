@@ -104,6 +104,8 @@ pub fn setup(config_path: &Path, init: Option<&Path>) -> Result<()> {
     crate::backend::Backend::WindowsContainer.check_host()?;
 
     let dir = config_path.parent().unwrap_or(Path::new("."));
+    #[cfg(windows)]
+    crate::windows::service::secure_host_dirs(config_path, None)?;
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
     if config_path == Path::new(DEFAULT_CONFIG_PATH) {
@@ -137,6 +139,9 @@ pub fn setup(config_path: &Path, init: Option<&Path>) -> Result<()> {
     #[cfg(windows)]
     {
         let loaded = Config::load(config_path).ok();
+        if let Some(config) = &loaded {
+            crate::windows::service::secure_host_dirs(config_path, Some(&config.state_dir))?;
+        }
         crate::windows::service::check_setup_prerequisites(loaded.as_ref())?;
     }
     Ok(())
@@ -573,6 +578,10 @@ pub fn login(auth_file: &Path, registry: &str, username: &str) -> Result<()> {
         },
     );
     if let Some(dir) = auth_file.parent() {
+        #[cfg(windows)]
+        if crate::windows::service::is_default_config_dir(dir) {
+            crate::windows::service::ensure_host_dir(dir)?;
+        }
         fs::create_dir_all(dir)?;
     }
     let tmp = auth_file.with_extension("json.new");

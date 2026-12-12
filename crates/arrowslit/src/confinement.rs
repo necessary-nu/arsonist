@@ -64,13 +64,22 @@ pub fn apply_readonly_base_dacl(path: &std::path::Path) -> Result<()> {
 // [spec:ars:req:arrowslit.confinement.identity]
 #[cfg(windows)]
 pub fn create_boot_dir(path: &std::path::Path, vm_id: &str) -> Result<()> {
+    use anyhow::Context;
+
+    create_dir_with(path, &boot_path_sddl(vm_id)?)
+        .with_context(|| format!("creating boot dir {}", path.display()))
+}
+
+/// Make the directory `path` with the security descriptor `sddl` describes,
+/// refusing a path anything already stands at.
+#[cfg(windows)]
+pub(crate) fn create_dir_with(path: &std::path::Path, sddl: &str) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
 
-    use anyhow::Context;
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 
-    let sd = SecurityDescriptor::from_sddl(&boot_path_sddl(vm_id)?)?;
+    let sd = SecurityDescriptor::from_sddl(sddl).map_err(std::io::Error::other)?;
     let path_w: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let attrs = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -79,16 +88,14 @@ pub fn create_boot_dir(path: &std::path::Path, vm_id: &str) -> Result<()> {
     };
     // SAFETY: `path_w` is NUL-terminated UTF-16 and `sd` outlives the call.
     if unsafe { CreateDirectoryW(path_w.as_ptr(), &attrs) } == 0 {
-        return Err(std::io::Error::last_os_error())
-            .with_context(|| format!("creating boot dir {}", path.display()));
+        return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }
 
-/// A security descriptor `ConvertStringSecurityDescriptorToSecurityDescriptorW`
-/// allocated, freed on drop.
+/// A security descriptor Windows allocated with `LocalAlloc`, freed on drop.
 #[cfg(windows)]
-struct SecurityDescriptor(windows_sys::Win32::Security::PSECURITY_DESCRIPTOR);
+pub(crate) struct SecurityDescriptor(pub(crate) windows_sys::Win32::Security::PSECURITY_DESCRIPTOR);
 
 #[cfg(windows)]
 impl SecurityDescriptor {
@@ -131,6 +138,14 @@ impl Drop for SecurityDescriptor {
 
 #[cfg(windows)]
 fn apply_sddl_dacl(path: &std::path::Path, sddl: &str) -> Result<()> {
+    apply_sddl(path, sddl, false)
+}
+
+/// Give `path` the protected DACL `sddl` describes, and its owner too when
+/// `owner` is set. Windows passes the DACL's inheritable entries on to
+/// everything below that inherits, stopping at protected DACLs and links.
+#[cfg(windows)]
+pub(crate) fn apply_sddl(path: &std::path::Path, sddl: &str, owner: bool) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
 
@@ -138,8 +153,8 @@ fn apply_sddl_dacl(path: &std::path::Path, sddl: &str) -> Result<()> {
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
     use windows_sys::Win32::Security::{
-        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl,
-        PROTECTED_DACL_SECURITY_INFORMATION,
+        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
+        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
     };
 
     let path_w: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -157,13 +172,26 @@ fn apply_sddl_dacl(path: &std::path::Path, sddl: &str) -> Result<()> {
                 std::io::Error::last_os_error()
             );
         }
-        // SAFETY: `path_w` is NUL-terminated UTF-16 and `dacl` is owned by `sd`.
+        let mut info = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+        let mut owner_sid = ptr::null_mut();
+        if owner {
+            // SAFETY: `owner_sid` points into `sd`, which outlives the call below.
+            if unsafe { GetSecurityDescriptorOwner(sd.0, &mut owner_sid, &mut defaulted) } == 0 {
+                bail!(
+                    "GetSecurityDescriptorOwner failed: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
+            info |= OWNER_SECURITY_INFORMATION;
+        }
+        // SAFETY: `path_w` is NUL-terminated UTF-16; `dacl` and `owner_sid`
+        // are owned by `sd`.
         let status = unsafe {
             SetNamedSecurityInfoW(
                 path_w.as_ptr() as *mut u16,
                 SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                ptr::null_mut(),
+                info,
+                owner_sid,
                 ptr::null_mut(),
                 dacl,
                 ptr::null_mut(),
@@ -177,7 +205,7 @@ fn apply_sddl_dacl(path: &std::path::Path, sddl: &str) -> Result<()> {
         }
         Ok(())
     })()
-    .with_context(|| format!("applying VM DACL to {}", path.display()))
+    .with_context(|| format!("applying DACL to {}", path.display()))
 }
 
 #[cfg(test)]

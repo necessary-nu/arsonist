@@ -656,6 +656,8 @@ fn backend_platform(backend: crate::backend::Backend) -> Platform {
 
 fn acquire_images_lock(config: &Config) -> Result<File> {
     config.backend.check_host()?;
+    #[cfg(windows)]
+    crate::windows::service::check_host_dirs(config)?;
     fs::create_dir_all(&config.state_dir)?;
     #[cfg(unix)]
     fs::set_permissions(&config.state_dir, fs::Permissions::from_mode(0o711))?;

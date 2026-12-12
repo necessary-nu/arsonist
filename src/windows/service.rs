@@ -1,12 +1,17 @@
 //! Windows Service Control Manager (SCM) definitions, reconciliation, and
-//! host prerequisite checks for `arsonist install`, `setup`, and `status`.
+//! host prerequisite checks for `arsonist install`, `setup`, and `status`,
+//! among them the security of the directories the services trust.
 
 use std::path::Path;
 
 use anyhow::Result;
+use arrowslit::host_dir::Entry;
 use serde::Serialize;
 
-use crate::{config::Config, windows::protocol::format_windows_command_line};
+use crate::{
+    config::{Config, DEFAULT_CONFIG_PATH},
+    windows::protocol::format_windows_command_line,
+};
 
 pub const SERVICE_PREFIX: &str = "ArsonistSlot-";
 pub const IMAGES_SERVICE: &str = "ArsonistImages";
@@ -104,6 +109,7 @@ pub fn stale_services(desired: &[ServiceSpec], installed: &[String]) -> Vec<Stri
 pub fn install(config: &Config) -> Result<()> {
     use crate::{cmd::Cmd, info};
 
+    secure_host_dirs(&config.path, Some(&config.state_dir))?;
     let exe = std::env::current_exe()?;
     let specs = render_services(&exe, config)?;
 
@@ -117,13 +123,17 @@ pub fn install(config: &Config) -> Result<()> {
     for spec in &specs {
         let start_mode = if spec.auto_start { "auto" } else { "demand" };
         let exists = installed.iter().any(|s| s.eq_ignore_ascii_case(&spec.name));
+        // sc.exe takes each option's name, `=` included, and its value as
+        // two arguments.
         if exists {
             Cmd::new("sc.exe")
                 .args([
                     "config",
                     &spec.name,
-                    &format!("binPath= {}", spec.command_line),
-                    &format!("start= {start_mode}"),
+                    "binPath=",
+                    &spec.command_line,
+                    "start=",
+                    start_mode,
                 ])
                 .run()?;
         } else {
@@ -131,9 +141,12 @@ pub fn install(config: &Config) -> Result<()> {
                 .args([
                     "create",
                     &spec.name,
-                    &format!("binPath= {}", spec.command_line),
-                    &format!("DisplayName= {}", spec.display_name),
-                    &format!("start= {start_mode}"),
+                    "binPath=",
+                    &spec.command_line,
+                    "DisplayName=",
+                    &spec.display_name,
+                    "start=",
+                    start_mode,
                 ])
                 .run()?;
         }
@@ -214,6 +227,283 @@ pub fn check_setup_prerequisites(config: Option<&Config>) -> Result<()> {
     Ok(())
 }
 
+/// Whether `dir` is the default configuration file's directory, which
+/// Arsonist owns as it owns its state directory. A configuration elsewhere
+/// may sit in a directory that holds anything.
+pub fn is_default_config_dir(dir: &Path) -> bool {
+    Path::new(DEFAULT_CONFIG_PATH)
+        .parent()
+        .is_some_and(|default| {
+            default
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&dir.to_string_lossy())
+        })
+}
+
+#[cfg(any(windows, test))]
+fn default_config_dir(config_path: &Path) -> Option<&Path> {
+    config_path
+        .parent()
+        .filter(|dir| is_default_config_dir(dir))
+}
+
+/// Where an entry of a host directory sits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Place {
+    /// Inside a container layer's folder (or a boot's sandbox folder),
+    /// where HCS gives the base hives a second name.
+    pub layer: bool,
+    /// An image's own files: a `Files` directory in a layer's folder or its
+    /// utility VM, whose entries have the owners the image gives them.
+    pub image_files: bool,
+}
+
+/// Why Arsonist cannot trust an entry of a host directory that inherited an
+/// ACL letting local users make things in it, or `None` when it can. A local
+/// user owns what they made; an empty directory they could not make, they
+/// could still turn into a link; and a second name for a file made
+/// elsewhere carries that file's owner. `owner` names the owner for the
+/// message.
+// [spec:ars:req:arrowslit.confinement.identity]
+pub fn distrust(entry: &Entry, place: Place, owner_trusted: bool, owner: &str) -> Option<String> {
+    if entry.link {
+        Some("a link, which Arsonist never makes there".into())
+    } else if !place.image_files && !owner_trusted {
+        Some(format!(
+            "owned by {owner}, not SYSTEM, TrustedInstaller or an administrator"
+        ))
+    } else if !place.layer && !entry.directory && entry.names > 1 {
+        Some(format!("a file with {} names (hard links)", entry.names))
+    } else {
+        None
+    }
+}
+
+/// Whether to look for untrusted entries inside a directory: one whose
+/// DACL is protected keeps out what its parent let in, as a boot's or a
+/// snapshot's does, and an image's own files are the image's.
+pub fn audits_inside(entry: &Entry, place: Place) -> bool {
+    entry.directory && !entry.link && !entry.protected && !place.image_files
+}
+
+/// The error `arsonist install` stops with, changing nothing, when it finds
+/// what it cannot trust; at most `shown` of the `findings` are listed.
+#[cfg(any(windows, test))]
+fn refusal(dirs: &[&Path], findings: &[String], shown: usize) -> String {
+    let dirs: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
+    let mut text = format!(
+        "{} let accounts other than SYSTEM and Administrators make files there, and Arsonist cannot trust {} of the entries:",
+        dirs.join(" and "),
+        findings.len()
+    );
+    for finding in findings.iter().take(shown) {
+        text.push_str("\n  ");
+        text.push_str(finding);
+    }
+    if findings.len() > shown {
+        text.push_str(&format!("\n  and {} more", findings.len() - shown));
+    }
+    text.push_str(
+        "\nNothing was changed. Remove these as an administrator (take ownership first, as `takeown /a /r /d y /f <path>` does, if access is denied), then run `arsonist setup` or `arsonist install` again.",
+    );
+    text
+}
+
+/// Give the state directory, and the configuration directory when it is the
+/// default one, the owner and DACL of [`arrowslit::host_dir::HOST_DIR_SDDL`],
+/// making those missing. An existing one whose DACL inherits its parent's
+/// is first searched for anything a non-administrator could have made in
+/// it; finding any, this changes nothing and fails, naming each.
+// [spec:ars:req:arrowslit.confinement.identity]
+// [spec:ars:req:arrowslit.host.service]
+#[cfg(windows)]
+pub fn secure_host_dirs(config_path: &Path, state_dir: Option<&Path>) -> Result<()> {
+    use std::collections::HashMap;
+    use std::io::ErrorKind;
+
+    use anyhow::{Context, bail, ensure};
+    use arrowslit::host_dir::{self, TRUSTED_INSTALLER_SID};
+
+    // The state directory first, so that protecting the configuration
+    // directory above it stops there.
+    let dirs: Vec<&Path> = state_dir
+        .into_iter()
+        .chain(default_config_dir(config_path))
+        .collect();
+    let mut exposed = Vec::new();
+    let mut ids = Vec::new();
+    for &dir in &dirs {
+        match host_dir::inspect(dir) {
+            Ok(entry) if entry.link => {
+                bail!(
+                    "{} is a link; configure the directory it leads to",
+                    dir.display()
+                )
+            }
+            Ok(entry) => {
+                ids.push(entry.id);
+                if entry.host_dir_exposure().is_some() {
+                    exposed.push((dir, entry));
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("{}", dir.display())),
+        }
+    }
+    let mut owners = HashMap::new();
+    let mut trusted = |sid: &str| {
+        *owners
+            .entry(sid.to_owned())
+            .or_insert_with(|| sid == TRUSTED_INSTALLER_SID || host_dir::is_administrator(sid))
+    };
+    let mut findings = Vec::new();
+    for (dir, entry) in &exposed {
+        if !trusted(&entry.owner) {
+            findings.push(format!(
+                "{}: owned by {}",
+                dir.display(),
+                owner_label(&entry.owner)
+            ));
+        }
+        audit(dir, false, &ids, &mut trusted, &mut findings);
+    }
+    let exposed_dirs: Vec<&Path> = exposed.iter().map(|(dir, _)| *dir).collect();
+    ensure!(
+        findings.is_empty(),
+        "{}",
+        refusal(&exposed_dirs, &findings, 40)
+    );
+
+    for &dir in &dirs {
+        if exposed_dirs.contains(&dir) {
+            host_dir::protect(dir)?;
+            crate::info!(
+                "secured {}: only SYSTEM and Administrators can get in",
+                dir.display()
+            );
+        } else {
+            ensure_host_dir(dir)?;
+        }
+    }
+    Ok(())
+}
+
+/// Look through `dir` for what Arsonist cannot trust, skipping the host
+/// directories `skip` names, which are searched on their own.
+#[cfg(windows)]
+fn audit(
+    dir: &Path,
+    layer: bool,
+    skip: &[(u32, u64)],
+    trusted: &mut impl FnMut(&str) -> bool,
+    findings: &mut Vec<String>,
+) {
+    use crate::images::windows::LAYERCHAIN_FILE;
+
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            findings.push(format!("{}: cannot list it: {e}", dir.display()));
+            return;
+        }
+    };
+    let layer = layer || dir.join(LAYERCHAIN_FILE).is_file();
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(e) => {
+                findings.push(format!("{}: cannot list it: {e}", dir.display()));
+                continue;
+            }
+        };
+        let place = Place {
+            layer,
+            image_files: layer && path.file_name().is_some_and(|n| n == "Files"),
+        };
+        match arrowslit::host_dir::inspect(&path) {
+            Ok(entry) if skip.contains(&entry.id) => {}
+            Ok(entry) => {
+                let owner_trusted = trusted(&entry.owner);
+                let owner = if owner_trusted {
+                    String::new()
+                } else {
+                    owner_label(&entry.owner)
+                };
+                match distrust(&entry, place, owner_trusted, &owner) {
+                    Some(why) => findings.push(format!("{}: {why}", path.display())),
+                    None if audits_inside(&entry, place) => {
+                        audit(&path, layer, skip, trusted, findings)
+                    }
+                    None => {}
+                }
+            }
+            Err(e) => findings.push(format!("{}: cannot read its owner: {e}", path.display())),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn owner_label(sid: &str) -> String {
+    match arrowslit::host_dir::account_name(sid) {
+        Some(name) => format!("{name} ({sid})"),
+        None => sid.to_owned(),
+    }
+}
+
+/// Refuse to run from host directories that let accounts other than SYSTEM
+/// and Administrators in: the state directory, and the configuration
+/// directory when it is the default one. A missing state directory is made
+/// with [`arrowslit::host_dir::HOST_DIR_SDDL`].
+// [spec:ars:req:arrowslit.confinement.identity]
+#[cfg(windows)]
+pub fn check_host_dirs(config: &Config) -> Result<()> {
+    if let Some(dir) = default_config_dir(&config.path) {
+        ensure_host_dir(dir)?;
+    }
+    ensure_host_dir(&config.state_dir)
+}
+
+/// Make the host directory `dir` if it is missing, as only SYSTEM and
+/// Administrators may enter it, or refuse it if it lets anyone else in.
+// [spec:ars:req:arrowslit.confinement.identity]
+#[cfg(windows)]
+pub fn ensure_host_dir(dir: &Path) -> Result<()> {
+    use std::io::ErrorKind;
+
+    use anyhow::{Context, bail};
+    use arrowslit::host_dir;
+
+    let entry = match host_dir::inspect(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            if let Some(parent) = dir.parent() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("creating {}", parent.display()))?;
+            }
+            match host_dir::create(dir) {
+                Ok(()) => return Ok(()),
+                // Another of Arsonist's services made it first.
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => host_dir::inspect(dir),
+                Err(e) => Err(e),
+            }
+        }
+        other => other,
+    }
+    .with_context(|| format!("{}", dir.display()))?;
+    if entry.link {
+        bail!(
+            "{} is a link; configure the directory it leads to",
+            dir.display()
+        );
+    }
+    if let Some(why) = entry.host_dir_exposure() {
+        bail!(
+            "{} lets accounts other than SYSTEM and Administrators in: {why}. Run `arsonist setup` or `arsonist install` from an elevated prompt to secure it",
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,5 +545,74 @@ mod tests {
             stale_services(&specs, &installed),
             vec!["ArsonistSlot-old-1"]
         );
+    }
+
+    // [spec:ars:req:arrowslit.confinement.identity/test]
+    #[test]
+    fn untrusted_entries_are_named_and_never_searched() {
+        let dir = |protected| Entry {
+            owner: "S-1-5-32-544".into(),
+            dacl: None,
+            protected,
+            directory: true,
+            link: false,
+            names: 1,
+            id: (1, 1),
+        };
+        let (state, layer) = (
+            Place::default(),
+            Place {
+                layer: true,
+                image_files: false,
+            },
+        );
+        let image = Place {
+            layer: true,
+            image_files: true,
+        };
+        let inherited = dir(false);
+        assert_eq!(distrust(&inherited, state, true, "BA"), None);
+        assert!(audits_inside(&inherited, state));
+        // A boot's directory keeps its own DACL; an image's files are its own.
+        assert!(!audits_inside(&dir(true), state));
+        assert!(!audits_inside(&inherited, image));
+
+        let foreign = distrust(&inherited, layer, false, "HOST\\user (S-1-5-21-9)");
+        assert_eq!(
+            foreign.as_deref(),
+            Some(
+                "owned by HOST\\user (S-1-5-21-9), not SYSTEM, TrustedInstaller or an administrator"
+            )
+        );
+        assert_eq!(distrust(&inherited, image, false, "x"), None);
+        let link = Entry {
+            link: true,
+            ..dir(false)
+        };
+        assert!(distrust(&link, image, true, "BA").is_some_and(|why| why.contains("link")));
+        assert!(!audits_inside(&link, state));
+        let linked = Entry {
+            directory: false,
+            names: 2,
+            ..dir(false)
+        };
+        assert_eq!(
+            distrust(&linked, state, true, "BA").as_deref(),
+            Some("a file with 2 names (hard links)")
+        );
+        // HCS links a base layer's hives.
+        assert_eq!(distrust(&linked, layer, true, "BA"), None);
+
+        let findings: Vec<String> = (0..3).map(|i| format!("f{i}")).collect();
+        let text = refusal(&[Path::new("S")], &findings, 2);
+        assert!(text.contains("cannot trust 3 of the entries"));
+        assert!(text.contains("\n  f1\n  and 1 more\nNothing was changed."));
+
+        assert!(is_default_config_dir(
+            Path::new(DEFAULT_CONFIG_PATH).parent().unwrap()
+        ));
+        assert!(!is_default_config_dir(Path::new("/srv/arsonist")));
+        let elsewhere = Path::new("/srv/config.toml");
+        assert_eq!(default_config_dir(elsewhere), None);
     }
 }

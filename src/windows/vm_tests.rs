@@ -25,7 +25,7 @@ use crate::{
         trust::{Access, Scope},
         volumes::VolumeInfo,
     },
-    windows::{cache, network, runtime, snapshot},
+    windows::{cache, network, runtime, service, snapshot},
 };
 
 #[test]
@@ -355,4 +355,66 @@ fn windows_fixture_snapshot_and_cache_paths_validate() {
     cache::reset_cache(&cfg, &cfg.slots[0]).unwrap();
     assert!(snapshot::list_all(&cfg).unwrap().is_empty());
     runtime::dispose_boot_dir(&dir).unwrap();
+}
+
+/// A state directory made under `C:\ProgramData`'s inherited ACL is
+/// refused at start, refused at install while it holds a link, and once
+/// clean is secured down to what it holds; securing never follows a link.
+// [spec:ars:req:arrowslit.confinement.identity/test]
+#[test]
+fn host_dirs_are_secured_only_once_audited() {
+    use arrowslit::host_dir::{ADMINISTRATORS_SID, Ace, SYSTEM_SID, inspect, protect};
+
+    let top = PathBuf::from(format!(
+        r"C:\ProgramData\arsonist-win-dirs-e2e-{}",
+        std::process::id()
+    ));
+    let (state, outside) = (top.join("state"), top.join("outside"));
+    std::fs::create_dir_all(state.join("images")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(state.join("images.lock"), b"").unwrap();
+    let config = top.join("config.toml");
+    assert!(inspect(&state).unwrap().host_dir_exposure().is_some());
+    assert!(service::ensure_host_dir(&state).is_err());
+
+    let junction = |link: &std::path::Path| {
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(&outside)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success());
+    };
+    let link = state.join("boots");
+    junction(&link);
+    let refused = service::secure_host_dirs(&config, Some(&state))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("boots: a link"), "{refused}");
+    assert!(inspect(&state).unwrap().host_dir_exposure().is_some());
+    std::fs::remove_dir(&link).unwrap();
+
+    service::secure_host_dirs(&config, Some(&state)).unwrap();
+    assert_eq!(inspect(&state).unwrap().host_dir_exposure(), None);
+    let ours = Some(vec![
+        Ace::Allow(SYSTEM_SID.into()),
+        Ace::Allow(ADMINISTRATORS_SID.into()),
+    ]);
+    assert_eq!(inspect(&state.join("images.lock")).unwrap().dacl, ours);
+    service::ensure_host_dir(&state).unwrap();
+
+    let linked = top.join("linked");
+    std::fs::create_dir(&linked).unwrap();
+    junction(&linked.join("j"));
+    let outside_before = inspect(&outside).unwrap();
+    protect(&linked).unwrap();
+    assert_eq!(inspect(&outside).unwrap(), outside_before);
+    std::fs::remove_dir(linked.join("j")).unwrap();
+
+    let fresh = top.join("fresh");
+    service::ensure_host_dir(&fresh).unwrap();
+    assert_eq!(inspect(&fresh).unwrap().host_dir_exposure(), None);
+    std::fs::remove_dir_all(&top).unwrap();
 }
