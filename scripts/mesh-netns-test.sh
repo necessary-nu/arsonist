@@ -897,7 +897,9 @@ check soon "h1 refuses fdb with h3 once they connect" 10 refuses_fdb
 check expect "and mesh status reports it, as it does other mismatches" \
     "networks   refuses fdb: the two hosts define it differently \(subnet, transport, hosts or names\); refuses spare" \
     status_line 1 arson-3 networks
-check expect "h3 refuses it too" 'fdb.*differently' peer_field 3 arson-1 refused
+# h3 writes its status on a clock of its own: wait for the write after.
+h3_refuses_fdb() { peer_field 3 arson-1 refused | grep -q 'fdb.*differently'; }
+check soon "h3 refuses it too" 5 h3_refuses_fdb
 check expect "the refusal is logged" "network fdb is not carried between this host and arson-3" \
     cat "$work/h1/mesh.log"
 check soon "h1 drops what h3 announced on fdb" 10 entry_is 1 arson-3 fdb u3.arson-3 none

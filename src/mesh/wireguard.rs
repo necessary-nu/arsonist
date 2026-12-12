@@ -204,6 +204,20 @@ impl Device {
             .with_context(|| format!("adding a peer to {DEVICE}"))
     }
 
+    /// Has WireGuard send the peer a keepalive at once, keeping its
+    /// keepalive interval at `keepalive` (see [`netlink::rearm`]).
+    // [spec:ars:req:network.wireguard]
+    pub fn rearm(&self, public_key: &[u8; 32], keepalive: u16) -> Result<()> {
+        let mut socket = self.socket.lock().expect("netlink lock");
+        let seq = socket.next_seq();
+        socket
+            .call(
+                netlink::rearm(self.family, seq, DEVICE, public_key, keepalive)?,
+                |_| {},
+            )
+            .with_context(|| format!("having {DEVICE} send a peer a keepalive"))
+    }
+
     pub fn remove_peer(&self, public_key: &[u8; 32]) -> Result<()> {
         let mut socket = self.socket.lock().expect("netlink lock");
         let seq = socket.next_seq();

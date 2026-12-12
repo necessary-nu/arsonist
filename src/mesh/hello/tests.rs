@@ -67,6 +67,7 @@ fn hellos_carry_the_wireguard_key_and_port() {
         wireguard: Some(WireGuard {
             public_key: [0xab; 32],
             port: 7844,
+            liveness: false,
         }),
         networks: offer(&[("fdb", 1)]),
     };
@@ -89,6 +90,56 @@ fn hellos_carry_the_wireguard_key_and_port() {
         format!("{text}{line}"),
     ];
     for case in cases {
+        assert!(Hello::decode(case.as_bytes()).is_err(), "{case:?}");
+    }
+}
+
+// [spec:ars:req:mesh.hello/test]
+// [spec:ars:req:network.wireguard/test]
+#[test]
+fn hellos_say_whether_the_host_takes_signals() {
+    let wg = WireGuard {
+        public_key: [0xab; 32],
+        port: 7844,
+        liveness: true,
+    };
+    let hello = Hello {
+        boot: 9,
+        wireguard: Some(wg),
+        networks: offer(&[("fdb", 1)]),
+    };
+    let text = String::from_utf8(hello.encode()).unwrap();
+    let line = "wireguard-liveness 1\n";
+    assert!(text.contains(&format!("7844\n{line}network fdb ")));
+    assert_eq!(Hello::decode(text.as_bytes()).unwrap(), hello);
+    // A host of an older version leaves the line out; a later one may name
+    // a later version, and speaks this one too.
+    let older = text.replace(line, "");
+    let without = WireGuard {
+        liveness: false,
+        ..wg
+    };
+    assert_eq!(
+        Hello::decode(older.as_bytes()).unwrap().wireguard,
+        Some(without)
+    );
+    let later = text.replace(line, "wireguard-liveness 7\n");
+    assert_eq!(Hello::decode(later.as_bytes()).unwrap(), hello);
+    // Without WireGuard it says nothing.
+    let none = text.replace(&format!("wireguard {} 7844\n", "ab".repeat(32)), "");
+    assert_eq!(Hello::decode(none.as_bytes()).unwrap().wireguard, None);
+    let bad = [
+        "wireguard-liveness 0\n",
+        "wireguard-liveness 01\n",
+        "wireguard-liveness\n",
+        "wireguard-liveness 1 2\n",
+        "wireguard-liveness x\n",
+    ];
+    for case in bad
+        .map(|b| text.replace(line, b))
+        .into_iter()
+        .chain([format!("{text}{line}")])
+    {
         assert!(Hello::decode(case.as_bytes()).is_err(), "{case:?}");
     }
 }

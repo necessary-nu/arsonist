@@ -2,10 +2,11 @@
 //! WireGuard when both hosts have it and their iroh connection's selected
 //! path is direct and carries UDP payloads larger than 1472 bytes, once a
 //! handshake shows WireGuard gets through; it returns to the iroh carriage
-//! at once when the path stops qualifying, and when WireGuard stops
-//! completing its exchanges. iroh stays the control plane: the public
-//! keys and ports come in the hello, and the endpoint is the peer's
-//! address on the selected path.
+//! at once when the path stops qualifying, when WireGuard stops completing
+//! its exchanges, and when the peer says it left. iroh stays the control
+//! plane: the public keys and ports come in the hello, the endpoint is the
+//! peer's address on the selected path, and the two tell each other what
+//! [`super::liveness`] describes.
 //!
 //! Each pair's blocks are routed to `arswg0` twice: from when the peer is
 //! configured, behind the routes to `arsmesh0`, so that what it sends over
@@ -23,6 +24,7 @@ use anyhow::Result;
 use super::directory;
 use super::hello::WireGuard;
 use super::link::IrohLink;
+use super::liveness::{ANSWER_EVERY, MISSES, Probe, Signal, Step};
 use super::peers::Peers;
 use super::wireguard::netlink::{self, PeerConfig};
 use super::wireguard::{
@@ -76,6 +78,16 @@ pub const STALE: Duration = Duration::from_secs(
 /// a try that fails costs the carriage nothing.
 pub const RETRY: Duration = Duration::from_secs(30);
 
+/// How much later than its peer the host with the greater WireGuard key
+/// sets a pair up. Two hosts that set each other up at the same instant
+/// send initiations that cross: each answers the other's, and drops the
+/// answer to its own, its handshake having moved on, and WireGuard's
+/// retransmissions often cross again. With both peers added at once on a
+/// veth, 7 of 12 handshakes completed within [`CONFIRM`], against all in
+/// 10 ms with one added first; and hosts that leave WireGuard together
+/// try again together.
+pub const STAGGER: Duration = Duration::from_secs(1);
+
 /// How often the pairs are looked at.
 const TICK: Duration = Duration::from_millis(100);
 
@@ -93,6 +105,8 @@ pub enum Why {
     Silent,
     Unlisted,
     Stale,
+    Unproven,
+    Left,
 }
 
 impl fmt::Display for Why {
@@ -125,6 +139,11 @@ impl fmt::Display for Why {
                 "its last WireGuard handshake is over {} s old",
                 STALE.as_secs()
             ),
+            Why::Unproven => write!(
+                f,
+                "nothing came over WireGuard when it was asked to send, {MISSES} times in a row"
+            ),
+            Why::Left => f.write_str("it left WireGuard"),
         }
     }
 }
@@ -144,10 +163,29 @@ pub struct Heard {
     pub last_handshake: Option<Duration>,
 }
 
+/// What the peer told this host over iroh: in its hello, and since the
+/// last look.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Told {
+    /// Whether it takes [`super::liveness`]'s signals: a peer of an older
+    /// version does not, and is never asked.
+    pub liveness: bool,
+    /// Whether its WireGuard key is less than this host's, so that this
+    /// host sets the pair up [`STAGGER`] after it.
+    pub later: bool,
+    /// The nonce of a request it said it answered.
+    pub proven: Option<u32>,
+    /// That it left WireGuard, and how long to hold the pair off for.
+    pub left: Option<Duration>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     /// The carriage alone carries the pair.
     Carriage,
+    /// The pair qualifies, and this host leaves its peer to set it up
+    /// first, until then.
+    Waiting { until: Instant },
     /// The peer is configured on the device, and no handshake has
     /// completed yet.
     Confirming {
@@ -165,6 +203,7 @@ pub enum State {
         heard_at: Instant,
         handshake_at: Instant,
         listed_at: Instant,
+        probe: Probe,
     },
     /// WireGuard failed the pair; it is not tried again until then.
     HeldOff { until: Instant },
@@ -181,23 +220,37 @@ pub enum Action {
     Route(u32),
     /// Remove the peer and its routes: the pair is on the carriage alone.
     Fallback(Why),
+    /// Ask the peer to prove the WireGuard path, with this nonce.
+    Ask(u32),
 }
 
-/// The pair's next state, given whether WireGuard may carry it (`path`)
-/// and what the device says of its peer (`heard`: none while the peer is
-/// not configured, or the device was not read or did not list it).
+/// The pair's next state, given whether WireGuard may carry it (`path`),
+/// what the device says of its peer (`heard`: none while the peer is not
+/// configured, or the device was not read or did not list it), and what
+/// the peer said over iroh (`told`), which never moves a pair into
+/// WireGuard.
 // [spec:ars:req:network.wireguard]
 pub fn next(
     state: State,
     path: Result<Direct, Why>,
     heard: Option<Heard>,
+    told: Told,
     now: Instant,
 ) -> (State, Action) {
     let held = State::HeldOff { until: now + RETRY };
     match state {
         State::HeldOff { until } if now < until => (state, Action::None),
         State::HeldOff { .. } => (State::Carriage, Action::None),
-        State::Carriage => match path {
+        State::Carriage | State::Waiting { .. } => match path {
+            Ok(_) if told.later && state == State::Carriage => (
+                State::Waiting {
+                    until: now + STAGGER,
+                },
+                Action::None,
+            ),
+            Ok(_) if matches!(state, State::Waiting { until } if now < until) => {
+                (state, Action::None)
+            }
             Ok(d) => (
                 State::Confirming {
                     since: now,
@@ -205,8 +258,11 @@ pub fn next(
                 },
                 Action::Configure(d.endpoint),
             ),
-            Err(_) => (state, Action::None),
+            Err(_) => (State::Carriage, Action::None),
         },
+        State::Confirming { .. } if told.left.is_some() && path.is_ok() => {
+            (left(told, now), Action::Fallback(Why::Left))
+        }
         State::Confirming { since, endpoint } => match path {
             Err(why) => (State::Carriage, Action::Fallback(why)),
             Ok(d) if d.endpoint != endpoint => (
@@ -225,6 +281,7 @@ pub fn next(
                         heard_at: now,
                         handshake_at: now,
                         listed_at: now,
+                        probe: Probe::default(),
                     },
                     Action::Route(d.mtu),
                 ),
@@ -239,11 +296,15 @@ pub fn next(
             heard_at,
             handshake_at,
             listed_at,
+            mut probe,
         } => {
             let d = match path {
                 Ok(d) => d,
                 Err(why) => return (State::Carriage, Action::Fallback(why)),
             };
+            if told.left.is_some() {
+                return (left(told, now), Action::Fallback(Why::Left));
+            }
             // No reading, or one that does not list the peer, decides
             // nothing until that has gone on for SILENCE: the counters only
             // grow, so the next reading that lists it shows whether
@@ -263,22 +324,40 @@ pub fn next(
             if listed && now >= handshake_at + STALE {
                 return (held, Action::Fallback(Why::Stale));
             }
-            let carrying = |endpoint, mtu| State::Carrying {
+            let carrying = |endpoint, mtu, probe| State::Carrying {
                 endpoint,
                 mtu,
                 heard,
                 heard_at,
                 handshake_at,
                 listed_at,
+                probe,
             };
             if d.endpoint != endpoint {
-                (carrying(d.endpoint, mtu), Action::Configure(d.endpoint))
-            } else if d.mtu != mtu {
-                (carrying(endpoint, d.mtu), Action::Route(d.mtu))
-            } else {
-                (carrying(endpoint, mtu), Action::None)
+                let state = carrying(d.endpoint, mtu, probe);
+                return (state, Action::Configure(d.endpoint));
+            }
+            if d.mtu != mtu {
+                return (carrying(endpoint, d.mtu, probe), Action::Route(d.mtu));
+            }
+            if !told.liveness {
+                return (carrying(endpoint, mtu, probe), Action::None);
+            }
+            match probe.step(heard_at, listed, told.proven, now) {
+                Step::Unproven => (held, Action::Fallback(Why::Unproven)),
+                Step::Ask(nonce) => (carrying(endpoint, mtu, probe), Action::Ask(nonce)),
+                Step::Wait => (carrying(endpoint, mtu, probe), Action::None),
             }
         }
+    }
+}
+
+/// Where a pair goes when its peer says it left: held off as long as the
+/// peer said.
+fn left(told: Told, now: Instant) -> State {
+    match told.left {
+        Some(hold) if !hold.is_zero() => State::HeldOff { until: now + hold },
+        _ => State::Carriage,
     }
 }
 
@@ -301,6 +380,10 @@ struct Pair {
     /// Whether the device's last reading left the pair's peer out, so that
     /// a peer that stays out is logged once.
     unlisted: bool,
+    /// When this host last answered the peer's request to prove the path,
+    /// and last left WireGuard because the peer said it had.
+    answered_at: Option<Instant>,
+    left_at: Option<Instant>,
 }
 
 /// A peer's connection, and its WireGuard if it has one.
@@ -324,6 +407,8 @@ impl Switch {
                 held_on: Weak::new(),
                 failed: None,
                 unlisted: false,
+                answered_at: None,
+                left_at: None,
             })
             .collect();
         let mut unread = String::new();
@@ -382,13 +467,21 @@ impl Switch {
             self.follow_connection(peer, pair, &current[peer]);
             let path = self.eligible(peer, &current);
             let heard = self.heard(peer, pair, device.as_ref());
+            let told = self.told(peer, pair, &current[peer], now);
             let before = pair.state;
-            let (state, action) = next(before, path, heard, now);
+            let (state, action) = next(before, path, heard, told, now);
             pair.state = state;
+            match action {
+                Action::Fallback(Why::Left) => pair.left_at = Some(now),
+                // Sent before `apply` moves the routes, so that it leaves
+                // ahead of the carriage's packets for the peer.
+                Action::Fallback(_) if pair.setup.is_some() => {
+                    signal(&current[peer], Signal::Left(hold_of(state, now)))
+                }
+                _ => {}
+            }
             if let Err(e) = self.apply(peer, pair, before, action, &current[peer], path) {
-                self.tear_down(peer, pair);
-                pair.state = State::HeldOff { until: now + RETRY };
-                self.failed(peer, pair, format!("{e:#}"));
+                self.give_up(peer, pair, &current[peer], format!("{e:#}"), now);
             }
             if let (State::HeldOff { .. }, Some((link, _))) = (pair.state, &current[peer])
                 && !matches!(before, State::HeldOff { .. })
@@ -398,6 +491,47 @@ impl Switch {
             self.peers
                 .carry(peer, matches!(pair.state, State::Carrying { .. }));
         }
+    }
+
+    /// What the peer said since the last look, once any request of its to
+    /// prove the path is answered.
+    // [spec:ars:req:network.wireguard]
+    fn told(&self, peer: usize, pair: &mut Pair, current: &Current, now: Instant) -> Told {
+        let Some((link, offer)) = current else {
+            return Told::default();
+        };
+        let said = link.signals.take();
+        if let Some(nonce) = said.ask
+            && let Err(e) = self.answer(pair, current, nonce, now)
+        {
+            self.give_up(peer, pair, current, format!("{e:#}"), now);
+        }
+        Told {
+            liveness: offer.is_some_and(|o| o.liveness),
+            later: offer.is_some_and(|o| o.public_key < self.device.public_key),
+            proven: said.proven,
+            left: said.left.map(|hold| held_for(hold, pair.left_at, now)),
+        }
+    }
+
+    /// Answers the peer's request to prove the WireGuard path, at most once
+    /// each [`ANSWER_EVERY`]: has WireGuard send it a keepalive at once and
+    /// says so, or, with no WireGuard peer for it, says this host left.
+    // [spec:ars:req:network.wireguard]
+    fn answer(&self, pair: &mut Pair, current: &Current, nonce: u32, now: Instant) -> Result<()> {
+        if pair.answered_at.is_some_and(|at| now < at + ANSWER_EVERY) {
+            return Ok(());
+        }
+        pair.answered_at = Some(now);
+        let reply = match &pair.setup {
+            Some(setup) => {
+                self.device.rearm(&setup.public_key, KEEPALIVE)?;
+                Signal::Proven(nonce)
+            }
+            None => Signal::Left(hold_of(pair.state, now)),
+        };
+        signal(current, reply);
+        Ok(())
     }
 
     /// Ends what the device holds for a pair whose connection closed, or
@@ -497,6 +631,10 @@ impl Switch {
                 }
                 Ok(())
             }
+            Action::Ask(nonce) => {
+                signal(current, Signal::Ask(nonce));
+                Ok(())
+            }
             Action::Fallback(why) => {
                 self.tear_down(peer, pair);
                 match before {
@@ -564,6 +702,21 @@ impl Switch {
         }
     }
 
+    /// Takes a pair off WireGuard because the device refused what was asked
+    /// of it, holds it off, and tells the peer.
+    fn give_up(&self, peer: usize, pair: &mut Pair, current: &Current, why: String, now: Instant) {
+        let configured = pair.setup.is_some();
+        self.tear_down(peer, pair);
+        pair.state = State::HeldOff { until: now + RETRY };
+        if let Some((link, _)) = current {
+            pair.held_on = Arc::downgrade(link);
+        }
+        self.failed(peer, pair, why);
+        if configured {
+            signal(current, Signal::Left(RETRY));
+        }
+    }
+
     fn failed(&self, peer: usize, pair: &mut Pair, why: String) {
         if pair.failed.as_ref() != Some(&why) {
             warn!(
@@ -572,6 +725,37 @@ impl Switch {
             );
             pair.failed = Some(why);
         }
+    }
+}
+
+/// Sends `signal` on the peer's connection, if it takes signals. A send
+/// that fails is a signal lost, which [`super::liveness`] allows for.
+fn signal(current: &Current, signal: Signal) {
+    if let Some((link, Some(offer))) = current
+        && offer.liveness
+    {
+        let _ = link.conn.send_datagram(signal.encode());
+    }
+}
+
+/// How long to hold a pair off once its peer said it left and holds off for
+/// `hold`: as long, so that the two try again together, but never longer
+/// than [`RETRY`], and all of RETRY when the peer took it out the same way
+/// within the last RETRY (`last`), so that it cannot make this host's
+/// routes churn.
+// [spec:ars:req:network.wireguard]
+pub fn held_for(hold: Duration, last: Option<Instant>, now: Instant) -> Duration {
+    match hold.min(RETRY) {
+        Duration::ZERO if last.is_some_and(|at| now < at + RETRY) => RETRY,
+        hold => hold,
+    }
+}
+
+/// How long a pair in `state` holds off before WireGuard is tried again.
+fn hold_of(state: State, now: Instant) -> Duration {
+    match state {
+        State::HeldOff { until } => until.saturating_duration_since(now),
+        _ => Duration::ZERO,
     }
 }
 
@@ -585,6 +769,14 @@ fn heard_of(peer: &netlink::Peer) -> Heard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a peer of an older version says: nothing.
+    const OLDER: Told = Told {
+        liveness: false,
+        later: false,
+        proven: None,
+        left: None,
+    };
 
     fn direct(endpoint: &str, mtu: u32) -> Result<Direct, Why> {
         Ok(Direct {
@@ -608,7 +800,13 @@ mod tests {
             since: t0,
             endpoint: PEER.parse().unwrap(),
         };
-        let (state, action) = next(confirming, direct(PEER, 8920), heard(148, Some(100)), t0);
+        let (state, action) = next(
+            confirming,
+            direct(PEER, 8920),
+            heard(148, Some(100)),
+            OLDER,
+            t0,
+        );
         assert_eq!(action, Action::Route(8920));
         state
     }
@@ -617,16 +815,23 @@ mod tests {
     #[test]
     fn routes_move_only_after_a_handshake() {
         let t0 = Instant::now();
-        let (state, action) = next(State::Carriage, direct(PEER, 8920), None, t0);
+        let (state, action) = next(State::Carriage, direct(PEER, 8920), None, OLDER, t0);
         assert_eq!(action, Action::Configure(PEER.parse().unwrap()));
         // Configured, not yet answered: the carriage still carries the pair.
-        let (state, action) = next(state, direct(PEER, 8920), heard(0, None), t0 + CONFIRM / 2);
+        let (state, action) = next(
+            state,
+            direct(PEER, 8920),
+            heard(0, None),
+            OLDER,
+            t0 + CONFIRM / 2,
+        );
         assert_eq!(action, Action::None);
         assert!(matches!(state, State::Confirming { .. }));
         let (state, action) = next(
             state,
             direct(PEER, 8920),
             heard(92, Some(7)),
+            OLDER,
             t0 + CONFIRM / 2,
         );
         assert_eq!(action, Action::Route(8920));
@@ -639,7 +844,7 @@ mod tests {
             Why::Gone,
         ] {
             assert_eq!(
-                next(State::Carriage, Err(why), None, t0),
+                next(State::Carriage, Err(why), None, OLDER, t0),
                 (State::Carriage, Action::None)
             );
         }
@@ -649,8 +854,14 @@ mod tests {
     #[test]
     fn unanswered_peers_stay_on_the_carriage_then_retry() {
         let t0 = Instant::now();
-        let (state, _) = next(State::Carriage, direct(PEER, 8920), None, t0);
-        let (state, action) = next(state, direct(PEER, 8920), heard(0, None), t0 + CONFIRM);
+        let (state, _) = next(State::Carriage, direct(PEER, 8920), None, OLDER, t0);
+        let (state, action) = next(
+            state,
+            direct(PEER, 8920),
+            heard(0, None),
+            OLDER,
+            t0 + CONFIRM,
+        );
         assert_eq!(action, Action::Fallback(Why::NoHandshake));
         assert_eq!(
             state,
@@ -659,11 +870,11 @@ mod tests {
             }
         );
         let later = t0 + CONFIRM + RETRY;
-        let (state, action) = next(state, direct(PEER, 8920), None, later - TICK);
+        let (state, action) = next(state, direct(PEER, 8920), None, OLDER, later - TICK);
         assert_eq!(action, Action::None);
-        let (state, _) = next(state, direct(PEER, 8920), None, later);
+        let (state, _) = next(state, direct(PEER, 8920), None, OLDER, later);
         assert_eq!(state, State::Carriage);
-        let (_, action) = next(state, direct(PEER, 8920), None, later + TICK);
+        let (_, action) = next(state, direct(PEER, 8920), None, OLDER, later + TICK);
         assert_eq!(action, Action::Configure(PEER.parse().unwrap()));
     }
 
@@ -672,7 +883,13 @@ mod tests {
     fn unqualified_paths_fall_back_at_once() {
         let t0 = Instant::now();
         for why in [Why::NotDirect, Why::Narrow(1400), Why::Gone] {
-            let (state, action) = next(carrying(t0), Err(why), heard(148, Some(100)), t0 + TICK);
+            let (state, action) = next(
+                carrying(t0),
+                Err(why),
+                heard(148, Some(100)),
+                OLDER,
+                t0 + TICK,
+            );
             assert_eq!((state, action), (State::Carriage, Action::Fallback(why)));
             // Not held off: it switches again as soon as the path qualifies.
             let confirming = State::Confirming {
@@ -680,7 +897,7 @@ mod tests {
                 endpoint: PEER.parse().unwrap(),
             };
             assert_eq!(
-                next(confirming, Err(why), None, t0 + TICK),
+                next(confirming, Err(why), None, OLDER, t0 + TICK),
                 (State::Carriage, Action::Fallback(why))
             );
         }
@@ -699,6 +916,7 @@ mod tests {
                 state,
                 direct(PEER, 8920),
                 heard(148 + 32 * s, Some(100)),
+                OLDER,
                 now,
             );
             assert_eq!(action, Action::None, "{s} s");
@@ -706,7 +924,13 @@ mod tests {
         }
         // ...until no handshake has completed for STALE.
         let at = t0 + STALE;
-        let (state, action) = next(state, direct(PEER, 8920), heard(100_000, Some(100)), at);
+        let (state, action) = next(
+            state,
+            direct(PEER, 8920),
+            heard(100_000, Some(100)),
+            OLDER,
+            at,
+        );
         assert_eq!(action, Action::Fallback(Why::Stale));
         assert_eq!(state, State::HeldOff { until: at + RETRY });
 
@@ -715,9 +939,16 @@ mod tests {
             carrying(t0),
             direct(PEER, 8920),
             heard(200, Some(220)),
+            OLDER,
             t0 + STALE - TICK,
         );
-        let (_, action) = next(state, direct(PEER, 8920), heard(300, Some(220)), t0 + STALE);
+        let (_, action) = next(
+            state,
+            direct(PEER, 8920),
+            heard(300, Some(220)),
+            OLDER,
+            t0 + STALE,
+        );
         assert_eq!(action, Action::None);
 
         // A peer that only receives sends nothing until KEEPALIVE_TIMEOUT.
@@ -726,6 +957,7 @@ mod tests {
             carrying(t0),
             direct(PEER, 8920),
             heard(148, Some(100)),
+            OLDER,
             quiet,
         );
         assert_eq!(action, Action::None);
@@ -733,6 +965,7 @@ mod tests {
             state,
             direct(PEER, 8920),
             heard(148, Some(100)),
+            OLDER,
             t0 + SILENCE,
         );
         assert_eq!(action, Action::Fallback(Why::Silent));
@@ -745,17 +978,17 @@ mod tests {
         let path = direct(PEER, 8920);
         // Last heard from at t0, last listed at t1.
         let t1 = t0 + Duration::from_secs(10);
-        let (state, _) = next(carrying(t0), path, heard(148, Some(100)), t1);
-        let (state, action) = next(state, path, None, t0 + SILENCE);
+        let (state, _) = next(carrying(t0), path, heard(148, Some(100)), OLDER, t1);
+        let (state, action) = next(state, path, None, OLDER, t0 + SILENCE);
         assert_eq!(action, Action::None);
         // Listed again, its counter shows whether anything came meanwhile.
         let later = t0 + SILENCE + TICK;
-        let (_, action) = next(state, path, heard(212, Some(100)), later);
+        let (_, action) = next(state, path, heard(212, Some(100)), OLDER, later);
         assert_eq!(action, Action::None);
-        let (_, action) = next(state, path, heard(148, Some(100)), later);
+        let (_, action) = next(state, path, heard(148, Some(100)), OLDER, later);
         assert_eq!(action, Action::Fallback(Why::Silent));
         // Unlisted for SILENCE, the pair cannot be watched: back it goes.
-        let (state, action) = next(state, path, None, t1 + SILENCE);
+        let (state, action) = next(state, path, None, OLDER, t1 + SILENCE);
         assert_eq!(action, Action::Fallback(Why::Unlisted));
         assert_eq!(
             state,
@@ -774,6 +1007,7 @@ mod tests {
             carrying(t0),
             direct(moved, 4000),
             heard(200, Some(100)),
+            OLDER,
             t0 + TICK,
         );
         assert_eq!(action, Action::Configure(moved.parse().unwrap()));
@@ -781,6 +1015,7 @@ mod tests {
             state,
             direct(moved, 4000),
             heard(300, Some(100)),
+            OLDER,
             t0 + 2 * TICK,
         );
         assert_eq!(action, Action::Route(4000));
@@ -791,7 +1026,7 @@ mod tests {
             since: t0,
             endpoint: PEER.parse().unwrap(),
         };
-        let (state, action) = next(confirming, direct(moved, 8920), None, t0 + TICK);
+        let (state, action) = next(confirming, direct(moved, 8920), None, OLDER, t0 + TICK);
         assert_eq!(action, Action::Configure(moved.parse().unwrap()));
         assert_eq!(
             state,
@@ -818,5 +1053,185 @@ mod tests {
             "arswg0 has not listed it as a peer for 15 s"
         );
         assert!(Why::Stale.to_string().contains("141 s"));
+    }
+
+    /// What a peer that takes signals says: `proven` and `left`.
+    fn told(proven: Option<u32>, left: Option<Duration>) -> Told {
+        Told {
+            liveness: true,
+            later: false,
+            proven,
+            left,
+        }
+    }
+
+    /// Runs a carrying pair each tick for `secs` with a peer that takes
+    /// signals, answering each request a tick later and, if `answers`, over
+    /// WireGuard too; returns what was done that was not [`Action::None`], and
+    /// when.
+    fn probed(t0: Instant, secs: u64, answers: bool) -> Vec<(Duration, Action)> {
+        let (mut state, mut rx, mut asked, mut done) = (carrying(t0), 148, None, vec![]);
+        let mut now = t0;
+        while now < t0 + Duration::from_secs(secs) && matches!(state, State::Carrying { .. }) {
+            now += TICK;
+            let proven = asked.take();
+            if proven.is_some() && answers {
+                rx += 32;
+            }
+            let action;
+            (state, action) = next(
+                state,
+                direct(PEER, 8920),
+                heard(rx, Some(100)),
+                told(proven, None),
+                now,
+            );
+            if let Action::Ask(nonce) = action {
+                asked = Some(nonce);
+            }
+            if action != Action::None {
+                done.push((now - t0, action));
+            }
+        }
+        done
+    }
+
+    // [spec:ars:req:network.wireguard/test]
+    #[test]
+    fn quiet_peers_that_answer_stay_in_wireguard() {
+        let t0 = Instant::now();
+        let done = probed(t0, 60, true);
+        // Asked each time it has been quiet for QUIET, answered a tick later,
+        // and never taken out, where the passive bound alone would let it be
+        // quiet for 15 s each time.
+        assert!(done.iter().all(|(_, a)| matches!(a, Action::Ask(_))));
+        assert_eq!(done[0].0, crate::mesh::liveness::QUIET);
+        assert!(
+            done.windows(2)
+                .all(|w| w[1].0 - w[0].0 == Duration::from_millis(3100))
+        );
+        assert_eq!(done.len(), 19);
+    }
+
+    // [spec:ars:req:network.wireguard/test]
+    #[test]
+    fn peers_silent_when_asked_fall_back_in_seconds() {
+        let t0 = Instant::now();
+        let done = probed(t0, 60, false);
+        let (at, last) = *done.last().unwrap();
+        assert_eq!(last, Action::Fallback(Why::Unproven));
+        assert_eq!(done.len(), 3, "{done:?}");
+        assert!(at < Duration::from_secs(6), "{at:?}");
+        // A peer that never says it answered is left to the passive bound.
+        let mut state = carrying(t0);
+        let mut action = Action::None;
+        let mut now = t0;
+        while action != Action::Fallback(Why::Silent) {
+            now += TICK;
+            assert!(now < t0 + SILENCE + TICK);
+            (state, action) = next(
+                state,
+                direct(PEER, 8920),
+                heard(148, Some(100)),
+                told(None, None),
+                now,
+            );
+        }
+        assert_eq!(now, t0 + SILENCE);
+    }
+
+    // [spec:ars:req:network.wireguard/test]
+    #[test]
+    fn a_peer_that_left_takes_the_pair_out() {
+        let t0 = Instant::now();
+        let path = direct(PEER, 8920);
+        let left = |hold| told(None, Some(hold));
+        let now = t0 + TICK;
+        let (state, action) = next(carrying(t0), path, heard(148, Some(100)), left(RETRY), now);
+        assert_eq!(action, Action::Fallback(Why::Left));
+        assert_eq!(state, State::HeldOff { until: now + RETRY });
+        let (state, _) = next(
+            carrying(t0),
+            path,
+            heard(148, Some(100)),
+            left(Duration::ZERO),
+            now,
+        );
+        assert_eq!(state, State::Carriage);
+        // A pair being set up is taken out too, so that the two try again
+        // together; one on the carriage stays there, and none is moved in.
+        let confirming = State::Confirming {
+            since: t0,
+            endpoint: PEER.parse().unwrap(),
+        };
+        let (after, action) = next(confirming, path, heard(0, None), left(RETRY), now);
+        let held = State::HeldOff { until: now + RETRY };
+        assert_eq!((after, action), (held, Action::Fallback(Why::Left)));
+        for state in [State::Carriage, held] {
+            for hold in [RETRY, Duration::ZERO] {
+                let (after, action) = next(state, path, heard(0, None), left(hold), now);
+                assert!(!matches!(after, State::Carrying { .. }));
+                assert!(matches!(action, Action::None | Action::Configure(_)));
+            }
+        }
+        let (after, _) = next(
+            confirming,
+            path,
+            heard(148, Some(100)),
+            left(Duration::ZERO),
+            now,
+        );
+        assert_eq!(after, State::Carriage);
+    }
+
+    // [spec:ars:req:network.wireguard/test]
+    #[test]
+    fn a_peer_cannot_churn_this_hosts_routes() {
+        let now = Instant::now();
+        // As long as it holds off, never longer than RETRY...
+        assert_eq!(
+            held_for(Duration::from_secs(12), None, now),
+            Duration::from_secs(12)
+        );
+        assert_eq!(held_for(Duration::from_secs(3600), None, now), RETRY);
+        assert_eq!(held_for(Duration::ZERO, None, now), Duration::ZERO);
+        // ...and all of RETRY when it took the pair out within the last RETRY.
+        let earlier = Some(now - RETRY / 2);
+        assert_eq!(held_for(Duration::ZERO, earlier, now), RETRY);
+        assert_eq!(
+            held_for(Duration::ZERO, Some(now - RETRY), now),
+            Duration::ZERO
+        );
+        assert_eq!(
+            Why::Unproven.to_string(),
+            "nothing came over WireGuard when it was asked to send, 2 times in a row"
+        );
+    }
+
+    // [spec:ars:req:network.wireguard/test]
+    #[test]
+    fn the_greater_key_sets_the_pair_up_later() {
+        let t0 = Instant::now();
+        let path = direct(PEER, 8920);
+        let later = Told {
+            later: true,
+            ..OLDER
+        };
+        let (state, action) = next(State::Carriage, path, None, later, t0);
+        let waiting = State::Waiting {
+            until: t0 + STAGGER,
+        };
+        assert_eq!((state, action), (waiting, Action::None));
+        let (state, action) = next(state, path, None, later, t0 + STAGGER - TICK);
+        assert_eq!(action, Action::None);
+        let (state, action) = next(state, path, None, later, t0 + STAGGER);
+        assert_eq!(action, Action::Configure(PEER.parse().unwrap()));
+        let since = t0 + STAGGER;
+        let endpoint = PEER.parse().unwrap();
+        assert_eq!(state, State::Confirming { since, endpoint });
+        // A path that stops qualifying meanwhile ends the wait.
+        let stopped = next(waiting, Err(Why::NotDirect), None, later, t0);
+        assert_eq!(stopped, (State::Carriage, Action::None));
+        assert!(STAGGER < CONFIRM / 2);
     }
 }

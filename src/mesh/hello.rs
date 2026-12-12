@@ -1,8 +1,9 @@
 //! What two hosts tell each other when they connect: which run of the
 //! mesh each is, its WireGuard public key and port if it has kernel
-//! WireGuard, and the networks each defines with both of them in it, by
-//! name and digest. A network is carried between them only if both offer
-//! it with the same digest.
+//! WireGuard and whether it takes [`super::liveness`]'s signals, and the
+//! networks each defines with both of them in it, by name and digest. A
+//! network is carried between them only if both offer it with the same
+//! digest.
 
 use std::fmt;
 
@@ -14,12 +15,20 @@ const MAGIC: &str = "arsonist-mesh 1";
 
 pub const MAX_HELLO: usize = 64 << 10;
 
+/// The version of [`super::liveness`]'s signals this host speaks, in the
+/// line `wireguard-liveness` after `wireguard`. A peer that names any
+/// version speaks this one too.
+const LIVENESS: u32 = 1;
+
 /// A host's kernel WireGuard: the public half of the key its mesh made
-/// for this run, and the UDP port the device listens on.
+/// for this run, the UDP port the device listens on, and whether it takes
+/// [`super::liveness`]'s signals, which a host of an older version does
+/// not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WireGuard {
     pub public_key: [u8; 32],
     pub port: u16,
+    pub liveness: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +62,9 @@ impl Hello {
         let mut text = format!("{MAGIC}\nboot {}\n", hex(&self.boot.to_be_bytes()));
         if let Some(wg) = &self.wireguard {
             text += &format!("wireguard {} {}\n", hex(&wg.public_key), wg.port);
+            if wg.liveness {
+                text += &format!("wireguard-liveness {LIVENESS}\n");
+            }
         }
         for (name, digest) in &self.networks {
             text += &format!("network {name} {}\n", hex(digest));
@@ -77,12 +89,18 @@ impl Hello {
             .map(u64::from_be_bytes)
             .context("a hello names its boot")?;
         let mut wireguard_line = None;
+        let mut liveness_line = None;
         let mut networks: Vec<(String, [u8; 32])> = vec![];
         for line in lines {
             match line.split(' ').next() {
                 Some("wireguard") => {
                     if wireguard_line.replace(line).is_some() {
                         bail!("a hello offers WireGuard twice");
+                    }
+                }
+                Some("wireguard-liveness") => {
+                    if liveness_line.replace(line).is_some() {
+                        bail!("a hello offers WireGuard liveness twice");
                     }
                 }
                 Some("network") => {
@@ -99,8 +117,15 @@ impl Hello {
                 _ => {}
             }
         }
+        let liveness = match liveness_line {
+            Some(line) => liveness(line).with_context(|| format!("a hello line {line:?}"))?,
+            None => false,
+        };
         let wireguard = match wireguard_line {
-            Some(line) => Some(wireguard(line).with_context(|| format!("a hello line {line:?}"))?),
+            Some(line) => Some(WireGuard {
+                liveness,
+                ..wireguard(line).with_context(|| format!("a hello line {line:?}"))?
+            }),
             None => None,
         };
         Ok(Hello {
@@ -137,7 +162,21 @@ fn wireguard(line: &str) -> Option<WireGuard> {
     Some(WireGuard {
         public_key: unhex::<32>(key)?,
         port,
+        liveness: false,
     })
+}
+
+/// `wireguard-liveness VERSION`: a version that is not 0, with no leading
+/// zero.
+fn liveness(line: &str) -> Option<bool> {
+    let mut words = line.split(' ');
+    let (Some("wireguard-liveness"), Some(version), None) =
+        (words.next(), words.next(), words.next())
+    else {
+        return None;
+    };
+    let version: u32 = version.parse().ok().filter(|_| !version.starts_with('0'))?;
+    Some(version >= LIVENESS)
 }
 
 /// Why a network one host defines with the other is not carried between
@@ -209,6 +248,7 @@ mod compat_tests {
             wireguard: Some(WireGuard {
                 public_key: [0xab; 32],
                 port: 7844,
+                liveness: false,
             }),
             networks: vec![("fdb".into(), [1; 32]), ("garage".into(), [2; 32])],
         };

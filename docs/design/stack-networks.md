@@ -347,8 +347,9 @@ written to disk. A peer's allowed addresses are its blocks in the networks
 both hosts carry, so WireGuard's cryptokey routing enforces the source
 check, and the forward chain treats `arswg0` as it treats `arsmesh0`.
 Routes to the peer's blocks move to `arswg0` while WireGuard carries the
-pair, and back to `arsmesh0` when the path stops being direct or
-handshakes stop completing. Names, blocks, `serve`, `links`, isolation and
+pair, and back to `arsmesh0` when the path stops being direct, handshakes
+stop completing, WireGuard stops bringing anything from the peer, or the
+peer says it left. Names, blocks, `serve`, `links`, isolation and
 failure behaviour are the same on either device, so stack files and host
 configurations do not change.
 
@@ -363,15 +364,23 @@ In detail:
   key too), are wiped before their buffers are reused or freed.
   WireGuard listens on the mesh's port plus one (7844 by default).
 - **Key exchange.** The hello gains a line `wireguard <public key> <port>`
-  after `boot`, which a host without kernel WireGuard leaves out. A peer
-  whose key is this host's or another peer's is not given WireGuard.
+  after `boot`, which a host without kernel WireGuard leaves out, and after
+  it `wireguard-liveness 1`: the host takes the signals below. A peer whose
+  key is this host's or another peer's is not given WireGuard.
 - **When.** Each host decides for itself, every 100 ms: both hosts have
   WireGuard, the two carry at least one network, and the selected path is
   direct and carries UDP payloads above 1472 bytes (noq's current path
   MTU). It then adds the peer, with the endpoint at the peer's address on
-  that path, its blocks as allowed addresses, and a keepalive each second.
-  Routes move only once a handshake has completed: a host whose WireGuard
-  cannot get through costs the carriage nothing.
+  that path, its blocks as allowed addresses, and a keepalive each second;
+  the host whose WireGuard key is the greater adds it 1 s later. Two hosts
+  that add each other at the same instant send initiations that cross:
+  each answers the other's and drops the answer to its own, its handshake
+  having moved on, and WireGuard's retransmissions often cross again. With
+  both peers added at once on a veth, 7 of 12 handshakes completed within
+  10 s, against all of them in 10 ms with one added first; and hosts that
+  leave WireGuard together (below) try again together. Routes move only
+  once a handshake has completed: a host whose WireGuard cannot get
+  through costs the carriage nothing.
 - **Routes.** `arsmesh0` carries every other host's blocks at metric 20.
   From when the peer is added, its blocks are also routed to `arswg0` at
   metric 30, never used to send but enough for the firewall's reverse-path
@@ -384,25 +393,31 @@ In detail:
   - at once (within 100 ms) when the connection closes, the selected path
     is no longer direct or carries 1472 bytes or less, or the peer comes
     back with another key;
+  - at once when the peer says it left WireGuard (below);
+  - when the peer has sent nothing over WireGuard for 3 s and, asked over
+    iroh to send, says twice in a row that it did and nothing arrives
+    within 1 s of either (below): within about 5.5 s of a path that stops
+    carrying WireGuard while iroh still gets through;
   - when nothing authenticated (data, keepalive or handshake) has arrived
     from the peer for 15 s: WireGuard's `KEEPALIVE_TIMEOUT` (10 s) and
     `REKEY_TIMEOUT` (5 s), as long as WireGuard itself waits for an answer
-    to data it sent before it starts a new handshake. A working peer can
-    be quiet for most of that. WireGuard sends the keepalive only when
-    nothing authenticated has crossed either way for a second, so what a
-    peer receives holds its own back: one that receives data and has none
-    to send answers only after `KEEPALIVE_TIMEOUT`, and between keepalives
+    to data it sent before it starts a new handshake. This is the bound
+    when the peer cannot be asked: its iroh connection gets nothing through
+    either, or it runs a version without the signals. A working peer can be
+    quiet for most of that. WireGuard sends the keepalive only when nothing
+    authenticated has crossed either way for a second, so what a peer
+    receives holds its own back: one that receives data and has none to
+    send answers only after `KEEPALIVE_TIMEOUT`, and between keepalives
     alone either side's can hold the other's back for a few seconds. On
-    9000-byte veths in network namespaces, peers receiving one-way UDP
-    sent nothing back for 10.1 to 11.9 s, and with nothing but keepalives
-    a peer stayed quiet for up to 6.1 s, with 90 busy loops on 30 CPUs.
-    With 5 s, these pairs fell back and flapped. A pair whose path drops
-    WireGuard alone still returns within 15 s, and one whose iroh
-    connection is lost too sooner, when the connection times out (6 s). A
-    reading of the device that fails, or that does not list the peer,
-    decides nothing (the counters only grow, so the next reading that
-    lists it shows whether anything came meanwhile); the latter is logged,
-    and a peer the device has not listed for 15 s returns too;
+    9000-byte veths in network namespaces, peers receiving one-way UDP sent
+    nothing back for 10.1 to 11.9 s, and with nothing but keepalives a peer
+    stayed quiet for up to 6.1 s, with 90 busy loops on 30 CPUs. With 5 s,
+    these pairs fell back and flapped. One whose iroh connection is lost
+    too returns sooner, when the connection times out (6 s). A reading of
+    the device that fails, or that does not list the peer, decides nothing
+    (the counters only grow, so the next reading that lists it shows
+    whether anything came meanwhile); the latter is logged, and a peer the
+    device has not listed for 15 s returns too;
   - when the last handshake is over 141 s old: a session's initiator starts
     a new one on its first send after `REKEY_AFTER_TIME` (120 s), which,
     while it only receives, is its keepalive `KEEPALIVE_TIMEOUT` (10 s)
@@ -413,11 +428,56 @@ In detail:
   - when a newly added peer has not completed a handshake within 10 s (the
     first attempt and one retransmission).
 
-  The last three hold the pair on the carriage for 30 s, or until a new
+  The last four hold the pair on the carriage for 30 s, or until a new
   connection, before it is tried again; a failure that repeats is logged
-  once. Removing the peer stops this host's keepalives, so a peer that
-  still sends over WireGuard sees silence and follows within 15 s; what
-  it sends over WireGuard meanwhile is lost.
+  once. Removing the peer stops this host's keepalives and drops what the
+  peer sends it over WireGuard, so the host tells the peer, which leaves
+  in the same moment; should that be lost, the peer finds it quiet within
+  3 s, asks, and is told.
+- **Signals.** Two hosts whose pair WireGuard carries tell each other of
+  it over their iroh connection, in QUIC datagrams beside the carriage's
+  packets: a byte 0, which no IPv4 packet starts with, a kind and a 32-bit
+  value. Not on a stream: the directory takes the connection's next
+  incoming stream after the hello, so a stream of the host's own would
+  race it, and a host of an older version would read it as a directory,
+  while datagrams take no part in the order of streams. A host sends them
+  only to a peer whose hello says `wireguard-liveness`; one of an older
+  version leaves the line out and ignores it, as it does any line it does
+  not know, so it never gets a datagram it would count as a packet that is
+  not IPv4, and its pairs fall back on the 15 s bound. Datagrams can be
+  lost, and nothing depends on one arriving.
+  - `left <hold>`: sent when the pair leaves WireGuard for any reason but
+    the peer's own `left`, before the routes move, with how long the host
+    holds off before trying again (30 s, or 0). Where WireGuard carries the
+    pair or is being set up for it, the peer leaves at once and holds off
+    as long, so that the two try again together. It never moves a pair
+    into WireGuard, which only a completed handshake does, and it holds a
+    pair off for at most 30 s, and for all 30 s when the peer took it out
+    the same way within the last 30 s, so that a peer cannot make the
+    host's routes churn.
+  - `ask <nonce>`: sent once the peer has sent nothing over WireGuard for
+    3 s. The peer has WireGuard send a keepalive at once and answers
+    `proven <nonce>`, or, with no WireGuard peer for the host, `left`.
+    WireGuard sends a keepalive when a peer's persistent-keepalive interval
+    goes from 0 to another value, and only then (`set_peer` in
+    `drivers/net/wireguard/netlink.c`, Linux 6.12), so it sets 0 and then 1
+    in one request, flagged to change only a peer that is still there. It
+    answers each peer at most every 500 ms.
+  - The asking host waits 1 s after `proven` for anything to arrive over
+    WireGuard, and after two answered requests in a row with nothing
+    arriving takes the pair back to the carriage. A request without
+    `proven` within 2 s (lost, or a mesh that did not act) decides nothing,
+    so a lost datagram, or an iroh connection that cannot reach the peer,
+    leaves the pair to the 15 s bound. A host asks each peer at most once a
+    second.
+  - The bounds: after 3 s, so that peers held back by keepalives alone on
+    idle hosts (2-3 s) are seldom asked, while those held back by one-way
+    traffic (10-12 s) or by load (up to 6.1 s) are asked long before 15 s.
+    1 s for the keepalive: on 9000-byte veths it arrived 1 ms after the
+    request in the median and at most 131 ms after, and at most 235 ms
+    after with 90 busy loops on 30 CPUs, while setting the interval to the
+    value it had sent nothing. Two in a row, so that one keepalive lost on
+    a busy path does not take the pair out for 30 s.
 - **MTU.** `arswg0`'s MTU is the largest UDP payload the mesh's endpoint
   takes less WireGuard's 32 bytes: the uplink's MTU less 60, or less 80
   with IPv6 bound (8920 on a 9000-byte uplink). The routes to a peer's

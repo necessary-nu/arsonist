@@ -368,6 +368,7 @@ async fn serve(
     let offer = wg.as_ref().ok().map(|d| WireGuard {
         public_key: d.public_key,
         port: d.port,
+        liveness: true,
     });
     let peers = Peers::new(
         table,

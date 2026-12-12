@@ -332,12 +332,13 @@ table inet wgblock {
 EOF
 done
 blocked=$SECONDS
-check soon "with WireGuard's port blocked, hA returns to the carriage within 15 s, a tick and a status write" 18 not_wireguard 1
-# Either side may have last heard from the other a few seconds before the
-# block, while the other's keepalives held its own back.
-check soon "and so does hB, as soon after the block" $((blocked + 19 - SECONDS)) not_wireguard 2
-check expect "saying why" "arson-2 is back on the iroh carriage: nothing came from it over WireGuard for 15 s" \
-    cat "$work/h1/mesh.log"
+# Each asks the other over iroh for a keepalive once it has heard nothing
+# for 3 s; the first to see two in a row not arrive leaves, and tells the
+# other, which leaves too.
+check soon "with WireGuard's port blocked, hA returns to the carriage within 6 s, a tick and a status write" 10 not_wireguard 1
+check soon "and so does hB, as soon after the block" $((blocked + 10 - SECONDS)) not_wireguard 2
+check expect "saying why" "is back on the iroh carriage: nothing came over WireGuard when it was asked to send, 2 times in a row" \
+    cat "$work/h1/mesh.log" "$work/h2/mesh.log"
 check expect "hB's blocks are routed to arsmesh0 alone again" "^;?$" wg_routes "$hA"
 check expect "and hA has no WireGuard peer" "^none$" wgpeer 1 "p['public_key']"
 check expect "traffic carries on over the carriage" "^u2 saw 10.77.0.2$" send 1 tcp 10.77.0.18 4500 --tag after
@@ -357,16 +358,38 @@ ratios = {s: best["wireguard", s] / max(best["carriage", s], 1e-9) for s in ("1"
 print(("ok " if ratios["1"] > 1 and ratios["4"] >= 1.2 else "no ") + ", ".join(
     f"{s} stream(s): {best['wireguard', s]:.1f} against {best['carriage', s]:.1f} Gbit/s, {r:.1f}x" for s, r in ratios.items()))
 EOF
+# The host that set the pair up first gives up first, and tells the other.
 check soon "a retry that cannot get through is logged once and moves nothing" 45 \
-    grep -q "arson-2 stays on the iroh carriage: no WireGuard handshake completed within 10 s" "$work/h1/mesh.log"
+    grep -qE "arson-[12] stays on the iroh carriage: no WireGuard handshake completed within 10 s" \
+    "$work/h1/mesh.log" "$work/h2/mesh.log"
 # hB retries on a clock of its own, and one datagram may be lost: wait for
 # one that gets an answer.
 carried() { [ "$(send 1 udp 10.77.0.18 4500 --tag held)" = "u2 saw 10.77.0.2" ]; }
 check soon "the carriage carried on meanwhile" 10 carried
 for h in "$hA" "$hB"; do in_ns "$h" nft delete table inet wgblock; done
 check soon "unblocked, the pair moves back into WireGuard" 45 link_is 1 wireguard
-check expect "the failed retries were logged once" "^1$" \
-    grep -c "stays on the iroh carriage: no WireGuard handshake" "$work/h1/mesh.log"
+check expect "the failed retries were logged once" "^[12]$" \
+    sh -c "cat '$work/h1/mesh.log' '$work/h2/mesh.log' | grep -c 'stays on the iroh carriage: no WireGuard handshake'"
+
+# [spec:ars:req:network.wireguard/test]
+echo "== WireGuard blocked one way"
+# hB hears nothing from hA, asks it over iroh for a keepalive that never
+# arrives, leaves and tells hA, which still hears hB, and leaves at once.
+in_ns "$hB" nft -f - <<'EOF'
+table inet wgblock {
+  chain input { type filter hook input priority -300; udp dport 7844 drop; }
+}
+EOF
+check soon "with WireGuard from hA to hB blocked, hB returns to the carriage within 6 s, a tick and a status write" 10 \
+    not_wireguard 2
+check soon "and hA follows, by its next status write" 3 not_wireguard 1
+check expect "hB says why" \
+    "arson-1 is back on the iroh carriage: nothing came over WireGuard when it was asked to send, 2 times in a row" \
+    cat "$work/h2/mesh.log"
+check expect "and hA that hB told it" "arson-2 is back on the iroh carriage: it left WireGuard" cat "$work/h1/mesh.log"
+check soon "the carriage carries uA -> uB" 10 carried
+in_ns "$hB" nft delete table inet wgblock
+check soon "unblocked, the pair moves back into WireGuard" 45 link_is 1 wireguard
 
 # [spec:ars:req:network.wireguard/test]
 echo "== the path goes away"

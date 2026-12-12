@@ -51,6 +51,7 @@ const WGPEER_A_RX_BYTES: u16 = 7;
 const WGPEER_A_ALLOWEDIPS: u16 = 9;
 const WGPEER_F_REMOVE_ME: u32 = 1;
 const WGPEER_F_REPLACE_ALLOWEDIPS: u32 = 2;
+const WGPEER_F_UPDATE_ONLY: u32 = 4;
 const WGALLOWEDIP_A_FAMILY: u16 = 1;
 const WGALLOWEDIP_A_IPADDR: u16 = 2;
 const WGALLOWEDIP_A_CIDR_MASK: u16 = 3;
@@ -352,6 +353,35 @@ pub fn remove_peer(family: u16, seq: u32, name: &str, public_key: &[u8; 32]) -> 
     Ok(m)
 }
 
+/// Sets the peer's keepalive interval to 0 and then to `keepalive`, in one
+/// request: WireGuard sends a keepalive at once when the interval goes
+/// from 0 to another value, and only then (`set_peer` in
+/// drivers/net/wireguard/netlink.c, Linux 6.12). `WGPEER_F_UPDATE_ONLY`
+/// keeps it from adding a peer that was removed.
+pub fn rearm(
+    family: u16,
+    seq: u32,
+    name: &str,
+    public_key: &[u8; 32],
+    keepalive: u16,
+) -> Result<Msg> {
+    let mut m = Msg::new(family, NLM_F_ACK, seq, WG_CMD_SET_DEVICE, WG_GENL_VERSION);
+    ifname(&mut m, name)?;
+    let peers = m.begin(WGDEVICE_A_PEERS)?;
+    for interval in [0, keepalive] {
+        let peer = m.begin(0)?;
+        m.attr(WGPEER_A_PUBLIC_KEY, public_key)?;
+        m.attr(WGPEER_A_FLAGS, &WGPEER_F_UPDATE_ONLY.to_ne_bytes())?;
+        m.attr(
+            WGPEER_A_PERSISTENT_KEEPALIVE_INTERVAL,
+            &interval.to_ne_bytes(),
+        )?;
+        m.end(peer);
+    }
+    m.end(peers);
+    Ok(m)
+}
+
 pub fn get_device(family: u16, seq: u32, name: &str) -> Result<Msg> {
     let mut m = Msg::new(family, NLM_F_DUMP, seq, WG_CMD_GET_DEVICE, WG_GENL_VERSION);
     ifname(&mut m, name)?;
@@ -645,6 +675,25 @@ mod tests {
             find(&b, WGDEVICE_A_FLAGS),
             WGDEVICE_F_REPLACE_PEERS.to_ne_bytes()
         );
+    }
+
+    // [spec:ars:req:network.wireguard/test]
+    #[test]
+    fn rearming_lists_the_peer_at_zero_then_keepalive() {
+        let b = body(rearm(0x1d, 6, "arswg0", &[9; 32], 1).unwrap());
+        assert_eq!(find(&b, WGDEVICE_A_IFNAME), b"arswg0\0");
+        let entries: Vec<_> = attrs(find(&b, WGDEVICE_A_PEERS)).map(|(_, p)| p).collect();
+        assert_eq!(entries.len(), 2);
+        for (peer, interval) in entries.into_iter().zip([0u16, 1]) {
+            assert_eq!(find(peer, WGPEER_A_PUBLIC_KEY), &[9; 32]);
+            assert_eq!(
+                find(peer, WGPEER_A_FLAGS),
+                WGPEER_F_UPDATE_ONLY.to_ne_bytes()
+            );
+            let keepalive = find(peer, WGPEER_A_PERSISTENT_KEEPALIVE_INTERVAL);
+            assert_eq!(keepalive, interval.to_ne_bytes());
+            assert!(attrs(peer).all(|(t, _)| t != WGPEER_A_ENDPOINT && t != WGPEER_A_ALLOWEDIPS));
+        }
     }
 
     #[test]

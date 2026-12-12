@@ -20,6 +20,7 @@ pub mod exchange;
 pub mod hello;
 pub mod key;
 pub mod link;
+pub mod liveness;
 pub mod offload;
 pub mod packet;
 pub mod peers;

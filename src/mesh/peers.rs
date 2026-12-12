@@ -17,6 +17,7 @@ use super::endpoint::{ALPN, CHECK_ALPN, CLOSE_BAD_HELLO, CLOSE_DUPLICATE, CLOSE_
 use super::exchange::Exchange;
 use super::hello::{Agreement, Hello, MAX_HELLO, WireGuard, agree};
 use super::link::{IrohLink, PathKind, PeerLink, WireGuardLink};
+use super::liveness;
 use super::offload::Coalescer;
 use super::status::{Status, describe};
 use super::table::Table;
@@ -357,8 +358,9 @@ impl Peers {
         c.agreed(agreement);
     }
 
-    /// Hands what `peer` sends on `link` to the carriage, on a thread of
-    /// its own, until the connection closes.
+    /// Hands what `peer` sends on `link` to the carriage, and its signals
+    /// to the link's inbox, on a thread of its own, until the connection
+    /// closes.
     // [spec:ars:req:network.carriage+1]
     fn receive(&self, peer: usize, link: Arc<IrohLink>) {
         let (carriage, runtime) = (self.carriage.clone(), self.runtime.clone());
@@ -372,6 +374,7 @@ impl Peers {
                 let mut coalescer = Coalescer::new(tun.uso);
                 let carried = link.carried().to_vec();
                 while let Ok(n) = runtime.block_on(link.conn.read_many_datagrams(&mut bufs)) {
+                    let n = liveness::sort_out(&mut bufs[..n], &link.signals);
                     carriage.deliver(&tun, peer, &carried, &mut bufs[..n], &mut coalescer);
                 }
             });

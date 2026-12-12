@@ -13,6 +13,7 @@ use bytes::Bytes;
 use iroh::TransportAddr;
 use iroh::endpoint::{Connection, SendDatagramError};
 
+use super::liveness::Inbox;
 use super::status::{Reason, Tally};
 use super::transport::SEND_BUFFER;
 use crate::config::Transport;
@@ -124,6 +125,8 @@ pub struct IrohLink {
     /// What [`Self::count_dropped`] has counted into `tally` so far: those
     /// dropped on a switch of path, and from the full send buffer.
     counted: [AtomicU64; 2],
+    /// What the peer said of kernel WireGuard on this connection.
+    pub signals: Inbox,
 }
 
 impl IrohLink {
@@ -135,6 +138,7 @@ impl IrohLink {
             tally,
             queued: AtomicU64::new(0),
             counted: Default::default(),
+            signals: Inbox::default(),
         }
     }
 
