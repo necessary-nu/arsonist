@@ -1110,6 +1110,16 @@ impl_evidence (
         {id mesh.addresses, version 0}
         {id mesh.relays, version 2}
     )}
+    {id networks.names, covered_rules (
+        network.agreement
+        network.aliases
+    ), covered_claims (
+        {impl_name main, rule network.agreement}
+        {impl_name main, rule network.aliases}
+    ), rule_versions_seen (
+        {id network.agreement, version 1}
+        {id network.aliases, version 0}
+    )}
     {id networks.wireguard, covered_rules (
         network.carriage
         network.wireguard

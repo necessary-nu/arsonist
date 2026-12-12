@@ -82,7 +82,7 @@ async fn a_reachable_peer_gives_a_direct_path() {
 }
 
 // [spec:ars:req:mesh.check/test]
-// [spec:ars:req:network.agreement/test]
+// [spec:ars:req:network.agreement+1/test]
 #[tokio::test]
 async fn a_network_defined_differently_is_a_mismatch() {
     let (a, b) = (SecretKey::generate(), SecretKey::generate());

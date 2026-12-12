@@ -681,6 +681,7 @@ mod tests {
         let waiting = |target: &str| WaitingLink {
             network: "fdb".into(),
             target: target.parse().unwrap(),
+            member: target.parse().ok(),
             why: Unresolved::Unknown,
         };
         let unresolved = BTreeMap::from([

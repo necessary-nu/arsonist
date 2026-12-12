@@ -12,7 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use super::file::{Stack, UnitKind};
 use super::port::PortProto;
-use crate::config::{Config, MAX_POOL_NAME, valid_pool_name};
+use crate::config::{Config, MAX_POOL_NAME, NetworkDefinition, valid_pool_name};
 use crate::net::Subnet;
 
 /// A member's name on a network, `<member>.<host>`: the member part is
@@ -65,6 +65,74 @@ impl<'de> Deserialize<'de> for MemberName {
     }
 }
 
+/// A link's target as a stack file writes it: a member name, or a name
+/// from the network's `names` table, which has no dot and stands for the
+/// member the host configuration maps it to.
+// [spec:ars:req:network.aliases]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum LinkTarget {
+    Member(MemberName),
+    Name(String),
+}
+
+impl LinkTarget {
+    /// The member it stands for on `network`; nothing for a name the
+    /// network's `names` table does not hold.
+    // [spec:ars:req:network.aliases]
+    pub fn member<'a>(&'a self, network: &'a NetworkDefinition) -> Option<&'a MemberName> {
+        match self {
+            LinkTarget::Member(member) => Some(member),
+            LinkTarget::Name(name) => network.named(name),
+        }
+    }
+
+    /// [`LinkTarget::member`] on the host's network `network`.
+    // [spec:ars:req:network.aliases]
+    pub fn member_on<'a>(&'a self, config: &'a Config, network: &str) -> Option<&'a MemberName> {
+        self.member(config.networks.get(network)?)
+    }
+}
+
+// [spec:ars:req:network.aliases]
+impl FromStr for LinkTarget {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> Result<LinkTarget> {
+        if text.contains('.') {
+            return Ok(LinkTarget::Member(text.parse()?));
+        }
+        if !valid_pool_name(text) {
+            bail!(
+                "{text:?} is not a member name like fdb.arson-1, nor a name like fdb from the network's names table: up to {MAX_POOL_NAME} lowercase letters, digits and single hyphens"
+            );
+        }
+        Ok(LinkTarget::Name(text.to_string()))
+    }
+}
+
+impl fmt::Display for LinkTarget {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            LinkTarget::Member(member) => member.fmt(f),
+            LinkTarget::Name(name) => f.write_str(name),
+        }
+    }
+}
+
+impl Serialize for LinkTarget {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for LinkTarget {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        text.parse()
+            .map_err(|e: anyhow::Error| de::Error::custom(format!("{e:#}")))
+    }
+}
+
 /// A unit's `networks.<name>` entry in its stack file.
 // [spec:ars:def:network.names]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,9 +147,10 @@ pub struct Membership {
     /// The ports it accepts from the network.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub serve: Vec<PortProto>,
-    /// The ports it may open on other members, by member name.
+    /// The ports it may open on other members, by member name or a name
+    /// from the network's `names` table.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
-    pub links: IndexMap<MemberName, Vec<PortProto>>,
+    pub links: IndexMap<LinkTarget, Vec<PortProto>>,
 }
 
 impl Membership {
@@ -147,9 +216,12 @@ impl Stack {
 
 /// Refuses a stack whose units join a network the host has no
 /// `[networks.<name>]` for, one that does not list the host itself, or one
-/// that `[stacks.grants.<stack>] networks` does not list; or that link to
-/// a member on a host the network does not list, or to themselves.
+/// that `[stacks.grants.<stack>] networks` does not list; that link to a
+/// name the network's `names` table does not hold, to a member on a host
+/// the network does not list, or to themselves; or that has a unit named
+/// as one of the network's names.
 // [spec:ars:req:network.grant]
+// [spec:ars:req:network.aliases]
 pub fn check_network_grant(stack: &Stack, config: &Config) -> Result<()> {
     let Some(first) = stack.memberships().next() else {
         return Ok(());
@@ -175,16 +247,38 @@ pub fn check_network_grant(stack: &Stack, config: &Config) -> Result<()> {
                 stack.name
             );
         }
+        check_unit_names(stack, network, definition)?;
         for target in joined.membership.links.keys() {
-            if definition.block(&target.host).is_none() {
+            let member = target.member(definition).with_context(|| {
+                format!("{field}.links.{target}: [networks.{network}] names has no {target}")
+            })?;
+            if definition.block(&member.host).is_none() {
                 bail!(
                     "{field}.links.{target}: network {network} does not list host {}",
-                    target.host
+                    member.host
                 );
             }
-            if target.member == joined.member() && target.host == *host {
+            if member.member == joined.member() && member.host == *host {
                 bail!("{field}.links.{target}: a member cannot link to itself");
             }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a stack that joins `network` and has a unit named as one of
+/// the network's names: the stack's names for its own units come first in
+/// its units' `/etc/hosts`, so the network's name would not reach the
+/// member it maps to.
+// [spec:ars:req:network.aliases]
+fn check_unit_names(stack: &Stack, network: &str, definition: &NetworkDefinition) -> Result<()> {
+    for (unit, kind, _) in stack.units() {
+        if let Some(member) = definition.named(unit) {
+            bail!(
+                "{}.{unit}: stack {} joins network {network}, whose names table maps {unit} to {member}; rename the unit, or the name on every host of the network",
+                kind.table(),
+                stack.name
+            );
         }
     }
     Ok(())
@@ -292,14 +386,134 @@ mod tests {
             "{:#}",
             stack(
                 "s",
-                "[services.a]\nIMAGE\nnetworks.fdb = { links = { \"fdb\" = [\"4500/tcp\"] } }"
+                "[services.a]\nIMAGE\nnetworks.fdb = { links = { \"fdb.\" = [\"4500/tcp\"] } }"
             )
             .unwrap_err()
         );
-        assert!(e.contains("\"fdb\" is not a member name"), "{e}");
+        assert!(e.contains("\"fdb.\" is not a member name"), "{e}");
         let json = serde_json::to_string(&cicada).unwrap();
         assert!(json.contains("\"fdb.arson-1\":[\"4500/tcp\"]"), "{json}");
         assert_eq!(serde_json::from_str::<Stack>(&json).unwrap(), cicada);
+    }
+
+    /// The design's host with grants for fdb and cicada, and `names` as
+    /// network fdb's names table.
+    fn named_host(names: &str) -> Config {
+        let grants = grants("[\"fdb\", \"spare\"]");
+        network_host(&format!("{grants}[networks.fdb.names]\n{names}\n"))
+    }
+
+    // [spec:ars:req:network.aliases/test]
+    #[test]
+    fn link_targets_are_member_names_or_names() {
+        let mut rng = Rng::new(71);
+        for _ in 0..4000 {
+            let text = rng.string(b"az09-.A_", 40);
+            let member = text
+                .split_once('.')
+                .is_some_and(|(m, h)| pool_name_oracle(m) && pool_name_oracle(h));
+            let name = !text.contains('.') && pool_name_oracle(&text);
+            match text.parse::<LinkTarget>() {
+                Ok(target @ LinkTarget::Member(_)) => {
+                    assert!(member, "{text:?}");
+                    assert_eq!(target.to_string(), text);
+                }
+                Ok(target @ LinkTarget::Name(_)) => {
+                    assert!(name, "{text:?}");
+                    assert_eq!(target.to_string(), text);
+                }
+                Err(_) => assert!(!member && !name, "{text:?}"),
+            }
+        }
+        let e = format!("{:#}", "Fdb".parse::<LinkTarget>().unwrap_err());
+        assert!(
+            e.contains("nor a name like fdb from the network's names"),
+            "{e}"
+        );
+
+        let s = stack(
+            "s",
+            "[services.a]\nIMAGE\nnetworks.fdb = { links = { fdb = [\"4500/tcp\"], \"fdb-3.arson-3\" = [\"4500/tcp\"] } }\n",
+        )
+        .unwrap();
+        let links = &s.services["a"].networks["fdb"].links;
+        let targets: Vec<&LinkTarget> = links.keys().collect();
+        assert_eq!(
+            targets,
+            [
+                &LinkTarget::Name("fdb".into()),
+                &LinkTarget::Member("fdb-3.arson-3".parse().unwrap())
+            ]
+        );
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("{\"fdb\":[\"4500/tcp\"],"), "{json}");
+        assert_eq!(serde_json::from_str::<Stack>(&json).unwrap(), s);
+
+        let host = named_host("fdb = \"fdb.arson-1\"");
+        let members: Vec<Option<String>> = targets
+            .iter()
+            .map(|t| t.member_on(&host, "fdb").map(|m| m.to_string()))
+            .collect();
+        assert_eq!(
+            members,
+            [Some("fdb.arson-1".into()), Some("fdb-3.arson-3".into())]
+        );
+        assert_eq!(
+            targets[0].member_on(&host, "spare"),
+            None,
+            "names are per network"
+        );
+        assert_eq!(targets[0].member_on(&host, "nowhere"), None);
+        assert_eq!(LinkTarget::Name("db".into()).member_on(&host, "fdb"), None);
+    }
+
+    // [spec:ars:req:network.aliases/test]
+    #[test]
+    fn stack_up_refuses_units_named_as_names() {
+        let host = named_host("fdb = \"fdb.arson-1\"\ndb3 = \"fdb-3.arson-3\"");
+        let refusal =
+            |stack: &Stack| format!("{:#}", check_network_grant(stack, &host).unwrap_err());
+        let (fdb, cicada) = design();
+        assert_eq!(
+            refusal(&fdb),
+            "services.fdb: stack fdb joins network fdb, whose names table maps fdb to fdb.arson-1; rename the unit, or the name on every host of the network"
+        );
+        check_network_grant(&cicada, &host).unwrap();
+        // Any unit of a stack that joins the network, whether the unit
+        // joins it or not.
+        let server = "[services.server]\nIMAGE\nnetworks.fdb = { links = { fdb = [\"4500/tcp\"], db3 = [\"4500/tcp\"] } }\n";
+        check_network_grant(&stack("cicada", server).unwrap(), &host).unwrap();
+        let job = stack("cicada", &format!("{server}[jobs.db3]\nIMAGE\n")).unwrap();
+        assert!(
+            refusal(&job).starts_with("jobs.db3: stack cicada joins network fdb, whose names table maps db3 to fdb-3.arson-3;"),
+            "{}",
+            refusal(&job)
+        );
+        // A stack that joins only another network may have a unit fdb.
+        let spare = stack("fdb", "[services.fdb]\nIMAGE\nnetworks.spare = {}\n").unwrap();
+        check_network_grant(&spare, &host).unwrap();
+        // FoundationDB under another unit name, as member fdb.arson-1.
+        let renamed = stack(
+            "fdb",
+            "[services.foundationdb]\nIMAGE\nnetworks.fdb = { name = \"fdb\", serve = [\"4500/tcp\"], links = { db3 = [\"4500/tcp\"] } }\n",
+        )
+        .unwrap();
+        check_network_grant(&renamed, &host).unwrap();
+
+        let link = |member: &str, to: &str| {
+            let units = format!(
+                "[services.a]\nIMAGE\nnetworks.fdb = {{ name = \"{member}\", links = {{ {to} = [\"1/tcp\"] }} }}\n"
+            );
+            refusal(&stack("fdb", &units).unwrap())
+        };
+        assert_eq!(
+            link("a", "db"),
+            "services.a.networks.fdb.links.db: [networks.fdb] names has no db"
+        );
+        assert_eq!(
+            link("fdb", "fdb"),
+            "services.a.networks.fdb.links.fdb: a member cannot link to itself"
+        );
     }
 
     // [spec:ars:def:network.names/test]
@@ -312,7 +526,7 @@ mod tests {
             (None, None, "fdb")
         );
         assert_eq!(m.serve, ["4500/tcp".parse().unwrap()]);
-        let target: MemberName = "fdb-3.arson-3".parse().unwrap();
+        let target: LinkTarget = "fdb-3.arson-3".parse().unwrap();
         assert_eq!(m.links[&target], ["4500/tcp".parse().unwrap()]);
         let joined: Vec<_> = cicada
             .memberships()

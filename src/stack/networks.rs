@@ -177,8 +177,10 @@ fn resolve(
 }
 
 /// The memberships of `unit` that the firewall admits, with the links
-/// whose targets resolve.
+/// whose targets resolve. A link written as one of the network's names
+/// leads to the member the host's configuration maps it to.
 // [spec:ars:req:network.access]
+// [spec:ars:req:network.aliases]
 pub(super) fn member_rules(
     config: &Config,
     local: &LocalMembers,
@@ -203,6 +205,7 @@ pub(super) fn member_rules(
             .membership
             .links
             .iter()
+            .filter_map(|(target, ports)| Some((target.member_on(config, joined.network)?, ports)))
             .filter(|(target, _)| **target != name)
             .filter_map(|(target, ports)| {
                 let (address, tap) = resolve(config, local, remote, joined.network, target)?;
@@ -986,6 +989,62 @@ mod tests {
         );
     }
 
+    // [spec:ars:req:network.aliases/test]
+    // [spec:ars:req:network.access/test]
+    // [spec:ars:req:network.same-host/test]
+    #[test]
+    fn links_by_name_get_their_members_rules() {
+        let mut config = network_host("");
+        let names = &mut config.networks["fdb"].names;
+        names.insert("db".into(), "fdb.arson-1".parse().unwrap());
+        names.insert("db3".into(), "fdb-3.arson-3".parse().unwrap());
+        // The design's stacks, linking by name, fdb to itself as well.
+        let named = vec![
+            members_stack(
+                "fdb",
+                "[services.fdb]\nIMAGE\nnetworks.fdb = { serve = [\"4500/tcp\"], links = { db3 = [\"4500/tcp\"], db = [\"4500/tcp\"] } }\n",
+            ),
+            members_stack(
+                "cicada",
+                "[services.server]\nIMAGE\nnetworks.fdb = { links = { db = [\"4500/tcp\"], db3 = [\"4500/tcp\"] } }\n",
+            ),
+        ];
+        let directory = remote(&[("fdb", "fdb-3.arson-3", "10.77.0.33")]);
+        let links = |config: &Config, stacks: &[Stack]| {
+            let assignments = register_members(config, stacks);
+            let units = unit_rules(config, stacks, &assignments, &directory).unwrap();
+            let mut rules = chain_owned(&network_ruleset(config, &units), "network_links");
+            rules.sort();
+            rules
+        };
+        let by_member = links(&config, &design_networks());
+        assert_eq!(by_member.len(), 4, "{by_member:?}");
+        assert_eq!(links(&config, &named), by_member);
+        let units = unit_rules(
+            &config,
+            &named,
+            &register_members(&config, &named),
+            &directory,
+        )
+        .unwrap();
+        let targets: Vec<String> = units
+            .iter()
+            .flat_map(|u| &u.members)
+            .flat_map(|m| &m.links)
+            .map(|l| l.target.to_string())
+            .collect();
+        assert_eq!(targets, ["fdb-3.arson-3", "fdb.arson-1", "fdb-3.arson-3"]);
+
+        // Mapped to a member nothing announced, db3 has no rule, however
+        // the directory places its old member; with no table, no name does.
+        config.networks["fdb"].names["db3"] = "fdb-4.arson-3".parse().unwrap();
+        let found = links(&config, &named);
+        assert!(!found.iter().any(|r| r.contains("10.77.0.33")), "{found:?}");
+        assert_eq!(found.len(), 2, "{found:?}");
+        config.networks["fdb"].names.clear();
+        assert_eq!(links(&config, &named), ["drop"]);
+    }
+
     // [spec:ars:req:network.access/test]
     #[cfg(unix)]
     #[test]
@@ -1184,6 +1243,9 @@ mod tests {
                         continue;
                     };
                     for (target, ports) in &joined.membership.links {
+                        let crate::stack::LinkTarget::Member(target) = target else {
+                            continue;
+                        };
                         if target.host == "arson-1" && target.member == joined.member() {
                             continue;
                         }

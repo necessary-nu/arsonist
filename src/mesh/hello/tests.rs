@@ -7,7 +7,7 @@ fn offer(entries: &[(&str, u8)]) -> Vec<(String, [u8; 32])> {
         .collect()
 }
 
-// [spec:ars:req:network.agreement/test]
+// [spec:ars:req:network.agreement+1/test]
 #[test]
 fn hellos_round_trip() {
     let hello = Hello {
@@ -93,7 +93,7 @@ fn hellos_carry_the_wireguard_key_and_port() {
     }
 }
 
-// [spec:ars:req:network.agreement/test]
+// [spec:ars:req:network.agreement+1/test]
 #[test]
 fn only_networks_both_define_alike_are_carried() {
     let ours = offer(&[("fdb", 1), ("garage", 2), ("spare", 3)]);

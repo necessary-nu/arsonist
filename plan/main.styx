@@ -4346,6 +4346,20 @@ children (
                         kind @note
                         text "Decision [dec:ars:network-names] (Brendan, 2026-12-12), asked by cicada for complete releases: `[networks.<name>] names = { fdb = \"fdb.arson-1\" }` in the host config maps host-independent names to members. Parse and validate it in networks.config's code (each name follows pool-name syntax, no dot, unique; each target is `<member>.<host>` with the host listed by the network; a name may not equal a unit name in any stack joining the network, checked at stack registration). Include the table in the network digest (network.agreement+1: re-pin its annotations). Resolve names wherever a stack file names a member of the network (links, the link gate, the firewall's link rules) and write them into /etc/hosts beside the member name, for link targets and for the member's own guest (so FoundationDB can `getent hosts fdb` for --public-address). Names never come from announcements. Update config.example.toml and the design's host configuration example. Verify in the unprivileged netns harness (a link by name across hosts, a digest mismatch when one host's table differs, a collision refused) and in the guest view (the stack acceptance's unit probe, or unit tests of the hosts file if a root run is not needed)."
                     }
+
+                    {
+                        at 2026-12-12T02:22:20.90112378Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-12T03:24:12.652921142Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Done in the worktree. Config: `[networks.<name>] names = { <name> = \"<member>.<host>\" }` (src/config/mesh.rs). Each name must be a pool name (so it has no dot), must not be `localhost`, and must map to a valid member name whose host the network lists. TOML refuses a name given twice. Unknown fields are still errors. Digest: after the host lines come `name <name> <member>` lines, sorted by name, so TOML key order does not matter. A network with no names keeps its v0 digest (pinned test), and a second digest with names is pinned too. The mismatch reason now reads '(subnet, transport, hosts or names)'. Links: they take a LinkTarget (a member name or a bare name), resolved only through this host's names table. The check happens in check_network_grant (stack up refuses a name the table lacks), the links gate (`waits for db (u3.arson-3) on network fdb`), the firewall's link rules and /etc/hosts. A target's line, and the member's own line, carry every name that maps to it. Collisions: stack up refuses a stack that joins a network and has any unit named as one of its names. Registration is not re-validated when the host config changes. For an already-registered stack, unit_networks leaves the colliding name out of its units' /etc/hosts with a journal warning. The design's stack-file example now names FoundationDB's unit `foundationdb` with `name = \"fdb\"`, since `[services.fdb]` would collide with `names = { fdb = ... }`. network.agreement annotations are re-pinned at +1, and network.guest is left at v0. Harness: u1 now links u3 by `db`. A new network.aliases section shows h3's differing table refused and reported in mesh status, then restored, and shows `stack up` refusing a unit named db. Third full run: 227 passed, 0 failed. Earlier runs each had one load-related flake in checks that do not involve names."
+                    }
                 )
             }
 

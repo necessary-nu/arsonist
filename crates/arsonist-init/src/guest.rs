@@ -1081,6 +1081,7 @@ mod tests {
     }
 
     // [spec:ars:req:network.guest/test]
+    // [spec:ars:req:network.aliases/test]
     #[test]
     fn members_resolve_their_own_name_and_link_targets() {
         let mut config = unit_config();
@@ -1103,8 +1104,8 @@ mod tests {
                 "fdb",
                 [10, 77, 0, 2],
                 vec![
-                    entry([10, 77, 0, 2], &["ui.arson-1"]),
-                    entry([10, 77, 0, 1], &["fdb.arson-1"]),
+                    entry([10, 77, 0, 2], &["ui.arson-1", "web"]),
+                    entry([10, 77, 0, 1], &["fdb.arson-1", "fdb"]),
                     entry([10, 77, 0, 33], &["fdb-3.arson-3"]),
                 ],
             ),
@@ -1115,7 +1116,7 @@ mod tests {
             hosts,
             "127.0.0.1 localhost\n::1 localhost\n172.31.0.14 ui\n\
              172.31.0.10 server ci.example.org\n\
-             10.77.0.2 ui.arson-1\n10.77.0.1 fdb.arson-1\n10.77.0.33 fdb-3.arson-3\n"
+             10.77.0.2 ui.arson-1 web\n10.77.0.1 fdb.arson-1 fdb\n10.77.0.33 fdb-3.arson-3\n"
         );
     }
 

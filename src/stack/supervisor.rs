@@ -817,6 +817,7 @@ mod tests {
         let waiting = |target: &str, why| WaitingLink {
             network: "fdb".into(),
             target: target.parse().unwrap(),
+            member: target.parse().ok(),
             why,
         };
         let hold = Hold::Links(vec![

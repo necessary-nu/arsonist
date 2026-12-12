@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Config, MAX_POOL_NAME, valid_pool_name};
 use crate::net::Subnet;
+use crate::stack::MemberName;
 
 pub const DEFAULT_MESH_KEY_FILE: &str = "/etc/arsonist/mesh.key";
 pub const DEFAULT_MESH_PORT: u16 = 7843;
@@ -266,6 +267,12 @@ pub struct NetworkDefinition {
     /// Each member host's mesh name, and the block of `subnet` it assigns
     /// its members' addresses in.
     pub hosts: IndexMap<String, Subnet>,
+    /// Names with no host part, each for the member it maps to, so that a
+    /// stack file need not say which host a member runs on. Only this
+    /// table gives them, never a peer's announcement.
+    // [spec:ars:req:network.aliases]
+    #[serde(default)]
+    pub names: IndexMap<String, MemberName>,
 }
 
 impl NetworkDefinition {
@@ -282,20 +289,43 @@ impl NetworkDefinition {
             .map(|(host, _)| host.as_str())
     }
 
+    /// The member `name` stands for, if the `names` table maps it.
+    // [spec:ars:req:network.aliases]
+    pub fn named(&self, name: &str) -> Option<&MemberName> {
+        self.names.get(name)
+    }
+
+    /// The names the `names` table maps to `member`.
+    // [spec:ars:req:network.aliases]
+    pub fn names_of<'a>(&'a self, member: &'a MemberName) -> impl Iterator<Item = &'a str> {
+        self.names
+            .iter()
+            .filter(move |(_, target)| *target == member)
+            .map(|(name, _)| name.as_str())
+    }
+
     /// What two hosts compare to agree on the network: SHA-256 over its
-    /// subnet, transport and hosts, the hosts sorted by name so that their
-    /// order in the file does not matter. It does not cover the network's
-    /// name, which the comparison pairs digests by.
+    /// subnet, transport, hosts and names, the hosts and the names each
+    /// sorted so that their order in the file does not matter. A network
+    /// without names hashes as hosts that know no names table hash it, so
+    /// they still agree. It does not cover the network's name, which the
+    /// comparison pairs digests by.
     // [spec:ars:syn:network.definition]
+    // [spec:ars:req:network.agreement+1]
     pub fn digest(&self) -> [u8; 32] {
         let mut hosts: Vec<(&String, &Subnet)> = self.hosts.iter().collect();
         hosts.sort_by_key(|(host, _)| *host);
+        let mut names: Vec<(&String, &MemberName)> = self.names.iter().collect();
+        names.sort_by_key(|(name, _)| *name);
         let mut text = format!(
             "arsonist network 1\nsubnet {}\ntransport {}\n",
             self.subnet, self.transport
         );
         for (host, block) in hosts {
             text += &format!("host {host} {block}\n");
+        }
+        for (name, member) in names {
+            text += &format!("name {name} {member}\n");
         }
         Sha256::digest(text.as_bytes()).into()
     }
@@ -319,6 +349,31 @@ impl NetworkDefinition {
             let overlapped = self.hosts.iter().take(i).find(|(_, b)| b.overlaps(block));
             if let Some((other, theirs)) = overlapped {
                 bail!("{at}: {block} overlaps {other}'s block {theirs}");
+            }
+        }
+        self.validate_names(field)
+    }
+
+    /// Each name is a pool name, so it has no dot and never reads as a
+    /// member name, is not `localhost`, and maps to a member on a host the
+    /// network lists. TOML refuses a name given twice.
+    // [spec:ars:req:network.aliases]
+    fn validate_names(&self, field: &str) -> Result<()> {
+        for (name, member) in &self.names {
+            let at = format!("{field}.names.{name}");
+            if !valid_pool_name(name) {
+                bail!(
+                    "{at}: {name:?} is not a name: up to {MAX_POOL_NAME} lowercase letters, digits and single hyphens, with no dot"
+                );
+            }
+            if name == "localhost" {
+                bail!("{at}: localhost is every unit's own name");
+            }
+            if !self.hosts.contains_key(&member.host) {
+                bail!(
+                    "{at}: {member} is on {}, which the network's hosts do not list",
+                    member.host
+                );
             }
         }
         Ok(())
@@ -483,6 +538,7 @@ mod tests {
 
     // [spec:ars:def:mesh.name/test]
     // [spec:ars:syn:network.definition/test]
+    // [spec:ars:req:network.aliases/test]
     #[test]
     fn the_example_mesh_section_parses_uncommented() {
         let example = include_str!("../../config.example.toml");
@@ -495,6 +551,7 @@ mod tests {
         let c = parse(&format!("[stacks]\nkernel = \"k@{DIGEST}\"\n{section}")).unwrap();
         assert_eq!(c.mesh.unwrap().relays.len(), 1);
         assert_eq!(c.networks["fdb"].hosts.len(), 2);
+        assert_eq!(c.networks["fdb"].names["fdb"].to_string(), "fdb.arson-1");
     }
 
     // [spec:ars:def:mesh.name/test]
@@ -746,6 +803,146 @@ mod tests {
                 "subnet = \"10.77.0.0/24\"\ntransport = \"direct\"\nhosts = {{ {text} }}"
             )));
             assert_eq!(result.is_ok(), ok, "{text}: {result:?}");
+        }
+    }
+
+    // [spec:ars:req:network.aliases/test]
+    #[test]
+    fn names_map_to_members_of_listed_hosts() {
+        let named = format!(
+            "{DESIGN}\nnames = {{ fdb = \"fdb.arson-1\", db = \"fdb.arson-1\", fdb3 = \"fdb-3.arson-3\" }}"
+        );
+        let fdb = &parse(&network(&named)).unwrap().networks["fdb"];
+        let member = |text: &str| text.parse::<MemberName>().unwrap();
+        assert_eq!(fdb.named("fdb"), Some(&member("fdb.arson-1")));
+        assert_eq!(fdb.named("fdb3"), Some(&member("fdb-3.arson-3")));
+        assert_eq!(fdb.named("fdb.arson-1"), None, "a member name is no name");
+        assert_eq!(fdb.named("nope"), None);
+        let fdb1 = member("fdb.arson-1");
+        assert_eq!(fdb.names_of(&fdb1).collect::<Vec<_>>(), ["db", "fdb"]);
+        assert_eq!(fdb.names_of(&member("x.arson-2")).count(), 0);
+        assert!(
+            parse(&network(DESIGN)).unwrap().networks["fdb"]
+                .names
+                .is_empty()
+        );
+
+        let names = |table: &str| network(&format!("{DESIGN}\nnames = {{ {table} }}"));
+        let cases = [
+            (
+                names("\"f.db\" = \"fdb.arson-1\""),
+                "networks.fdb.names.f.db: \"f.db\" is not a name",
+            ),
+            (names("Fdb = \"fdb.arson-1\""), "\"Fdb\" is not a name"),
+            (names("fdb- = \"fdb.arson-1\""), "with no dot"),
+            (
+                names("localhost = \"fdb.arson-1\""),
+                "networks.fdb.names.localhost: localhost is every unit's own name",
+            ),
+            (
+                names("fdb = \"fdb.arson-4\""),
+                "networks.fdb.names.fdb: fdb.arson-4 is on arson-4, which the network's hosts do not list",
+            ),
+            (
+                names("fdb = \"fdb\""),
+                "\"fdb\" is not a member name like fdb.arson-1",
+            ),
+            (names("fdb = \"Fdb.arson-1\""), "is not a member name"),
+            (
+                names("fdb = \"fdb.arson-1\", fdb = \"x.arson-2\""),
+                "duplicate key",
+            ),
+            (names("f.db = \"fdb.arson-1\""), "names"),
+            (names("fdb = 1"), "names"),
+        ];
+        for (text, expected) in cases {
+            let e = err(&text);
+            assert!(e.contains(expected), "{expected}: {e}");
+        }
+        // arson-2 is on the mesh, but this network does not list it.
+        let narrow = DESIGN.replace(", arson-2 = \"10.77.0.16/28\"", "");
+        let e = err(&network(&format!(
+            "{narrow}\nnames = {{ x = \"x.arson-2\" }}"
+        )));
+        assert!(
+            e.contains("x.arson-2 is on arson-2, which the network's"),
+            "{e}"
+        );
+    }
+
+    // [spec:ars:req:network.aliases/test]
+    #[test]
+    fn names_follow_pool_syntax_with_no_dot() {
+        let mut rng = Rng::new(59);
+        for _ in 0..1500 {
+            let name = rng.string(b"az09-_A.", 34);
+            let table = format!("{DESIGN}\nnames = {{ {name:?} = \"fdb.arson-2\" }}");
+            let ok = pool_name_oracle(&name) && name != "localhost";
+            assert_eq!(parse(&network(&table)).is_ok(), ok, "{name:?}");
+        }
+    }
+
+    // [spec:ars:req:network.agreement+1/test]
+    // [spec:ars:req:network.aliases/test]
+    #[test]
+    fn digest_covers_names_in_any_order() {
+        let fdb = |fields: &str| parse(&network(fields)).unwrap().networks["fdb"].clone();
+        let hex = |d: [u8; 32]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let named = |table: &str| fdb(&format!("{DESIGN}\nnames = {{ {table} }}"));
+        // No names: the digest hosts of an earlier version compute.
+        assert_eq!(named("").digest(), fdb(DESIGN).digest());
+        let design = named("fdb = \"fdb.arson-1\", fdb3 = \"fdb-3.arson-3\"");
+        // Pinned: hosts on different versions must agree on it.
+        assert_eq!(
+            hex(design.digest()),
+            "a7756ab37290dc7aee37e2b82c5a135c705b93f784eef735e686fa81978e32cc"
+        );
+        assert_eq!(
+            named("fdb3 = \"fdb-3.arson-3\", fdb = \"fdb.arson-1\"").digest(),
+            design.digest(),
+            "the order names are listed in does not matter"
+        );
+        let changes = [
+            "fdb = \"fdb.arson-1\"",
+            "fdb = \"fdb.arson-1\", fdb3 = \"fdb-3.arson-2\"",
+            "fdb = \"fdb.arson-1\", fdb3 = \"fdb-4.arson-3\"",
+            "fdb = \"fdb.arson-1\", fdb4 = \"fdb-3.arson-3\"",
+            "fdb = \"fdb.arson-1\", fdb3 = \"fdb-3.arson-3\", db = \"fdb.arson-1\"",
+            "fdb = \"fdb-3.arson-3\", fdb3 = \"fdb.arson-1\"",
+        ];
+        let mut seen = vec![fdb(DESIGN).digest(), design.digest()];
+        for table in changes {
+            let digest = named(table).digest();
+            assert!(!seen.contains(&digest), "{table}");
+            seen.push(digest);
+        }
+
+        // Any order of any table hashes alike, and only alike tables do.
+        let mut rng = Rng::new(61);
+        let targets = ["a.arson-1", "b.arson-2", "c.arson-3", "a.arson-3"];
+        for _ in 0..300 {
+            // Distinct names: the last digit is the entry's index.
+            let mut table: Vec<(String, &str)> = (0..rng.below(5))
+                .map(|i| {
+                    let name = format!("n{}", rng.below(6) * 10 + i);
+                    (name, targets[rng.below(4) as usize])
+                })
+                .collect();
+            let text = |t: &[(String, &str)]| {
+                let entries: Vec<String> = t.iter().map(|(n, m)| format!("{n} = {m:?}")).collect();
+                entries.join(", ")
+            };
+            let digest = named(&text(&table)).digest();
+            table.reverse();
+            assert_eq!(named(&text(&table)).digest(), digest, "{table:?}");
+            if let Some(last) = table.last_mut() {
+                last.1 = if last.1 == targets[0] {
+                    targets[1]
+                } else {
+                    targets[0]
+                };
+                assert_ne!(named(&text(&table)).digest(), digest, "{table:?}");
+            }
         }
     }
 

@@ -255,7 +255,7 @@ impl Peers {
     }
 
     /// Exchanges hellos on a new connection and installs it.
-    // [spec:ars:req:network.agreement]
+    // [spec:ars:req:network.agreement+1]
     async fn establish(self: &Arc<Self>, conn: Connection, we_dialed: bool) -> Result<()> {
         let id = conn.remote_id();
         let Some(peer) = self.ids.iter().position(|i| *i == id) else {
@@ -330,7 +330,7 @@ impl Peers {
         self.changed[peer].notify_waiters();
     }
 
-    // [spec:ars:req:network.agreement]
+    // [spec:ars:req:network.agreement+1]
     fn report(&self, peer: usize, link: &IrohLink, agreement: &Agreement, we_dialed: bool) {
         let name = self.name(peer);
         let (path, remote, _) = selected(&link.conn);
@@ -479,7 +479,7 @@ pub(super) fn selected(conn: &Connection) -> (Option<PathKind>, Option<String>, 
 }
 
 /// Sends `ours` and reads the peer's hello, each on a stream of its own.
-// [spec:ars:req:network.agreement]
+// [spec:ars:req:network.agreement+1]
 pub(super) async fn exchange(conn: &Connection, ours: &Hello) -> Result<Hello> {
     let send = async {
         let mut stream = conn.open_uni().await?;

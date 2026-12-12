@@ -156,7 +156,7 @@ impl fmt::Display for Disagreement {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(match self {
             Disagreement::Differs => {
-                "the two hosts define it differently (subnet, transport or hosts)"
+                "the two hosts define it differently (subnet, transport, hosts or names)"
             }
             Disagreement::PeerLacks => "the peer does not define it with both hosts",
             Disagreement::WeLack => "only the peer defines it with both hosts",
@@ -172,7 +172,7 @@ pub struct Agreement {
 }
 
 /// Compares what this host offers a peer with what the peer offers it.
-// [spec:ars:req:network.agreement]
+// [spec:ars:req:network.agreement+1]
 pub fn agree(ours: &[(String, [u8; 32])], theirs: &[(String, [u8; 32])]) -> Agreement {
     let mut agreement = Agreement::default();
     for (name, digest) in ours {

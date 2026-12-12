@@ -44,9 +44,10 @@ stack-local name.
 
 A unit that joins a network gets its network address as a second address
 on `eth0`, and a route for the network's subnet through its own tap
-gateway with that address as the source and the network's MTU. Names from
-its links are added to `/etc/hosts`. Nothing else changes: its stack
-address, published ports and stack links work as before.
+gateway with that address as the source and the network's MTU. Its own
+member name and its links' targets are added to `/etc/hosts`, each with
+every name the network's `names` table maps to it. Nothing else changes:
+its stack address, published ports and stack links work as before.
 
 ```text
 eth0  172.31.0.10/30          stack address (unchanged)
@@ -60,7 +61,9 @@ route 10.77.0.0/24 via 172.31.0.9 src 10.77.0.2 mtu 1414
 A unit's own member name maps to its network address, and each link
 target's name to the target's. FoundationDB on `fdb.arson-1` binds and
 advertises `10.77.0.1:4500`; every client and every other FoundationDB
-process reaches it there, from any host.
+process reaches it there, from any host. Its own `/etc/hosts` holds
+`10.77.0.1 fdb.arson-1 fdb`, so `getent hosts fdb` gives it the address to
+pass as `--public-address`.
 
 ## Host configuration
 
@@ -83,6 +86,7 @@ arson-2 = ["203.0.113.7:7843"]
 subnet = "10.77.0.0/24"
 transport = "direct"        # "direct": never through a relay; "any": relay fallback
 hosts = { arson-1 = "10.77.0.0/28", arson-2 = "10.77.0.16/28", arson-3 = "10.77.0.32/28" }
+names = { fdb = "fdb.arson-1" }   # names with no host part, for members
 
 [stacks.grants.fdb]
 networks = ["fdb"]          # the networks this stack may join on this host
@@ -95,12 +99,21 @@ networks = ["fdb"]          # the networks this stack may join on this host
   iroh's base32 form), and no two names may share one. `[mesh.hosts]`
   lists only the other hosts, and every host a network lists must be this
   host or one of them.
-- Every member host carries the same `subnet`, `transport` and `hosts` for a
-  network; `transport` has no default. Hosts compare a digest of the
-  definition when they connect and refuse a network whose definitions
-  differ. The digest is SHA-256 over the subnet, transport and each host's
-  name and block, sorted by name, so the order hosts are listed in does
-  not matter.
+- Every member host carries the same `subnet`, `transport`, `hosts` and
+  `names` for a network; `transport` has no default. Hosts compare a
+  digest of the definition when they connect and refuse a network whose
+  definitions differ. The digest is SHA-256 over the subnet, transport,
+  each host's name and block, and each name and the member it maps to,
+  hosts and names each sorted by name, so the order they are listed in
+  does not matter. A network without names has the digest that hosts
+  which know no names table compute for it.
+- Each of `names` follows the pool name syntax, so has no dot, is not
+  `localhost`, and maps to a member `<member>.<host>` on a host the
+  network lists. `stack up` refuses a stack that joins the network and has
+  a unit of the same name. A registered stack is not checked again when
+  the configuration changes: its units' `/etc/hosts` leave such a name out,
+  so that there it still means the stack's own unit, and the journal says
+  so.
 - Blocks are aligned, inside the subnet, /30 or wider, and do not overlap.
 - A host owns its block and assigns its members' addresses inside it, on
   first registration, keeping each for as long as the member stays
@@ -140,14 +153,14 @@ networks = ["fdb"]          # the networks this stack may join on this host
 ## Stack file
 
 ```toml
-# stack "fdb" on arson-1: member fdb.arson-1
-[services.fdb]
+# stack "fdb" on arson-1: member fdb.arson-1, which names maps fdb to
+[services.foundationdb]
 image = "docker.io/foundationdb/foundationdb:7.4.11@sha256:…"
-networks.fdb = { serve = ["4500/tcp"], links = { "fdb-3.arson-3" = ["4500/tcp"] } }
+networks.fdb = { name = "fdb", serve = ["4500/tcp"], links = { "fdb-3.arson-3" = ["4500/tcp"] } }
 
 # stack "cicada" on any member host
 [services.server]
-networks.fdb = { links = { "fdb.arson-1" = ["4500/tcp"], "fdb-3.arson-3" = ["4500/tcp"] } }
+networks.fdb = { links = { fdb = ["4500/tcp"], "fdb-3.arson-3" = ["4500/tcp"] } }
 ```
 
 - A member's name defaults to its unit name; `name` overrides it.
@@ -155,7 +168,11 @@ networks.fdb = { links = { "fdb.arson-1" = ["4500/tcp"], "fdb-3.arson-3" = ["450
   a member part another unit on the host already has on that network, in
   any registered stack.
 - Link targets are written `<member>.<host>`, quoted in TOML since they
-  hold a dot, and their host must be one the network lists.
+  hold a dot, and their host must be one the network lists; or as a name
+  from the network's `names` table, which stands for the member it maps
+  to, and the link gate and the firewall resolve it as that member.
+  FoundationDB's unit is not named `fdb`, since a unit of a stack on the
+  network may not share one of its names.
 - `serve` lists the ports a unit accepts from members of that network.
   Nothing else reaches it over the network.
 - `links` lists what a unit may open, by member name and port. Nothing else

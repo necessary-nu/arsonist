@@ -39,7 +39,7 @@ fn every_reason_has_its_own_count_and_name() {
     assert!(Tally::default().report().is_empty());
 }
 
-// [spec:ars:req:network.agreement/test]
+// [spec:ars:req:network.agreement+1/test]
 #[test]
 fn the_status_file_reports_refused_networks() {
     let s = status();

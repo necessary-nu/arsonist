@@ -116,7 +116,7 @@ fn answers_come_from_a_remote_block() {
     }
 }
 
-// [spec:ars:req:network.agreement/test]
+// [spec:ars:req:network.agreement+1/test]
 #[test]
 fn hosts_offer_the_networks_they_share() {
     let t = design();

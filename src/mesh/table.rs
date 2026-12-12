@@ -129,7 +129,7 @@ impl Table {
 
     /// The networks that list both this host and `peer`, by name and
     /// digest: what this host offers it when they connect.
-    // [spec:ars:req:network.agreement]
+    // [spec:ars:req:network.agreement+1]
     pub fn offer(&self, peer: usize) -> Vec<(String, [u8; 32])> {
         self.networks
             .iter()

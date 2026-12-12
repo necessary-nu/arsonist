@@ -182,7 +182,7 @@ fn not_connected(e: &ConnectError) -> Failure {
 }
 
 /// Whether the two hosts carry `network`, from their hellos.
-// [spec:ars:req:network.agreement]
+// [spec:ars:req:network.agreement+1]
 fn agreement(ours: &Hello, theirs: &Hello, network: &str) -> Option<Failure> {
     let agreement = agree(&ours.networks, &theirs.networks);
     if agreement.carried.iter().any(|n| n == network) {

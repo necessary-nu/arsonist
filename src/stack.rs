@@ -46,7 +46,9 @@ pub use grants::{check_grant, granted_path};
 pub use host::check_subnet_unused;
 pub use images::{StoreLock, check_pinned, prune_store, pull_stack, stack_kernel, unit_image};
 pub use member_address::{HeldAddress, MemberAddresses};
-pub use members::{Joined, MemberName, Membership, check_member_names, check_network_grant};
+pub use members::{
+    Joined, LinkTarget, MemberName, Membership, check_member_names, check_network_grant,
+};
 pub use port::{PortProto, Protocol, Publish};
 #[cfg(unix)]
 pub use volumes::{AttachedVolume, Endpoint, StackVolumes, StillWritten};

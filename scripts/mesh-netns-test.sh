@@ -39,6 +39,7 @@
 #   arson-4: listed by every host, run only by the rogue
 #
 #   fdb   10.77.0.0/24 direct: arson-1 .0/28, arson-2 .16/28, arson-3 .32/28, arson-4 .48/28
+#         names: db for u3.arson-3, which u1 links by that name alone
 #   spare 10.79.0.0/24 arson-1 .0/28 (direct), arson-3 .32/28 (any on h3: they disagree)
 #   logs  10.78.0.0/24 any: arson-2 .16/28, arson-4 .48/28
 set -euo pipefail
@@ -249,6 +250,7 @@ $addresses
 subnet = "10.77.0.0/24"
 transport = "direct"
 hosts = { arson-1 = "10.77.0.0/28", arson-2 = "10.77.0.16/28", arson-3 = "10.77.0.32/28", arson-4 = "10.77.0.48/28" }
+names = { db = "u3.arson-3" }
 $networks
 EOF
 }
@@ -289,7 +291,8 @@ unregister() {
 ports='["5201/tcp", "5201/udp", "4500/tcp", "4500/udp"]'
 served="5201/tcp 5201/udp 4500/tcp 4500/udp"
 held() { echo "{ \"address\": \"$1\", \"stack\": \"s$2\", \"unit\": \"u$2\" }"; }
-register 1 "\"fdb\": { \"serve\": $ports, \"links\": { \"u2.arson-2\": $ports, \"u3.arson-3\": $ports } },
+# u1 links u3 by the name db, which the hosts' configurations map to it.
+register 1 "\"fdb\": { \"serve\": $ports, \"links\": { \"u2.arson-2\": $ports, \"db\": $ports } },
     \"spare\": {}" \
     "\"fdb\": { \"u1\": $(held 10.77.0.2 1) }, \"spare\": { \"u1\": $(held 10.79.0.2 1) }"
 register 2 "\"fdb\": { \"serve\": $ports, \"links\": { \"u1.arson-1\": $ports, \"u3.arson-3\": $ports } },
@@ -445,7 +448,7 @@ check expect "stack network down refuses while arsmesh0 and arswg0 exist" \
     "mesh's devices still exist \(.*arsmesh0, arswg0" arsonist 1 stack network down
 
 # [spec:ars:req:mesh.membership/test]
-# [spec:ars:req:network.agreement/test]
+# [spec:ars:req:network.agreement+1/test]
 # [spec:ars:req:mesh.relays+2/test]
 echo "== mesh.membership and network.agreement"
 check soon "h1 connected to h2" 20 connected 1 arson-2
@@ -490,18 +493,20 @@ check expect "h1 announced nothing on spare to h3, which does not carry it alike
 check soon "h1's firewall follows: u1 may open u2" 10 linked 1 10.77.0.18
 check expect "h3 has registered no member yet: h1 has no link to u3's address" "^0$" links_to 1 10.77.0.34
 check expect "so u1 -> u3 is dropped at h1" "^silent$" send 1 udp 10.77.0.34 4500 --timeout 1
-check expect "and the links gate holds u1 for u3.arson-3" "^ *waits for u3.arson-3 on network fdb$" gate 1
+# [spec:ars:req:network.aliases/test]
+check expect "and the links gate holds u1 for db, which names u3.arson-3" \
+    "^ *waits for db \(u3.arson-3\) on network fdb$" gate 1
 register3
 check soon "once h3 registers u3, h3 announces it and h1 has it" 10 \
     entry_is 1 arson-3 fdb u3.arson-3 "10.77.0.34 $served"
-check soon "h1's firewall gains the link to u3" 10 linked 1 10.77.0.34
+check soon "h1's firewall gains the link to u3, which u1 links as db" 10 linked 1 10.77.0.34
 check expect "and u1 -> u3 gets through" "^u3 saw 10.77.0.2$" send 1 udp 10.77.0.34 4500 --tag announced
 check soon "and the links gate releases u1" 10 released 1
 unregister 3
 arsonist 3 stack network up >/dev/null
 check soon "h3 removes u3: h1's directory drops it" 10 entry_is 1 arson-3 fdb u3.arson-3 none
 check soon "and h1's firewall the link" 10 unlinked 1 10.77.0.34
-check expect "and the links gate holds u1 again" "^ *waits for u3.arson-3 on network fdb$" gate 1
+check expect "and the links gate holds u1 again" "^ *waits for db \(u3.arson-3\) on network fdb$" gate 1
 register3
 check soon "registered again" 10 linked 1 10.77.0.34
 # The rogue speaks for arson-4, which h2 lists, and announces in one message
@@ -715,7 +720,7 @@ check expect "the directory outlives the mesh" "^10.77.0.34 $served$" entry 1 ar
 rm "$work/h1/state/stacks/directory.json"
 arsonist 1 stack network up >/dev/null
 check expect "without what the mesh hands it, h1's firewall has no link to u3" "^0$" links_to 1 10.77.0.34
-check expect "and the links gate holds u1" "^ *waits for .*u3.arson-3 on network fdb" gate 1
+check expect "and the links gate holds u1" "^ *waits for .*db \(u3.arson-3\) on network fdb" gate 1
 start_mesh 1
 check soon "h1's mesh, restarted while h3 is down, hands over u3.arson-3 again" 10 \
     resolves_to 1 fdb u3.arson-3 10.77.0.34
@@ -870,6 +875,57 @@ r=[json.loads(l) for l in open('$work/mtu-loss.jsonl') if l.strip()]
 t=[x for x in r if x['config']=='mesh']
 print('ok' if len(t) == $reps and not any(x['falls'] for x in t) else 'no')"
 fi
+
+# [spec:ars:req:network.aliases/test]
+# [spec:ars:req:network.agreement+1/test]
+echo "== network.aliases"
+links_of() {
+    python3 -c "import json,sys; print(*json.load(open(sys.argv[1]))['services']['u1']['networks']['fdb']['links'])" \
+        "$work/h1/state/stacks/s1/stack.json"
+}
+check expect "u1 links u3 only by the name db, which h1's configuration maps to u3.arson-3" \
+    "^u2.arson-2 db$" links_of
+check expect "and u1 -> u3 over TCP gets through" "^u3 saw 10.77.0.2$" send 1 tcp 10.77.0.34 4500 --tag by-name
+# h3's names table maps one name more, so it defines fdb differently.
+stop_mesh 3
+cp "$work/h3.toml" "$work/h3.toml.running"
+sed -i 's/^names = { db = "u3.arson-3" }$/names = { db = "u3.arson-3", one = "u1.arson-1" }/' "$work/h3.toml"
+start_mesh 3
+check soon "h3 is back with one name more" 20 connected 1 arson-3
+refuses_fdb() { status_line 1 arson-3 networks | grep -q "refuses fdb"; }
+check soon "h1 refuses fdb with h3 once they connect" 10 refuses_fdb
+check expect "and mesh status reports it, as it does other mismatches" \
+    "networks   refuses fdb: the two hosts define it differently \(subnet, transport, hosts or names\); refuses spare" \
+    status_line 1 arson-3 networks
+check expect "h3 refuses it too" 'fdb.*differently' peer_field 3 arson-1 refused
+check expect "the refusal is logged" "network fdb is not carried between this host and arson-3" \
+    cat "$work/h1/mesh.log"
+check soon "h1 drops what h3 announced on fdb" 10 entry_is 1 arson-3 fdb u3.arson-3 none
+check soon "h1's firewall drops the link to u3" 10 unlinked 1 10.77.0.34
+check expect "and the links gate holds u1 for db again" "^ *waits for db \(u3.arson-3\) on network fdb$" gate 1
+stop_mesh 3
+mv "$work/h3.toml.running" "$work/h3.toml"
+start_mesh 3
+carries_fdb() { [ "$(peer_field 1 arson-3 carried)" = '["fdb"]' ]; }
+check soon "h3 agrees again: h1 and h3 carry fdb" 20 carries_fdb
+check soon "the link to u3 is back" 10 linked 1 10.77.0.34
+check soon "and the links gate releases u1" 10 released 1
+# A stack on fdb with a unit named db, which h1's grant would otherwise allow.
+mkdir -p "$work/clash"
+cat >"$work/clash/stack.toml" <<EOF
+name = "clash"
+[services.db]
+image = "example.org/db@$digest"
+networks.fdb = { serve = ["4500/tcp"] }
+EOF
+{
+    cat "$work/h1.toml"
+    printf '[stacks.grants.clash]\nvcpus = 4\nmemory = "8G"\nnetworks = ["fdb"]\n'
+} >"$work/h1-clash.toml"
+check expect "stack up refuses a stack on fdb with a unit named as one of fdb's names" \
+    "services.db: stack clash joins network fdb, whose names table maps db to u3.arson-3; rename the unit" \
+    in_ns "$h1" "$bin" --config "$work/h1-clash.toml" stack up -f "$work/clash/stack.toml"
+check expect "and registers nothing" "^none$" sh -c "[ -e '$work/h1/state/stacks/clash' ] && echo some || echo none"
 
 # [spec:ars:req:mesh.check/test]
 echo "== mesh.check with a peer that does not list this host"

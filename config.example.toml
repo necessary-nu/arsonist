@@ -192,5 +192,6 @@ env = { BUILDKITE_AGENT_TAGS = "queue=linux" }
 # subnet = "10.77.0.0/24"                # apart from network.subnet, stacks.subnet and the host's networks
 # transport = "direct"                   # or "any", to fall back to a relay path
 # hosts = { arson-1 = "10.77.0.0/28", arson-2 = "10.77.0.16/28" }   # each host's block
+# names = { fdb = "fdb.arson-1" }        # names with no host for members; no unit of a stack on the network may share one
 # A stack's units join only the networks its grant lists, as
 # `networks = ["fdb"]` under [stacks.grants.<stack>].
