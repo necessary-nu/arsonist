@@ -304,7 +304,7 @@ pub struct Place {
 /// could still turn into a link; and a second name for a file made
 /// elsewhere carries that file's owner. `owner` names the owner for the
 /// message.
-// [spec:ars:req:arrowslit.confinement.identity]
+// [spec:ars:req:arrowslit.confinement.identity+1]
 pub fn distrust(entry: &Entry, place: Place, owner_trusted: bool, owner: &str) -> Option<String> {
     if entry.link {
         Some("a link, which Arsonist never makes there".into())
@@ -354,7 +354,7 @@ fn refusal(dirs: &[&Path], findings: &[String], shown: usize) -> String {
 /// making those missing. An existing one whose DACL inherits its parent's
 /// is first searched for anything a non-administrator could have made in
 /// it; finding any, this changes nothing and fails, naming each.
-// [spec:ars:req:arrowslit.confinement.identity]
+// [spec:ars:req:arrowslit.confinement.identity+1]
 // [spec:ars:req:arrowslit.host.service]
 #[cfg(windows)]
 pub fn secure_host_dirs(config_path: &Path, state_dir: Option<&Path>) -> Result<()> {
@@ -494,7 +494,7 @@ fn owner_label(sid: &str) -> String {
 /// and Administrators in: the state directory, and the configuration
 /// directory when it is the default one. A missing state directory is made
 /// with [`arrowslit::host_dir::HOST_DIR_SDDL`].
-// [spec:ars:req:arrowslit.confinement.identity]
+// [spec:ars:req:arrowslit.confinement.identity+1]
 #[cfg(windows)]
 pub fn check_host_dirs(config: &Config) -> Result<()> {
     if let Some(dir) = default_config_dir(&config.path) {
@@ -505,7 +505,7 @@ pub fn check_host_dirs(config: &Config) -> Result<()> {
 
 /// Make the host directory `dir` if it is missing, as only SYSTEM and
 /// Administrators may enter it, or refuse it if it lets anyone else in.
-// [spec:ars:req:arrowslit.confinement.identity]
+// [spec:ars:req:arrowslit.confinement.identity+1]
 #[cfg(windows)]
 pub fn ensure_host_dir(dir: &Path) -> Result<()> {
     use std::io::ErrorKind;
@@ -596,7 +596,7 @@ mod tests {
         );
     }
 
-    // [spec:ars:req:arrowslit.confinement.identity/test]
+    // [spec:ars:req:arrowslit.confinement.identity+1/test]
     #[test]
     fn untrusted_entries_are_named_and_never_searched() {
         let dir = |protected| Entry {

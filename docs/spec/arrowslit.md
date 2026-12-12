@@ -110,13 +110,20 @@ how.
 > system (`Container` with `HvRuntime` or `VirtualMachine`), returning exit
 > status 0 when the guest shuts down or drains cleanly and nonzero on failure.
 
-> [spec:ars:req:arrowslit.confinement.identity]
+> [spec:ars:req:arrowslit.confinement.identity+1]
 > Every Windows boot MUST execute inside its own Hyper-V hardware partition
-> under a unique per-VM virtual account (`NT VIRTUAL MACHINE\<VM-GUID>`).
-> Arsonist MUST apply explicit NTFS DACLs to the boot directory, differencing
-> or sandbox VHDX, cache disk, and attached volume disks granting access only
-> to Arsonist (`SYSTEM`/service identity) and that boot's VM GUID SID, denying
-> sibling VMs and unprivileged local users.
+> under a per-VM virtual account (`NT VIRTUAL MACHINE\<id>`): the boot's own
+> VM ID for a VM, or the account HCS assigns to a container's utility VM when
+> it creates the container. Arsonist MUST keep its state directory, and its
+> configuration directory at the default path, under a protected DACL
+> granting only `SYSTEM` and Administrators, and MUST refuse to use either
+> while it grants anyone else. It MUST give the boot directory, differencing
+> or sandbox VHDX, cache disk and attached volume disks a protected DACL
+> granting access only to Arsonist and that boot's VM account, so that
+> sibling VMs and unprivileged local users cannot open them. The one
+> exception is a container's sandbox VHDX while HCS creates the container,
+> when HCS requires that any VM worker may open it; Arsonist MUST remove that
+> access as soon as creation returns.
 
 ## Guest bootstrap and signing
 

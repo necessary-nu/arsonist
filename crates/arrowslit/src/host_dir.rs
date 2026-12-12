@@ -15,7 +15,7 @@ pub const TRUSTED_INSTALLER_SID: &str =
 /// Owned by Administrators, with a protected DACL granting full control only
 /// to SYSTEM and Administrators, which everything made inside inherits
 /// unless it is given a DACL of its own.
-// [spec:ars:req:arrowslit.confinement.identity]
+// [spec:ars:req:arrowslit.confinement.identity+1]
 pub const HOST_DIR_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,7 +47,7 @@ pub struct Entry {
 impl Entry {
     /// Why this directory lets accounts other than SYSTEM and Administrators
     /// in, or `None` when it keeps them out.
-    // [spec:ars:req:arrowslit.confinement.identity]
+    // [spec:ars:req:arrowslit.confinement.identity+1]
     pub fn host_dir_exposure(&self) -> Option<String> {
         let admin = |sid: &str| matches!(sid, SYSTEM_SID | ADMINISTRATORS_SID);
         if self.link {
@@ -351,7 +351,7 @@ mod tests {
         }
     }
 
-    // [spec:ars:req:arrowslit.confinement.identity/test]
+    // [spec:ars:req:arrowslit.confinement.identity+1/test]
     #[test]
     fn host_dirs_admit_only_system_and_administrators() {
         assert!(HOST_DIR_SDDL.starts_with("O:BAD:P("));

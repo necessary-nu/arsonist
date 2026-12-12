@@ -267,7 +267,7 @@ impl HcsApi {
         // account HCS picks then, opens the disk through the group and keeps
         // its handle. With the boot's DACL alone, no sibling VM's worker can
         // open the disk.
-        // [spec:ars:req:arrowslit.confinement.identity]
+        // [spec:ars:req:arrowslit.confinement.identity+1]
         if let Some(ctr) = &cfg.container {
             apply_boot_dacl(&ctr.sandbox_folder.join(SANDBOX_DISK), &cfg.vm_id)?;
         }

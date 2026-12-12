@@ -17,7 +17,7 @@ pub fn vm_account_name(vm_id: &str) -> String {
 }
 
 /// Derive the Windows virtual-machine SID (`S-1-5-83-1-…`) from a VM GUID.
-// [spec:ars:req:arrowslit.confinement.identity]
+// [spec:ars:req:arrowslit.confinement.identity+1]
 pub fn vm_sid_string(vm_id: &str) -> Result<String> {
     let g = parse_guid_bytes(vm_id)?;
     let s1 = u32::from_le_bytes([g[0], g[1], g[2], g[3]]);
@@ -29,7 +29,7 @@ pub fn vm_sid_string(vm_id: &str) -> Result<String> {
 
 /// Protected NTFS DACL granting full control only to SYSTEM, Administrators,
 /// and the specific boot's `NT VIRTUAL MACHINE\<VM-GUID>` SID.
-// [spec:ars:req:arrowslit.confinement.identity]
+// [spec:ars:req:arrowslit.confinement.identity+1]
 pub fn boot_path_sddl(vm_id: &str) -> Result<String> {
     let sid = vm_sid_string(vm_id)?;
     Ok(format!(
@@ -44,7 +44,7 @@ pub fn readonly_base_sddl() -> &'static str {
 }
 
 /// Apply the per-boot NTFS DACL to a file or directory on Windows.
-// [spec:ars:req:arrowslit.confinement.identity]
+// [spec:ars:req:arrowslit.confinement.identity+1]
 #[cfg(windows)]
 pub fn apply_boot_dacl(path: &std::path::Path, vm_id: &str) -> Result<()> {
     let sddl = boot_path_sddl(vm_id)?;
@@ -61,7 +61,7 @@ pub fn apply_readonly_base_dacl(path: &std::path::Path) -> Result<()> {
 /// Make a boot's directory with the boot's DACL already on it, refusing a
 /// path anything stands at: nothing in it is ever made under a DACL inherited
 /// from the state directory, and no one else made it.
-// [spec:ars:req:arrowslit.confinement.identity]
+// [spec:ars:req:arrowslit.confinement.identity+1]
 #[cfg(windows)]
 pub fn create_boot_dir(path: &std::path::Path, vm_id: &str) -> Result<()> {
     use anyhow::Context;
@@ -212,7 +212,7 @@ pub(crate) fn apply_sddl(path: &std::path::Path, sddl: &str, owner: bool) -> Res
 mod tests {
     use super::*;
 
-    // [spec:ars:req:arrowslit.confinement.identity/test]
+    // [spec:ars:req:arrowslit.confinement.identity+1/test]
     #[test]
     fn per_vm_sid_scopes_protected_dacl() {
         // Verified against Windows 11 Hyper-V `NT VIRTUAL MACHINE\<GUID>` translation.

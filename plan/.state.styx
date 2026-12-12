@@ -4,7 +4,7 @@ last_sync_at 2026-12-10T18:33:37.031984248Z
 
 rule_versions (
     {id arrowslit.boundary, version 0}
-    {id arrowslit.confinement.identity, version 0}
+    {id arrowslit.confinement.identity, version 1}
     {id arrowslit.container.files, version 0}
     {id arrowslit.executor.config, version 0}
     {id arrowslit.executor.config-stdin, version 0}
@@ -518,6 +518,13 @@ assertions (
 )
 
 impl_evidence (
+    {id arrowslit.confinement-wording, covered_rules (
+        arrowslit.confinement.identity
+    ), covered_claims (
+        {impl_name main, rule arrowslit.confinement.identity}
+    ), rule_versions_seen (
+        {id arrowslit.confinement.identity, version 1}
+    )}
     {id arrowslit.container-files, covered_rules (
         arrowslit.container.files
     ), covered_claims (

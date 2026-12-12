@@ -380,7 +380,7 @@ fn windows_fixture_snapshot_and_cache_paths_validate() {
 /// A state directory made under `C:\ProgramData`'s inherited ACL is
 /// refused at start, refused at install while it holds a link, and once
 /// clean is secured down to what it holds; securing never follows a link.
-// [spec:ars:req:arrowslit.confinement.identity/test]
+// [spec:ars:req:arrowslit.confinement.identity+1/test]
 #[test]
 fn host_dirs_are_secured_only_once_audited() {
     use arrowslit::host_dir::{ADMINISTRATORS_SID, Ace, SYSTEM_SID, inspect, protect};

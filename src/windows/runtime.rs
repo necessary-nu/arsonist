@@ -94,7 +94,7 @@ pub fn boot_dir_for(config: &Config, slot_name: &str) -> PathBuf {
 /// boot, on Windows under boot `vm_id`'s own DACL.
 // [spec:ars:req:arrowslit.isolation.freshness]
 // [spec:ars:req:arrowslit.lifecycle.recovery]
-// [spec:ars:req:arrowslit.confinement.identity]
+// [spec:ars:req:arrowslit.confinement.identity+1]
 pub fn reset_boot_dir(dir: &Path, vm_id: &str) -> Result<()> {
     if dir.exists() {
         #[cfg(windows)]
