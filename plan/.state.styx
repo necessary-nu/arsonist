@@ -405,6 +405,7 @@ derived_priorities (
     {id stacks.store-name, priority 3, derived_at 2026-12-10T09:55:02.043264712Z}
     {id stacks.supervisor, priority 4, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.systemd, priority 5, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.tls-publish, priority 0, derived_at 2026-12-12T15:36:33.137386012Z}
     {id stacks.volume-lock-lifetime, priority 1, derived_at 2026-12-10T12:22:24.533699543Z}
     {id stacks.volumes, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.windows-clippy, priority 0, derived_at 2026-12-10T12:54:51.701166199Z}

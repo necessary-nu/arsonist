@@ -3806,6 +3806,20 @@ children (
                     }
                 )
             }
+
+            {
+                id stacks.tls-publish
+                title "Publish one host TCP port to several units by TLS server name"
+                kind @feat
+                log (
+                    {
+                        at 2026-12-12T15:36:22.489302867Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "Requested by Brendan via cicada (2026-12-12): cicada's stack needs its UI on 443 for ci.example.com and an iroh relay on 443 for relay.ci.example.com, each with its own Let's Encrypt certificate via TLS-ALPN-01. Today a publish is plain DNAT, so one unit owns a host port. Brendan: arsonist should fix this rather than cicada adding a router unit. Lead's design, to be written into the spec and a decision record by the implementing node (stop and report if evidence says otherwise): (1) Stack file: a new publish protocol, `[HOSTPORT:]PORT/tls`, meaning TCP routed by the ClientHello's server name; plain `tcp` and `udp` publishes are unchanged (the relay's QUIC 7842/udp stays plain). (2) Server names are deployment details, so they live in the host configuration, not the stack file, consistent with [dec:ars:network-names]: the stack's grant lists the tls ports it may publish and, per service, the names it serves (e.g. `[stacks.grants.cicada] publish = [\"443/tls\"]`, `server_names = { ui = [\"ci.example.com\"], relay = [\"relay.ci.example.com\"] }`), plus at most one default service per port across the host for a ClientHello with no SNI or an unknown name; otherwise such connections are closed. Registration fails when two units claim the same name on a port, two defaults exist, a host port is published as both tcp and tls, or a tls unit has no granted names and is not the default. Names are matched case-insensitively, exact (decide whether to allow a leading `*.` wildcard). (3) A host service (e.g. arsonist-publish.service, written by install/stack network up when any tls publish exists, hardened like arsonist-mesh.service) listens on the tls host ports, reads the ClientHello without terminating TLS (bounded size and time, bounded pending handshakes), picks the unit, and passes the whole byte stream, ClientHello included, to the unit's guest address and port with splice; each unit keeps its own keys and does its own ACME. The routing table is a file stack up/down rewrite under the stacks lock; the service reloads it without dropping established connections. (4) Client address: transparent, so units see the client's source address exactly as with a plain publish (stack.network.publish keeps it): the proxy connects with IP_TRANSPARENT from the client's address, and the unit's replies are steered back to the proxy by an nft mark and a policy route to the local table; no PROXY protocol needed in units. If transparency proves unworkable, PROXY protocol v2 opt-in per publish is the fallback, but report before switching. (5) Same reach as a plain publish: from the uplink, slot and sandbox taps, and egress units through the host's addresses; isolation rules otherwise unchanged. Verification: unit tests for parsing, grants, conflicts and ClientHello parsing (fragmented, oversized, non-TLS, no SNI, ECH outer name); unprivileged netns harness where possible; then a confined root acceptance run (arsacc namespaces, runtime drop-ins only) with two units on 443 doing real TLS with distinct certificates, a TLS-ALPN-01-style handshake (acme-tls/1 ALPN) reaching the right unit, the client address seen by each unit, default and refusal, reload during an open connection, and a plain udp publish beside it."
+                    }
+                )
+            }
         )
     }
 
