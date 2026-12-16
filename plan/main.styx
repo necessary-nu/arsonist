@@ -3842,6 +3842,9 @@ children (
                 id stacks.tls-publish-upgrade
                 title "Restart the TLS publish proxy without dropping connections"
                 kind @feat
+                implements {
+                    main ([spec:ars:req:stack.network.tls.reload] [spec:ars:req:stack.network.tls.reverse-path])
+                }
                 deps (stacks.tls-publish)
                 log (
                     {
@@ -3849,6 +3852,13 @@ children (
                         author "brendan@necessary.nu"
                         kind @decision
                         text "Scope approved by Brendan (2026-12-16). (1) arsonist-publish.service restarts on an upgrade without cutting open connections: Type=notify with ExecReload sending SIGUSR2, keeping PrivateNetwork, DynamicUser and the rest of its confinement. On SIGUSR2 the proxy reports RELOADING=1, starts the new binary in the same network namespace with the same capabilities, waits for it to bind (SO_REUSEPORT) and report ready, hands systemd MAINPID and READY=1, closes its own listeners and drains its spliced connections until they close or it gets SIGTERM. Install and upgrade reload it instead of restarting it. The handoff inside PrivateNetwork with DynamicUser is untried: prove it first, and stop and report if it does not hold. (2) In src/stack/proxy_wire.rs, keep the kernel's reverse-path filter from dropping the proxy's traffic on its veth and warn when the host's rp_filter is strict, as src/mesh/reverse_path.rs does for the mesh devices. Spec: a new sibling rule stack.network.tls.reload in docs/spec/stacks.md rather than a bump of stack.network.tls, so stacks.tls-publish stays done."
+                    }
+
+                    {
+                        at 2026-12-16T18:04:18.664495106Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
                     }
                 )
             }

@@ -90,7 +90,7 @@ server_names = { ui = ["ci.example.com"], relay = ["relay.ci.example.com"] }
 tls_default = { 443 = "ui" }
 ```
 
-`arsonist-publish.service` then reads each connection's ClientHello and passes the whole stream, unterminated, to the unit its name picks, from the client's own address; each unit keeps its keys and does its own ACME, TLS-ALPN-01 included. See [Publishing by server name](docs/design/stacks.md#publishing-by-server-name).
+`arsonist-publish.service` then reads each connection's ClientHello and passes the whole stream, unterminated, to the unit its name picks, from the client's own address; each unit keeps its keys and does its own ACME, TLS-ALPN-01 included. After an upgrade, `arsonist install` (or the next `stack up`) reloads it: the new binary takes over its listening sockets, and the old process finishes the connections it carries, so none is cut or refused. See [Publishing by server name](docs/design/stacks.md#publishing-by-server-name).
 
 ### OpenBao SSH signing (`[ssh_agent]`)
 

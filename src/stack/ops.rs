@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -16,6 +17,8 @@ use super::member_guest::waiting_links;
 use super::members::joined_subnets;
 use super::networks::{RemoteMembers, remote_members};
 use super::plan::{self, Progress, UnitState, UpPlan};
+use super::proxy_reload::{ProxyChange, RunningProxy};
+use super::proxy_wire::strict_reverse_path;
 use super::supervisor::{RunningRecord, jail_base};
 use super::tls_routes::{Routes, routes_dir};
 use super::units::{UnitFiles, instance, stop_waves, with_dependents};
@@ -36,6 +39,14 @@ const WAIT_POLL: Duration = Duration::from_secs(1);
 pub trait Systemctl {
     /// Runs `systemctl ARGS`, returning its standard output.
     fn run(&mut self, args: &[&str]) -> Result<String>;
+
+    /// The publish proxy's main process, by its process ID, as `/proc`
+    /// shows it, while it runs.
+    fn running_proxy(&mut self) -> Result<Option<(u32, RunningProxy)>> {
+        let pid = self.run(&["show", "-P", "MainPID", PUBLISH_UNIT])?;
+        let pid = pid.trim().parse().ok().filter(|p| *p != 0);
+        Ok(pid.and_then(|pid| Some((pid, RunningProxy::read(pid)?))))
+    }
 }
 
 pub struct HostSystemctl;
@@ -175,9 +186,11 @@ pub fn install_units(
 
 /// Writes, enables and starts the publish proxy's unit while the routes
 /// the firewall was last loaded with route a port, and stops, disables and
-/// removes it once they route none. A running proxy is left running, since
-/// it follows its routes itself and a restart would cut its connections.
+/// removes it once they route none. A running proxy follows its routes
+/// itself; it is reloaded when it runs a binary `exe` has replaced.
 // [spec:ars:req:stack.network.tls]
+// [spec:ars:req:stack.network.tls.reload]
+// [spec:ars:req:stack.network.tls.reverse-path]
 pub fn reconcile_publish(
     sd: &mut dyn Systemctl,
     dir: &Path,
@@ -193,9 +206,14 @@ pub fn reconcile_publish(
             fs::write(&path, &text).with_context(|| format!("writing {}", path.display()))?;
             sd.run(&["daemon-reload"])?;
         }
-        return sd
-            .run(&["enable", "--now", "--no-block", PUBLISH_UNIT])
-            .map(drop);
+        if let Some(warning) = strict_reverse_path(Path::new(super::proxy_wire::IPV4_CONF)) {
+            warn!("publish: {warning}");
+        }
+        sd.run(&["enable", "--now", "--no-block", PUBLISH_UNIT])?;
+        if let Err(e) = take_up_binary(sd, exe) {
+            warn!("{PUBLISH_UNIT} runs another binary, and taking this one up failed: {e:#}");
+        }
+        return Ok(());
     }
     if path.exists() {
         sd.run(&["disable", "--now", "--no-block", PUBLISH_UNIT])?;
@@ -203,6 +221,38 @@ pub fn reconcile_publish(
         sd.run(&["daemon-reload"])?;
     }
     Ok(())
+}
+
+/// Reloads a running proxy whose binary `exe` has replaced, so that it
+/// runs `exe` without cutting a connection, and restarts one that cannot
+/// reload into it. The stack command goes on whatever becomes of it.
+// [spec:ars:req:stack.network.tls.reload]
+fn take_up_binary(sd: &mut dyn Systemctl, exe: &Path) -> Result<()> {
+    let (Some((pid, running)), Ok(binary)) = (sd.running_proxy()?, fs::metadata(exe)) else {
+        return Ok(());
+    };
+    match running.change(exe, (binary.dev(), binary.ino())) {
+        ProxyChange::Keep => Ok(()),
+        ProxyChange::Restart(why) => {
+            warn!(
+                "restarting {PUBLISH_UNIT}, which {why} and cannot reload into {}: \
+                 the connections it carries are cut",
+                exe.display()
+            );
+            sd.run(&["restart", "--no-block", PUBLISH_UNIT]).map(drop)
+        }
+        ProxyChange::Reload => {
+            info!("reloading {PUBLISH_UNIT} into {}", exe.display());
+            sd.run(&["reload", PUBLISH_UNIT])?;
+            if sd.running_proxy()?.is_some_and(|(now, _)| now == pid) {
+                warn!(
+                    "{PUBLISH_UNIT} still runs its old binary; \
+                     `journalctl -u {PUBLISH_UNIT}` says why the reload failed"
+                );
+            }
+            Ok(())
+        }
+    }
 }
 
 // [spec:ars:req:stack.cli.down]
@@ -706,12 +756,29 @@ mod publish_tests {
     use crate::stack::testing::temp_dir;
     use crate::stack::tls_routes::{PortRoutes, Target};
 
-    struct Calls(Vec<String>);
+    /// The commands run, and the proxy systemd runs, if any.
+    struct Calls(Vec<String>, Option<(u32, RunningProxy)>);
 
     impl Systemctl for Calls {
         fn run(&mut self, args: &[&str]) -> Result<String> {
             self.0.push(args.join(" "));
-            Ok(String::new())
+            let pid = self.1.as_ref().map_or(0, |(pid, _)| *pid);
+            Ok(match args {
+                ["show", "-P", "MainPID", _] => format!("{pid}\n"),
+                ["reload", _] => {
+                    if let Some((pid, _)) = &mut self.1 {
+                        *pid += 1;
+                    }
+                    String::new()
+                }
+                _ => String::new(),
+            })
+        }
+
+        fn running_proxy(&mut self) -> Result<Option<(u32, RunningProxy)>> {
+            let pid = self.run(&["show", "-P", "MainPID", PUBLISH_UNIT])?;
+            let pid: u32 = pid.trim().parse()?;
+            Ok(self.1.clone().filter(|(p, _)| *p == pid))
         }
     }
 
@@ -722,7 +789,7 @@ mod publish_tests {
         let (units, state) = (root.join("units"), root.join("state"));
         fs::create_dir_all(&units).unwrap();
         let (exe, config) = (Path::new("/bin/arsonist"), Path::new("/etc/a.toml"));
-        let mut sd = Calls(vec![]);
+        let mut sd = Calls(vec![], None);
         let reconcile =
             |sd: &mut Calls| reconcile_publish(sd, &units, exe, config, &state).unwrap();
         reconcile(&mut sd);
@@ -752,14 +819,18 @@ mod publish_tests {
             sd.0,
             [
                 "daemon-reload",
-                "enable --now --no-block arsonist-publish.service"
+                "enable --now --no-block arsonist-publish.service",
+                "show -P MainPID arsonist-publish.service"
             ]
         );
         sd.0.clear();
         reconcile(&mut sd);
         assert_eq!(
             sd.0,
-            ["enable --now --no-block arsonist-publish.service"],
+            [
+                "enable --now --no-block arsonist-publish.service",
+                "show -P MainPID arsonist-publish.service"
+            ],
             "no restart"
         );
 
@@ -775,5 +846,67 @@ mod publish_tests {
         );
         assert!(!unit.exists());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    // [spec:ars:req:stack.network.tls.reload/test]
+    #[test]
+    fn a_replaced_binary_reloads_the_running_proxy() -> Result<()> {
+        struct Commands {
+            current: String,
+            replaced: String,
+            before_reloads: String,
+            moved: String,
+        }
+        fn reconcile() -> Commands {
+            let root = temp_dir("publish-reload");
+            let (units, state) = (root.join("units"), root.join("state"));
+            fs::create_dir_all(&units).expect("the units' directory");
+            let mut routes = Routes::default();
+            routes.ports.insert(443, PortRoutes::default());
+            routes.save(&routes_dir(&state)).expect("the routes");
+            let exe = root.join("arsonist");
+            fs::write(&exe, "new").expect("the binary");
+            let meta = fs::metadata(&exe).expect("its inode");
+            let config = Path::new("/etc/a.toml");
+            reconcile_publish(&mut Calls(vec![], None), &units, &exe, config, &state)
+                .expect("the unit written");
+            let on = |binary, reloads, path: &Path| {
+                let running = RunningProxy {
+                    path: path.into(),
+                    binary,
+                    reloads,
+                };
+                let mut sd = Calls(vec![], Some((40, running)));
+                reconcile_publish(&mut sd, &units, &exe, config, &state).expect("reconciled");
+                sd.0.split_off(1).join("; ")
+            };
+            Commands {
+                current: on((meta.dev(), meta.ino()), true, &exe),
+                replaced: on((0, 1), true, &exe),
+                before_reloads: on((0, 1), false, &exe),
+                moved: on((0, 1), true, Path::new("/old/arsonist")),
+            }
+        }
+        fn check(
+            Commands {
+                current,
+                replaced,
+                before_reloads,
+                moved,
+            }: Commands,
+        ) -> Result<()> {
+            let show = "show -P MainPID arsonist-publish.service";
+            ensure!(current == show, "the binary it runs: {current}");
+            let reload = format!("{show}; reload arsonist-publish.service; {show}");
+            ensure!(replaced == reload, "replaced at its path: {replaced}");
+            let restart = format!("{show}; restart --no-block arsonist-publish.service");
+            ensure!(
+                before_reloads == restart,
+                "from before reloads: {before_reloads}"
+            );
+            ensure!(moved == restart, "started from another path: {moved}");
+            Ok(())
+        }
+        check(reconcile())
     }
 }

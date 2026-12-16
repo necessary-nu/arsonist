@@ -4,12 +4,21 @@
 # 443 by server name with certificates of their own, the relay also on
 # 8443 (no default there) and 7842/udp, and a server on plain 80/tcp; the
 # generated arsonist-publish.service passes each connection on, from the
-# client's own address. Run it as root on a Linux host with /dev/kvm, from
-# a checkout, with arsonist and a static arsonist-init built:
+# client's own address. The proxy is then reloaded, and upgraded to another
+# build by `stack up`, while connections sit open, pass data and arrive;
+# its new process is made to fail, and the service is restarted and
+# stopped in the middle of handoffs; and it is wired again with the
+# kernel's reverse-path filter strict. Run it as root on a Linux host with
+# /dev/kvm, from a checkout, with arsonist built twice, release and debug,
+# and a static arsonist-init:
 #
+#   cargo build -p arsonist
 #   cargo build --release -p arsonist
 #   cargo build --release -p arsonist-init --target x86_64-unknown-linux-musl
-#   sudo scripts/tls-publish-acceptance.sh [--keep] [--arsonist PATH] [--init PATH] [PHASE...]
+#   sudo scripts/tls-publish-acceptance.sh [--keep] [--arsonist PATH] [--upgrade PATH] [--init PATH] [PHASE...]
+#
+# --upgrade names the build the upgrade installs, which must differ from
+# --arsonist's; the debug build by default.
 #
 # PHASE is setup, test or cleanup; all three by default, cleanup also when
 # a phase fails unless --keep is given. ACC_TESTS names the tests to run, in
@@ -51,15 +60,17 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 keep=0
 arsonist_src=
+upgrade_src=
 init_src=
 phases=()
 while [ $# -gt 0 ]; do
     case "$1" in
     --keep) keep=1 ;;
     --arsonist) arsonist_src=$2; shift ;;
+    --upgrade) upgrade_src=$2; shift ;;
     --init) init_src=$2; shift ;;
     setup | test | cleanup) phases+=("$1") ;;
-    *) echo "usage: $0 [--keep] [--arsonist PATH] [--init PATH] [setup|test|cleanup]..." >&2; exit 2 ;;
+    *) echo "usage: $0 [--keep] [--arsonist PATH] [--upgrade PATH] [--init PATH] [setup|test|cleanup]..." >&2; exit 2 ;;
     esac
     shift
 done
@@ -167,6 +178,16 @@ find_arsonist() {
     echo "no arsonist under $repo/target; build one (see the header) or pass --arsonist" >&2
     exit 1
 }
+# find_upgrade PRIMARY: another build than PRIMARY, for the upgrade.
+find_upgrade() {
+    local p
+    for p in "$upgrade_src" "$repo/target/debug/arsonist" "$repo/target/release/arsonist" \
+        "$repo/target/x86_64-unknown-linux-gnu/debug/arsonist"; do
+        [ -n "$p" ] && [ -x "$p" ] && ! cmp -s "$p" "$1" && { echo "$p"; return; }
+    done
+    echo "no second arsonist build to upgrade to; build one (see the header) or pass --upgrade" >&2
+    exit 1
+}
 find_init() {
     local p
     for p in "$init_src" "$repo/target/x86_64-unknown-linux-musl/release/arsonist-init" \
@@ -193,6 +214,7 @@ install_binaries() {
     fi
     mkdir -p "$ACC_ROOT/bin" "$ACC_ROOT/download"
     install -m 0755 "$src" "$bin"
+    install -m 0755 "$(find_upgrade "$src")" "$ACC_ROOT/bin/arsonist-upgrade"
     install -m 0755 "$init" "$ACC_ROOT/bin/arsonist-init"
     version=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' "$repo/src/firecracker.rs")
     sha=$(sed -n 's/^const SHA256: &str = "\(.*\)";/\1/p' "$repo/src/firecracker.rs")
@@ -400,6 +422,7 @@ test_versions() {
     log "versions"
     {
         echo "arsonist: $("$bin" --version) ($(sha256sum "$bin" | cut -c1-16))"
+        echo "upgrade: $("$ACC_ROOT/bin/arsonist-upgrade" --version) ($(sha256sum "$ACC_ROOT/bin/arsonist-upgrade" | cut -c1-16))"
         echo "arsonist-init: $("$ACC_ROOT/bin/arsonist-init" --version 2>&1 | head -1)"
         echo "firecracker: $("$ACC_ROOT/bin/firecracker" --version | head -1)"
         echo "kernel image: $KERNEL"
@@ -529,6 +552,230 @@ test_reload() {
         cat "$work/held.out"
 }
 
+sandbox_of() {
+    awk '/^(Uid|Gid|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs|Seccomp):/ {printf "%s%s ", $1, $2}' "/proc/$1/status"
+}
+gone() { ! running "$1"; }
+plog() { journalctl --no-pager -q -o cat -u "$PUBLISH" --since "@$1"; }
+cgroup_procs() {
+    sort -n "/sys/fs/cgroup$(systemctl show -P ControlGroup "$PUBLISH")/cgroup.procs" 2>/dev/null | paste -sd' ' -
+}
+# mid_handoff SINCE: the reload command has ended, systemd waits for the
+# proxy to finish the reload, and the proxy has started its successor.
+mid_handoff() {
+    [ "$(state_of)" = reloading/reload-notify ] && [ "$(wc -w <<<"$(cgroup_procs)")" -ge 2 ] &&
+        plog "$1" | grep -q 'reloading: starting'
+}
+procs_are() { [ "$(cgroup_procs)" = "$1" ]; }
+state_of() { echo "$(systemctl show -P ActiveState "$PUBLISH")/$(systemctl show -P SubState "$PUBLISH")"; }
+listening_since() { plog "$1" | grep -q 'listening on port 443$'; }
+
+# with_traffic WHAT CMD...: CMD, which reloads the proxy one way or
+# another, while a connection to the ui sits open and idle, one to the
+# relay passes data, and clients connect to 443 over and over; then what
+# became of them, and of the old and new processes.
+with_traffic() {
+    local what=$1 old new since held chat looping old_sandbox old_ns
+    shift
+    old=$(proxy_pid)
+    old_sandbox=$(sandbox_of "$old")
+    old_ns=$(netns_of "$old")
+    since=$(now)
+    rm -f "$work/release" "$work/loop-done"
+    tls client "$HOST" 443 --sni "$UI_NAME" --ca "$pki/ca.pem" --hold-until "$work/release" \
+        >"$work/$what-held.out" 2>&1 &
+    held=$!
+    tls client "$HOST" 443 --sni "$RELAY_NAME" --ca "$pki/ca.pem" --chat-until "$work/release" \
+        >"$work/$what-chat.out" 2>&1 &
+    chat=$!
+    ns client python3 -I "$tls_probe" loop "$HOST" 443 --sni "$UI_NAME" --ca "$pki/ca.pem" \
+        --until "$work/loop-done" >"$work/$what-loop.out" 2>&1 &
+    looping=$!
+    sleep 2
+    "$@" 2>&1 | tee "$work/$what.log" || fail "$what: $*" "failed; see $work/$what.log"
+    new=$(proxy_pid)
+    detail="MainPID $old, then $new"
+    check "$what: once it returns, MainPID has moved to the new process" test "$new" != "$old" -a "$new" != 0
+    expect "$what: systemd has the unit active and running" '^active/running$' state_of
+    detail="$(sandbox_of "$new"), where the old one had $old_sandbox"
+    check "$what: the new process has the old one's user, capabilities, no_new_privs and seccomp" \
+        test "$(sandbox_of "$new")" = "$old_sandbox"
+    detail="its netns $(netns_of "$new"), the old one's $old_ns"
+    check "$what: it runs in the old one's network namespace" test "$(netns_of "$new")" = "$old_ns"
+    expect "$what: its parent is systemd" '^PPid:[[:space:]]+1$' grep '^PPid:' "/proc/$new/status"
+    check "$what: the old process still runs, carrying the open connections" running "$old"
+    sleep 2
+    touch "$work/loop-done"
+    wait "$looping" || true
+    expect "$what: clients connecting across it saw no failure" '^ok=[1-9][0-9]* failed=0$' \
+        cat "$work/$what-loop.out"
+    touch "$work/release"
+    wait "$held" "$chat" || true
+    expect "$what: an idle connection open across it still answers" \
+        "^ui saw $CLIENT:[0-9]+ .* / ui echo after the hold\$" cat "$work/$what-held.out"
+    expect "$what: a connection passing data across it never broke" '/ chatted [1-9][0-9]* lines$' \
+        cat "$work/$what-chat.out"
+    soon "$what: the old process exited once its connections had closed" 15 gone "$old"
+    expect "$what: and said why" 'its last connection has closed; exiting' plog "$since"
+    detail=$(plog "$since" | grep -E 'Got notification message|reception only permitted|not our child' || true)
+    check "$what: systemd refused no notification and supervised no stranger" test -z "$detail"
+    plog "$since" >"$work/$what.journal"
+}
+
+# [spec:ars:req:stack.network.tls.reload/test]
+test_publish_reload() {
+    log "systemctl reload $PUBLISH, with connections open, passing data and arriving"
+    with_traffic reload systemctl reload "$PUBLISH"
+    expect "the new process runs $bin" "^$bin\$" readlink "/proc/$(proxy_pid)/exe"
+}
+
+# [spec:ars:req:stack.network.tls.reload/test]
+test_publish_upgrade() {
+    log "an upgrade to another build: stack up reloads the proxy into it"
+    install -m 0755 "$ACC_ROOT/bin/arsonist-upgrade" "$bin"
+    expect "once replaced, the running proxy's binary is a deleted file" ' \(deleted\)$' \
+        readlink "/proc/$(proxy_pid)/exe"
+    with_traffic upgrade h1_stack up -f "$stackdir/acc.toml" --wait
+    expect "stack up reloaded the proxy" "reloading $PUBLISH into $bin" cat "$work/upgrade.log"
+    detail=$(sha256sum "/proc/$(proxy_pid)/exe" "$ACC_ROOT/bin/arsonist-upgrade" | cut -c1-16 | paste -sd' ' -)
+    check "the new process runs the new build" cmp -s "/proc/$(proxy_pid)/exe" "$ACC_ROOT/bin/arsonist-upgrade"
+}
+
+# [spec:ars:req:stack.network.tls.reload/test]
+test_handoff_failures() {
+    log "a new process that never listens; a restart and a stop during a handoff"
+    local routes=$state/stacks/publish/routes.json mode old since t0 during
+    mode=$(stat -c %a "$routes")
+    # The proxy reads its routes as its dynamic user. Unreadable, they keep
+    # a new process from listening; the running proxy has them already.
+    trap "chmod $mode '$routes'" EXIT
+    chmod 000 "$routes"
+    old=$(proxy_pid)
+    since=$(now)
+    t0=$SECONDS
+    systemctl reload "$PUBLISH" || fail "systemctl reload, the new process never listening" "it failed"
+    finding "with the new process never listening, systemctl reload returned after $((SECONDS - t0)) s"
+    detail="MainPID $(proxy_pid), was $old"
+    check "the old process is still the main one" test "$(proxy_pid)" = "$old"
+    expect "it killed the new process after 30 s" 'did not listen within 30s, and was killed' plog "$since"
+    expect "and went on serving" 'the reload failed: .*; going on as before' plog "$since"
+    soon "only the old process is left" 10 procs_are "$old"
+    expect "it still passes connections" "^ui saw $CLIENT:" tls client "$HOST" 443 --sni "$UI_NAME" --ca "$pki/ca.pem"
+
+    log "a restart during a handoff"
+    since=$(now)
+    systemctl reload --no-block "$PUBLISH"
+    soon "the proxy has started a new process, and systemd waits for it" 10 mid_handoff "$since"
+    during=$(cgroup_procs)
+    t0=$SECONDS
+    systemctl restart "$PUBLISH" || fail "systemctl restart during a handoff" "it failed"
+    finding "systemctl restart during a handoff ($during) took $((SECONDS - t0)) s"
+    chmod "$mode" "$routes"
+    expect "the unit is active and running" '^active/running$' state_of
+    detail="$(cgroup_procs), during the handoff $during"
+    check "one new process is left, none of the handoff's" sh -c \
+        "[ \$(echo '$(cgroup_procs)' | wc -w) = 1 ] && ! echo ' $during ' | grep -q ' $(proxy_pid) '"
+    soon "it listens again once it can read its routes" 20 listening_since "$since"
+    expect "and passes connections" "^ui saw $CLIENT:" tls client "$HOST" 443 --sni "$UI_NAME" --ca "$pki/ca.pem"
+
+    log "a stop during a handoff"
+    chmod 000 "$routes"
+    since=$(now)
+    systemctl reload --no-block "$PUBLISH"
+    soon "the proxy has started a new process, and systemd waits for it" 10 mid_handoff "$since"
+    during=$(cgroup_procs)
+    t0=$SECONDS
+    systemctl stop "$PUBLISH" || fail "systemctl stop during a handoff" "it failed"
+    finding "systemctl stop during a handoff ($during) took $((SECONDS - t0)) s"
+    expect "the unit is inactive" '^inactive/dead$' state_of
+    for p in $during; do check "process $p of the handoff is gone" gone "$p"; done
+    chmod "$mode" "$routes"
+    since=$(now)
+    systemctl start "$PUBLISH"
+    soon "started again, it listens" 30 listening_since "$since"
+
+    log "a stop right behind a reload"
+    since=$(now)
+    systemctl reload --no-block "$PUBLISH"
+    systemctl stop "$PUBLISH"
+    # The reload command exits 0 at SIGTERM, but a SIGTERM that comes while
+    # systemd still sets the command up, before its handler, kills it and
+    # leaves the unit failed: a gap the design accepts, recorded here.
+    finding "a stop right behind a reload left the unit $(state_of). A stop that arrives before the reload command's handler is installed leaves the unit failed, which the design accepts; systemctl reset-failed or the next start clears it. systemd said: $(plog "$since" |
+        grep -E 'Control process|reloading: starting|Failed' | tr '\n' ';')"
+    systemctl reset-failed "$PUBLISH" 2>/dev/null || true
+    since=$(now)
+    systemctl start "$PUBLISH"
+    soon "started again, it listens" 30 listening_since "$since"
+}
+
+# [spec:ars:req:stack.network.tls.reload/test]
+test_stop_during_drain() {
+    log "a stop while the old process finishes its connections"
+    local old new since held t0
+    rm -f "$work/release"
+    tls client "$HOST" 443 --sni "$UI_NAME" --ca "$pki/ca.pem" --hold-until "$work/release" \
+        >"$work/drain-held.out" 2>&1 &
+    held=$!
+    sleep 2
+    old=$(proxy_pid)
+    since=$(now)
+    systemctl reload "$PUBLISH"
+    new=$(proxy_pid)
+    detail="MainPID $old, then $new"
+    check "the reload moved MainPID" test "$new" != "$old"
+    check "the old process carries the open connection" running "$old"
+    t0=$(now)
+    systemctl stop "$PUBLISH"
+    finding "systemctl stop during the drain took $(python3 -c "print(round($(now) - $t0, 2))") s"
+    check "the stop ended the old process" gone "$old"
+    check "and the new one" gone "$new"
+    expect "the unit is inactive" '^inactive/dead$' state_of
+    expect "the old process stopped with the connection open" 'stopping, with 1 connection\(s\) open' plog "$since"
+    touch "$work/release"
+    wait "$held" || true
+    detail=$(cat "$work/drain-held.out")
+    check "the connection it carried was closed" sh -c "! grep -q 'echo after the hold' '$work/drain-held.out'"
+    since=$(now)
+    systemctl start "$PUBLISH"
+    soon "started again, it listens" 30 listening_since "$since"
+}
+
+set_rp() { h1 sh -c "echo $2 >/proc/sys/net/ipv4/conf/$1/rp_filter"; }
+restart_proxy() {
+    local since
+    since=$(now)
+    systemctl restart "$PUBLISH"
+    wait_until 30 listening_since "$since"
+}
+
+# [spec:ars:req:stack.network.tls.reverse-path/test]
+test_reverse_path() {
+    log "a strict reverse-path filter in arsacc-h1"
+    local tap since
+    trap 'set_rp all 0; set_rp default 0' EXIT
+    set_rp default 1
+    restart_proxy
+    tap=$(h1 ip -4 route show table 1443 | awk '{print $5; exit}')
+    expect "the proxy's veth, $tap, made strict by default, has rp_filter 0" '^0$' \
+        h1 cat "/proc/sys/net/ipv4/conf/$tap/rp_filter"
+    expect "and tls publishes reach their units" "^ui saw $CLIENT:" \
+        tls client "$HOST" 443 --sni "$UI_NAME" --ca "$pki/ca.pem"
+    set_rp all 1
+    since=$(now)
+    restart_proxy
+    expect "stack publish wire warns while all's rp_filter is 1" 'net.ipv4.conf.all.rp_filter is 1, strict,' \
+        plog "$since"
+    expect "and stack up does" 'net.ipv4.conf.all.rp_filter is 1, strict,' h1_stack up -f "$stackdir/acc.toml"
+    expect "with all strict, tls publishes do not reach their units, as warned" '^TIMEOUT$' \
+        tls client "$HOST" 443 --sni "$UI_NAME" --ca none
+    set_rp all 0
+    set_rp default 0
+    restart_proxy
+    expect "with all 0 again, tls publishes reach their units" "^ui saw $CLIENT:" \
+        tls client "$HOST" 443 --sni "$UI_NAME" --ca "$pki/ca.pem"
+}
+
 test_down() {
     log "stack down"
     h1_stack down acc --volumes 2>&1 | tee "$work/down.log" || fail "stack down acc" "failed"
@@ -552,7 +799,7 @@ test_leftovers() {
     check "no arsonist unit is active" test -z "$detail"
 }
 
-ACC_TESTS=${ACC_TESTS:-test_versions test_up test_proxy_confined test_routing test_reload test_down test_leftovers}
+ACC_TESTS=${ACC_TESTS:-test_versions test_up test_proxy_confined test_routing test_reload test_publish_reload test_publish_upgrade test_handoff_failures test_stop_during_drain test_reverse_path test_down test_leftovers}
 
 test_pid=
 phase_test() {

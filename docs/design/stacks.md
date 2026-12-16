@@ -356,8 +356,21 @@ The sources chain lets the proxy's veth send under any address, but only to
 the tls units' guest addresses and ports; the forward chain's reverse-path
 check passes it for the same reason; and nothing else from it is accepted,
 so a proxy that went wrong could at most open connections to those ports.
-The host side of the veth must not have strict reverse-path filtering,
-which systemd's default loose mode is not.
+
+The kernel's own reverse-path filter (`rp_filter`) would drop the proxy's
+connections if strict on the host's side of the veth: they arrive there
+from clients' addresses, which route back out of the uplink, a slot's tap
+or an `egress` unit's tap. `stack publish wire` writes 0 there, as the mesh
+does on its devices, and nothing else on the path needs it off: strict on
+the uplink, the slot taps or inside the proxy's namespace drops nothing of
+it, and loose (systemd's default, 2) passes all of it. The kernel applies
+the greater of a device's value and `net.ipv4.conf.all.rp_filter`, the
+host's, which arsonist leaves alone; while that is 1, strict, the proxy's
+connections are dropped whatever the veth's value, and `stack publish
+wire` and `stack up` say so. A host that also sets `src_valid_mark` should
+keep the units' taps from strict filtering too: the reverse-path check then
+looks the units' answers up by their mark, in table 1443, which routes them
+to the proxy's veth rather than back to the unit's tap.
 
 The routing table lives in `state_dir/stacks/publish/routes.json`, which
 `stack up`, `stack down` and `stack network up` rewrite under the stacks
@@ -373,9 +386,11 @@ nothing in a reload touches.
 ```ini
 # arsonist-publish.service
 [Service]
-Type=exec
+Type=notify
+NotifyAccess=exec
 ExecStart=/usr/local/bin/arsonist --config /etc/arsonist/config.toml stack publish run --routes /run/arsonist-publish
 ExecStartPost=+/usr/local/bin/arsonist --config /etc/arsonist/config.toml stack publish wire $MAINPID
+ExecReload=/usr/local/bin/arsonist --config /etc/arsonist/config.toml stack publish reload $MAINPID
 Restart=always
 PrivateNetwork=yes
 DynamicUser=yes
@@ -399,6 +414,70 @@ and writes nothing. When it exits, its namespace goes, and the veth and the
 route with it; the rule stays until the next `wire` or `stack network down`.
 While the veth exists, `stack network down` refuses, as it does for a
 unit's tap.
+
+### Reloading the proxy
+
+An upgrade replaces the proxy without cutting a connection or refusing
+one. `systemctl reload arsonist-publish.service` runs `stack publish
+reload $MAINPID`, which tells systemd the service is reloading
+(`RELOADING=1`), waits until systemd has taken that in, and sends the
+proxy SIGUSR2. The proxy:
+
+1. starts its successor: the binary at the path it was itself started
+   from, which is ExecStart's, with its own arguments. On an upgrade its
+   own binary is the deleted file `/proc/self/exe` still names, and the
+   path holds the new one. The successor is forked twice, so that its
+   parent is systemd, and inherits the proxy's network namespace, its
+   dynamic user, its two ambient capabilities, `no_new_privs` and its
+   seccomp filter;
+2. hands it its listening sockets themselves, named in
+   `ARSONIST_PUBLISH_LISTENERS`, and a pipe, named in
+   `ARSONIST_PUBLISH_READY`. The successor reads its routes, takes the
+   sockets for the ports they route, binds any others, starts accepting,
+   and writes its process ID and `ready` to the pipe. Until then both
+   accept from the same sockets;
+3. sends `MAINPID=` the successor's and `READY=1`, which ends the reload,
+   and waits until systemd has taken that in;
+4. closes its own copies of the sockets and carries the connections it
+   holds, pending or passed on, until both sides of each have closed, then
+   exits. SIGTERM, as a stop sends every process of the service, ends it
+   at once.
+
+A successor that exits before it listens, or does not listen within 30
+seconds and is killed, leaves the proxy serving as before; it says why in
+the journal and ends the reload with `READY=1`. A SIGUSR2 during a reload,
+or to a process already replaced, is ignored.
+
+`NotifyAccess=exec` admits the reload command's notification and the main
+process's, and no other: the successor reports to the proxy, not to
+systemd, until it is the main process itself. A stop during a reload kills
+the reload command if it still runs, and the command exits 0 at SIGTERM so
+that the unit stops clean rather than failed. A stop that arrives before
+the command has set up its handler, while systemd still starts it, leaves
+the unit failed; `systemctl reset-failed` or the next start clears that.
+`Type=notify-reload` with
+`ReloadSignal=SIGUSR2` would leave no command to kill, but it needs systemd
+253; Debian 12 has 252 and Ubuntu 22.04 249, which would ignore that
+`Type=` and run the proxy with no reload at all.
+
+The successor gets the sockets rather than binding its own beside them
+with SO_REUSEPORT. Closing one socket of a SO_REUSEPORT group resets the
+connections still waiting in its accept queue: in an experiment, 32
+clients connecting in a loop across twenty handoffs saw 603 resets in
+50180 connections. `net.ipv4.tcp_migrate_req` (Linux 5.14 on) moves them
+to another socket of the group instead, and lost none, but a socket handed
+on has no queue of its own to lose and needs no setting in the proxy's
+namespace. The netns test reloads and upgrades the proxy while clients
+connect in a loop and loses none; twenty reloads in a row under 32 such
+clients lost none of 6352 connections.
+
+A reload changes the process, not the unit: settings of the unit other
+than the binary take effect at its next start. `stack up` and `arsonist
+install` rewrite the unit, enable it, and then compare the running proxy
+with their own binary. A proxy that runs another file at the same path is
+reloaded. One that runs another path, or that does not catch SIGUSR2,
+because it predates reloading and would die of it, is restarted, and the
+connections it carries are cut; they say which and why.
 
 ## Sharing a host with another Arsonist
 

@@ -12,17 +12,26 @@ stand-in units and the acceptance run's real ones.
       each handshake.
 
   tls-publish-probe.py connect HOST PORT --sni NAME --ca CA [--alpn P]
-                       [--sport PORT] [--hold S | --hold-until FILE]
-                       [--timeout S]
+                       [--sport PORT] [--hold S | --hold-until FILE |
+                       --chat-until FILE] [--timeout S]
       A TLS client sending SNI NAME, verifying the server's certificate
       against CA for NAME, or, with --ca none, not at all, from source
       port PORT if given. Prints the
       server's line followed by "cn=" and its certificate's common name;
       with --hold, waits S seconds on the same connection, or with
       --hold-until until FILE exists (at most ten minutes), then sends a
-      line and prints its echo after " / ". On failure it prints CLOSED (the
-      connection ended before the handshake did), REFUSED, TIMEOUT, or
-      TLSERROR and the reason.
+      line and prints its echo after " / ". With --chat-until it sends a
+      line every 50 ms and checks each echo until FILE exists, then prints
+      " / chatted N lines", or " / chat broke after N lines: WHY". On
+      failure it prints CLOSED (the connection ended before the handshake
+      did), REFUSED, TIMEOUT, or TLSERROR and the reason.
+
+  tls-publish-probe.py loop HOST PORT --sni NAME --ca CA --until FILE
+                       [--workers N] [--timeout S]
+      N clients (default 8) each open a connection, check the server's
+      line and one echo, and close it, over and over until FILE exists
+      (at most ten minutes). Prints "ok=N failed=M", then each kind of
+      failure and its count.
 
   tls-publish-probe.py raw HOST PORT HEX [--timeout S]
       Sends the bytes HEX and prints CLOSED once the peer closes the
@@ -142,7 +151,9 @@ def connect(args):
         else:
             cn = common_name(cert)
         out = f"{line} cn={cn}"
-        if args.hold is not None or args.hold_until:
+        if args.chat_until:
+            out += f" / {chat(conn, args.chat_until, args.timeout)}"
+        elif args.hold is not None or args.hold_until:
             deadline = time.monotonic() + (args.hold if args.hold is not None else 600)
             while time.monotonic() < deadline:
                 if args.hold_until and os.path.exists(args.hold_until):
@@ -154,6 +165,75 @@ def connect(args):
         print(out)
     finally:
         sock.close()
+
+
+def chat(conn, until, timeout):
+    """Sends a numbered line every 50 ms and checks its echo, until the
+    file `until` exists."""
+    conn.settimeout(timeout)
+    deadline = time.monotonic() + 600
+    n = 0
+    try:
+        while not os.path.exists(until) and time.monotonic() < deadline:
+            conn.sendall(f"line {n}\n".encode())
+            echo = read_line(conn)
+            if not echo.endswith(f" echo line {n}"):
+                return f"chat broke after {n} lines: got {echo!r}"
+            n += 1
+            time.sleep(0.05)
+    except (OSError, ssl.SSLError) as e:
+        return f"chat broke after {n} lines: {e}"
+    return f"chatted {n} lines"
+
+
+def one_connection(args, context):
+    """One whole connection: the server's line and one echo."""
+    sock = socket.create_connection((args.host, args.port), timeout=args.timeout)
+    try:
+        conn = context.wrap_socket(sock, server_hostname=args.sni or None)
+        if not read_line(conn):
+            return "closed before the server's line"
+        conn.sendall(b"ping\n")
+        if not read_line(conn).endswith(" echo ping"):
+            return "no echo"
+        return None
+    finally:
+        sock.close()
+
+
+def loop(args):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    if args.ca == "none":
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    else:
+        context.load_verify_locations(args.ca)
+    deadline = time.monotonic() + 600
+    counts, lock = {}, threading.Lock()
+
+    def worker():
+        while not os.path.exists(args.until) and time.monotonic() < deadline:
+            try:
+                why = one_connection(args, context)
+            except ConnectionRefusedError:
+                why = "refused"
+            except ConnectionResetError:
+                why = "reset"
+            except (socket.timeout, TimeoutError):
+                why = "timeout"
+            except (OSError, ssl.SSLError) as e:
+                why = f"{type(e).__name__}: {e}"
+            with lock:
+                counts[why or "ok"] = counts.get(why or "ok", 0) + 1
+
+    workers = [threading.Thread(target=worker) for _ in range(args.workers)]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join()
+    ok = counts.pop("ok", 0)
+    print(f"ok={ok} failed={sum(counts.values())}"
+          + "".join(f"; {why}: {n}" for why, n in sorted(counts.items())))
 
 
 def raw(args):
@@ -184,7 +264,16 @@ def main():
     c.add_argument("--sport", type=int)
     c.add_argument("--hold", type=float)
     c.add_argument("--hold-until")
+    c.add_argument("--chat-until")
     c.add_argument("--timeout", type=float, default=5)
+    lp = sub.add_parser("loop")
+    lp.add_argument("host")
+    lp.add_argument("port", type=int)
+    lp.add_argument("--sni")
+    lp.add_argument("--ca", required=True)
+    lp.add_argument("--until", required=True)
+    lp.add_argument("--workers", type=int, default=8)
+    lp.add_argument("--timeout", type=float, default=5)
     r = sub.add_parser("raw")
     r.add_argument("host")
     r.add_argument("port", type=int)
@@ -192,7 +281,7 @@ def main():
     r.add_argument("--timeout", type=float, default=5)
     args = parser.parse_args()
     try:
-        connect(args) if args.command == "connect" else raw(args)
+        {"connect": connect, "loop": loop, "raw": raw}[args.command](args)
     except ConnectionRefusedError:
         print("REFUSED")
     except (socket.timeout, TimeoutError):

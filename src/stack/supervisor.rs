@@ -10,7 +10,7 @@
 mod after;
 mod boot;
 mod links;
-mod notify;
+pub(super) mod notify;
 mod output;
 mod procs;
 mod ready;

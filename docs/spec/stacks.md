@@ -128,6 +128,32 @@ publishes and the links other units declare. The
 > change MUST take effect within five seconds and leave the connections
 > already passed on in place.
 
+> [spec:ars:req:stack.network.tls.reload]
+> `systemctl reload arsonist-publish.service` MUST start the binary at the
+> path the publish proxy was started from, with the proxy's arguments, in
+> its network namespace, as its user and with its capabilities, and hand it
+> the proxy's listening sockets. Once the new process listens, it MUST
+> become the service's main process, and only then MUST the reload
+> complete. The old process MUST then stop accepting, carry every
+> connection it holds until each side has closed its own, and exit once the
+> last has closed, or when the service stops. A reload MUST NOT close,
+> reset or stall a connection open when it starts, and MUST NOT refuse,
+> reset or close one that arrives while it runs. When the new process
+> cannot start, or does not listen within 30 seconds, the old one MUST go
+> on serving as before and the reload MUST complete. `arsonist install` and
+> `stack up` MUST reload a running proxy whose binary has been replaced at
+> that path, and restart it instead only when it cannot reload or was
+> started from another path.
+
+> [spec:ars:req:stack.network.tls.reverse-path]
+> The publish proxy opens its connections to units from its clients'
+> addresses, which do not route back through its veth. `stack publish wire`
+> MUST turn the kernel's reverse-path filter off (`rp_filter` 0) on the
+> host's side of the proxy's veth. Since the kernel applies the greater of
+> a device's `rp_filter` and `net.ipv4.conf.all.rp_filter`, `stack publish
+> wire` and `stack up` MUST warn while the latter is 1, strict, that tls
+> publishes cannot reach their units.
+
 > [spec:ars:req:stack.network.tls.names]
 > Server names are the host's to give. A stack's grant MAY list, in
 > `server_names`, the names each of its services answers to on its `tls`

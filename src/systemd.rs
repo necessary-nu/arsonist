@@ -188,8 +188,11 @@ WantedBy=multi-user.target
 /// joins to the host. The proxy runs as a user of its own, with
 /// capabilities only in its namespace: opening connections from its
 /// clients' addresses takes CAP_NET_RAW, and tls ports below 1024
-/// CAP_NET_BIND_SERVICE. It reads nothing but its routes.
+/// CAP_NET_BIND_SERVICE. It reads nothing but its routes. A reload hands
+/// its listening sockets to a new process from the same path, in the same
+/// namespace and sandbox, which systemd then knows as the main process.
 // [spec:ars:req:stack.network.tls]
+// [spec:ars:req:stack.network.tls.reload]
 pub fn render_publish_unit(exe: &Path, config: &Path, routes: &Path) -> (&'static str, String) {
     let run = format!("{} --config {}", exe.display(), config.display());
     (
@@ -203,11 +206,18 @@ Requires={STACK_NETWORK_UNIT}
 After={STACK_NETWORK_UNIT}
 
 [Service]
-Type=exec
+Type=notify
+# The reload command says a reload has begun, and the proxy that it has
+# ended; the process the proxy starts reports to the proxy alone.
+NotifyAccess=exec
 ExecStart={run} stack publish run --routes {PUBLISH_ROUTES}
 # As root on the host's network, outside this sandbox: the veth from the
 # host to the proxy's namespace, and the routes that bring it its answers.
 ExecStartPost=+{run} stack publish wire $MAINPID
+# The proxy starts the binary at ExecStart's path beside itself, hands it
+# its listening sockets, and finishes the connections it carries: a reload
+# cuts and refuses none.
+ExecReload={run} stack publish reload $MAINPID
 Restart=always
 RestartSec=2
 PrivateNetwork=yes
@@ -471,6 +481,16 @@ pub fn install(config: &Config) -> Result<()> {
         let _ = fs::remove_file(Path::new(UNIT_DIR).join(SERVE_UNIT));
     }
     reconcile_mesh(config)?;
+    // A running publish proxy goes over to this binary without cutting a
+    // connection.
+    #[cfg(target_os = "linux")]
+    crate::stack::ops::reconcile_publish(
+        &mut crate::stack::ops::HostSystemctl,
+        Path::new(UNIT_DIR),
+        &exe,
+        &config_path,
+        &config.state_dir,
+    )?;
 
     for name in enabled_slots()? {
         if !config.slots.iter().any(|s| s.name == name) {
@@ -640,6 +660,42 @@ mod tests {
             "nothing beyond its namespace"
         );
         assert!(!unit.contains("ReadWritePaths"), "it writes nothing");
+    }
+
+    // [spec:ars:req:stack.network.tls.reload/test]
+    #[test]
+    fn publish_unit_reloads_through_the_proxy() -> Result<()> {
+        struct Unit {
+            lines: Vec<String>,
+        }
+        fn render() -> Unit {
+            let (_, text) = render_publish_unit(
+                Path::new("/usr/local/bin/arsonist"),
+                Path::new("/etc/arsonist/config.toml"),
+                Path::new("/var/lib/arsonist/stacks/publish"),
+            );
+            Unit {
+                lines: text.lines().map(String::from).collect(),
+            }
+        }
+        fn check(Unit { lines }: Unit) -> Result<()> {
+            let run = "/usr/local/bin/arsonist --config /etc/arsonist/config.toml";
+            for line in [
+                "Type=notify".to_string(),
+                "NotifyAccess=exec".to_string(),
+                format!("ExecReload={run} stack publish reload $MAINPID"),
+                "PrivateNetwork=yes".to_string(),
+                "DynamicUser=yes".to_string(),
+            ] {
+                anyhow::ensure!(lines.contains(&line), "{line} in {lines:#?}");
+            }
+            anyhow::ensure!(
+                !lines.iter().any(|l| l.starts_with("Type=exec")),
+                "systemd waits for the proxy to listen"
+            );
+            Ok(())
+        }
+        check(render())
     }
 
     // [spec:ars:req:network.wireguard/test]

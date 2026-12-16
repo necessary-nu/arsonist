@@ -27,6 +27,8 @@ pub mod plan;
 pub mod port;
 #[cfg(target_os = "linux")]
 pub mod proxy;
+#[cfg(target_os = "linux")]
+pub mod proxy_reload;
 pub mod proxy_rules;
 #[cfg(target_os = "linux")]
 pub mod proxy_wire;

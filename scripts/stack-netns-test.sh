@@ -33,6 +33,13 @@
 # 443/tls (web.example.com, and the default for 443), api as 443/tls and
 # 10443/tls (api.example.com and *.api.example.com). The real publish
 # proxy runs for them, and real TLS clients check what reaches whom.
+#
+# The proxy runs as arsonist-publish.service confines it: with
+# CAP_NET_RAW and CAP_NET_BIND_SERVICE alone, ambient, and no new
+# privileges (setpriv, from util-linux), from a copy of the binary that an
+# upgrade replaces. It is reloaded with SIGUSR2, as ExecReload signals it,
+# while connections sit open, pass data and arrive, and it is wired again
+# with the kernel's reverse-path filter strict.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -216,21 +223,47 @@ tls_serve() {
 }
 tls_serve "$api" api
 tls_serve "$web" web
+# running PID: whether PID runs, a zombie not counting.
+running() {
+    local s
+    s=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f1) && [ -n "$s" ] && [ "$s" != Z ]
+}
 # The publish proxy, in a network namespace of its own, joined to this
-# one as arsonist-publish.service's ExecStartPost joins it.
-unshare --net -- "$bin" stack publish run --routes "$work/state/stacks/publish" >"$work/proxy.log" 2>&1 &
-proxy=$!
-while [ "$(readlink "/proc/$proxy/ns/net")" = "$(readlink /proc/self/ns/net)" ]; do sleep 0.01; done
-arsonist stack publish wire "$proxy"
+# one as arsonist-publish.service's ExecStartPost joins it. As root of
+# this user namespace it would hold every capability, so the securebits
+# make root count for nothing, as the service's dynamic user does not.
+mkdir -p "$work/bin"
+proxy_bin=$work/bin/arsonist
+cp "$bin" "$proxy_bin"
+: >"$work/proxy.log"
+start_proxy() {
+    local from
+    from=$(wc -l <"$work/proxy.log")
+    unshare --net -- setpriv \
+        --securebits=+noroot,+noroot_locked,+no_setuid_fixup,+no_setuid_fixup_locked,+keep_caps_locked \
+        --bounding-set=-all,+net_raw,+net_bind_service --inh-caps=-all,+net_raw,+net_bind_service \
+        --ambient-caps=-all,+net_raw,+net_bind_service --no-new-privs -- \
+        "$proxy_bin" stack publish run --routes "$work/state/stacks/publish" >>"$work/proxy.log" 2>&1 &
+    proxy=$!
+    while [ "$(readlink "/proc/$proxy/ns/net")" = "$(readlink /proc/self/ns/net)" ]; do sleep 0.01; done
+    arsonist stack publish wire "$proxy" 2>&1 | tee "$work/wire.log"
+    for _ in $(seq 50); do
+        tail -n +$((from + 1)) "$work/proxy.log" | grep -q "listening on port 10443" && break
+        sleep 0.1
+    done
+}
+# stop_proxy: SIGTERM to the proxy, until it and its namespace are gone.
+stop_proxy() {
+    kill "$proxy"
+    for _ in $(seq 50); do running "$proxy" || break; sleep 0.1; done
+    for _ in $(seq 50); do ip link show arsvc5 >/dev/null 2>&1 || break; sleep 0.1; done
+}
+start_proxy
 for name in inet host slot db api web api-tls web-tls; do
     for _ in $(seq 50); do
         grep -q listening "$work/$name.log" 2>/dev/null && break
         sleep 0.1
     done
-done
-for _ in $(seq 50); do
-    grep -q "listening on port 10443" "$work/proxy.log" && break
-    sleep 0.1
 done
 
 passed=0
@@ -440,6 +473,150 @@ sleep 2
 tls "$client" "web.example.com reaches web again once it publishes 443/tls again" '^web saw ' \
     11.0.0.1 443 --sni web.example.com "${ca[@]}"
 
+# reload_proxy: SIGUSR2 to the proxy, as ExecReload sends it; sets new to
+# the process the old one says it handed over to.
+reload_proxy() {
+    local from
+    from=$(wc -l <"$work/proxy.log")
+    new=
+    kill -USR2 "$proxy"
+    for _ in $(seq 100); do
+        new=$(tail -n +$((from + 1)) "$work/proxy.log" |
+            sed -n 's/.*handed over to process \([0-9]*\);.*/\1/p' | head -1)
+        [ -n "$new" ] && return 0
+        sleep 0.1
+    done
+    return 1
+}
+status_of() {
+    awk '/^(Uid|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs):/ {printf "%s%s ", $1, $2}' "/proc/$1/status"
+}
+# reload_with_traffic WHAT: a reload of the proxy while one connection sits
+# open and idle, one passes data, and clients connect over and over.
+reload_with_traffic() {
+    local what=$1 old=$proxy held chat looping out
+    local old_status old_ns
+    old_status=$(status_of "$old")
+    old_ns=$(readlink "/proc/$old/ns/net")
+    rm -f "$work/release" "$work/loop-done"
+    in_ns "$client" python3 -I "$tls_probe" connect 11.0.0.1 443 --sni api.example.com "${ca[@]}" \
+        --hold-until "$work/release" >"$work/held.out" 2>&1 &
+    held=$!
+    in_ns "$client" python3 -I "$tls_probe" connect 11.0.0.1 10443 --sni x.api.example.com "${ca[@]}" \
+        --chat-until "$work/release" >"$work/chat.out" 2>&1 &
+    chat=$!
+    in_ns "$client" python3 -I "$tls_probe" loop 11.0.0.1 443 --sni web.example.com "${ca[@]}" \
+        --until "$work/loop-done" >"$work/loop.out" 2>&1 &
+    looping=$!
+    sleep 1
+    if reload_proxy; then
+        result ok "$what: process $new took over from $old"
+    else
+        result fail "$what" "no handover in the proxy's log"
+        return
+    fi
+    sleep 1
+    touch "$work/loop-done"
+    wait "$looping"
+    out=$(cat "$work/loop.out")
+    if [[ "$out" =~ ^ok=[1-9][0-9]*\ failed=0$ ]]; then
+        result ok "$what: clients connecting across it: $out"
+    else
+        result fail "$what: clients connecting across it" "$out"
+    fi
+    if [ "$(status_of "$new")" = "$old_status" ]; then
+        result ok "$what: the new process has the old one's user and capabilities: $old_status"
+    else
+        result fail "$what: the new process's user and capabilities" "$(status_of "$new"), was $old_status"
+    fi
+    if [ "$(readlink "/proc/$new/ns/net")" = "$old_ns" ]; then
+        result ok "$what: the new process runs in the old one's network namespace"
+    else
+        result fail "$what: the new process's network namespace" "$(readlink "/proc/$new/ns/net")"
+    fi
+    if running "$old"; then
+        result ok "$what: the old process still runs while it carries open connections"
+    else
+        result fail "$what: the old process" "it exited with connections open"
+    fi
+    touch "$work/release"
+    wait "$held" "$chat"
+    out=$(cat "$work/held.out")
+    if [[ "$out" =~ ^api\ saw\ .*\ /\ api\ echo\ after\ the\ hold$ ]]; then
+        result ok "$what: an idle connection open across it still answers"
+    else
+        result fail "$what: an idle connection open across it" "$out"
+    fi
+    out=$(cat "$work/chat.out")
+    if [[ "$out" =~ /\ chatted\ [1-9][0-9]*\ lines$ ]]; then
+        result ok "$what: a connection passing data across it: ${out##*/ }"
+    else
+        result fail "$what: a connection passing data across it" "$out"
+    fi
+    for _ in $(seq 50); do running "$old" || break; sleep 0.1; done
+    if running "$old"; then
+        result fail "$what: the old process" "still runs with its connections closed"
+    else
+        result ok "$what: the old process exited once its connections had closed"
+    fi
+    proxy=$new
+}
+
+# [spec:ars:req:stack.network.tls.reload/test]
+echo "== reloading the proxy keeps every connection"
+reload_with_traffic "a reload"
+
+echo "== an upgraded binary takes over the same way"
+cp "$bin" "$work/bin/upgrade"
+printf 'another build' >>"$work/bin/upgrade"
+mv -f "$work/bin/upgrade" "$proxy_bin"
+out=$(readlink "/proc/$proxy/exe")
+if [[ "$out" == *" (deleted)" ]]; then
+    result ok "once replaced, the running proxy's binary is $out"
+else
+    result fail "the running proxy's binary once replaced" "$out"
+fi
+reload_with_traffic "an upgrade"
+if cmp -s "/proc/$proxy/exe" "$proxy_bin"; then
+    result ok "the new process runs the binary now at $proxy_bin: $(readlink "/proc/$proxy/exe")"
+else
+    result fail "the new process's binary" "$(readlink "/proc/$proxy/exe")"
+fi
+
+# [spec:ars:req:stack.network.tls.reverse-path/test]
+echo "== a strict reverse-path filter"
+echo 1 >/proc/sys/net/ipv4/conf/default/rp_filter
+stop_proxy
+start_proxy
+out=$(cat /proc/sys/net/ipv4/conf/arsvc5/rp_filter)
+if [ "$out" = 0 ]; then
+    result ok "the proxy's veth, made strict by default, is set to rp_filter 0"
+else
+    result fail "the proxy's veth's rp_filter" "$out"
+fi
+tls "$client" "and the proxy's connections to units pass it" '^web saw 12\.0\.2\.2:' \
+    11.0.0.1 443 --sni web.example.com "${ca[@]}"
+echo 1 >/proc/sys/net/ipv4/conf/all/rp_filter
+stop_proxy
+start_proxy
+if grep -q "net.ipv4.conf.all.rp_filter is 1, strict," "$work/wire.log"; then
+    result ok "stack publish wire warns while all's rp_filter is strict"
+else
+    result fail "the warning of a strict all" "$(cat "$work/wire.log")"
+fi
+tls "$client" "with all strict, the kernel drops the proxy's connections, as warned" '^TIMEOUT$' \
+    11.0.0.1 443 --sni web.example.com --ca none --timeout 3
+for c in all default; do echo 0 >"/proc/sys/net/ipv4/conf/$c/rp_filter"; done
+stop_proxy
+start_proxy
+if grep -q "rp_filter" "$work/wire.log"; then
+    result fail "no warning once all is 0 again" "$(cat "$work/wire.log")"
+else
+    result ok "no warning once all's rp_filter is 0 again"
+fi
+tls "$client" "and tls publishes reach their units again" '^web saw 12\.0\.2\.2:' \
+    11.0.0.1 443 --sni web.example.com "${ca[@]}"
+
 echo "== replacing the table keeps established connections"
 in_ns "$client" python3 -I "$probe" connect tcp 11.0.0.1 80 --hold 3 >"$work/held.out" &
 held=$!
@@ -469,9 +646,7 @@ if arsonist stack network down 2>"$work/down.err"; then
 else
     result ok "stack network down refused while the proxy's veth exists: $(tail -1 "$work/down.err")"
 fi
-kill "$proxy"
-wait "$proxy" || true
-for _ in $(seq 50); do ip link show arsvc5 >/dev/null 2>&1 || break; sleep 0.1; done
+stop_proxy
 arsonist stack network down
 if [ -z "$(ip rule show pref 1443)" ]; then
     result ok "stack network down removed the rule that routes answers to the proxy"

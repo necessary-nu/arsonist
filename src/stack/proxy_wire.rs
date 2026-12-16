@@ -3,8 +3,15 @@
 //! namespace of its own: the veth between the two, with the host's side
 //! named and addressed like a unit's tap in the proxy's block, and the
 //! routes that bring the units' answers to the proxy.
+//!
+//! The proxy opens its connections to units from its clients' addresses,
+//! which route back out of the uplink or another tap rather than its veth,
+//! so the kernel's reverse-path filter (`rp_filter`), strict, drops them on
+//! the host's side of the veth. The wiring turns it off there. The kernel
+//! applies the greater of a device's value and `all`'s; `all` is the
+//! host's, which the wiring leaves alone and warns of while it is strict.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
@@ -18,6 +25,30 @@ use crate::config::Config;
 use crate::net::{self, SlotAddress};
 
 const PROXY_DEVICE: &str = "eth0";
+/// Where the kernel keeps each device's IPv4 settings, and `all`'s.
+pub const IPV4_CONF: &str = "/proc/sys/net/ipv4/conf";
+
+/// Turns the kernel's reverse-path filter off on `tap`, the host's side of
+/// the proxy's veth, under `conf`.
+// [spec:ars:req:stack.network.tls.reverse-path]
+fn reverse_path_off(conf: &Path, tap: &str) -> Result<()> {
+    let path = conf.join(tap).join("rp_filter");
+    fs::write(&path, "0").with_context(|| format!("writing {}", path.display()))
+}
+
+/// The warning while `all`'s `rp_filter` under `conf` is 1, strict, which
+/// overrides the 0 on the proxy's veth. Loose (2) passes the proxy's
+/// connections, whose clients' addresses have routes.
+// [spec:ars:req:stack.network.tls.reverse-path]
+pub fn strict_reverse_path(conf: &Path) -> Option<String> {
+    let all = fs::read_to_string(conf.join("all").join("rp_filter")).ok()?;
+    (all.trim() == "1").then(|| {
+        "net.ipv4.conf.all.rp_filter is 1, strict, which overrides the 0 arsonist keeps on the \
+         publish proxy's veth: the kernel drops the connections the proxy opens to units from \
+         its clients' addresses, so no tls publish reaches its unit; at 0 or 2 they do"
+            .to_string()
+    })
+}
 
 fn ip(args: &[&str]) -> Result<()> {
     Cmd::new("ip").args(args).run().map(drop)
@@ -88,9 +119,11 @@ fn proxy_side(link: &SlotAddress) -> Result<()> {
     ])
 }
 
-/// The host's side: the tap-named end of the veth, and the rule and route
-/// that send what [`PUBLISH_MARK`] marks to the proxy.
+/// The host's side: the tap-named end of the veth, with the kernel's
+/// reverse-path filter off, and the rule and route that send what
+/// [`PUBLISH_MARK`] marks to the proxy.
 // [spec:ars:req:stack.network.tls]
+// [spec:ars:req:stack.network.tls.reverse-path]
 fn host_side(link: &SlotAddress, pid: u32) -> Result<()> {
     let tap = link.tap.as_str();
     if Cmd::new("ip").args(["link", "show", tap]).succeeds() {
@@ -110,6 +143,7 @@ fn host_side(link: &SlotAddress, pid: u32) -> Result<()> {
         &pid,
     ])?;
     net::disable_ipv6(tap)?;
+    reverse_path_off(Path::new(IPV4_CONF), tap)?;
     ip(&["addr", "add", &format!("{}/30", link.host_ip), "dev", tap])?;
     ip(&["link", "set", tap, "up"])?;
     remove_rule()?;
@@ -153,6 +187,7 @@ pub fn remove_rule() -> Result<()> {
 /// the stacks lock and only while the stack firewall is loaded, as a unit's
 /// tap is made.
 // [spec:ars:req:stack.network.tls]
+// [spec:ars:req:stack.network.tls.reverse-path]
 pub fn wire(config: &Config, pid: u32) -> Result<()> {
     crate::backend::Backend::Firecracker.check_host()?;
     let stacks = config.stacks()?;
@@ -173,5 +208,73 @@ pub fn wire(config: &Config, pid: u32) -> Result<()> {
         link.guest_ip,
         link.tap
     );
+    if let Some(warning) = strict_reverse_path(Path::new(IPV4_CONF)) {
+        crate::warn!("publish: {warning}");
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::ensure;
+
+    use super::*;
+    use crate::stack::testing::temp_dir;
+
+    // [spec:ars:req:stack.network.tls.reverse-path/test]
+    #[test]
+    fn the_veth_goes_to_zero_strict_all_warns() -> Result<()> {
+        struct Filters {
+            veth: String,
+            strict: Option<String>,
+            all: String,
+            loose: Vec<Option<String>>,
+            missing: bool,
+        }
+        fn wire() -> Filters {
+            let conf = temp_dir("publish-rp");
+            let path = |device: &str| conf.join(device).join("rp_filter");
+            for device in ["all", "arsvc5"] {
+                fs::create_dir_all(conf.join(device)).expect("a device");
+                fs::write(path(device), "1\n").expect("its rp_filter");
+            }
+            reverse_path_off(&conf, "arsvc5").expect("turned off");
+            let read = |device: &str| fs::read_to_string(path(device)).expect("rp_filter");
+            let (veth, strict, all) = (read("arsvc5"), strict_reverse_path(&conf), read("all"));
+            let loose = ["0\n", "2\n"]
+                .map(|value| {
+                    fs::write(path("all"), value).expect("all's rp_filter");
+                    strict_reverse_path(&conf)
+                })
+                .to_vec();
+            Filters {
+                veth,
+                strict,
+                all,
+                loose,
+                missing: reverse_path_off(&conf, "arsvc9").is_err(),
+            }
+        }
+        fn check(
+            Filters {
+                veth,
+                strict,
+                all,
+                loose,
+                missing,
+            }: Filters,
+        ) -> Result<()> {
+            ensure!(veth == "0", "the proxy's veth: {veth:?}");
+            let strict = strict.unwrap_or_default();
+            ensure!(
+                strict.starts_with("net.ipv4.conf.all.rp_filter is 1, strict,"),
+                "{strict}"
+            );
+            ensure!(all == "1\n", "all is the host's to set: {all:?}");
+            ensure!(loose == [None, None], "no warning at 0 or 2: {loose:?}");
+            ensure!(missing, "no such device");
+            Ok(())
+        }
+        check(wire())
+    }
 }
