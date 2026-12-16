@@ -5,17 +5,25 @@
 # member VM, and checks what the mesh carries, refuses and answers, what
 # each host learns of the others' members, and what `mesh status` and
 # `mesh check` report. A rogue peer (examples/mesh_rogue.rs) sends and
-# announces what a well-behaved mesh never would. Then
+# announces what a well-behaved mesh never would. First, `arsonist install`
+# writes the mesh's units and sysctl.d file into directories of the
+# harness's. Last, two more hosts meet only through an iroh relay they find
+# by DNS name, at a resolver of the harness's, refuse it when its
+# certificate does not chain to relay_ca or names another host, and ask
+# no other resolver when theirs is gone. Then
 # scripts/mesh-wireguard-netns-test.sh checks kernel WireGuard on a
 # jumbo-frame path of its own. Needs no root: unshare, nsenter, iproute2,
-# nft, flock and Python 3.12 or later, as an ordinary user, and for
-# WireGuard the wireguard module already loaded.
+# nft, flock, openssl, systemd-sysctl and Python 3.12 or later, as an
+# ordinary user, and for WireGuard the wireguard module already loaded.
 #
 #   scripts/mesh-netns-test.sh [path/to/arsonist [path/to/mesh_rogue]]
 #
 # The defaults are target/release/arsonist (build it with --release for
 # the measurements) and target/debug/examples/mesh_rogue. MESH_NETNS_LOGS
 # prints the meshes' logs at the end even when every check passes.
+# MESH_NETNS_RELAY names the relay (target/acc-net/iroh-relay, which
+# scripts/networks-acceptance-relay.sh builds); without one, the relay's
+# checks are skipped.
 #
 # With MESH_NETNS_BENCH=path/to/mesh-carriage (bench/mesh-carriage, built
 # with --release), it also measures bulk TCP through the offloaded TUN on
@@ -456,6 +464,77 @@ checked() {
 }
 # pair_line N NETWORK PEER: PEER's line of host N's last `mesh check NETWORK`.
 pair_line() { grep -E "^  $3  " "$work/check-h$1-$2.txt"; }
+
+# installed CONFIG: `arsonist install` for CONFIG on h1, in a mount
+# namespace of its own where /etc/systemd/system and /etc/sysctl.d are
+# directories of the harness's, and systemctl a stand-in that records
+# what it is asked and whether the mesh's sysctl.d file was there then.
+# networks-acceptance.sh runs it under the host's systemd.
+inst=$work/install
+mkdir -p "$inst/units" "$inst/sysctl.d" "$inst/bin" "$inst/empty"
+cat >"$inst/bin/systemctl" <<'EOF'
+#!/bin/sh
+f=/etc/sysctl.d/90-arsonist-mesh.conf
+echo "$* ($([ -e $f ] && echo with || echo without) the sysctl.d file)" >>"$SYSTEMCTL_LOG"
+EOF
+chmod +x "$inst/bin/systemctl"
+installed() {
+    in_ns "$h1" unshare --mount -- sh -c 'mount --bind "$1/units" /etc/systemd/system &&
+        mount --bind "$1/sysctl.d" /etc/sysctl.d &&
+        exec env PATH="$1/bin:$PATH" SYSTEMCTL_LOG="$1/systemctl.log" "$2" --config "$3" install' \
+        sh "$inst" "$bin" "$1"
+}
+# exec_start UNIT: what install's UNIT runs.
+exec_start() { sed -n 's/^ExecStart=//p' "$inst/units/$1"; }
+# udev_sysctl DIR: arsmesh0's and arswg0's rp_filter after udev's
+# systemd-sysctl run, on devices of those names made where default's is
+# 2, as on Debian 13, with DIR as /etc/sysctl.d: the vendor's
+# 50-default.conf sets net.ipv4.conf.*.rp_filter = 2.
+udev_sysctl() {
+    in_ns "$sy" unshare --mount -- sh -c 'mount --bind "$1" /etc/sysctl.d &&
+        for d in arsmesh0 arswg0; do
+            ip link del "$d" 2>/dev/null
+            ip link add "$d" type dummy &&
+                /usr/lib/systemd/systemd-sysctl --prefix="/net/ipv4/conf/$d" &&
+                cat "/proc/sys/net/ipv4/conf/$d/rp_filter"
+        done | tr "\n" " "' sh "$1"
+}
+
+# [spec:ars:req:host.operations.reconcile/test]
+# [spec:ars:req:network.wireguard/test]
+echo "== arsonist install on a host with [mesh]"
+check expect "install with h1's configuration" "enabled 0 slot" installed "$work/h1.toml"
+shown "systemctl, as install ran it" "$inst/systemctl.log"
+check expect "it wrote arsonist-mesh.service and arsonist-stack-network.service" \
+    "^arsonist-mesh.service arsonist-stack-network.service $" \
+    sh -c "ls '$inst/units' | grep -E '^arsonist-(mesh|stack-network)\.service$' | tr '\n' ' '"
+check expect "the mesh's unit runs the mesh as this harness does each host's" \
+    "^$bin --config $(realpath "$work/h1.toml") mesh run$" exec_start arsonist-mesh.service
+check expect "and requires the stack firewall's, which loads it as this harness does" \
+    "^$bin --config $(realpath "$work/h1.toml") stack network up$" exec_start arsonist-stack-network.service
+check expect "which the mesh's unit requires" "^Requires=arsonist-stack-network.service$" \
+    grep '^Requires=' "$inst/units/arsonist-mesh.service"
+check expect "it reloaded the units, enabled and started host networking and the image timer, and queued an image update" \
+    "^daemon-reload .*;enable --now arsonist-network.service arsonist-images.timer .*;start --no-block arsonist-images.service " \
+    tr '\n' ';' <"$inst/systemctl.log"
+check expect "then enabled and started both, with the sysctl.d file already written" \
+    "^enable --now --no-block arsonist-stack-network.service arsonist-mesh.service \(with the sysctl.d file\)$" \
+    grep 'arsonist-mesh' "$inst/systemctl.log"
+check expect "the file sets rp_filter 0 on both of the mesh's devices by name" \
+    "^net.ipv4.conf.arsmesh0.rp_filter = 0;net.ipv4.conf.arswg0.rp_filter = 0;$" \
+    sh -c "grep -v '^#' '$inst/sysctl.d/90-arsonist-mesh.conf' | tr '\n' ';'"
+newns sy
+in_ns "$sy" sh -c 'echo 2 >/proc/sys/net/ipv4/conf/default/rp_filter'
+check expect "udev's systemd-sysctl run leaves devices of those names at 0 with it" "^0 0 $" udev_sysctl "$inst/sysctl.d"
+check expect "where without it, the vendor's glob sets 2" "^2 2 $" udev_sysctl "$inst/empty"
+sed '/^\[mesh\]$/,$d' "$work/h1.toml" >"$work/h1-nomesh.toml"
+: >"$inst/systemctl.log"
+check expect "install without [mesh]" "enabled 0 slot" installed "$work/h1-nomesh.toml"
+check expect "stops and disables the mesh's unit" \
+    "^disable --now --no-block arsonist-mesh.service \(without the sysctl.d file\)$" grep 'arsonist-mesh' "$inst/systemctl.log"
+check expect "and removes it and the sysctl.d file" "^gone gone$" \
+    sh -c "echo \$([ -e '$inst/units/arsonist-mesh.service' ] || echo gone) \$([ -e '$inst/sysctl.d/90-arsonist-mesh.conf' ] || echo gone)"
+kill "$sy"
 
 # [spec:ars:req:network.throughput/test]
 echo "== the stack firewall and the routes"
@@ -1010,6 +1089,222 @@ check expect "mesh status says the mesh is not running" "the mesh is not running
 check expect "and so does mesh check" "the mesh is not running" arsonist 1 mesh check fdb
 check expect "but not the directory" "^10.77.0.34 $served$" entry 1 arson-3 fdb u3.arson-3
 
+# Two more hosts that reach each other only through a relay they know by
+# name. A resolver of the harness's answers for it, and each host's own
+# mount namespace has a resolv.conf that names that resolver alone.
+#
+#   h8 arson-8 eth0 198.18.8.2 --\               /-- 198.18.9.2 eth0 h9 arson-9
+#                                 inet (drops h8 <-> h9)
+#   relay  198.18.0.10, relay.mesh.test --/   \-- 198.18.1.53 dns
+#   u8, u9: units of h8 and h9 on arsvc0, members of relayed (any):
+#           arson-8 10.80.0.128/28, arson-9 10.80.0.144/28
+#
+# The relay's certificates come from a CA of the harness's, which both
+# hosts' relay_ca names; another CA's, for the same name; and the first
+# CA's, for another name.
+relay_bin=${MESH_NETNS_RELAY:-$here/../target/acc-net/iroh-relay}
+# [spec:ars:req:mesh.relays+2/test]
+echo "== mesh.relays: a relay found by DNS name"
+if [ ! -x "$relay_bin" ]; then
+    say SKIP "no iroh-relay at $relay_bin; build it with scripts/networks-acceptance-relay.sh"
+else
+    for n in inet relay dns h8 h9 u8 u9; do newns "$n"; done
+    hosts[8]=$h8
+    hosts[9]=$h9
+    units[8]=$u8
+    units[9]=$u9
+    pair "$inet" r0 198.18.0.1/24 "$relay" eth0 198.18.0.10/24
+    pair "$inet" d0 198.18.1.1/24 "$dns" eth0 198.18.1.53/24
+    for n in 8 9; do
+        pair "$inet" "e$n" "198.18.$n.1/24" "${hosts[n]}" eth0 "198.18.$n.2/24"
+        pair "${hosts[n]}" arsvc0 172.31.0.1/30 "${units[n]}" eth0 172.31.0.2/30
+        in_ns "${units[n]}" ip route add default via 172.31.0.1
+    done
+    in_ns "$relay" ip route add default via 198.18.0.1
+    in_ns "$dns" ip route add default via 198.18.1.1
+    in_ns "$h8" ip route add default via 198.18.8.1
+    in_ns "$h9" ip route add default via 198.18.9.1
+    in_ns "$inet" sh -c 'echo 1 >/proc/sys/net/ipv4/ip_forward'
+    in_ns "$inet" nft -f - <<'EOF'
+table inet harness {
+  chain forward {
+    type filter hook forward priority -10; policy accept;
+    iifname { "e8", "e9" } oifname { "e8", "e9" } drop
+  }
+}
+EOF
+    member "$u8" 10.80.0.0/24 10.80.0.130
+    member "$u9" 10.80.0.0/24 10.80.0.146
+    nsenter --target "$dns" --net --mount -- python3 -I "$probe" dns 198.18.1.53 relay.mesh.test=198.18.0.10 \
+        >"$work/dns.log" 2>&1 &
+    dns_pid=$!
+    printf 'nameserver 198.18.1.53\n' >"$work/resolv.conf"
+    for n in 8 9; do in_ns "${hosts[n]}" mount --bind "$work/resolv.conf" /etc/resolv.conf; done
+
+    pki=$work/pki
+    mkdir -p "$pki"
+    # ca NAME CN / leaf NAME CA DNSNAME: a root CA, and a server
+    # certificate it issues for DNSNAME, as OpenBao's PKI engine would.
+    ca() {
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$pki/$1-ca.key" \
+            -out "$pki/$1-ca.pem" -days 2 -subj "/CN=$2" \
+            -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign 2>/dev/null
+    }
+    leaf() {
+        openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$pki/$1.key" \
+            -out "$pki/$1.csr" -subj "/CN=$3" 2>/dev/null
+        printf 'subjectAltName=DNS:%s\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\n' "$3" >"$pki/$1.ext"
+        openssl x509 -req -in "$pki/$1.csr" -CA "$pki/$2-ca.pem" -CAkey "$pki/$2-ca.key" -CAcreateserial \
+            -days 2 -extfile "$pki/$1.ext" -out "$pki/$1.crt" 2>/dev/null
+    }
+    ca relay "mesh relay CA"
+    ca rogue "another CA"
+    leaf relay relay relay.mesh.test
+    leaf rogue rogue relay.mesh.test
+    leaf misnamed relay other.mesh.test
+    relay_pid=
+    # relay_start PREFIX: the relay with PREFIX.crt and PREFIX.key.
+    relay_start() {
+        cat >"$work/relay.toml" <<EOF
+http_bind_addr = "198.18.0.10:80"
+relay_urls = ["https://relay.mesh.test/"]
+enable_quic_addr_discovery = true
+enable_metrics = false
+
+[tls]
+https_bind_addr = "198.18.0.10:443"
+quic_bind_addr = "198.18.0.10:7842"
+cert_mode = "Manual"
+manual_cert_path = "$pki/$1.crt"
+manual_key_path = "$pki/$1.key"
+EOF
+        echo "== relay with $1.crt" >>"$work/relay.log"
+        nsenter --target "$relay" --net --mount -- env RUST_LOG=info "$relay_bin" \
+            --config-path "$work/relay.toml" >>"$work/relay.log" 2>&1 &
+        relay_pid=$!
+        check soon "the relay listens, with $1.crt" 20 \
+            sh -c "nsenter --target $relay --net --mount ss -Hltn 'sport = 443' | grep -q ."
+    }
+    relay_stop() {
+        kill "$relay_pid" 2>/dev/null || true
+        wait "$relay_pid" 2>/dev/null || true
+    }
+    relay_start relay
+
+    for n in 8 9; do
+        m=$((17 - n))
+        mkdir -p "$work/h$n/state"
+        printf 'state_dir = "%s"\n[stacks]\nkernel = "example.org/kernel@%s"\n[mesh]\nname = "arson-%s"\nkey_file = "%s"\n' \
+            "$work/h$n/state" "$digest" "$n" "$work/h$n/mesh.key" >"$work/h$n.toml"
+        arsonist "$n" mesh init >"$work/h$n/id"
+    done
+    for n in 8 9; do
+        m=$((17 - n))
+        cat >"$work/h$n.toml" <<EOF
+state_dir = "$work/h$n/state"
+[network]
+subnet = "172.30.0.0/16"
+uplink = "eth0"
+[stacks]
+kernel = "example.org/kernel@$digest"
+subnet = "172.31.0.0/24"
+[mesh]
+name = "arson-$n"
+key_file = "$work/h$n/mesh.key"
+relays = ["https://relay.mesh.test"]
+relay_ca = "$pki/relay-ca.pem"
+[mesh.hosts]
+arson-$m = "$(id "$m")"
+[networks.relayed]
+subnet = "10.80.0.0/24"
+transport = "any"
+hosts = { arson-8 = "10.80.0.128/28", arson-9 = "10.80.0.144/28" }
+EOF
+        register "$n" "\"relayed\": { \"serve\": $ports, \"links\": { \"u$m.arson-$m\": $ports } }" \
+            "\"relayed\": { \"u$n\": $(held "10.80.0.$((n * 16 + 2))" "$n") }"
+        nsenter --target "${units[n]}" --net --mount -- python3 -I "$probe" serve "u$n" tcp:4500 udp:4500 \
+            >"$work/u$n.log" 2>&1 &
+        arsonist "$n" network up >/dev/null
+        arsonist "$n" stack network up >/dev/null
+        start_mesh "$n"
+    done
+    relayed() { connected "$1" "$2" && [ "$(peer_field "$1" "$2" path)" = '"relay"' ]; }
+    check soon "h8 connected to arson-9 through the relay" 60 relayed 8 arson-9
+    check soon "and h9 to arson-8" 20 relayed 9 arson-8
+    check expect "at the relay's URL, by its name" '^"https://relay.mesh.test/"$' peer_field 8 arson-9 remote
+    for n in 8 9; do
+        check expect "h$n looked the name up with the resolver its resolv.conf names" \
+            "^query A relay.mesh.test from 198.18.$n.2$" grep "query A relay.mesh.test from 198.18.$n.2" "$work/dns.log"
+    done
+    check expect "the mesh logged the relay's connection" "connected to the relay https://relay.mesh.test/" \
+        cat "$work/h8/mesh.log"
+    check expect "u8 -> u9 over UDP, through the relay" "^u9 saw 10.80.0.130$" send 8 udp 10.80.0.146 4500 --timeout 3
+    check expect "u9 -> u8 over TCP" "^u8 saw 10.80.0.146$" send 9 tcp 10.80.0.130 4500 --timeout 3
+    checked 8 relayed
+    check expect "mesh check on h8: only a relay path, which an any network may use" \
+        "^  arson-9  only a relay https://relay.mesh.test/, rtt [0-9.]+ ms$" pair_line 8 relayed arson-9
+
+    # [spec:ars:req:mesh.check/test]
+    # refused PREFIX PATTERN: the relay presents PREFIX.crt; both hosts
+    # lose each other and log the relay's error, which PATTERN matches,
+    # until it presents relay_ca's certificate for its name again.
+    refused() {
+        relay_stop
+        relay_start "$1"
+        check soon "h8 lost arson-9, whose only path was the relay" 60 lost 8 arson-9
+        check soon "h8's mesh refuses the relay's certificate" 60 grep -qE "the relay https://relay.mesh.test/: .*($2)" \
+            "$work/h8/mesh.log"
+        say INFO "h8: $(grep -E "the relay https://relay.mesh.test/: .*($2)" "$work/h8/mesh.log" | tail -1 | cut -c1-240)"
+        check soon "and so does h9's" 30 grep -qE "the relay https://relay.mesh.test/: .*($2)" "$work/h9/mesh.log"
+        checked 8 relayed
+        check expect "mesh check on h8: no path, and why: the relay's certificate" \
+            "^  arson-9  neither: no relay path \(https://relay.mesh.test/: .*($2).*\): are the relays reachable, and do their certificates chain to relay_ca\?$" \
+            pair_line 8 relayed arson-9
+        check expect "the check fails" "^exit 1$" tail -1 "$work/check-h8-relayed.txt"
+        check expect "nothing gets through" "^(silent|unreachable .* code 1)$" send 8 udp 10.80.0.146 4500 --timeout 1
+        relay_stop
+        relay_start relay
+        check soon "with relay_ca's certificate for its name back, h8 reaches arson-9 through it again" 90 relayed 8 arson-9
+        check expect "and u8 -> u9 gets through" "^u9 saw 10.80.0.130$" send 8 udp 10.80.0.146 4500 --timeout 3
+    }
+    echo "== the relay with a certificate for its name from another CA"
+    refused rogue "UnknownIssuer|unknown issuer"
+    echo "== the relay with a certificate from relay_ca for another name"
+    refused misnamed "NotValidForName|not valid for name"
+
+    echo "== the relay's name with no resolver to answer for it"
+    # What h8 and h9 ask of any resolver, or of a DNS-over-TLS or -HTTPS
+    # one, but the relay's own HTTPS, as inet forwards it.
+    in_ns "$inet" nft -f - <<'EOF'
+table inet dns {
+  set asked { type ipv4_addr; size 64; flags dynamic; }
+  chain pre {
+    type filter hook prerouting priority -300; policy accept;
+    ip saddr { 198.18.8.2, 198.18.9.2 } ip daddr != 198.18.0.10 meta l4proto { tcp, udp } th dport { 53, 443, 853 } update @asked { ip daddr counter }
+  }
+}
+EOF
+    asked() { in_ns "$inet" nft -j list set inet dns asked | python3 -c '
+import json, sys
+for o in json.load(sys.stdin)["nftables"]:
+    for e in o.get("set", {}).get("elem", []):
+        e = e["elem"]
+        print(e["val"], e["counter"]["packets"])'; }
+    asked_resolver() { [ "$(asked | awk '$1 == "198.18.1.53" {print $2}')" -ge "$1" ] 2>/dev/null; }
+    kill "$dns_pid"
+    stop_mesh 8
+    start_mesh 8
+    # iroh's resolver keeps public ones behind the system's, for when the
+    # system's fail: give it a few hundred failures to turn to them.
+    check soon "with its resolver gone, h8's mesh, restarted, asks it again and again" 120 asked_resolver 300
+    asked_all() { asked | tr '\n' ';'; }
+    check expect "and asks no other resolver, public or not" "^198.18.1.53 [0-9]+;$" asked_all
+    check expect "and has no path to arson-9" '^"disconnected"$' peer_field 8 arson-9 state
+    checked 8 relayed
+    for n in 8 9; do stop_mesh "$n"; done
+    relay_stop
+fi
+
 echo "== kernel WireGuard on a jumbo-frame direct path (scripts/mesh-wireguard-netns-test.sh)"
 "$here/mesh-wireguard-netns-test.sh" "$bin" | tee "$work/wireguard.out" || true
 read -r wg_passed wg_failed < <(sed -n 's/^\([0-9]*\) passed, \([0-9]*\) failed$/\1 \2/p' "$work/wireguard.out" | tail -1) ||
@@ -1022,7 +1317,8 @@ failed=$((failed + ${wg_failed:-1}))
 
 echo "$passed passed, $failed failed"
 if [ "$failed" != 0 ] || [ -n "${MESH_NETNS_LOGS:-}" ]; then
-    for n in 1 2 3; do
+    for n in 1 2 3 8 9; do
+        [ -e "$work/h$n/mesh.log" ] || continue
         echo "--- h$n mesh log"
         tail -40 "$work/h$n/mesh.log"
     done

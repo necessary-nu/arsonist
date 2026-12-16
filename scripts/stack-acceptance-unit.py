@@ -38,6 +38,8 @@ command. Plan directives:
                            and names as well as addresses.
   await HOST PORT SECONDS  waits until HOST:PORT accepts a TCP connection
   run CMD...               runs CMD, printing its exit status
+  background CMD...        starts CMD and goes on; what CMD prints goes
+                           out as it prints it, with this program's own
   say TEXT                 prints TEXT
   sleep SECONDS
   exit CODE
@@ -365,6 +367,8 @@ def main():
             probe(args)
         elif directive == "run":
             run(args)
+        elif directive == "background":
+            subprocess.Popen(args)
         elif directive == "say":
             say(*args)
         elif directive == "sleep":

@@ -4,7 +4,8 @@
 # real stack firewall and a unit namespace standing in for one member VM,
 # and checks that the pair moves into kernel WireGuard on arswg0 and back
 # to the iroh carriage when it should, what WireGuard and the firewall
-# refuse, where the key is not, and that nothing outlives the mesh.
+# refuse, where the key is not, the same over a path that is IPv6 alone,
+# and that nothing outlives the mesh.
 # scripts/mesh-netns-test.sh runs it after its own checks; it also runs
 # alone. Needs no root, only the wireguard module already loaded (it never
 # loads one), and what that harness needs.
@@ -20,6 +21,9 @@
 #   uA: unit of hA on arsvc1, 172.31.0.6, member uA.arson-1 10.77.0.2 of fdb
 #   uB: unit of hB on arsvc0, 172.31.0.2, member uB.arson-2 10.77.0.18 of fdb
 #   fdb 10.77.0.0/24 direct: arson-1 .0/28, arson-2 .16/28
+#
+# For a while the veth carries fd70::1 and fd70::2/64 and no IPv4, at
+# 9000 bytes and then at 1500.
 #
 # hA and hB start with the reverse-path filter as Debian 13 sets a host
 # up, with udev emulated: see debian_rp_filter.
@@ -611,6 +615,80 @@ stop_mesh 2
 in_ns "$hB" umount /sys/module
 start_mesh 2
 check soon "with the module back, WireGuard again" 30 link_is 1 wireguard
+
+# The two hosts with IPv6 addresses alone on their uplinks, so that the one
+# path between them is IPv6, and hA dialling hB at an IPv6 address.
+# [spec:ars:def:mesh.addresses/test]
+# [spec:ars:req:network.wireguard/test]
+# [spec:ars:req:network.carriage+1/test]
+# [spec:ars:req:network.datagrams/test]
+echo "== IPv6: the only path between the hosts"
+for n in 1 2; do
+    stop_mesh "$n"
+    cp "$work/h$n.toml" "$work/h$n.toml.v4"
+done
+sed -i 's|^arson-2 = \["192.168.70.2:7843"\]$|arson-2 = ["[fd70::2]:7843"]|' "$work/h1.toml"
+in_ns "$hA" sh -c 'ip -4 addr flush dev eth0 && ip addr add fd70::1/64 dev eth0 nodad'
+in_ns "$hB" sh -c 'ip -4 addr flush dev eth0 && ip addr add fd70::2/64 dev eth0 nodad'
+pings() { in_ns "$hA" ping "$@" -c1 -W2 >/dev/null 2>&1 && echo yes || echo no; }
+check expect "hA has no IPv4 path to hB" "^no$" pings -4 192.168.70.2
+check expect "but an IPv6 one" "^yes$" pings -6 fd70::2
+for n in 1 2; do start_mesh "$n"; done
+check soon "hA connected to hB" 20 connected 1
+check expect "on a direct path" '^"direct"$' field 1 "peer['path']"
+check expect "at the IPv6 address hA lists for it" '^"\[fd70::2\]:7843"$' field 1 "peer['remote']"
+check soon "WireGuard carries the pair at hA, over the IPv6 path" 30 link_is 1 wireguard
+check soon "and at hB" 5 link_is 2 wireguard
+check expect "hA's WireGuard peer is hB at its IPv6 address, port 7844" "^\[fd70::2\]:7844$" \
+    wgpeer 1 "p['endpoint']"
+check expect "and a handshake completed" "^yes$" wgpeer 1 "'yes' if p['last_handshake'] > 0 else 'no'"
+check soon "hB's blocks are routed to arswg0 at the IPv6 path's payload, 8952, less WireGuard's 32" 10 \
+    sh -c "nsenter --target $hA --net --mount ip -4 route show 10.77.0.16/28 | grep -q 'dev arswg0 .*metric 10 mtu 8920'"
+v6_status() { arsonist 1 mesh status | grep '^arson-2 '; }
+check expect "and mesh status shows the IPv6 path" "^arson-2 [0-9a-f]{10}: connected, direct \[fd70::2\]:7843, rtt" v6_status
+tx_before=$(wg_tx)
+check expect "uA -> uB over TCP" "^u2 saw 10.77.0.2$" send 1 tcp 10.77.0.18 4500 --tag v6wg
+check expect "uB -> uA over UDP" "^u1 saw 10.77.0.18$" send 2 udp 10.77.0.2 4500 --tag v6wg
+check expect "an 8000-byte datagram crosses whole" "^u2 saw 10.77.0.2$" \
+    send 1 udp 10.77.0.18 4500 --size 8000 --df --tag v6big
+check expect "through arswg0" "^yes$" \
+    sh -c "[ \$(nsenter --target $hA --net --mount cat /sys/class/net/arswg0/statistics/tx_bytes) -gt $((tx_before + 8000)) ] && echo yes"
+for h in "$hA" "$hB"; do
+    in_ns "$h" nft -f - <<'EOF'
+table inet wgblock {
+  chain input { type filter hook input priority -300; udp dport 7844 drop; }
+}
+EOF
+done
+check soon "with WireGuard's port blocked, the pair returns to the carriage" 10 not_wireguard 1
+check soon "at both ends" 10 not_wireguard 2
+sent_before=$(field 1 "peer['sent']")
+check expect "which carries uA -> uB over the IPv6 path" "^u2 saw 10.77.0.2$" send 1 tcp 10.77.0.18 4500 --tag v6carried
+check expect "and uB -> uA" "^u1 saw 10.77.0.18$" send 2 udp 10.77.0.2 4500 --tag v6carried
+v6_carried() { [ "$(field 1 "peer['sent']")" -gt "$sent_before" ]; }
+check soon "as hA's carriage counts" 3 v6_carried
+for h in "$hA" "$hB"; do in_ns "$h" nft delete table inet wgblock; done
+check soon "unblocked, the pair moves back into WireGuard" 45 link_is 1 wireguard
+# A 1500-byte IPv6 path carries 1452 bytes of UDP payload, not more than
+# 1472, so the pair stays on the carriage; its datagrams carry what the
+# route MTU of a 1500-byte uplink, 1414, leaves room for.
+for n in 1 2; do stop_mesh "$n"; done
+in_ns "$hA" ip link set eth0 mtu 1500
+in_ns "$hB" ip link set eth0 mtu 1500
+for n in 1 2; do start_mesh "$n"; done
+check soon "at 1500 bytes, hA connected to hB over IPv6 again" 20 connected 1
+wide6() { [ "$(field 1 "peer['max_packet']")" = 1414 ] 2>/dev/null; }
+check soon "MTU discovery over the IPv6 path reached 1414-byte packets" 20 wide6
+sleep 3
+check expect "the pair stays on the carriage" '^"carriage"$' field 1 "peer.get('link')"
+check expect "which carries a 1414-byte packet uA -> uB" "^u2 saw 10.77.0.2$" \
+    send 1 udp 10.77.0.18 4500 --size 1386 --df --tag v6narrow
+for n in 1 2; do stop_mesh "$n"; done
+for n in 1 2; do mv "$work/h$n.toml.v4" "$work/h$n.toml"; done
+in_ns "$hA" sh -c 'ip addr del fd70::1/64 dev eth0 && ip link set eth0 mtu 9000 && ip addr add 192.168.70.1/24 dev eth0'
+in_ns "$hB" sh -c 'ip addr del fd70::2/64 dev eth0 && ip link set eth0 mtu 9000 && ip addr add 192.168.70.2/24 dev eth0'
+for n in 1 2; do start_mesh "$n"; done
+check soon "back on IPv4 at 9000 bytes, WireGuard carries the pair again" 30 link_is 1 wireguard
 
 # [spec:ars:req:network.wireguard/test]
 echo "== teardown"

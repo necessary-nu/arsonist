@@ -30,6 +30,29 @@ python3 -I:
   networks-acceptance.py tcp-sink PORT
       Bulk TCP for SECONDS to a tcp-sink, printing the goodput the sink
       reports in Mbit/s.
+  networks-acceptance.py stream LABEL RATE PHASES EVENT=EPOCH...
+                         [wakes=FILE] [counters=NAME:FILE,...] [sender=FILE]
+      From a unit's journal (-o short-unix) on stdin, what the
+      mesh-netns-probe.py stream labelled LABEL, sending RATE datagrams a
+      second, received in each of PHASES ("NAME=FROM-TO ...", FROM and TO
+      events or epochs): for each, "phase NAME: GOT of EXPECTED over S s",
+      the share lost, the longest gap, how much was lost in gaps while
+      some sleep woke 100 ms late or more, and "every second got some:
+      yes" or which seconds got none; then the drop counters that grew in
+      it. Then each gap: how long after the last event before it the
+      stream saw it end, how late the guests' sleeps (this stream's and,
+      from the peer's journal in FILE, its sender's) and the host's (from
+      the FILE `wakes` wrote) woke around it, and which drop counters grew
+      around it, in the guests and in each host namespace NAME whose FILE
+      `counters` wrote.
+  networks-acceptance.py wakes FILE
+      Sleeps 10 ms at a time, and each second appends "EPOCH MS" to FILE,
+      MS the most a sleep overslept in it.
+  networks-acceptance.py counters FILE
+      Each second appends to FILE a JSON line of this network namespace's
+      drop and error counters: each device's, its qdiscs' drops, IP and
+      UDP's from /proc/net/snmp, and the softnet backlog's, which are the
+      machine's.
 """
 
 import errno
@@ -37,6 +60,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -184,9 +208,186 @@ def tcp_rate(host, port, seconds):
     print(sock.recv(64).decode().strip(), "Mbit/s")
 
 
+def stream_lines(path_or_file, label):
+    """(epoch, text) of each line of LABEL's stream in a journal."""
+    lines = []
+    for line in path_or_file:
+        m = re.match(r"^(\d+\.\d+) .*?ACC " + re.escape(label) + r" (.*)$", line.rstrip("\n"))
+        if m:
+            lines.append((float(m.group(1)), m.group(2)))
+    start = next((t for t, text in lines if text == "streaming"), None)
+    seconds = {}
+    for _, text in lines:
+        m = re.match(r"^second (\d+) received (\d+)(.*)$", text)
+        if m:
+            fields = dict(zip(m.group(3).split()[::2], (int(x) for x in m.group(3).split()[1::2])))
+            seconds[int(m.group(1))] = dict(fields, received=int(m.group(2)))
+    return start, seconds, lines
+
+
+def counter_deltas(samples, begin, end):
+    """The counters that grew between the last sample at or before BEGIN
+    and the first at or after END, as "NAME+N" each."""
+    before = [x for x in samples if x["t"] <= begin]
+    after = [x for x in samples if x["t"] >= end]
+    if not before or not after:
+        return []
+    a, b = before[-1], after[0]
+    grew = []
+    for dev, counts in b["dev"].items():
+        for key, n in counts.items():
+            d = n - a["dev"].get(dev, {}).get(key, n)
+            if d > 0:
+                grew.append(f"{dev}.{key}+{d}")
+    for key, n in b["snmp"].items():
+        d = n - a["snmp"].get(key, n)
+        if d > 0:
+            grew.append(f"{key}+{d}")
+    return grew
+
+
+def stream(label, rate, phases, events):
+    """What a `mesh-netns-probe.py stream` run received, by phase. Its lines
+    come from the journal (-o short-unix) on stdin, each stamped when the
+    host had it."""
+    rate = float(rate)
+    start, seconds, lines = stream_lines(sys.stdin, label)
+    if start is None:
+        sys.exit(f"{label} never said it was streaming")
+    named = dict(e.split("=", 1) for e in events)
+    host, counters, sender = [], {}, (None, {})
+    if "wakes" in named:
+        with open(named.pop("wakes")) as f:
+            host = [tuple(float(x) for x in line.split()) for line in f if line.strip()]
+    for spec in filter(None, named.pop("counters", "").split(",")):
+        name, path = spec.split(":", 1)
+        with open(path) as f:
+            counters[name] = [json.loads(line) for line in f if line.strip()]
+    if "sender" in named:
+        with open(named.pop("sender")) as f:
+            peer = re.search(r"ACC (\S+) streaming", f.read())
+        if peer:
+            with open(f.name) as f:
+                sender = stream_lines(f, peer.group(1))[:2]
+    gaps = []
+    for t, text in lines:
+        if text.startswith("gap "):
+            first, last = (int(x) for x in text.split()[1].split("-"))
+            gaps.append((t, last - first + 1))
+
+    def late_around(t, span):
+        """The most any sleep, in either guest or on the host, overslept
+        from a second before the gap to its end."""
+        own = max((x.get("late", 0) for s, x in seconds.items() if t - span - 1 <= start + s <= t), default=0)
+        peer_start, peer_seconds = sender
+        theirs = max((x.get("late", 0) for s, x in peer_seconds.items()
+                      if peer_start is not None and t - span - 1 <= peer_start + s <= t), default=0)
+        woke = max((ms for at, ms in host if t - span - 1 <= at <= t + 1), default=0)
+        return own, theirs, woke
+
+    def guest_drops(begin, end):
+        grew = []
+        for who, (first, secs) in (("receiver", (start, seconds)), ("sender", sender)):
+            if first is None:
+                continue
+            for key in ("udperr", "ethdrop", "backlog"):
+                n = sum(x.get(key, 0) for s, x in secs.items() if begin - 1 <= first + s <= end)
+                if n:
+                    grew.append(f"{who} guest {key}+{n}")
+        return grew
+
+    def drops(begin, end):
+        grew = guest_drops(begin, end)
+        for name, samples in counters.items():
+            grew.extend(f"{name} {g}" for g in counter_deltas(samples, begin, end))
+        return "; ".join(grew) or "none"
+
+    for phase in phases:
+        name, span = phase.split("=", 1)
+        begin, end = (float(named.get(x, x)) for x in span.split("-"))
+        inside = sorted(s for s in seconds if begin <= start + s and start + s + 1 <= end)
+        got = sum(seconds[s]["received"] for s in inside)
+        expected = rate * len(inside)
+        within = [(t, n) for t, n in gaps if begin <= t <= end + 1]
+        longest = max((n for _, n in within), default=0) / rate * 1000
+        late_loss = sum(n for t, n in within if max(late_around(t, n / rate)) >= 100)
+        empty = [s for s in inside if not seconds[s]["received"]]
+        every = "yes" if inside and not empty else "no" + (f" (none in seconds {empty})" if empty else "")
+        lost = 100 * (1 - got / expected) if expected else 100
+        print(f"phase {name}: {got} of {expected:.0f} over {len(inside)} s, {lost:.1f}% lost, "
+              f"longest gap {longest:.0f} ms, {late_loss} lost in gaps with a sleep 100 ms late or more; "
+              f"every second got some: {every}")
+        print(f"phase {name} drops: {drops(begin, end)}")
+    marks = sorted((float(t), name) for name, t in named.items())
+    for t, n in gaps:
+        before = [m for m in marks if m[0] <= t]
+        since = f"{t - before[-1][0]:.1f} s after {before[-1][1]}" if before else "before any event"
+        span = n / rate
+        own, theirs, woke = late_around(t, span)
+        print(f"gap of {n} ({span * 1000:.0f} ms), seen {since}; sleeps woke up to {own} ms late here, "
+              f"{theirs} ms at the sender, {woke:.0f} ms on the host; drops: {drops(t - span - 1, t + 1)}")
+    for _, text in lines:
+        if text.startswith(("sent ", "first ")):
+            print(text)
+
+
+def wakes(path):
+    while True:
+        worst, second = 0.0, time.time() + 1
+        while time.time() < second:
+            before = time.monotonic()
+            time.sleep(0.01)
+            worst = max(worst, time.monotonic() - before - 0.01)
+        with open(path, "a") as f:
+            f.write(f"{time.time():.3f} {worst * 1000:.0f}\n")
+
+
+def snmp():
+    """IP and UDP's discards and errors, from /proc/net/snmp, and the
+    softnet backlog's drops and squeezes, summed over CPUs."""
+    wanted = {"Ip": ("InDiscards", "OutDiscards"), "Udp": ("InErrors", "RcvbufErrors", "SndbufErrors")}
+    rows = {}
+    with open("/proc/net/snmp") as f:
+        lines = f.read().splitlines()
+    for keys, values in zip(lines[::2], lines[1::2]):
+        proto = keys.split(":")[0]
+        for key, value in zip(keys.split()[1:], values.split()[1:]):
+            if key in wanted.get(proto, ()):
+                rows[f"{proto}.{key}"] = int(value)
+    with open("/proc/net/softnet_stat") as f:
+        cpus = [line.split() for line in f]
+    rows["softnet.dropped"] = sum(int(c[1], 16) for c in cpus)
+    rows["softnet.squeezed"] = sum(int(c[2], 16) for c in cpus)
+    return rows
+
+
+def counters(path):
+    keys = ("rx_dropped", "tx_dropped", "rx_errors", "tx_errors")
+    while True:
+        line = {"t": round(time.time(), 3), "dev": {}, "snmp": snmp()}
+        for dev in sorted(os.listdir("/sys/class/net")):
+            try:
+                line["dev"][dev] = {k: int(open(f"/sys/class/net/{dev}/statistics/{k}").read()) for k in keys}
+            except OSError:
+                continue
+        try:
+            out = subprocess.run(["tc", "-s", "-j", "qdisc", "show"], capture_output=True, text=True).stdout
+            for q in json.loads(out or "[]"):
+                counts = line["dev"].setdefault(q.get("dev", "?"), {})
+                counts["qdisc_drops"] = counts.get("qdisc_drops", 0) + q.get("drops", 0)
+        except (OSError, ValueError):
+            pass
+        with open(path, "a") as f:
+            f.write(json.dumps(line) + "\n")
+        time.sleep(max(0.0, 1 - (time.time() - line["t"])))
+
+
 def main():
     command, args = sys.argv[1], sys.argv[2:]
     commands = {
+        "counters": lambda: counters(*args),
+        "wakes": lambda: wakes(*args),
+        "stream": lambda: stream(args[0], args[1], args[2].split(), args[3:]),
         "units": lambda: units(args[0], args[1:]),
         "peer": lambda: peer(*args),
         "dropped": lambda: dropped(*args),

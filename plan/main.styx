@@ -4980,12 +4980,48 @@ children (
                 title "Verify DNS relays, IPv6, mesh install, old init and dual-VM WireGuard"
                 kind @test
                 deps (networks.switch-fast-routes)
+                sealed true
                 log (
                     {
                         at 2026-12-16T18:02:40.145477527Z
                         author "brendan@necessary.nu"
                         kind @decision
                         text "Scope approved by Brendan (2026-12-16). Extend the netns and confined-root acceptance coverage to exercise cases no test reaches yet: a relay found by DNS name, with TLS verified against relay_ca; IPv6 transport between hosts; `arsonist install` writing and enabling arsonist-mesh.service, arsonist-stack-network.service and the sysctl.d file; an older guest arsonist-init booting under a current host; real Firecracker VMs at both ends of a WireGuard pair, over the netlink route switching from networks.switch-fast-routes. No spec change: verifies mesh.relays, mesh.addresses, network.wireguard, network.guest and host.operations."
+                    }
+
+                    {
+                        at 2026-12-16T21:03:48.885122489Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-16T21:42:10.424005248Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Observation, not a rule breach (mesh-netns-test.sh, relay found by DNS name): when the relay's name does not resolve because the resolver resolv.conf names is unreachable, the mesh logs nothing about the relay (iroh's home_relay_status reports no last_error), and `mesh check` says only \"no relay path (no listed relay is connected)\". Meanwhile it asks that resolver about 16 times a second (956 queries in 60 s, load ~35 on 30 CPUs). It asked no other resolver: iroh's DnsResolver keeps Cloudflare, Google and Quad9 as a deferred fallback tier, but none was queried in 60 s with the configured one unreachable. Certificates from another CA (UnknownIssuer) and from relay_ca for another name (NotValidForName) are named in the log and in mesh check."
+                    }
+
+                    {
+                        at 2026-12-16T21:49:39.309454235Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Root run 1 (networks-acceptance.sh, 2026-12-16 22:45): test_wireguard's 2 FAILs, \"arson-2's blocks route to arswg0 at metric 10, ahead of arsmesh0 at 20\" and \"and arson-7's\", got `arswg0/10 arsmesh0/20`. That expectation was stale: it still wanted the metric-30 standby route to arswg0, which 3864412 removed on purpose. The expectation came from 5186c25, and the root acceptance was not rerun after 3864412. It is not a regression from efa95ef. Fixed to `^arswg0/10 arsmesh0/20 $`. In the same run, test_old_init stopped short after its refusal checks had passed: a `detail=$(ip link show <tap>)` failed under set -e because the tap was rightly absent, and that left the older init in arson-1's config. It was restored mid-run with one approved sudo cp at 22:49:18."
+                    }
+
+                    {
+                        at 2026-12-16T22:48:21.643222871Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Root runs of networks-acceptance.sh on 2026-12-16. Run 1: 250 passed, 3 failed: the stale route expectation, plus my test_old_init set -e bug. Run 2: 255 passed, 2 failed: a busybox route-MTU pattern in my test, and the VM pair's back-in-WireGuard phase at 3089/4500. Run 3: 262 passed, 0 failed. The host was clean after each run: empty snapshot diff, /etc unchanged. test_vm_pair (near on arson-1, far on arson-8, 500 datagrams/s each way): the pair returns to WireGuard 19.9-21.6 s after the unblock. That is the designed 30 s RETRY from the leave at block+1.1 s, plus the 1 s STAGGER for the greater key. Run 2 at load 34-39 lost about 5400 near->far and 3000 far->near datagrams in steady phases, with no mesh switch or path change logged. Of that loss, 2939 and 2239 respectively coincide with sleeps 100 ms late or more (guests up to 2.3 s late, host up to 2.2 s). About 1700 have no cause yet, among them 2.8 s at t=52, 8 s into WireGuard again. Run 3 at load 6-10 sampled each second every device's rx/tx dropped and errors, qdisc drops, Ip/Udp snmp errors and softnet drops in arsacc-h1 and arsacc-h8 and inside both guests. It lost nothing beyond the designed ~1.05 s switch-out gap each way. No counter grew except softnet squeezed +7, so the counters could not attribute run 2's unexplained loss. Open: capture it under heavy load."
+                    }
+
+                    {
+                        at 2026-12-16T22:48:28.932169267Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }

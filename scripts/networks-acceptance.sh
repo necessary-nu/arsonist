@@ -1,28 +1,33 @@
 #!/usr/bin/env bash
 # End-to-end acceptance of stack networks across simulated hosts, NATs and
-# a relay: one host, arson-1, is real, with the generated
-# arsonist-stack-network.service and arsonist-mesh.service and stack units
-# booting Firecracker VMs, all under systemd; the others run `arsonist mesh
-# run` as processes with stand-ins for their members, as
-# mesh-netns-test.sh's hosts do. The relay is an iroh relay built from the
-# iroh fork arsonist pins (networks-acceptance-relay.sh), its TLS
-# certificate issued by an OpenBao dev server's PKI engine. Run it as root
-# on a Linux host with /dev/kvm, from a checkout, with arsonist, a static
-# arsonist-init and the relay built:
+# a relay: one host, arson-1, is real, with the units `arsonist install`
+# writes and enables, arsonist-stack-network.service and
+# arsonist-mesh.service among them, and stack units booting Firecracker
+# VMs, all under systemd; the others run `arsonist mesh run` as processes
+# with stand-ins for their members, as mesh-netns-test.sh's hosts do, but
+# for arson-8, whose stack units boot Firecracker VMs under systemd as
+# arson-1's do. The relay is an iroh relay built from the iroh fork
+# arsonist pins (networks-acceptance-relay.sh), its TLS certificate issued
+# by an OpenBao dev server's PKI engine. Run it as root on a Linux host
+# with /dev/kvm, from a checkout, with arsonist, a static arsonist-init
+# and the relay built:
 #
 #   cargo build --release -p arsonist
 #   cargo build --release -p arsonist-init --target x86_64-unknown-linux-musl
 #   scripts/networks-acceptance-relay.sh                  (as yourself)
 #   sudo scripts/networks-acceptance.sh [--keep] [--arsonist PATH] [--init PATH]
-#                                       [--relay PATH] [PHASE...]
+#                                       [--relay PATH] [--old-init PATH] [PHASE...]
 #
 # PHASE is setup, test or cleanup; all three by default, cleanup also when
 # a phase fails unless --keep is given. ACC_TESTS names the tests to run,
-# in order (see its default at the end); test_wireguard_throughput only
-# takes figures: from a VM on arson-1 both ways, in ACC_ROUNDS (2) rounds
+# in order (see its default at the end), some of them in
+# networks-acceptance-real.sh, which this sources. test_wireguard_throughput
+# only takes figures: from a VM on arson-1 both ways, in ACC_ROUNDS (2) rounds
 # alternating WireGuard and the carriage, and between process hosts with
 # members at their network's MTU and at 1500 bytes. ACC_SAVE names a
-# directory to copy the logs and results to.
+# directory to copy the logs and results to. --old-init names a static
+# arsonist-init of an earlier arsonist, which test_old_init boots a unit
+# with; without it, that test is skipped.
 #
 # Everything runs in network namespaces named arsacc-*, and nothing in the
 # host's own: no interface, route, nft rule or sysctl there changes.
@@ -35,6 +40,7 @@
 #   arsacc-h1     arson-1, the real host: eth0 11.1.0.1/24 on the LAN
 #   arsacc-h2     arson-2: eth0 11.1.0.2/24 on the LAN; members u2 and v2
 #   arsacc-h7     arson-7: eth0 11.1.0.7/24 on the LAN; member u7
+#   arsacc-h8     arson-8: eth0 11.1.0.8/24 on the LAN; its member is a VM
 #   arsacc-relay  the relay, https://12.0.0.10 (443/tcp, 80/tcp, 7842/udp)
 #   arsacc-bao    the OpenBao dev server, on its own loopback alone
 #   arsacc-natN   for N 3 to 6, a NAT router: wan 13.0.N.2/24 public,
@@ -55,24 +61,32 @@
 #   sym     10.82.0.0/24 direct  arson-5 .80/28, arson-6 .96/28
 #   symany  10.83.0.0/24 any     arson-5 .80/28, arson-6 .96/28
 #   lan     10.84.0.0/24 any     arson-1 .0/28, arson-2 .16/28, arson-7 .112/28
+#   duo     10.85.0.0/24 direct  arson-1 .0/28, arson-8 .128/28
 #
 # Every host lists the relay with relay_ca the OpenBao CA. Only the LAN's
 # hosts list each other's addresses; the NATed hosts meet the others
-# through the relay alone. On the LAN, arson-1's pairs with arson-2 and
-# arson-7 carry more than 1472 bytes and move into kernel WireGuard; its
-# pairs through the 1500-byte router stay on the iroh carriage.
+# through the relay alone. On the LAN, arson-1's pairs with arson-2,
+# arson-7 and arson-8 carry more than 1472 bytes and move into kernel
+# WireGuard; its pairs through the 1500-byte router stay on the iroh
+# carriage.
 #
 # systemd: one systemd serves every simulated host, so arson-1 alone is
-# real. Its units, those `arsonist install --print` and `stack up` write,
-# go to /run/systemd/system, never /etc: `stack up` and `stack down` run
-# in a mount namespace of their own with /run/systemd/system bound over
-# /etc/systemd/system, and a systemctl that enables and disables with
+# real. Its units, those `arsonist install` and `stack up` write, go to
+# /run/systemd/system, never /etc, and the mesh's sysctl.d file to
+# ACC_ROOT/sysctl.d: `install`, `stack up` and `stack down` run in a mount
+# namespace of their own with /run/systemd/system bound over
+# /etc/systemd/system (and for install, ACC_ROOT/sysctl.d over
+# /etc/sysctl.d), and a systemctl that enables and disables with
 # --runtime. Drop-ins in /run/systemd/system give arsonist-mesh.service,
-# arsonist-stack-network.service and arsonist-stack@.service
+# arsonist-stack-network.service, arsonist-network.service,
+# arsonist-images.service, arsonist@.service and arsonist-stack@.service
 # NetworkNamespacePath=/run/netns/arsacc-h1 and refuse to start anywhere
-# else. Images are pulled from the host's namespace, since nothing in the
-# namespaces reaches the internet, then `stack up` inside finds them
-# converted, as stack-acceptance.sh does.
+# else; they are loaded before install starts anything. arson-8's `stack up` writes its unit files to a directory of
+# ACC_ROOT that systemd never reads, and its units run from arson-1's
+# template with a drop-in of their own that puts them in arsacc-h8 with
+# arson-8's configuration. Images are pulled from the host's namespace,
+# since nothing in the namespaces reaches the internet, then `stack up`
+# inside finds them converted, as stack-acceptance.sh does.
 #
 # State, configuration, binaries, keys, certificates and logs live under
 # ACC_ROOT (/var/tmp/arsonist-acc-net). Setup takes a snapshot of the host
@@ -89,6 +103,7 @@ keep=0
 arsonist_src=
 init_src=
 relay_src=
+old_init_src=
 phases=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -96,8 +111,9 @@ while [ $# -gt 0 ]; do
     --arsonist) arsonist_src=$2; shift ;;
     --init) init_src=$2; shift ;;
     --relay) relay_src=$2; shift ;;
+    --old-init) old_init_src=$2; shift ;;
     setup | test | cleanup) phases+=("$1") ;;
-    *) echo "usage: $0 [--keep] [--arsonist PATH] [--init PATH] [--relay PATH] [setup|test|cleanup]..." >&2; exit 2 ;;
+    *) echo "usage: $0 [--keep] [--arsonist PATH] [--init PATH] [--relay PATH] [--old-init PATH] [setup|test|cleanup]..." >&2; exit 2 ;;
     esac
     shift
 done
@@ -112,8 +128,15 @@ pki=$ACC_ROOT/pki
 shim=$ACC_ROOT/shim
 unitdir=/run/systemd/system
 dropin=arsacc-netns.conf
-systemd_units=(arsonist-mesh.service arsonist-stack-network.service arsonist-stack@.service)
-namespaces=(inet lan relay bao h1 h2 h3 h4 h5 h6 h7 nat3 nat4 nat5 nat6 u2 v2 u3 u4 u5 u6 u7)
+systemd_units=(arsonist-mesh.service arsonist-stack-network.service arsonist-network.service
+    arsonist-images.service arsonist@.service arsonist-stack@.service)
+# What `arsonist install` writes, and arson-8's units' own drop-in, which
+# sorts after the template's and stack up's.
+installed_units=(arsonist-network.service arsonist@.service arsonist-images.service arsonist-images.timer
+    arsonist-stack-network.service arsonist-mesh.service)
+h8_dropin=zz-arsacc-h8.conf
+sysctl_dir=$ACC_ROOT/sysctl.d
+namespaces=(inet lan relay bao h1 h2 h3 h4 h5 h6 h7 h8 nat3 nat4 nat5 nat6 u2 v2 u3 u4 u5 u6 u7)
 probe=$here/mesh-netns-probe.py
 
 # As stack-acceptance.sh pins them.
@@ -152,6 +175,41 @@ h1_stack() {
     h1 unshare --mount --propagation private -- sh -c \
         'mount --bind /run/systemd/system /etc/systemd/system && exec "$@"' sh \
         env PATH="$shim:$PATH" "$bin" --config "$(conf 1)" stack "$@"
+}
+# h8_stack ARG...: `arsonist stack ARG...` on arson-8, whose unit files land
+# in ACC_ROOT/h8/units, which systemd never reads: the template there would
+# replace arson-1's. Its units run from arson-1's template, with h8_dropin.
+h8_stack() {
+    mkdir -p "$ACC_ROOT/h8/units"
+    nsenter --net=/run/netns/arsacc-h8 -- unshare --mount --propagation private -- sh -c \
+        'mount --bind "$0" /etc/systemd/system && exec "$@"' "$ACC_ROOT/h8/units" \
+        env PATH="$shim:$PATH" "$bin" --config "$(conf 8)" stack "$@"
+}
+# h8_units STACK UNIT...: arson-8's units of STACK, as systemd runs them: in
+# arsacc-h8, refusing to start anywhere else, with arson-8's configuration,
+# and with the drop-in its `stack up` wrote, once there is one.
+h8_units() {
+    local stack=$1 unit dir
+    shift
+    for unit in "$@"; do
+        dir=$unitdir/arsonist-stack@$stack:$unit.service.d
+        mkdir -p "$dir"
+        cat >"$dir/$h8_dropin" <<EOF
+# Written by scripts/networks-acceptance.sh, which removes it: arson-8's
+# unit runs in its network namespace, with its configuration, and nowhere
+# else.
+[Service]
+NetworkNamespacePath=/run/netns/arsacc-h8
+ExecStartPre=
+ExecStartPre=/bin/sh -c 'test "\$\$(stat -L -c %%i /proc/self/ns/net)" = "\$\$(stat -L -c %%i /run/netns/arsacc-h8)"'
+ExecStart=
+ExecStart=$bin --config $(conf 8) stack run %i
+EOF
+        if [ -f "$ACC_ROOT/h8/units/arsonist-stack@$stack:$unit.service.d/stack.conf" ]; then
+            cp "$ACC_ROOT/h8/units/arsonist-stack@$stack:$unit.service.d/stack.conf" "$dir/"
+        fi
+    done
+    systemctl daemon-reload
 }
 # Pulls reach the registries from the host's own namespace.
 ars_pull() { "$bin" --config "$(conf 1)" "$@"; }
@@ -284,6 +342,9 @@ install_binaries() {
     mkdir -p "$ACC_ROOT/bin" "$ACC_ROOT/download"
     install -m 0755 "$src" "$bin"
     install -m 0755 "$init" "$ACC_ROOT/bin/arsonist-init"
+    if [ -n "$old_init_src" ]; then
+        install -m 0755 "$old_init_src" "$ACC_ROOT/bin/arsonist-init-old"
+    fi
     install -m 0755 "$relay" "$ACC_ROOT/bin/iroh-relay"
     cp "$(dirname "$relay")/iroh-relay.rev" "$ACC_ROOT/bin/iroh-relay.rev" 2>/dev/null || true
     version=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' "$repo/src/firecracker.rs")
@@ -363,7 +424,7 @@ setup_namespaces() {
     forwarding lan
     # The LAN, jumbo-framed, and its router's narrower way out.
     ip -n arsacc-lan link add br0 type bridge
-    for n in 1 2 7; do
+    for n in 1 2 7 8; do
         veth lan "p$n" - "h$n" eth0 "11.1.0.$n/24" "$LAN_MTU"
         ip -n arsacc-lan link set "p$n" master br0
     done
@@ -373,7 +434,7 @@ setup_namespaces() {
     veth inet lan 11.0.10.1/30 lan wan 11.0.10.2/30
     ip -n arsacc-lan route add default via 11.0.10.1
     ip -n arsacc-inet route add 11.1.0.0/24 via 11.0.10.2
-    for n in 1 2 7; do ip -n "arsacc-h$n" route add default via 11.1.0.254; done
+    for n in 1 2 7 8; do ip -n "arsacc-h$n" route add default via 11.1.0.254; done
     veth inet relay 12.0.0.1/24 relay eth0 "$RELAY/24"
     ip -n arsacc-relay route add default via 12.0.0.1
     nat 3 masquerade
@@ -512,7 +573,7 @@ relay_stop() {
 id_of() { cat "$ACC_ROOT/h$1/id"; }
 make_keys() {
     local n
-    for n in 1 2 3 4 5 6 7 2x; do
+    for n in 1 2 3 4 5 6 7 8 2x; do
         mkdir -p "$ACC_ROOT/h$n/state"
         printf 'state_dir = "%s"\n[stacks]\nkernel = "example.org/kernel@%s"\n[mesh]\nname = "arson-0"\nkey_file = "%s"\n' \
             "$ACC_ROOT/h$n/state" "$FAKE_DIGEST" "$ACC_ROOT/h$n/mesh.key" >"$ACC_ROOT/h$n/init.toml"
@@ -531,6 +592,7 @@ networks_config() {
         sym) printf '\n[networks.sym]\nsubnet = "10.82.0.0/24"\ntransport = "direct"\nhosts = { arson-5 = "10.82.0.80/28", arson-6 = "10.82.0.96/28" }\n' ;;
         symany) printf '\n[networks.symany]\nsubnet = "10.83.0.0/24"\ntransport = "any"\nhosts = { arson-5 = "10.83.0.80/28", arson-6 = "10.83.0.96/28" }\n' ;;
         lan) printf '\n[networks.lan]\nsubnet = "10.84.0.0/24"\ntransport = "any"\nhosts = { arson-1 = "10.84.0.0/28", arson-2 = "10.84.0.16/28", arson-7 = "10.84.0.112/28" }\n' ;;
+        duo) printf '\n[networks.duo]\nsubnet = "10.85.0.0/24"\ntransport = "direct"\nhosts = { arson-1 = "10.85.0.0/28", arson-8 = "10.85.0.128/28" }\n' ;;
         esac
     done
 }
@@ -558,7 +620,7 @@ $(for p in $peers; do echo "arson-$p = \"$(id_of "$p")\""; done)
 [mesh.addresses]
 $addresses
 EOF
-    if [ "$n" = 1 ]; then
+    if [ "$n" = 1 ] || [ "$n" = 8 ]; then
         cat <<EOF
 
 [firecracker]
@@ -574,6 +636,21 @@ auth_file = "$ACC_ROOT/auth.json"
 [stacks]
 kernel = "$KERNEL"
 subnet = "172.31.0.0/24"
+EOF
+    fi
+    if [ "$n" = 8 ]; then
+        # Units of other uids than arson-1's, which runs on the same machine.
+        cat <<EOF
+uid_base = 801000
+
+[stacks.grants.far]
+paths = ["$stackdir"]
+networks = ["duo"]
+vcpus = 2
+memory = "1G"
+EOF
+    elif [ "$n" = 1 ]; then
+        cat <<EOF
 
 [stacks.grants.acc]
 paths = ["$stackdir"]
@@ -588,6 +665,18 @@ egress = true
 publish = ["8080/tcp"]
 vcpus = 5
 memory = "1280M"
+
+[stacks.grants.near]
+paths = ["$stackdir"]
+networks = ["duo"]
+vcpus = 2
+memory = "1G"
+
+[stacks.grants.old]
+paths = ["$stackdir"]
+networks = ["fdb"]
+vcpus = 2
+memory = "1G"
 EOF
     else
         printf '\n[stacks]\nkernel = "example.org/kernel@%s"\nsubnet = "172.31.0.0/24"\n' "$FAKE_DIGEST"
@@ -596,8 +685,9 @@ EOF
     networks_config $networks
 }
 write_configs() {
-    host_config 1 1 "2 3 4 7" 'arson-2 = ["11.1.0.2:7843"]
-arson-7 = ["11.1.0.7:7843"]' "fdb eim lan" >"$(conf 1)"
+    host_config 1 1 "2 3 4 7 8" 'arson-2 = ["11.1.0.2:7843"]
+arson-7 = ["11.1.0.7:7843"]
+arson-8 = ["11.1.0.8:7843"]' "fdb eim lan duo" >"$(conf 1)"
     host_config 2 2 "1 7" 'arson-1 = ["11.1.0.1:7843"]
 arson-7 = ["11.1.0.7:7843"]' "fdb lan" >"$(conf 2)"
     host_config 3 3 "1 4" "" eim >"$(conf 3)"
@@ -606,6 +696,7 @@ arson-7 = ["11.1.0.7:7843"]' "fdb lan" >"$(conf 2)"
     host_config 6 6 "5" "" "sym symany" >"$(conf 6)"
     host_config 7 7 "1 2" 'arson-1 = ["11.1.0.1:7843"]
 arson-2 = ["11.1.0.2:7843"]' lan >"$(conf 7)"
+    host_config 8 8 "1" 'arson-1 = ["11.1.0.1:7843"]' duo >"$(conf 8)"
     # Another key at arson-2's address, for mesh check's TLS failure.
     host_config 2 2x "1 7" 'arson-1 = ["11.1.0.1:7843"]' "fdb lan" >"$ACC_ROOT/h2x/config.toml"
 }
@@ -657,17 +748,19 @@ register_nat_hosts() {
 
 setup_process_hosts() {
     local n
-    for n in 2 3 4 5 6 7; do
+    for n in 2 3 4 5 6 7 8; do
         ars "$n" network up >/dev/null
         ars "$n" stack network up >/dev/null
     done
     register_nat_hosts
-    for n in 2 3 4 5 6 7; do start_mesh "$n"; done
+    for n in 2 3 4 5 6 7 8; do start_mesh "$n"; done
 }
 
-# The real host's units, as the code writes them, and what confines them.
-write_units() {
-    mkdir -p "$shim" "$work/units"
+# The real host's units, as `arsonist install` writes, enables and starts
+# them, and what confines them: the drop-ins first, so that every unit
+# install starts runs in arsacc-h1 alone.
+install_units() {
+    mkdir -p "$shim" "$work/units" "$sysctl_dir"
     cat >"$shim/systemctl" <<EOF
 #!/bin/sh
 # Written by scripts/networks-acceptance.sh: arsonist's stack units are
@@ -678,9 +771,6 @@ esac
 exec $(command -v systemctl) "\$@"
 EOF
     chmod 0755 "$shim/systemctl"
-    "$bin" --config "$(conf 1)" install --print >"$work/units/install-print.txt"
-    helper units "$work/units" arsonist-mesh.service arsonist-stack-network.service <"$work/units/install-print.txt"
-    install -m 0644 "$work/units/arsonist-mesh.service" "$work/units/arsonist-stack-network.service" "$unitdir/"
     local u
     for u in "${systemd_units[@]}"; do
         mkdir -p "$unitdir/$u.d"
@@ -693,6 +783,12 @@ ExecStartPre=/bin/sh -c 'test "\$\$(stat -L -c %%i /proc/self/ns/net)" = "\$\$(s
 EOF
     done
     systemctl daemon-reload
+    now >"$work/unit.since"
+    log "arsonist install on arson-1"
+    h1 unshare --mount --propagation private -- sh -c \
+        'mount --bind /run/systemd/system /etc/systemd/system && mount --bind "$0" /etc/sysctl.d && exec "$@"' \
+        "$sysctl_dir" env PATH="$shim:$PATH" "$bin" --config "$(conf 1)" install 2>&1 | tee "$work/install.log"
+    "$bin" --config "$(conf 1)" install --print >"$work/units/install-print.txt"
 }
 
 pull_images() {
@@ -709,8 +805,15 @@ phase_setup() {
         command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 1; }
     done
     if [ -e "$ACC_ROOT" ] || ip netns list | grep -q '^arsacc-' ||
-        ls "$unitdir"/arsonist-* >/dev/null 2>&1; then
+        compgen -G "$unitdir/arsonist[-@]*" >/dev/null || compgen -G "$unitdir/*.wants/arsonist[-@]*" >/dev/null; then
         echo "$ACC_ROOT, arsacc-* namespaces or arsonist units in $unitdir exist already; run cleanup first" >&2
+        exit 1
+    fi
+    # install starts the units it writes by name, and would start one of
+    # the host's own in /etc, which comes before /run, instead.
+    if compgen -G "/etc/systemd/system/arsonist[-@]*" >/dev/null ||
+        compgen -G "/etc/systemd/system/*.wants/arsonist[-@]*" >/dev/null; then
+        echo "this host has arsonist units of its own in /etc/systemd/system; run this elsewhere" >&2
         exit 1
     fi
     local before
@@ -726,9 +829,8 @@ phase_setup() {
     write_configs
     setup_standins
     setup_process_hosts
-    h1 "$bin" --config "$(conf 1)" network up
-    write_units
     pull_images
+    install_units
 }
 
 test_versions() {
@@ -736,6 +838,9 @@ test_versions() {
     {
         echo "arsonist: $("$bin" --version) ($(sha256sum "$bin" | cut -c1-16))"
         echo "arsonist-init: $("$ACC_ROOT/bin/arsonist-init" --version 2>&1 | head -1) ($(sha256sum "$ACC_ROOT/bin/arsonist-init" | cut -c1-16))"
+        if [ -x "$ACC_ROOT/bin/arsonist-init-old" ]; then
+            echo "the older arsonist-init: $(sha256sum "$ACC_ROOT/bin/arsonist-init-old" | cut -c1-16)"
+        fi
         echo "firecracker: $("$ACC_ROOT/bin/firecracker" --version | head -1)"
         echo "iroh-relay: $("$ACC_ROOT/bin/iroh-relay" --version), necessary-nu/iroh $(cat "$ACC_ROOT/bin/iroh-relay.rev" 2>/dev/null || echo '?')"
         echo "openbao: $("$ACC_ROOT/bin/bao" version | head -1); $(cat "$ACC_ROOT/download/openbao.verified")"
@@ -745,6 +850,7 @@ test_versions() {
         echo "nft: $(nft --version)"
     } | tee "$work/versions.txt"
 }
+
 
 caps() { awk '/^Cap(Prm|Eff|Bnd|Amb):/ {printf "%s%s ", $1, $2}' "/proc/$1/status"; }
 same_netns() { [ "$(stat -L -c %i "/proc/$1/ns/net")" = "$(stat -L -c %i /run/netns/arsacc-h1)" ]; }
@@ -758,7 +864,8 @@ routes1() { ns h1 ip -4 route show dev arsmesh0 | awk '{print $1}' | sort | tr '
 # [spec:ars:req:network.throughput/test]
 test_unit() {
     log "arsonist-mesh.service on arson-1, under systemd with its own hardening"
-    now >"$work/unit.since"
+    # Setup's install started it, and its journal counts from then.
+    [ -s "$work/unit.since" ] || now >"$work/unit.since"
     systemctl start arsonist-mesh.service
     soon "arsonist-mesh.service is active" 30 active arsonist-mesh.service
     check "and arsonist-stack-network.service, which it requires" active arsonist-stack-network.service
@@ -800,7 +907,7 @@ test_unit() {
         "tx-checksumming: on .*tcp-segmentation-offload: on .*tx-udp-segmentation: on" \
         sh -c "ip netns exec arsacc-h1 ethtool -k arsmesh0 | grep -E '^(tcp-segmentation-offload|tx-udp-segmentation|tx-checksumming):' | tr -s '\n ' ' '"
     expect "and IPv6 off on it, written in /proc/sys" "^1$" ns h1 cat /proc/sys/net/ipv6/conf/arsmesh0/disable_ipv6
-    expect "it routed the other hosts' blocks into arsmesh0 with ip" "^10.77.0.16/28 10.81.0.48/28 10.81.0.64/28 10.84.0.112/28 10.84.0.16/28 $" routes1
+    expect "it routed the other hosts' blocks into arsmesh0 with ip" "^10.77.0.16/28 10.81.0.48/28 10.81.0.64/28 10.84.0.112/28 10.84.0.16/28 10.85.0.128/28 $" routes1
     soon "it connected to arson-2 over the LAN, directly" 30 path_is 1 arson-2 direct
     expect "at the address it lists" '^"11.1.0.2:7843"$' field 1 arson-2 remote
     expect "its status file is root's alone" "^-rw------- 1 0 0 " ls -ln "$(status_file 1)"
@@ -817,7 +924,7 @@ test_unit() {
     soon "after SIGKILL, systemd starts it again (Restart=on-failure, RestartSec=5)" 30 restarted "$n"
     finding "the mesh ran again $((SECONDS - t0)) s after the SIGKILL, as run $(($(restarts) + 1)), pid $(mesh_pid) (was $pid)"
     soon "with arsmesh0 back" 20 ns h1 ip link show arsmesh0
-    expect "and its routes" "^10.77.0.16/28 10.81.0.48/28 10.81.0.64/28 10.84.0.112/28 10.84.0.16/28 $" routes1
+    expect "and its routes" "^10.77.0.16/28 10.81.0.48/28 10.81.0.64/28 10.84.0.112/28 10.84.0.16/28 10.85.0.128/28 $" routes1
     soon "the new run connected to arson-2 again" 30 sh -c \
         "journalctl --no-pager -q -o cat _PID=$(mesh_pid) | grep -qE '(connected to|accepted) arson-2 over direct'"
     mesh_pid >"$work/mesh1.pid"
@@ -950,6 +1057,7 @@ test_vms() {
         "^arson-2 [0-9a-f]{10}: connected, direct 11\.1\.0\.2:7843, rtt" status_of 1 arson-2
     status_of 1 arson-2 | sed 's/^/INFO  h1 mesh status| /' | tee -a "$results"
 }
+
 
 # [spec:ars:req:mesh.check/test]
 # [spec:ars:req:mesh.status/test]
@@ -1283,8 +1391,8 @@ test_wireguard() {
     expect "arson-7's too" "WireGuard carries arson-7's blocks over 11\.1\.0\.7:7844" mesh_log 1
     expect "the path to arson-2 is direct and carries more than 1472 bytes" '^"direct" [2-9][0-9]{3}$' peer_path_mtu 1 arson-2
     expect "arson-2's blocks route to arswg0 at metric 10, ahead of arsmesh0 at 20" \
-        "^arswg0/10 arsmesh0/20 arswg0/30 $" routes_to 1 10.84.0.16/28
-    expect "and arson-7's" "^arswg0/10 arsmesh0/20 arswg0/30 $" routes_to 1 10.84.0.112/28
+        "^arswg0/10 arsmesh0/20 $" routes_to 1 10.84.0.16/28
+    expect "and arson-7's" "^arswg0/10 arsmesh0/20 $" routes_to 1 10.84.0.112/28
     expect "its pair with arson-3, over the router's 1500-byte link, stays on the carriage" \
         '^"carriage"$' field 1 arson-3 link
     expect "on a direct path that carries no more than 1472 bytes" '^"direct" 1[0-4][0-9]{2}$' peer_path_mtu 1 arson-3
@@ -1355,226 +1463,6 @@ test_wireguard() {
     soon "started again, it replaced it and is back in WireGuard with arson-1" 90 link_is 1 arson-7 wireguard
 }
 
-# unit_tap UNIT: the tap of stack wg's UNIT on arson-1.
-unit_tap() {
-    python3 -I -c 'import json,sys; print("arsvc%d" % json.load(open(sys.argv[1]))["stacks"]["wg"][sys.argv[2]])' \
-        "$(state 1)/stacks/addresses.json" "$1"
-}
-# wg_address NETWORK UNIT: the address stack wg's UNIT holds on NETWORK, or
-# its stack address with NETWORK "-".
-wg_address() {
-    python3 -I -c '
-import ipaddress, json, sys
-d = json.load(open(sys.argv[1]))
-if sys.argv[2] == "-":
-    print(ipaddress.ip_address("172.31.0.0") + 4 * d["stacks"]["wg"][sys.argv[3]] + 2)
-else:
-    print(d["members"][sys.argv[2]][sys.argv[3]]["address"])' "$(state 1)/stacks/addresses.json" "$1" "$2"
-}
-# capture NAME NS DEVICE COUNT FILTER: tcpdump on DEVICE in arsacc-NS of
-# the first COUNT packets FILTER matches, in the background, into
-# $work/NAME.tcpdump; captured NAME waits for it to have them.
-capture() {
-    ip netns exec "arsacc-$2" timeout 300 tcpdump -i "$3" -nn -l -v -c "$4" "$5" \
-        >"$work/$1.tcpdump" 2>"$work/$1.tcpdump.err" &
-    echo $! >"$work/$1.tcpdump.pid"
-    wait_until 10 grep -q 'listening on' "$work/$1.tcpdump.err"
-}
-captured() {
-    wait_until 30 sh -c "! kill -0 $(cat "$work/$1.tcpdump.pid") 2>/dev/null" || kill "$(cat "$work/$1.tcpdump.pid")" 2>/dev/null || true
-    tr '\n' ' ' <"$work/$1.tcpdump" | sed 's/ \([0-9][0-9]:[0-9][0-9]:\)/\n\1/g'
-    echo
-}
-# run_send PROTO TARGET PORT SIZE TAG [OPTION...]: the plan directive that
-# sends a SIZE-byte message tagged TAG to TARGET.
-run_send() {
-    local proto=$1 target=$2 port=$3 size=$4 tag=$5
-    shift 5
-    echo "run python3 /acc/mesh-netns-probe.py send $proto $target $port --size $size --tag $tag --timeout 5 $*"
-}
-# sent TAG: what the send tagged TAG got back, in a plan's output.
-sent() { grep -E -- "--tag $1 " | sed 's/.*=> //' | head -1; }
-
-# A member on a host whose network MTU exceeds a tap's (arson-1's, on the
-# 9000-byte LAN): its tap and eth0 carry the network's MTU, every other
-# route in it keeps 1500, the stack firewall's MSS clamp lets TCP over
-# WireGuard use the network's segments, and what does not cross a network
-# (egress, a published port, a stack link) still sees 1500 bytes.
-# [spec:ars:req:network.guest+1/test]
-test_jumbo_members() {
-    log "members on a host with a 9000-byte uplink: their taps and eth0 at the network's MTU"
-    wg_stack_up
-    soon "arson-1's pair with arson-2 is in WireGuard" 90 link_is 1 arson-2 wireguard
-    soon "and its pair with arson-3, over a 1500-byte path, is direct" 90 path_is 1 arson-3 direct
-    local jumbo=$((LAN_MTU - 86)) bulk_lan bulk_eim bulk_stack plain_stack peer_lan gateway out out_peer out_plain tap
-    bulk_lan=$(wg_address lan bulk)
-    bulk_eim=$(wg_address eim bulk)
-    bulk_stack=$(wg_address - bulk)
-    gateway=$(python3 -I -c 'import ipaddress, sys; print(ipaddress.ip_address(sys.argv[1]) - 1)' "$bulk_stack")
-    plain_stack=$(wg_address - plain)
-    peer_lan=$(wg_address lan peer)
-    tap=$(unit_tap bulk)
-    expect "bulk's tap carries lan's MTU" " mtu $jumbo " ns h1 ip link show "$tap"
-    expect "and so does peer's, another member of lan" " mtu $jumbo " ns h1 ip link show "$(unit_tap peer)"
-    expect "plain's, which joins no network, keeps 1500" " mtu 1500 " ns h1 ip link show "$(unit_tap plain)"
-
-    capture syn-wg h1 arswg0 2 "tcp[tcpflags] & tcp-syn != 0 and host 10.84.0.18"
-    capture egress h1 eth0 5 "host 12.0.0.1 and (udp or tcp[tcpflags] & tcp-syn != 0)"
-    out=$(bulk "run python3 /acc/link.py" "path 12.0.0.1" "path $gateway" "path plain" "path u2.arson-2" "path peer.arson-1" \
-        "$(run_send tcp u2.arson-2 4500 8000 wg)" \
-        "$(run_send tcp peer.arson-1 4500 8000 same-host)" \
-        "run python3 /acc/mesh-netns-probe.py bulk peer.arson-1 5202 --seconds 5 --tcp-info" \
-        "$(run_send tcp plain 4600 4000 plain)" \
-        "$(run_send tcp 12.0.0.1 7777 4000 egress)" \
-        "$(run_send udp 12.0.0.1 7777 4000 fragmented --no-df)" \
-        "$(run_send udp 12.0.0.1 7777 4000 unfragmented --df)" \
-        "run python3 /acc/mesh-netns-probe.py bulk 12.0.0.1 7778 --seconds 3 --tcp-info" \
-        "$(run_send tcp u3.arson-3 4500 4000 mixed)" \
-        "run python3 /acc/mesh-netns-probe.py bulk u3.arson-3 5202 --seconds 5 --tcp-info")
-    echo "$out" >"$work/jumbo-bulk.log"
-    expect "bulk's eth0 carries lan's MTU" "RUN python3 /acc/link.py => 0 eth0 mtu $jumbo " echo "$out"
-    expect "its default route keeps 1500: it sends to the internet at 1500" \
-        "PATH 12\.0\.0\.1 src=$bulk_stack mtu=1500$" echo "$out"
-    expect "and so does its link's own route, to its tap's address" "PATH $gateway src=$bulk_stack mtu=1500$" echo "$out"
-    expect "and to plain, in its stack, at 1500" "PATH plain src=$bulk_stack mtu=1500$" echo "$out"
-    expect "but to u2.arson-2 at lan's MTU" "PATH u2\.arson-2 src=$bulk_lan mtu=$jumbo$" echo "$out"
-    expect "and to peer.arson-1 on the same host" "PATH peer\.arson-1 src=$bulk_lan mtu=$jumbo$" echo "$out"
-    finding "bulk's virtio-net device: $(grep -o 'virtio-net [A-Z0-9_ ]*' <<<"$out" | head -1)"
-
-    expect "an 8000-byte TCP message from bulk to u2.arson-2, in WireGuard" "^0 u2 saw $bulk_lan$" sent wg <<<"$out"
-    captured syn-wg | sed 's/^/INFO  syn on arswg0| /' | tee -a "$results"
-    expect "bulk's SYN to u2.arson-2 leaves arswg0 with MSS $((jumbo - 40)): the MSS clamp, which takes the tap's MTU too, lets lan's through" \
-        "$bulk_lan\.[0-9]+ > 10\.84\.0\.18\.[0-9]+: Flags \[S\], .*mss $((jumbo - 40))," captured syn-wg
-    expect "u2's answer comes back over arswg0 with the same" \
-        "10\.84\.0\.18\.[0-9]+ > $bulk_lan\.[0-9]+: Flags \[S\.\], .*mss $((jumbo - 40))," captured syn-wg
-    expect "u2.arson-2 reaches bulk with an 8000-byte message" "^bulk saw 10.84.0.18$" \
-        send u2 tcp "$bulk_lan" 4500 --size 8000 --timeout 5
-
-    expect "same host: an 8000-byte message from bulk to peer.arson-1, routed tap to tap" \
-        "^0 peer saw $bulk_lan$" sent same-host <<<"$out"
-    expect "and bulk TCP between them at lan's segment size" \
-        "bulk peer\.arson-1 5202 --seconds 5 --tcp-info => 0 [0-9.]+ mss $((jumbo - 52)) pmtu $jumbo$" echo "$out"
-    finding "bulk TCP from bulk to peer.arson-1, both on arson-1: $(grep 'bulk peer.arson-1 5202' <<<"$out" | sed 's/.*=> 0 //') (Gbit/s)"
-    out_peer=$(printf '%s\n' "run sh /acc/serve.sh peer tcp:4500 sink:5202" \
-        "$(run_send tcp bulk.arson-1 4500 8000 from-peer)" | restart_with peer)
-    expect "and from peer.arson-1 to bulk" "^0 bulk saw $peer_lan$" sent from-peer <<<"$out_peer"
-
-    expect "bulk to plain, which joins no network, over their stack link" "^0 plain saw $bulk_stack$" \
-        sent plain <<<"$out"
-    out_plain=$(printf '%s\n' "run sh /acc/serve.sh plain tcp:4600" "path bulk" \
-        "$(run_send tcp bulk 4600 4000 from-plain)" \
-        "run python3 /acc/mesh-netns-probe.py bulk bulk 5203 --seconds 3 --tcp-info" | restart_with plain)
-    expect "plain to bulk over their link, at 1500" "PATH bulk src=$plain_stack mtu=1500$" echo "$out_plain"
-    expect "a 4000-byte message" "^0 bulk saw $plain_stack$" sent from-plain <<<"$out_plain"
-    expect "and bulk TCP at a 1500-byte segment size" \
-        "bulk bulk 5203 --seconds 3 --tcp-info => 0 [0-9.]+ mss 1448 pmtu 1500$" echo "$out_plain"
-
-    captured egress | sed 's/^/INFO  egress on arson-1'"'"'s eth0| /' | tee -a "$results"
-    expect "egress: a 4000-byte TCP message from bulk to 12.0.0.1, translated to arson-1's address" \
-        "^0 inet saw 11\.1\.0\.1$" sent egress <<<"$out"
-    expect "its SYN leaves arson-1's uplink with MSS 1460" \
-        "11\.1\.0\.1\.[0-9]+ > 12\.0\.0\.1\.7777: Flags \[S\], .*mss 1460," captured egress
-    # The server's answer to a datagram leaves from its address toward the
-    # LAN, not 12.0.0.1, so arson-1 does not take it for a reply; the
-    # server's log says what arrived.
-    expect "a 4000-byte datagram without DF reaches 12.0.0.1 whole, fragmented in the guest" \
-        "^inet udp 7777 from 11\.1\.0\.1 len 4000 tag fragmented$" cat "$work/inet.log"
-    expect "in 1500-byte fragments" "flags \[\+\], proto UDP \(17\), length 1500\)" captured egress
-    expect "one with DF is refused in the guest, its route's MTU 1500" \
-        "^1 .*\[Errno 90\] Message too" sent unfragmented <<<"$out"
-    expect "bulk TCP to the internet at a 1500-byte segment size" \
-        "bulk 12\.0\.0\.1 7778 --seconds 3 --tcp-info => 0 [0-9.]+ mss 1448 pmtu 1500$" echo "$out"
-
-    capture published h1 eth0 4 "tcp[tcpflags] & tcp-syn != 0 and port 8080"
-    expect "published 8080/tcp: a 4000-byte message from the LAN, at 9000 bytes" "^bulk saw 11\.1\.0\.254$" \
-        ns lan python3 -I "$probe" send tcp 11.1.0.1 8080 --size 4000 --timeout 5
-    expect "and from the internet" "^bulk saw 11\.0\.10\.1$" \
-        ns inet python3 -I "$probe" send tcp 11.1.0.1 8080 --size 4000 --timeout 5
-    captured published | sed 's/^/INFO  published port on arson-1'"'"'s eth0| /' | tee -a "$results"
-    expect "the LAN's SYN offers MSS 8960" "11\.1\.0\.254\.[0-9]+ > 11\.1\.0\.1\.8080: Flags \[S\], .*mss 8960," \
-        captured published
-    expect "and bulk answers with 1460, from its default route" \
-        "11\.1\.0\.1\.8080 > 11\.1\.0\.254\.[0-9]+: Flags \[S\.\], .*mss 1460," captured published
-
-    log "a mixed pair: arson-1 at 9000 bytes, arson-3 behind its 1500-byte path, on the carriage"
-    expect "the pair is on the carriage" '^"carriage"$' field 1 arson-3 link
-    expect "bulk to u3.arson-3: a 4000-byte message" "^0 u3 saw $bulk_eim$" sent mixed <<<"$out"
-    expect "bulk TCP settles on arson-3's segment size" \
-        "bulk u3\.arson-3 5202 --seconds 5 --tcp-info => 0 [0-9.]+ mss 1362 pmtu [0-9]+$" echo "$out"
-    expect "u3.arson-3 to bulk: a 4000-byte message" "^bulk saw 10\.81\.0\.50$" \
-        send u3 tcp "$bulk_eim" 4500 --size 4000 --timeout 5
-    finding "bulk TCP from u3.arson-3 to bulk: $(from_standin u3 "$bulk_eim" 1)"
-}
-
-# load: the host's load averages, beside a figure taken on a shared host.
-load() { echo "load $(cut -d' ' -f1-3 /proc/loadavg)"; }
-# vm_round LINK ROUND: bulk TCP between bulk and u2.arson-2 each way, with
-# 1 and 4 streams, while LINK carries the pair, as findings. A pair that
-# leaves LINK meanwhile, as WireGuard pairs have done under load with
-# their path untouched, is noted with the time and measured again once.
-vm_round() {
-    local link=$1 round=$2 out address attempt
-    address=$(cat "$work/bulk.address")
-    for attempt in 1 2; do
-        soon "round $round: arson-1's pair with arson-2 is on $link" 120 link_is 1 arson-2 "$link"
-        local t0
-        t0=$(date +%T)
-        out=$(bulk "$(measure u2.arson-2 1)" "$(measure u2.arson-2 4)")
-        echo "$out" >"$work/bulk-$link-$round.log"
-        local back1 back4
-        back1=$(from_standin u2 "$address" 1)
-        back4=$(from_standin u2 "$address" 4)
-        if link_is 1 arson-2 "$link"; then
-            finding "round $round, $link: bulk (a VM on arson-1) to u2.arson-2: $(gbit u2.arson-2 1 <<<"$out") Gbit/s with 1 stream, $(gbit u2.arson-2 4 <<<"$out") with 4, at $(segment u2.arson-2 <<<"$out"); u2.arson-2 to bulk: $back1 with 1 stream, $back4 with 4; $(load)"
-            return 0
-        fi
-        finding "round $round, $link: the pair left $link between $t0 and $(date +%T), its path untouched; $(field 1 arson-2 link); measuring again (attempt $attempt)"
-        mesh_log 1 | g -E 'back on the iroh carriage|WireGuard carries arson-2' | tail -3 | sed 's/^/INFO  h1 mesh| /' | tee -a "$results"
-    done
-}
-
-# What members get from WireGuard and from the carriage on the jumbo LAN:
-# from a VM on arson-1, bound by Firecracker's network device, each way,
-# in rounds that alternate WireGuard and the carriage on the same path,
-# and between process hosts, with members at their network's MTU, as
-# guests and taps are, and at 1500 bytes, as they were before. Figures,
-# with the host's load, not assertions.
-test_wireguard_throughput() {
-    log "throughput from a VM on arson-1, in WireGuard and on the carriage"
-    wg_stack_up
-    local out round wg0 mesh0
-    for round in $(seq "${ACC_ROUNDS:-2}"); do
-        lan_mend 2>/dev/null || true
-        vm_round wireguard "$round"
-        lan_cut 1 2 "udp dport 7844"
-        vm_round carriage "$round"
-    done
-    lan_mend
-    soon "unblocked, the pair is in WireGuard again" 120 link_is 1 arson-2 wireguard
-    wg0=$(dev_bytes arswg0)
-    mesh0=$(dev_bytes arsmesh0)
-    out=$(bulk "$(measure u3.arson-3 1)" "$(measure u3.arson-3 4)" "run sh /acc/both.sh")
-    echo "$out" >"$work/bulk-others.log"
-    finding "bulk to u3.arson-3 behind its NAT, a 1500-byte path, on the carriage: $(gbit u3.arson-3 1 <<<"$out") Gbit/s with 1 stream, $(gbit u3.arson-3 4 <<<"$out") with 4, at $(segment u3.arson-3 <<<"$out"); $(load)"
-    finding "to u2.arson-2 and u7.arson-7 at once, both in WireGuard: $(g 'RUN sh /acc/both.sh' <<<"$out" | sed 's/.*=> 0 //')"
-    finding "while it ran, arswg0 sent $(($(dev_bytes arswg0) - wg0)) bytes and arsmesh0 $(($(dev_bytes arsmesh0) - mesh0))"
-    detail=$(grep -c ' NOTE  round' "$results" || true)
-    check "bulk measured goodput each way in both" grep -q "round ${ACC_ROUNDS:-2}, carriage: bulk" "$results"
-
-    log "the same LAN between process hosts, u7 on arson-7 to u2 on arson-2"
-    soon "arson-7's pair with arson-2 is in WireGuard" 60 link_is 7 arson-2 wireguard
-    local jumbo=$((LAN_MTU - 86))
-    host_bulk "in WireGuard, with members at the network's MTU ($jumbo), as guests and taps are; $(load)"
-    member_mtu 1500
-    host_bulk "in WireGuard, with members' eth0 and taps at 1500 bytes, as they were before; $(load)"
-    lan_cut 2 7 "udp dport 7844"
-    soon "with WireGuard's port blocked between them, the pair returns to the carriage" 30 link_is 7 arson-2 carriage
-    host_bulk "on the carriage, with members at 1500 bytes; $(load)"
-    member_mtu "$jumbo"
-    host_bulk "on the carriage, with members at the network's MTU; $(load)"
-    lan_mend
-    soon "unblocked, it is in WireGuard again" 90 link_is 7 arson-2 wireguard
-}
 
 test_down() {
     log "stack down and the mesh's stop on arson-1"
@@ -1582,8 +1470,13 @@ test_down() {
     client=$(cat "$work/client.address")
     h1_stack down wg --volumes 2>&1 | tee "$work/down.log" || fail "stack down wg" "failed"
     h1_stack down acc --volumes 2>&1 | tee -a "$work/down.log" || fail "stack down acc" "failed"
-    detail=$(find "$unitdir" -name 'arsonist-stack@acc:*' -o -name 'arsonist-stack@wg:*')
-    check "stack down removed acc's drop-ins and runtime links" test -z "$detail"
+    h1_stack down near --volumes 2>&1 | tee -a "$work/down.log" || fail "stack down near" "failed"
+    h8_stack down far --volumes 2>&1 | tee -a "$work/down.log" || fail "stack down far on arson-8" "failed"
+    detail=$(find "$unitdir" -name 'arsonist-stack@acc:*' -o -name 'arsonist-stack@wg:*' -o -name 'arsonist-stack@near:*' \
+        -o -name 'arsonist-stack@far:*.service')
+    check "stack down removed the stacks' drop-ins and runtime links" test -z "$detail"
+    rm -rf "$unitdir/arsonist-stack@far:far.service.d"
+    systemctl daemon-reload
     soon "arson-1 withdrew client.arson-1: arson-2's directory drops it" 20 entry_is 2 arson-1 fdb client.arson-1 none
     systemctl stop arsonist-mesh.service
     check "arsmesh0 and arswg0 go with the mesh" \
@@ -1595,6 +1488,11 @@ test_down() {
     systemctl stop arsonist-stack-network.service
     check "stopping arsonist-stack-network.service unloads arson-1's stack firewall" \
         sh -c "! nsenter --net=/run/netns/arsacc-h1 nft list table ip arsonist_stacks >/dev/null 2>&1"
+    finding "arsonist-images.service, which install started in arsacc-h1, where no registry is reached: $(systemctl show -P Result arsonist-images.service), $(systemctl show -P ExecMainStatus arsonist-images.service)"
+    systemctl stop arsonist-images.timer arsonist-images.service arsonist-network.service
+    systemctl reset-failed arsonist-images.service 2>/dev/null || true
+    check "stopping arsonist-network.service takes host networking down in arsacc-h1" \
+        sh -c "! nsenter --net=/run/netns/arsacc-h1 nft list table ip arsonist >/dev/null 2>&1"
 }
 
 test_leftovers() {
@@ -1605,7 +1503,11 @@ test_leftovers() {
     check "no arsonist unit is active" test -z "$detail"
 }
 
-ACC_TESTS=${ACC_TESTS:-test_versions test_unit test_vms test_nat_eim test_nat_sym test_sendbuf test_relay_ca test_tls test_wireguard test_jumbo_members test_wireguard_throughput test_down test_leftovers}
+# The tests of what runs for real on arson-1 and arson-8.
+# shellcheck source=scripts/networks-acceptance-real.sh
+. "$here/networks-acceptance-real.sh"
+
+ACC_TESTS=${ACC_TESTS:-test_versions test_install test_unit test_vms test_old_init test_nat_eim test_nat_sym test_sendbuf test_relay_ca test_tls test_wireguard test_jumbo_members test_wireguard_throughput test_vm_pair test_down test_leftovers}
 
 test_pid=
 phase_test() {
@@ -1663,19 +1565,27 @@ phase_cleanup() {
     log "cleanup"
     netns_inodes=$(for n in "${namespaces[@]}"; do stat -L -c %i "/run/netns/arsacc-$n" 2>/dev/null || true; done | paste -sd, -)
     if [ -x "$bin" ] && [ -f "$(conf 1)" ] && [ -e /run/netns/arsacc-h1 ]; then
-        h1_stack down wg --volumes 2>/dev/null || true
-        h1_stack down acc --volumes 2>/dev/null || true
+        [ ! -f "$work/config.toml.current" ] || cp "$work/config.toml.current" "$(conf 1)"
+        local s
+        for s in wg acc near old; do h1_stack down "$s" --volumes 2>/dev/null || true; done
+    fi
+    if [ -x "$bin" ] && [ -f "$(conf 8)" ] && [ -e /run/netns/arsacc-h8 ]; then
+        h8_stack down far --volumes 2>/dev/null || true
     fi
     local u
     systemctl stop arsonist-mesh.service 2>/dev/null || true
     systemctl stop arsonist-stack-network.service 2>/dev/null || true
-    for u in $(systemctl list-units --all --no-legend --plain 'arsonist-stack*' 'arsonist-mesh*' | awk '{print $1}'); do
+    systemctl stop arsonist-images.timer arsonist-images.service arsonist-network.service 2>/dev/null || true
+    for u in $(systemctl list-units --all --no-legend --plain 'arsonist-stack*' 'arsonist-mesh*' 'arsonist-network*' \
+        'arsonist-images*' | awk '{print $1}'); do
         systemctl stop "$u" 2>/dev/null || true
     done
-    rm -f "$unitdir/arsonist-mesh.service" "$unitdir/arsonist-stack-network.service" "$unitdir/arsonist-stack@.service"
-    find "$unitdir/multi-user.target.wants" -maxdepth 1 -name 'arsonist-*' -delete 2>/dev/null || true
-    rmdir "$unitdir/multi-user.target.wants" 2>/dev/null || true
-    find "$unitdir" -maxdepth 1 -name 'arsonist-*.service.d' -exec rm -rf {} + 2>/dev/null || true
+    for u in "${installed_units[@]}" arsonist-stack@.service; do rm -f "$unitdir/$u"; done
+    for u in multi-user timers; do
+        find "$unitdir/$u.target.wants" -maxdepth 1 -name 'arsonist[-@]*' -delete 2>/dev/null || true
+        rmdir "$unitdir/$u.target.wants" 2>/dev/null || true
+    done
+    find "$unitdir" -maxdepth 1 -name 'arsonist[-@]*.service.d' -exec rm -rf {} + 2>/dev/null || true
     systemctl daemon-reload
     for u in $(systemctl list-units --all --no-legend --plain 'arsonist-*' | awk '{print $1}'); do
         systemctl reset-failed "$u" 2>/dev/null || true
