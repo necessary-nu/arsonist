@@ -331,8 +331,10 @@ derived_priorities (
     {id networks.mesh-config-rules, priority 4, derived_at 2026-12-11T14:04:24.521903871Z}
     {id networks.mesh-rp-filter, priority 9, derived_at 2026-12-12T07:50:22.588042762Z}
     {id networks.names, priority 5, derived_at 2026-12-12T02:22:05.64633451Z}
+    {id networks.real-setup-coverage, priority 13, derived_at 2026-12-16T18:03:11.857437418Z}
     {id networks.same-host-acceptance, priority 4, derived_at 2026-12-10T16:47:36.257051512Z}
     {id networks.spec, priority 0, derived_at 2026-12-10T16:45:04.082126956Z}
+    {id networks.switch-fast-routes, priority 12, derived_at 2026-12-16T18:03:11.857437418Z}
     {id networks.switch-reverse-path, priority 8, derived_at 2026-12-12T06:51:18.482718009Z}
     {id networks.test-temp-dirs, priority 12, derived_at 2026-12-12T13:00:14.549221814Z}
     {id networks.wireguard, priority 5, derived_at 2026-12-11T14:04:24.521903871Z}
@@ -408,6 +410,7 @@ derived_priorities (
     {id stacks.supervisor, priority 4, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.systemd, priority 5, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.tls-publish, priority 0, derived_at 2026-12-12T15:36:33.137386012Z}
+    {id stacks.tls-publish-upgrade, priority 1, derived_at 2026-12-16T18:03:11.857437418Z}
     {id stacks.volume-lock-lifetime, priority 1, derived_at 2026-12-10T12:22:24.533699543Z}
     {id stacks.volumes, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.windows-clippy, priority 0, derived_at 2026-12-10T12:54:51.701166199Z}
