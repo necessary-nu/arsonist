@@ -36,6 +36,19 @@ annotations {
     mode @both
 }
 
+// Every shaped test (np:req:dod.verify-shape) declares its own struct,
+// producer and assert, so a file's tests share one skeleton and two
+// functions each. Exempt test members still count toward a group, so a
+// test that copies production code is still caught.
+quality {
+    duplication {
+        exempt-test-scope true
+    }
+    function-density {
+        exempt-test-scope true
+    }
+}
+
 commit {
     type-prefix "required"
 }

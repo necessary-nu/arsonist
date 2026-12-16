@@ -70,6 +70,10 @@ lto = true
 codegen-units = 1
 strip = true
 
+[lints.rust]
+dead_code = "deny"
+unused_variables = "deny"
+
 [workspace]
 members = ["crates/arrowslit", "crates/arsonist-boot", "crates/arsonist-client", "crates/arsonist-init", "crates/bao-ssh-agent", "crates/crabapple"]
 

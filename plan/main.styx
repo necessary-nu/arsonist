@@ -5080,4 +5080,33 @@ children (
             }
         )
     }
+
+    {
+        id verify-shape
+        title "Meet nplan's verification-shape requirement"
+        kind @chore
+        sealed true
+        log (
+            {
+                at 2026-12-16T19:49:07.621410521Z
+                author "brendan@necessary.nu"
+                kind @decision
+                text "Mandatory chore from Brendan (2026-12-16). nplan now refuses new /test sites unless they are shaped (np:req:dod.verify-shape+3). Check 10 needs the package to deny dead_code and unused_variables in [lints.rust]. A shaped test declares a struct, a producer and an assert in its body, so three or more in a file read as one duplicate group, and two functions per test push files past the function-density cap. Meet the requirement as nplan's own config does: [lints.rust] dead_code and unused_variables = \"deny\" in the root Cargo.toml, and quality { duplication { exempt-test-scope true } function-density { exempt-test-scope true } } in .config/nplan/config.styx. Exempt test members still count toward a group's occurrences, so production duplication is still caught. Existing /test sites are not judged by the gate; leave them."
+            }
+
+            {
+                at 2026-12-16T19:49:09.706822199Z
+                author "brendan@necessary.nu"
+                kind @status
+                text "Todo → Doing (nplan start)"
+            }
+
+            {
+                at 2026-12-16T19:51:04.281299585Z
+                author "brendan@necessary.nu"
+                kind @status
+                text "Doing → Done (nplan complete)"
+            }
+        )
+    }
 )

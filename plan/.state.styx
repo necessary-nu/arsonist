@@ -1,240 +1,240 @@
-schema_version 7
+schema_version 8
 
 last_sync_at 2026-12-10T18:33:37.031984248Z
 
 rule_versions (
-    {id arrowslit.boundary, version 0}
-    {id arrowslit.confinement.identity, version 1}
-    {id arrowslit.container.files, version 0}
-    {id arrowslit.executor.config, version 0}
-    {id arrowslit.executor.config-stdin, version 0}
-    {id arrowslit.executor.process, version 0}
-    {id arrowslit.guest.job, version 0}
-    {id arrowslit.guest.protocol, version 0}
-    {id arrowslit.host.compatibility, version 0}
-    {id arrowslit.host.platform, version 0}
-    {id arrowslit.host.service, version 0}
-    {id arrowslit.images.clone, version 0}
-    {id arrowslit.images.container, version 0}
-    {id arrowslit.images.extraction-confinement, version 0}
-    {id arrowslit.images.hard-link-chains, version 0}
-    {id arrowslit.images.vm, version 0}
-    {id arrowslit.images.windows-paths, version 0}
-    {id arrowslit.isolation.cache, version 0}
-    {id arrowslit.isolation.freshness, version 0}
-    {id arrowslit.isolation.network, version 0}
-    {id arrowslit.isolation.signing, version 0}
-    {id arrowslit.lifecycle.dispose, version 0}
-    {id arrowslit.lifecycle.drain, version 0}
-    {id arrowslit.lifecycle.recovery, version 0}
-    {id arrowslit.sandbox.daemon, version 0}
-    {id arrowslit.sandbox.io, version 0}
-    {id arrowslit.snapshot, version 0}
-    {id crabapple.boundary, version 0}
-    {id crabapple.confinement.identity, version 0}
-    {id crabapple.confinement.resources, version 0}
-    {id crabapple.executor.config, version 0}
-    {id crabapple.executor.process, version 0}
-    {id crabapple.guest.job, version 1}
-    {id crabapple.guest.protocol, version 0}
-    {id crabapple.host.compatibility, version 0}
-    {id crabapple.host.platform, version 0}
-    {id crabapple.host.service, version 0}
-    {id crabapple.images.bundle, version 0}
-    {id crabapple.images.clone, version 0}
-    {id crabapple.images.prepare, version 1}
-    {id crabapple.images.prepare.mount, version 0}
-    {id crabapple.isolation.cache, version 0}
-    {id crabapple.isolation.freshness, version 0}
-    {id crabapple.isolation.network, version 0}
-    {id crabapple.isolation.signing, version 0}
-    {id crabapple.lifecycle.dispose, version 0}
-    {id crabapple.lifecycle.drain, version 0}
-    {id crabapple.lifecycle.recovery, version 0}
-    {id host.config, version 1}
-    {id host.config.capacity, version 0}
-    {id host.config.guest-path, version 0}
-    {id host.config.pool-table, version 3}
-    {id host.config.slot-identity, version 0}
-    {id host.config.ssh-agent, version 0}
-    {id host.config.uid-accounts, version 0}
-    {id host.config.vm-size, version 0}
-    {id host.network, version 0}
-    {id host.network.destination-isolation, version 0}
-    {id host.network.forwarding, version 0}
-    {id host.network.host-resolvers, version 0}
-    {id host.network.rule-lifecycle, version 0}
-    {id host.network.slot-link, version 0}
-    {id host.network.source-check, version 0}
-    {id host.network.stack-taps, version 1}
-    {id host.network.uplink, version 0}
-    {id host.operations, version 0}
-    {id host.operations.auth-file, version 0}
-    {id host.operations.image-timer, version 0}
-    {id host.operations.reconcile, version 0}
-    {id host.operations.registry-login, version 0}
-    {id host.operations.setup, version 0}
-    {id host.operations.slot-unit, version 0}
-    {id images.layers, version 0}
-    {id images.layers.compression, version 0}
-    {id images.layers.hardlinks, version 0}
-    {id images.layers.parents, version 0}
-    {id images.layers.paths, version 0}
-    {id images.layers.pax, version 0}
-    {id images.layers.precedence, version 0}
-    {id images.layers.whiteouts, version 0}
-    {id images.local.copy, version 0}
-    {id images.local.import, version 0}
-    {id images.local.reference, version 0}
-    {id images.local.registry, version 0}
-    {id images.local.status, version 0}
-    {id images.local.version, version 0}
-    {id images.registry, version 0}
-    {id images.registry.challenge, version 0}
-    {id images.registry.credentials, version 0}
-    {id images.registry.integrity, version 0}
-    {id images.registry.reference, version 0}
-    {id images.registry.selector, version 0}
-    {id images.versions, version 0}
-    {id images.versions.directory, version 3}
-    {id images.versions.environment, version 0}
-    {id images.versions.export, version 0}
-    {id images.versions.identity, version 0}
-    {id images.versions.kernel, version 0}
-    {id images.versions.refresh, version 0}
-    {id images.versions.retention, version 0}
-    {id images.versions.rootfs, version 1}
-    {id mesh.addresses, version 0}
-    {id mesh.check, version 0}
-    {id mesh.hello, version 0}
-    {id mesh.key, version 0}
-    {id mesh.membership, version 0}
-    {id mesh.name, version 0}
-    {id mesh.relays, version 2}
-    {id mesh.status, version 0}
-    {id network.access, version 0}
-    {id network.addressing, version 0}
-    {id network.agreement, version 1}
-    {id network.aliases, version 0}
-    {id network.carriage, version 1}
-    {id network.datagrams, version 0}
-    {id network.definition, version 0}
-    {id network.directory, version 0}
-    {id network.failure, version 0}
-    {id network.grant, version 0}
-    {id network.guest, version 1}
-    {id network.isolation, version 0}
-    {id network.mtu, version 0}
-    {id network.names, version 0}
-    {id network.same-host, version 0}
-    {id network.throughput, version 0}
-    {id network.transport, version 0}
-    {id network.wireguard, version 0}
-    {id runtime.boot, version 0}
-    {id runtime.boot.discard, version 0}
-    {id runtime.boot.firecracker-release, version 0}
-    {id runtime.boot.host-files, version 0}
-    {id runtime.boot.init-scope, version 0}
-    {id runtime.boot.kernel-command-line, version 0}
-    {id runtime.boot.machine, version 0}
-    {id runtime.boot.newc, version 0}
-    {id runtime.boot.static-init, version 1}
-    {id runtime.guest, version 0}
-    {id runtime.guest.bindings, version 0}
-    {id runtime.guest.drain, version 0}
-    {id runtime.guest.drive-discovery, version 0}
-    {id runtime.guest.identity, version 0}
-    {id runtime.guest.oci-config, version 0}
-    {id runtime.guest.reset, version 0}
-    {id runtime.guest.root, version 0}
-    {id runtime.guest.ssh-agent, version 0}
-    {id runtime.slots, version 1}
-    {id runtime.slots.cache, version 0}
-    {id runtime.slots.console-priority, version 0}
-    {id runtime.slots.hostname, version 1}
-    {id runtime.slots.jail, version 0}
-    {id runtime.slots.prepare, version 0}
-    {id runtime.slots.ready-artifacts, version 0}
-    {id runtime.slots.reload, version 0}
-    {id runtime.slots.retry, version 0}
-    {id runtime.slots.stop, version 0}
-    {id sandbox.bridges, version 0}
-    {id sandbox.client, version 0}
-    {id sandbox.daemon, version 0}
-    {id sandbox.daemon.admission, version 0}
-    {id sandbox.daemon.api-version, version 0}
-    {id sandbox.daemon.images, version 0}
-    {id sandbox.daemon.pipe-identity, version 0}
-    {id sandbox.daemon.readiness, version 0}
-    {id sandbox.daemon.server-identity, version 0}
-    {id sandbox.daemon.socket-group, version 0}
-    {id sandbox.daemon.trust-domain, version 0}
-    {id sandbox.jails, version 0}
-    {id sandbox.network, version 0}
-    {id sandbox.run, version 0}
-    {id sandbox.run.detach, version 0}
-    {id sandbox.run.labels, version 0}
-    {id sandbox.run.scratch, version 0}
-    {id sandbox.run.secrets-at-rest, version 0}
-    {id sandbox.run.ssh-agent-grant, version 0}
-    {id sandbox.run.unreported-exit, version 0}
-    {id sandbox.stdio, version 0}
-    {id sandbox.volumes, version 0}
-    {id security.agent, version 0}
-    {id security.agent.identity, version 0}
-    {id security.agent.listener-lifetime, version 0}
-    {id security.agent.refusals, version 0}
-    {id security.agent.versioned-signing, version 0}
-    {id security.dependencies, version 0}
-    {id security.licenses, version 0}
-    {id security.ring-ban, version 0}
-    {id security.transit, version 0}
-    {id security.transit.address, version 1}
-    {id security.transit.approle-lease, version 0}
-    {id security.transit.origin, version 0}
-    {id security.transit.platform-trust, version 0}
-    {id security.transit.refused-token, version 0}
-    {id security.transit.transit-key, version 0}
-    {id stack.address, version 0}
-    {id stack.after-gate, version 0}
-    {id stack.cli.down, version 0}
-    {id stack.cli.ops, version 0}
-    {id stack.cli.up, version 0}
-    {id stack.file, version 0}
-    {id stack.file.command, version 0}
-    {id stack.file.syntax, version 1}
-    {id stack.files, version 0}
-    {id stack.files.at-rest, version 0}
-    {id stack.grants, version 0}
-    {id stack.guest, version 0}
-    {id stack.host, version 0}
-    {id stack.identity, version 0}
-    {id stack.images, version 0}
-    {id stack.lifecycle, version 0}
-    {id stack.logs, version 0}
-    {id stack.network.isolation, version 1}
-    {id stack.network.links, version 0}
-    {id stack.network.modes, version 2}
-    {id stack.network.publish, version 1}
-    {id stack.network.rules, version 0}
-    {id stack.network.tls, version 0}
-    {id stack.network.tls.names, version 0}
-    {id stack.ready, version 0}
-    {id stack.ready.attempt, version 0}
-    {id stack.units, version 0}
-    {id stack.volumes, version 0}
-    {id stack.volumes.lock-lifetime, version 0}
-    {id stack.volumes.transfer, version 0}
-    {id windows-kvm.executor.privilege-drop, version 0}
-    {id windows-kvm.executor.qmp, version 0}
-    {id windows-kvm.guest.viosock, version 0}
-    {id windows-kvm.host.platform, version 0}
-    {id windows-kvm.images.vm, version 0}
-    {id windows-kvm.isolation.network, version 0}
-    {id windows-kvm.lifecycle, version 0}
-    {id windows-kvm.sandbox, version 0}
-    {id windows-kvm.snapshot, version 0}
-    {id windows-kvm.uvm.container, version 0}
+    {id ars:def:host.config.slot-identity, version 0}
+    {id ars:def:host.config.ssh-agent, version 0}
+    {id ars:def:host.network.slot-link, version 0}
+    {id ars:def:host.operations.slot-unit, version 0}
+    {id ars:def:images.layers.pax, version 0}
+    {id ars:def:images.local.version, version 0}
+    {id ars:def:images.registry.credentials, version 0}
+    {id ars:def:images.versions.directory, version 3}
+    {id ars:def:mesh.addresses, version 0}
+    {id ars:def:mesh.name, version 0}
+    {id ars:def:network.names, version 0}
+    {id ars:def:runtime.boot.machine, version 0}
+    {id ars:def:runtime.guest.identity, version 0}
+    {id ars:def:sandbox.client, version 0}
+    {id ars:def:security.agent.identity, version 0}
+    {id ars:def:stack.file, version 0}
+    {id ars:def:stack.identity, version 0}
+    {id ars:def:stack.units, version 0}
+    {id ars:req:arrowslit.boundary, version 0}
+    {id ars:req:arrowslit.confinement.identity, version 1}
+    {id ars:req:arrowslit.container.files, version 0}
+    {id ars:req:arrowslit.executor.config, version 0}
+    {id ars:req:arrowslit.executor.config-stdin, version 0}
+    {id ars:req:arrowslit.executor.process, version 0}
+    {id ars:req:arrowslit.guest.job, version 0}
+    {id ars:req:arrowslit.guest.protocol, version 0}
+    {id ars:req:arrowslit.host.compatibility, version 0}
+    {id ars:req:arrowslit.host.platform, version 0}
+    {id ars:req:arrowslit.host.service, version 0}
+    {id ars:req:arrowslit.images.clone, version 0}
+    {id ars:req:arrowslit.images.container, version 0}
+    {id ars:req:arrowslit.images.extraction-confinement, version 0}
+    {id ars:req:arrowslit.images.hard-link-chains, version 0}
+    {id ars:req:arrowslit.images.vm, version 0}
+    {id ars:req:arrowslit.images.windows-paths, version 0}
+    {id ars:req:arrowslit.isolation.cache, version 0}
+    {id ars:req:arrowslit.isolation.freshness, version 0}
+    {id ars:req:arrowslit.isolation.network, version 0}
+    {id ars:req:arrowslit.isolation.signing, version 0}
+    {id ars:req:arrowslit.lifecycle.dispose, version 0}
+    {id ars:req:arrowslit.lifecycle.drain, version 0}
+    {id ars:req:arrowslit.lifecycle.recovery, version 0}
+    {id ars:req:arrowslit.sandbox.daemon, version 0}
+    {id ars:req:arrowslit.sandbox.io, version 0}
+    {id ars:req:arrowslit.snapshot, version 0}
+    {id ars:req:crabapple.boundary, version 0}
+    {id ars:req:crabapple.confinement.identity, version 0}
+    {id ars:req:crabapple.confinement.resources, version 0}
+    {id ars:req:crabapple.executor.config, version 0}
+    {id ars:req:crabapple.executor.process, version 0}
+    {id ars:req:crabapple.guest.job, version 1}
+    {id ars:req:crabapple.guest.protocol, version 0}
+    {id ars:req:crabapple.host.compatibility, version 0}
+    {id ars:req:crabapple.host.platform, version 0}
+    {id ars:req:crabapple.host.service, version 0}
+    {id ars:req:crabapple.images.bundle, version 0}
+    {id ars:req:crabapple.images.clone, version 0}
+    {id ars:req:crabapple.images.prepare, version 1}
+    {id ars:req:crabapple.images.prepare.mount, version 0}
+    {id ars:req:crabapple.isolation.cache, version 0}
+    {id ars:req:crabapple.isolation.freshness, version 0}
+    {id ars:req:crabapple.isolation.network, version 0}
+    {id ars:req:crabapple.isolation.signing, version 0}
+    {id ars:req:crabapple.lifecycle.dispose, version 0}
+    {id ars:req:crabapple.lifecycle.drain, version 0}
+    {id ars:req:crabapple.lifecycle.recovery, version 0}
+    {id ars:req:host.config, version 1}
+    {id ars:req:host.config.capacity, version 0}
+    {id ars:req:host.config.uid-accounts, version 0}
+    {id ars:req:host.config.vm-size, version 0}
+    {id ars:req:host.network, version 0}
+    {id ars:req:host.network.destination-isolation, version 0}
+    {id ars:req:host.network.forwarding, version 0}
+    {id ars:req:host.network.rule-lifecycle, version 0}
+    {id ars:req:host.network.source-check, version 0}
+    {id ars:req:host.network.stack-taps, version 1}
+    {id ars:req:host.operations, version 0}
+    {id ars:req:host.operations.auth-file, version 0}
+    {id ars:req:host.operations.reconcile, version 0}
+    {id ars:req:host.operations.registry-login, version 0}
+    {id ars:req:host.operations.setup, version 0}
+    {id ars:req:images.layers, version 0}
+    {id ars:req:images.layers.hardlinks, version 0}
+    {id ars:req:images.layers.parents, version 0}
+    {id ars:req:images.local.copy, version 0}
+    {id ars:req:images.local.import, version 0}
+    {id ars:req:images.local.registry, version 0}
+    {id ars:req:images.local.status, version 0}
+    {id ars:req:images.registry, version 0}
+    {id ars:req:images.registry.challenge, version 0}
+    {id ars:req:images.registry.integrity, version 0}
+    {id ars:req:images.versions, version 0}
+    {id ars:req:images.versions.identity, version 0}
+    {id ars:req:images.versions.kernel, version 0}
+    {id ars:req:images.versions.refresh, version 0}
+    {id ars:req:images.versions.retention, version 0}
+    {id ars:req:images.versions.rootfs, version 1}
+    {id ars:req:mesh.check, version 0}
+    {id ars:req:mesh.hello, version 0}
+    {id ars:req:mesh.key, version 0}
+    {id ars:req:mesh.membership, version 0}
+    {id ars:req:mesh.relays, version 2}
+    {id ars:req:mesh.status, version 0}
+    {id ars:req:network.access, version 0}
+    {id ars:req:network.addressing, version 0}
+    {id ars:req:network.agreement, version 1}
+    {id ars:req:network.aliases, version 0}
+    {id ars:req:network.carriage, version 1}
+    {id ars:req:network.datagrams, version 0}
+    {id ars:req:network.directory, version 0}
+    {id ars:req:network.failure, version 0}
+    {id ars:req:network.grant, version 0}
+    {id ars:req:network.guest, version 1}
+    {id ars:req:network.isolation, version 0}
+    {id ars:req:network.mtu, version 0}
+    {id ars:req:network.same-host, version 0}
+    {id ars:req:network.throughput, version 0}
+    {id ars:req:network.transport, version 0}
+    {id ars:req:network.wireguard, version 0}
+    {id ars:req:runtime.boot, version 0}
+    {id ars:req:runtime.boot.discard, version 0}
+    {id ars:req:runtime.boot.firecracker-release, version 0}
+    {id ars:req:runtime.boot.host-files, version 0}
+    {id ars:req:runtime.boot.init-scope, version 0}
+    {id ars:req:runtime.boot.static-init, version 1}
+    {id ars:req:runtime.guest, version 0}
+    {id ars:req:runtime.guest.drain, version 0}
+    {id ars:req:runtime.guest.drive-discovery, version 0}
+    {id ars:req:runtime.guest.oci-config, version 0}
+    {id ars:req:runtime.guest.root, version 0}
+    {id ars:req:runtime.guest.ssh-agent, version 0}
+    {id ars:req:runtime.slots, version 1}
+    {id ars:req:runtime.slots.console-priority, version 0}
+    {id ars:req:runtime.slots.jail, version 0}
+    {id ars:req:runtime.slots.prepare, version 0}
+    {id ars:req:runtime.slots.ready-artifacts, version 0}
+    {id ars:req:runtime.slots.stop, version 0}
+    {id ars:req:sandbox.bridges, version 0}
+    {id ars:req:sandbox.daemon, version 0}
+    {id ars:req:sandbox.daemon.admission, version 0}
+    {id ars:req:sandbox.daemon.api-version, version 0}
+    {id ars:req:sandbox.daemon.images, version 0}
+    {id ars:req:sandbox.daemon.pipe-identity, version 0}
+    {id ars:req:sandbox.daemon.readiness, version 0}
+    {id ars:req:sandbox.daemon.server-identity, version 0}
+    {id ars:req:sandbox.daemon.socket-group, version 0}
+    {id ars:req:sandbox.daemon.trust-domain, version 0}
+    {id ars:req:sandbox.jails, version 0}
+    {id ars:req:sandbox.network, version 0}
+    {id ars:req:sandbox.run, version 0}
+    {id ars:req:sandbox.run.detach, version 0}
+    {id ars:req:sandbox.run.labels, version 0}
+    {id ars:req:sandbox.run.scratch, version 0}
+    {id ars:req:sandbox.run.secrets-at-rest, version 0}
+    {id ars:req:sandbox.run.ssh-agent-grant, version 0}
+    {id ars:req:sandbox.run.unreported-exit, version 0}
+    {id ars:req:sandbox.stdio, version 0}
+    {id ars:req:sandbox.volumes, version 0}
+    {id ars:req:security.agent, version 0}
+    {id ars:req:security.agent.refusals, version 0}
+    {id ars:req:security.agent.versioned-signing, version 0}
+    {id ars:req:security.dependencies, version 0}
+    {id ars:req:security.licenses, version 0}
+    {id ars:req:security.ring-ban, version 0}
+    {id ars:req:security.transit, version 0}
+    {id ars:req:security.transit.origin, version 0}
+    {id ars:req:security.transit.platform-trust, version 0}
+    {id ars:req:security.transit.refused-token, version 0}
+    {id ars:req:security.transit.transit-key, version 0}
+    {id ars:req:stack.address, version 0}
+    {id ars:req:stack.after-gate, version 0}
+    {id ars:req:stack.cli.down, version 0}
+    {id ars:req:stack.cli.ops, version 0}
+    {id ars:req:stack.cli.up, version 0}
+    {id ars:req:stack.file.command, version 0}
+    {id ars:req:stack.files, version 0}
+    {id ars:req:stack.files.at-rest, version 0}
+    {id ars:req:stack.grants, version 0}
+    {id ars:req:stack.guest, version 0}
+    {id ars:req:stack.host, version 0}
+    {id ars:req:stack.images, version 0}
+    {id ars:req:stack.lifecycle, version 0}
+    {id ars:req:stack.logs, version 0}
+    {id ars:req:stack.network.isolation, version 1}
+    {id ars:req:stack.network.links, version 0}
+    {id ars:req:stack.network.modes, version 2}
+    {id ars:req:stack.network.publish, version 1}
+    {id ars:req:stack.network.rules, version 0}
+    {id ars:req:stack.network.tls, version 0}
+    {id ars:req:stack.network.tls.names, version 0}
+    {id ars:req:stack.ready, version 0}
+    {id ars:req:stack.ready.attempt, version 0}
+    {id ars:req:stack.volumes, version 0}
+    {id ars:req:stack.volumes.lock-lifetime, version 0}
+    {id ars:req:stack.volumes.transfer, version 0}
+    {id ars:req:windows-kvm.executor.privilege-drop, version 0}
+    {id ars:req:windows-kvm.executor.qmp, version 0}
+    {id ars:req:windows-kvm.guest.viosock, version 0}
+    {id ars:req:windows-kvm.host.platform, version 0}
+    {id ars:req:windows-kvm.images.vm, version 0}
+    {id ars:req:windows-kvm.isolation.network, version 0}
+    {id ars:req:windows-kvm.lifecycle, version 0}
+    {id ars:req:windows-kvm.sandbox, version 0}
+    {id ars:req:windows-kvm.snapshot, version 0}
+    {id ars:req:windows-kvm.uvm.container, version 0}
+    {id ars:sem:host.network.host-resolvers, version 0}
+    {id ars:sem:host.network.uplink, version 0}
+    {id ars:sem:host.operations.image-timer, version 0}
+    {id ars:sem:images.layers.compression, version 0}
+    {id ars:sem:images.layers.precedence, version 0}
+    {id ars:sem:images.layers.whiteouts, version 0}
+    {id ars:sem:images.local.reference, version 0}
+    {id ars:sem:images.registry.selector, version 0}
+    {id ars:sem:images.versions.environment, version 0}
+    {id ars:sem:images.versions.export, version 0}
+    {id ars:sem:runtime.guest.bindings, version 0}
+    {id ars:sem:runtime.guest.reset, version 0}
+    {id ars:sem:runtime.slots.cache, version 0}
+    {id ars:sem:runtime.slots.hostname, version 1}
+    {id ars:sem:runtime.slots.reload, version 0}
+    {id ars:sem:runtime.slots.retry, version 0}
+    {id ars:sem:security.agent.listener-lifetime, version 0}
+    {id ars:sem:security.transit.approle-lease, version 0}
+    {id ars:syn:host.config.guest-path, version 0}
+    {id ars:syn:host.config.pool-table, version 3}
+    {id ars:syn:images.layers.paths, version 0}
+    {id ars:syn:images.registry.reference, version 0}
+    {id ars:syn:network.definition, version 0}
+    {id ars:syn:runtime.boot.kernel-command-line, version 0}
+    {id ars:syn:runtime.boot.newc, version 0}
+    {id ars:syn:security.transit.address, version 1}
+    {id ars:syn:stack.file.syntax, version 1}
 )
 
 derived_priorities (
@@ -415,6 +415,7 @@ derived_priorities (
     {id stacks.volumes, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.windows-clippy, priority 0, derived_at 2026-12-10T12:54:51.701166199Z}
     {id stacks.windows-tests, priority 0, derived_at 2026-12-10T12:19:14.416842343Z}
+    {id verify-shape, priority 0, derived_at 2026-12-16T19:51:47.901227096Z}
     {id windows-kvm.acceptance, priority 7, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.config, priority 1, derived_at 2026-12-08T18:44:00.203267636Z}
     {id windows-kvm.docs-update, priority 12, derived_at 2026-12-08T22:55:11.864681338Z}
@@ -523,577 +524,578 @@ assertions (
     {id windows-kvm.strip-extra-services, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:33:02.279023616Z}
     {id windows-kvm.trim-q35-devices, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:26:26.368598042Z}
     {id windows-kvm.uvm-builder-fixes, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:21:36.13452374Z}
+    {id verify-shape, kind @complete, author "brendan@necessary.nu", at 2026-12-16T19:51:04.281299585Z}
 )
 
 impl_evidence (
     {id arrowslit.confinement-wording, covered_rules (
-        arrowslit.confinement.identity
+        ars:req:arrowslit.confinement.identity
     ), covered_claims (
-        {impl_name main, rule arrowslit.confinement.identity}
+        {impl_name main, rule ars:req:arrowslit.confinement.identity}
     ), rule_versions_seen (
-        {id arrowslit.confinement.identity, version 1}
+        {id ars:req:arrowslit.confinement.identity, version 1}
     )}
     {id arrowslit.container-files, covered_rules (
-        arrowslit.container.files
+        ars:req:arrowslit.container.files
     ), covered_claims (
-        {impl_name main, rule arrowslit.container.files}
+        {impl_name main, rule ars:req:arrowslit.container.files}
     ), rule_versions_seen (
-        {id arrowslit.container.files, version 0}
+        {id ars:req:arrowslit.container.files, version 0}
     )}
     {id arrowslit.executor, covered_rules (
-        arrowslit.boundary
+        ars:req:arrowslit.boundary
         arrowslit.confinement.identity
-        arrowslit.executor.config
-        arrowslit.executor.process
-        arrowslit.host.compatibility
+        ars:req:arrowslit.executor.config
+        ars:req:arrowslit.executor.process
+        ars:req:arrowslit.host.compatibility
     ), covered_claims (
-        {impl_name main, rule arrowslit.boundary}
+        {impl_name main, rule ars:req:arrowslit.boundary}
         {impl_name main, rule arrowslit.confinement.identity}
-        {impl_name main, rule arrowslit.executor.config}
-        {impl_name main, rule arrowslit.executor.process}
-        {impl_name main, rule arrowslit.host.compatibility}
+        {impl_name main, rule ars:req:arrowslit.executor.config}
+        {impl_name main, rule ars:req:arrowslit.executor.process}
+        {impl_name main, rule ars:req:arrowslit.host.compatibility}
     ), rule_versions_seen (
-        {id arrowslit.boundary, version 0}
+        {id ars:req:arrowslit.boundary, version 0}
         {id arrowslit.confinement.identity, version 0}
-        {id arrowslit.executor.config, version 0}
-        {id arrowslit.executor.process, version 0}
-        {id arrowslit.host.compatibility, version 0}
+        {id ars:req:arrowslit.executor.config, version 0}
+        {id ars:req:arrowslit.executor.process, version 0}
+        {id ars:req:arrowslit.host.compatibility, version 0}
     )}
     {id arrowslit.guest, covered_rules (
-        arrowslit.guest.job
-        arrowslit.guest.protocol
-        arrowslit.isolation.signing
+        ars:req:arrowslit.guest.job
+        ars:req:arrowslit.guest.protocol
+        ars:req:arrowslit.isolation.signing
     ), covered_claims (
-        {impl_name main, rule arrowslit.guest.job}
-        {impl_name main, rule arrowslit.guest.protocol}
-        {impl_name main, rule arrowslit.isolation.signing}
+        {impl_name main, rule ars:req:arrowslit.guest.job}
+        {impl_name main, rule ars:req:arrowslit.guest.protocol}
+        {impl_name main, rule ars:req:arrowslit.isolation.signing}
     ), rule_versions_seen (
-        {id arrowslit.guest.job, version 0}
-        {id arrowslit.guest.protocol, version 0}
-        {id arrowslit.isolation.signing, version 0}
+        {id ars:req:arrowslit.guest.job, version 0}
+        {id ars:req:arrowslit.guest.protocol, version 0}
+        {id ars:req:arrowslit.isolation.signing, version 0}
     )}
     {id arrowslit.hard-link-chains, covered_rules (
-        arrowslit.images.hard-link-chains
+        ars:req:arrowslit.images.hard-link-chains
     ), covered_claims (
-        {impl_name main, rule arrowslit.images.hard-link-chains}
+        {impl_name main, rule ars:req:arrowslit.images.hard-link-chains}
     ), rule_versions_seen (
-        {id arrowslit.images.hard-link-chains, version 0}
+        {id ars:req:arrowslit.images.hard-link-chains, version 0}
     )}
     {id arrowslit.host-service, covered_rules (
-        arrowslit.host.service
+        ars:req:arrowslit.host.service
     ), covered_claims (
-        {impl_name main, rule arrowslit.host.service}
+        {impl_name main, rule ars:req:arrowslit.host.service}
     ), rule_versions_seen (
-        {id arrowslit.host.service, version 0}
+        {id ars:req:arrowslit.host.service, version 0}
     )}
     {id arrowslit.images, covered_rules (
-        arrowslit.images.clone
-        arrowslit.images.container
-        arrowslit.images.vm
+        ars:req:arrowslit.images.clone
+        ars:req:arrowslit.images.container
+        ars:req:arrowslit.images.vm
     ), covered_claims (
-        {impl_name main, rule arrowslit.images.clone}
-        {impl_name main, rule arrowslit.images.container}
-        {impl_name main, rule arrowslit.images.vm}
+        {impl_name main, rule ars:req:arrowslit.images.clone}
+        {impl_name main, rule ars:req:arrowslit.images.container}
+        {impl_name main, rule ars:req:arrowslit.images.vm}
     ), rule_versions_seen (
-        {id arrowslit.images.clone, version 0}
-        {id arrowslit.images.container, version 0}
-        {id arrowslit.images.vm, version 0}
+        {id ars:req:arrowslit.images.clone, version 0}
+        {id ars:req:arrowslit.images.container, version 0}
+        {id ars:req:arrowslit.images.vm, version 0}
     )}
     {id arrowslit.network, covered_rules (
-        arrowslit.isolation.network
+        ars:req:arrowslit.isolation.network
     ), covered_claims (
-        {impl_name main, rule arrowslit.isolation.network}
+        {impl_name main, rule ars:req:arrowslit.isolation.network}
     ), rule_versions_seen (
-        {id arrowslit.isolation.network, version 0}
+        {id ars:req:arrowslit.isolation.network, version 0}
     )}
     {id arrowslit.portability, covered_rules (
-        arrowslit.host.platform
+        ars:req:arrowslit.host.platform
     ), covered_claims (
-        {impl_name main, rule arrowslit.host.platform}
+        {impl_name main, rule ars:req:arrowslit.host.platform}
     ), rule_versions_seen (
-        {id arrowslit.host.platform, version 0}
+        {id ars:req:arrowslit.host.platform, version 0}
     )}
     {id arrowslit.runtime, covered_rules (
-        arrowslit.isolation.cache
-        arrowslit.isolation.freshness
-        arrowslit.lifecycle.dispose
-        arrowslit.lifecycle.drain
-        arrowslit.lifecycle.recovery
+        ars:req:arrowslit.isolation.cache
+        ars:req:arrowslit.isolation.freshness
+        ars:req:arrowslit.lifecycle.dispose
+        ars:req:arrowslit.lifecycle.drain
+        ars:req:arrowslit.lifecycle.recovery
     ), covered_claims (
-        {impl_name main, rule arrowslit.isolation.cache}
-        {impl_name main, rule arrowslit.isolation.freshness}
-        {impl_name main, rule arrowslit.lifecycle.dispose}
-        {impl_name main, rule arrowslit.lifecycle.drain}
-        {impl_name main, rule arrowslit.lifecycle.recovery}
+        {impl_name main, rule ars:req:arrowslit.isolation.cache}
+        {impl_name main, rule ars:req:arrowslit.isolation.freshness}
+        {impl_name main, rule ars:req:arrowslit.lifecycle.dispose}
+        {impl_name main, rule ars:req:arrowslit.lifecycle.drain}
+        {impl_name main, rule ars:req:arrowslit.lifecycle.recovery}
     ), rule_versions_seen (
-        {id arrowslit.isolation.cache, version 0}
-        {id arrowslit.isolation.freshness, version 0}
-        {id arrowslit.lifecycle.dispose, version 0}
-        {id arrowslit.lifecycle.drain, version 0}
-        {id arrowslit.lifecycle.recovery, version 0}
+        {id ars:req:arrowslit.isolation.cache, version 0}
+        {id ars:req:arrowslit.isolation.freshness, version 0}
+        {id ars:req:arrowslit.lifecycle.dispose, version 0}
+        {id ars:req:arrowslit.lifecycle.drain, version 0}
+        {id ars:req:arrowslit.lifecycle.recovery, version 0}
     )}
     {id arrowslit.sandbox, covered_rules (
-        arrowslit.sandbox.daemon
-        arrowslit.sandbox.io
+        ars:req:arrowslit.sandbox.daemon
+        ars:req:arrowslit.sandbox.io
     ), covered_claims (
-        {impl_name main, rule arrowslit.sandbox.daemon}
-        {impl_name main, rule arrowslit.sandbox.io}
+        {impl_name main, rule ars:req:arrowslit.sandbox.daemon}
+        {impl_name main, rule ars:req:arrowslit.sandbox.io}
     ), rule_versions_seen (
-        {id arrowslit.sandbox.daemon, version 0}
-        {id arrowslit.sandbox.io, version 0}
+        {id ars:req:arrowslit.sandbox.daemon, version 0}
+        {id ars:req:arrowslit.sandbox.io, version 0}
     )}
     {id arrowslit.snapshots, covered_rules (
-        arrowslit.snapshot
+        ars:req:arrowslit.snapshot
     ), covered_claims (
-        {impl_name main, rule arrowslit.snapshot}
+        {impl_name main, rule ars:req:arrowslit.snapshot}
     ), rule_versions_seen (
-        {id arrowslit.snapshot, version 0}
+        {id ars:req:arrowslit.snapshot, version 0}
     )}
     {id arrowslit.windows-paths, covered_rules (
-        arrowslit.images.windows-paths
+        ars:req:arrowslit.images.windows-paths
     ), covered_claims (
-        {impl_name main, rule arrowslit.images.windows-paths}
+        {impl_name main, rule ars:req:arrowslit.images.windows-paths}
     ), rule_versions_seen (
-        {id arrowslit.images.windows-paths, version 0}
+        {id ars:req:arrowslit.images.windows-paths, version 0}
     )}
     {id crabapple.confinement, covered_rules (
-        crabapple.confinement.identity
-        crabapple.confinement.resources
+        ars:req:crabapple.confinement.identity
+        ars:req:crabapple.confinement.resources
     ), covered_claims (
-        {impl_name main, rule crabapple.confinement.identity}
-        {impl_name main, rule crabapple.confinement.resources}
+        {impl_name main, rule ars:req:crabapple.confinement.identity}
+        {impl_name main, rule ars:req:crabapple.confinement.resources}
     ), rule_versions_seen (
-        {id crabapple.confinement.identity, version 0}
-        {id crabapple.confinement.resources, version 0}
+        {id ars:req:crabapple.confinement.identity, version 0}
+        {id ars:req:crabapple.confinement.resources, version 0}
     )}
     {id crabapple.credentials, covered_rules (
-        crabapple.isolation.signing
+        ars:req:crabapple.isolation.signing
     ), covered_claims (
-        {impl_name main, rule crabapple.isolation.signing}
+        {impl_name main, rule ars:req:crabapple.isolation.signing}
     ), rule_versions_seen (
-        {id crabapple.isolation.signing, version 0}
+        {id ars:req:crabapple.isolation.signing, version 0}
     )}
     {id crabapple.executor, covered_rules (
-        crabapple.executor.config
-        crabapple.executor.process
+        ars:req:crabapple.executor.config
+        ars:req:crabapple.executor.process
     ), covered_claims (
-        {impl_name main, rule crabapple.executor.config}
-        {impl_name main, rule crabapple.executor.process}
+        {impl_name main, rule ars:req:crabapple.executor.config}
+        {impl_name main, rule ars:req:crabapple.executor.process}
     ), rule_versions_seen (
-        {id crabapple.executor.config, version 0}
-        {id crabapple.executor.process, version 0}
+        {id ars:req:crabapple.executor.config, version 0}
+        {id ars:req:crabapple.executor.process, version 0}
     )}
     {id crabapple.guest, covered_rules (
-        crabapple.guest.protocol
+        ars:req:crabapple.guest.protocol
     ), covered_claims (
-        {impl_name main, rule crabapple.guest.protocol}
+        {impl_name main, rule ars:req:crabapple.guest.protocol}
     ), rule_versions_seen (
-        {id crabapple.guest.protocol, version 0}
+        {id ars:req:crabapple.guest.protocol, version 0}
     )}
     {id crabapple.host-adapter, covered_rules (
-        crabapple.boundary
-        crabapple.host.platform
-        crabapple.host.service
+        ars:req:crabapple.boundary
+        ars:req:crabapple.host.platform
+        ars:req:crabapple.host.service
     ), covered_claims (
-        {impl_name main, rule crabapple.boundary}
-        {impl_name main, rule crabapple.host.platform}
-        {impl_name main, rule crabapple.host.service}
+        {impl_name main, rule ars:req:crabapple.boundary}
+        {impl_name main, rule ars:req:crabapple.host.platform}
+        {impl_name main, rule ars:req:crabapple.host.service}
     ), rule_versions_seen (
-        {id crabapple.boundary, version 0}
-        {id crabapple.host.platform, version 0}
-        {id crabapple.host.service, version 0}
+        {id ars:req:crabapple.boundary, version 0}
+        {id ars:req:crabapple.host.platform, version 0}
+        {id ars:req:crabapple.host.service, version 0}
     )}
     {id crabapple.images, covered_rules (
-        crabapple.host.compatibility
-        crabapple.images.bundle
-        crabapple.images.clone
+        ars:req:crabapple.host.compatibility
+        ars:req:crabapple.images.bundle
+        ars:req:crabapple.images.clone
     ), covered_claims (
-        {impl_name main, rule crabapple.host.compatibility}
-        {impl_name main, rule crabapple.images.bundle}
-        {impl_name main, rule crabapple.images.clone}
+        {impl_name main, rule ars:req:crabapple.host.compatibility}
+        {impl_name main, rule ars:req:crabapple.images.bundle}
+        {impl_name main, rule ars:req:crabapple.images.clone}
     ), rule_versions_seen (
-        {id crabapple.host.compatibility, version 0}
-        {id crabapple.images.bundle, version 0}
-        {id crabapple.images.clone, version 0}
+        {id ars:req:crabapple.host.compatibility, version 0}
+        {id ars:req:crabapple.images.bundle, version 0}
+        {id ars:req:crabapple.images.clone, version 0}
     )}
     {id crabapple.isolation, covered_rules (
-        crabapple.isolation.cache
-        crabapple.isolation.freshness
+        ars:req:crabapple.isolation.cache
+        ars:req:crabapple.isolation.freshness
     ), covered_claims (
-        {impl_name main, rule crabapple.isolation.cache}
-        {impl_name main, rule crabapple.isolation.freshness}
+        {impl_name main, rule ars:req:crabapple.isolation.cache}
+        {impl_name main, rule ars:req:crabapple.isolation.freshness}
     ), rule_versions_seen (
-        {id crabapple.isolation.cache, version 0}
-        {id crabapple.isolation.freshness, version 0}
+        {id ars:req:crabapple.isolation.cache, version 0}
+        {id ars:req:crabapple.isolation.freshness, version 0}
     )}
     {id crabapple.lifecycle, covered_rules (
-        crabapple.lifecycle.dispose
-        crabapple.lifecycle.drain
-        crabapple.lifecycle.recovery
+        ars:req:crabapple.lifecycle.dispose
+        ars:req:crabapple.lifecycle.drain
+        ars:req:crabapple.lifecycle.recovery
     ), covered_claims (
-        {impl_name main, rule crabapple.lifecycle.dispose}
-        {impl_name main, rule crabapple.lifecycle.drain}
-        {impl_name main, rule crabapple.lifecycle.recovery}
+        {impl_name main, rule ars:req:crabapple.lifecycle.dispose}
+        {impl_name main, rule ars:req:crabapple.lifecycle.drain}
+        {impl_name main, rule ars:req:crabapple.lifecycle.recovery}
     ), rule_versions_seen (
-        {id crabapple.lifecycle.dispose, version 0}
-        {id crabapple.lifecycle.drain, version 0}
-        {id crabapple.lifecycle.recovery, version 0}
+        {id ars:req:crabapple.lifecycle.dispose, version 0}
+        {id ars:req:crabapple.lifecycle.drain, version 0}
+        {id ars:req:crabapple.lifecycle.recovery, version 0}
     )}
     {id crabapple.network, covered_rules (
-        crabapple.isolation.network
+        ars:req:crabapple.isolation.network
     ), covered_claims (
-        {impl_name main, rule crabapple.isolation.network}
+        {impl_name main, rule ars:req:crabapple.isolation.network}
     )}
     {id crabapple.prepare, covered_rules (
-        crabapple.images.prepare
-        crabapple.images.prepare.mount
+        ars:req:crabapple.images.prepare
+        ars:req:crabapple.images.prepare.mount
     ), covered_claims (
-        {impl_name main, rule crabapple.images.prepare}
-        {impl_name main, rule crabapple.images.prepare.mount}
+        {impl_name main, rule ars:req:crabapple.images.prepare}
+        {impl_name main, rule ars:req:crabapple.images.prepare.mount}
     ), rule_versions_seen (
-        {id crabapple.images.prepare, version 1}
-        {id crabapple.images.prepare.mount, version 0}
+        {id ars:req:crabapple.images.prepare, version 1}
+        {id ars:req:crabapple.images.prepare.mount, version 0}
     )}
     {id crabapple.worker, covered_rules (
-        crabapple.guest.job
+        ars:req:crabapple.guest.job
     ), covered_claims (
-        {impl_name main, rule crabapple.guest.job}
+        {impl_name main, rule ars:req:crabapple.guest.job}
     )}
     {id daemon-api.client, covered_rules (
-        sandbox.client
+        ars:def:sandbox.client
     ), covered_claims (
-        {impl_name main, rule sandbox.client}
+        {impl_name main, rule ars:def:sandbox.client}
     ), rule_versions_seen (
-        {id sandbox.client, version 0}
+        {id ars:def:sandbox.client, version 0}
     )}
     {id daemon-api.detach, covered_rules (
-        sandbox.run.detach
+        ars:req:sandbox.run.detach
     ), covered_claims (
-        {impl_name main, rule sandbox.run.detach}
+        {impl_name main, rule ars:req:sandbox.run.detach}
     ), rule_versions_seen (
-        {id sandbox.run.detach, version 0}
+        {id ars:req:sandbox.run.detach, version 0}
     )}
     {id daemon-api.health, covered_rules (
-        sandbox.daemon.api-version
-        sandbox.daemon.readiness
+        ars:req:sandbox.daemon.api-version
+        ars:req:sandbox.daemon.readiness
     ), covered_claims (
-        {impl_name main, rule sandbox.daemon.api-version}
-        {impl_name main, rule sandbox.daemon.readiness}
+        {impl_name main, rule ars:req:sandbox.daemon.api-version}
+        {impl_name main, rule ars:req:sandbox.daemon.readiness}
     ), rule_versions_seen (
-        {id sandbox.daemon.api-version, version 0}
-        {id sandbox.daemon.readiness, version 0}
+        {id ars:req:sandbox.daemon.api-version, version 0}
+        {id ars:req:sandbox.daemon.readiness, version 0}
     )}
     {id daemon-api.images, covered_rules (
-        sandbox.daemon.images
+        ars:req:sandbox.daemon.images
     ), covered_claims (
-        {impl_name main, rule sandbox.daemon.images}
+        {impl_name main, rule ars:req:sandbox.daemon.images}
     ), rule_versions_seen (
-        {id sandbox.daemon.images, version 0}
+        {id ars:req:sandbox.daemon.images, version 0}
     )}
     {id daemon-api.runs, covered_rules (
-        sandbox.run.labels
-        sandbox.run.scratch
-        sandbox.run.secrets-at-rest
-        sandbox.run.ssh-agent-grant
+        ars:req:sandbox.run.labels
+        ars:req:sandbox.run.scratch
+        ars:req:sandbox.run.secrets-at-rest
+        ars:req:sandbox.run.ssh-agent-grant
     ), covered_claims (
-        {impl_name main, rule sandbox.run.labels}
-        {impl_name main, rule sandbox.run.scratch}
-        {impl_name main, rule sandbox.run.secrets-at-rest}
-        {impl_name main, rule sandbox.run.ssh-agent-grant}
+        {impl_name main, rule ars:req:sandbox.run.labels}
+        {impl_name main, rule ars:req:sandbox.run.scratch}
+        {impl_name main, rule ars:req:sandbox.run.secrets-at-rest}
+        {impl_name main, rule ars:req:sandbox.run.ssh-agent-grant}
     ), rule_versions_seen (
-        {id sandbox.run.labels, version 0}
-        {id sandbox.run.scratch, version 0}
-        {id sandbox.run.secrets-at-rest, version 0}
-        {id sandbox.run.ssh-agent-grant, version 0}
+        {id ars:req:sandbox.run.labels, version 0}
+        {id ars:req:sandbox.run.scratch, version 0}
+        {id ars:req:sandbox.run.secrets-at-rest, version 0}
+        {id ars:req:sandbox.run.ssh-agent-grant, version 0}
     )}
     {id daemon-api.socket-group, covered_rules (
-        sandbox.daemon.socket-group
+        ars:req:sandbox.daemon.socket-group
     ), covered_claims (
-        {impl_name main, rule sandbox.daemon.socket-group}
+        {impl_name main, rule ars:req:sandbox.daemon.socket-group}
     ), rule_versions_seen (
-        {id sandbox.daemon.socket-group, version 0}
+        {id ars:req:sandbox.daemon.socket-group, version 0}
     )}
     {id guest-init.binary, covered_rules (
-        runtime.boot.init-scope
+        ars:req:runtime.boot.init-scope
     ), covered_claims (
-        {impl_name main, rule runtime.boot.init-scope}
+        {impl_name main, rule ars:req:runtime.boot.init-scope}
     ), rule_versions_seen (
-        {id runtime.boot.init-scope, version 0}
+        {id ars:req:runtime.boot.init-scope, version 0}
     )}
     {id guest-init.host, covered_rules (
-        runtime.boot.static-init
+        ars:req:runtime.boot.static-init
     ), covered_claims (
-        {impl_name main, rule runtime.boot.static-init}
+        {impl_name main, rule ars:req:runtime.boot.static-init}
     ), rule_versions_seen (
-        {id runtime.boot.static-init, version 1}
+        {id ars:req:runtime.boot.static-init, version 1}
     )}
     {id host.auth-file, covered_rules (
-        host.operations.auth-file
+        ars:req:host.operations.auth-file
     ), covered_claims (
-        {impl_name main, rule host.operations.auth-file}
+        {impl_name main, rule ars:req:host.operations.auth-file}
     ), rule_versions_seen (
-        {id host.operations.auth-file, version 0}
+        {id ars:req:host.operations.auth-file, version 0}
     )}
     {id host.config, covered_rules (
-        host.config
-        host.config.capacity
-        host.config.guest-path
-        host.config.slot-identity
-        host.config.ssh-agent
-        host.config.vm-size
+        ars:req:host.config
+        ars:req:host.config.capacity
+        ars:syn:host.config.guest-path
+        ars:def:host.config.slot-identity
+        ars:def:host.config.ssh-agent
+        ars:req:host.config.vm-size
     ), covered_claims (
-        {impl_name main, rule host.config}
-        {impl_name main, rule host.config.capacity}
-        {impl_name main, rule host.config.guest-path}
-        {impl_name main, rule host.config.slot-identity}
-        {impl_name main, rule host.config.ssh-agent}
-        {impl_name main, rule host.config.vm-size}
+        {impl_name main, rule ars:req:host.config}
+        {impl_name main, rule ars:req:host.config.capacity}
+        {impl_name main, rule ars:syn:host.config.guest-path}
+        {impl_name main, rule ars:def:host.config.slot-identity}
+        {impl_name main, rule ars:def:host.config.ssh-agent}
+        {impl_name main, rule ars:req:host.config.vm-size}
     ), rule_versions_seen (
-        {id host.config, version 1}
-        {id host.config.capacity, version 0}
-        {id host.config.guest-path, version 0}
-        {id host.config.slot-identity, version 0}
-        {id host.config.ssh-agent, version 0}
-        {id host.config.vm-size, version 0}
+        {id ars:req:host.config, version 1}
+        {id ars:req:host.config.capacity, version 0}
+        {id ars:syn:host.config.guest-path, version 0}
+        {id ars:def:host.config.slot-identity, version 0}
+        {id ars:def:host.config.ssh-agent, version 0}
+        {id ars:req:host.config.vm-size, version 0}
     )}
     {id host.licenses, covered_rules (
-        security.licenses
+        ars:req:security.licenses
     ), covered_claims (
-        {impl_name main, rule security.licenses}
+        {impl_name main, rule ars:req:security.licenses}
     ), rule_versions_seen (
-        {id security.licenses, version 0}
+        {id ars:req:security.licenses, version 0}
     )}
     {id host.network, covered_rules (
-        host.network
-        host.network.forwarding
-        host.network.host-resolvers
-        host.network.rule-lifecycle
-        host.network.slot-link
-        host.network.uplink
+        ars:req:host.network
+        ars:req:host.network.forwarding
+        ars:sem:host.network.host-resolvers
+        ars:req:host.network.rule-lifecycle
+        ars:def:host.network.slot-link
+        ars:sem:host.network.uplink
     ), covered_claims (
-        {impl_name main, rule host.network}
-        {impl_name main, rule host.network.forwarding}
-        {impl_name main, rule host.network.host-resolvers}
-        {impl_name main, rule host.network.rule-lifecycle}
-        {impl_name main, rule host.network.slot-link}
-        {impl_name main, rule host.network.uplink}
+        {impl_name main, rule ars:req:host.network}
+        {impl_name main, rule ars:req:host.network.forwarding}
+        {impl_name main, rule ars:sem:host.network.host-resolvers}
+        {impl_name main, rule ars:req:host.network.rule-lifecycle}
+        {impl_name main, rule ars:def:host.network.slot-link}
+        {impl_name main, rule ars:sem:host.network.uplink}
     ), rule_versions_seen (
-        {id host.network, version 0}
-        {id host.network.forwarding, version 0}
-        {id host.network.host-resolvers, version 0}
-        {id host.network.rule-lifecycle, version 0}
-        {id host.network.slot-link, version 0}
-        {id host.network.uplink, version 0}
+        {id ars:req:host.network, version 0}
+        {id ars:req:host.network.forwarding, version 0}
+        {id ars:sem:host.network.host-resolvers, version 0}
+        {id ars:req:host.network.rule-lifecycle, version 0}
+        {id ars:def:host.network.slot-link, version 0}
+        {id ars:sem:host.network.uplink, version 0}
     )}
     {id host.operations, covered_rules (
-        host.operations
-        host.operations.image-timer
-        host.operations.reconcile
-        host.operations.registry-login
-        host.operations.setup
-        host.operations.slot-unit
+        ars:req:host.operations
+        ars:sem:host.operations.image-timer
+        ars:req:host.operations.reconcile
+        ars:req:host.operations.registry-login
+        ars:req:host.operations.setup
+        ars:def:host.operations.slot-unit
     ), covered_claims (
-        {impl_name main, rule host.operations}
-        {impl_name main, rule host.operations.image-timer}
-        {impl_name main, rule host.operations.reconcile}
-        {impl_name main, rule host.operations.registry-login}
-        {impl_name main, rule host.operations.setup}
-        {impl_name main, rule host.operations.slot-unit}
+        {impl_name main, rule ars:req:host.operations}
+        {impl_name main, rule ars:sem:host.operations.image-timer}
+        {impl_name main, rule ars:req:host.operations.reconcile}
+        {impl_name main, rule ars:req:host.operations.registry-login}
+        {impl_name main, rule ars:req:host.operations.setup}
+        {impl_name main, rule ars:def:host.operations.slot-unit}
     ), rule_versions_seen (
-        {id host.operations, version 0}
-        {id host.operations.image-timer, version 0}
-        {id host.operations.reconcile, version 0}
-        {id host.operations.registry-login, version 0}
-        {id host.operations.setup, version 0}
-        {id host.operations.slot-unit, version 0}
+        {id ars:req:host.operations, version 0}
+        {id ars:sem:host.operations.image-timer, version 0}
+        {id ars:req:host.operations.reconcile, version 0}
+        {id ars:req:host.operations.registry-login, version 0}
+        {id ars:req:host.operations.setup, version 0}
+        {id ars:def:host.operations.slot-unit, version 0}
     )}
     {id host.sandbox-only, covered_rules (
-        host.config.pool-table
+        ars:syn:host.config.pool-table
     ), covered_claims (
-        {impl_name main, rule host.config.pool-table}
+        {impl_name main, rule ars:syn:host.config.pool-table}
     ), rule_versions_seen (
-        {id host.config.pool-table, version 3}
+        {id ars:syn:host.config.pool-table, version 3}
     )}
     {id host.stack-taps, covered_rules (
-        host.network.stack-taps
+        ars:req:host.network.stack-taps
     ), covered_claims (
-        {impl_name main, rule host.network.stack-taps}
+        {impl_name main, rule ars:req:host.network.stack-taps}
     ), rule_versions_seen (
-        {id host.network.stack-taps, version 1}
+        {id ars:req:host.network.stack-taps, version 1}
     )}
     {id host.tap-source-check, covered_rules (
-        host.network.source-check
+        ars:req:host.network.source-check
     ), covered_claims (
-        {impl_name main, rule host.network.source-check}
+        {impl_name main, rule ars:req:host.network.source-check}
     ), rule_versions_seen (
-        {id host.network.source-check, version 0}
+        {id ars:req:host.network.source-check, version 0}
     )}
     {id host.uid-accounts, covered_rules (
-        host.config.uid-accounts
+        ars:req:host.config.uid-accounts
     ), covered_claims (
-        {impl_name main, rule host.config.uid-accounts}
+        {impl_name main, rule ars:req:host.config.uid-accounts}
     ), rule_versions_seen (
-        {id host.config.uid-accounts, version 0}
+        {id ars:req:host.config.uid-accounts, version 0}
     )}
     {id images.layers, covered_rules (
-        images.layers
-        images.layers.compression
-        images.layers.hardlinks
-        images.layers.parents
-        images.layers.paths
-        images.layers.pax
-        images.layers.precedence
-        images.layers.whiteouts
+        ars:req:images.layers
+        ars:sem:images.layers.compression
+        ars:req:images.layers.hardlinks
+        ars:req:images.layers.parents
+        ars:syn:images.layers.paths
+        ars:def:images.layers.pax
+        ars:sem:images.layers.precedence
+        ars:sem:images.layers.whiteouts
     ), covered_claims (
-        {impl_name main, rule images.layers}
-        {impl_name main, rule images.layers.compression}
-        {impl_name main, rule images.layers.hardlinks}
-        {impl_name main, rule images.layers.parents}
-        {impl_name main, rule images.layers.paths}
-        {impl_name main, rule images.layers.pax}
-        {impl_name main, rule images.layers.precedence}
-        {impl_name main, rule images.layers.whiteouts}
+        {impl_name main, rule ars:req:images.layers}
+        {impl_name main, rule ars:sem:images.layers.compression}
+        {impl_name main, rule ars:req:images.layers.hardlinks}
+        {impl_name main, rule ars:req:images.layers.parents}
+        {impl_name main, rule ars:syn:images.layers.paths}
+        {impl_name main, rule ars:def:images.layers.pax}
+        {impl_name main, rule ars:sem:images.layers.precedence}
+        {impl_name main, rule ars:sem:images.layers.whiteouts}
     ), rule_versions_seen (
-        {id images.layers, version 0}
-        {id images.layers.compression, version 0}
-        {id images.layers.hardlinks, version 0}
-        {id images.layers.parents, version 0}
-        {id images.layers.paths, version 0}
-        {id images.layers.pax, version 0}
-        {id images.layers.precedence, version 0}
-        {id images.layers.whiteouts, version 0}
+        {id ars:req:images.layers, version 0}
+        {id ars:sem:images.layers.compression, version 0}
+        {id ars:req:images.layers.hardlinks, version 0}
+        {id ars:req:images.layers.parents, version 0}
+        {id ars:syn:images.layers.paths, version 0}
+        {id ars:def:images.layers.pax, version 0}
+        {id ars:sem:images.layers.precedence, version 0}
+        {id ars:sem:images.layers.whiteouts, version 0}
     )}
     {id images.local, covered_rules (
-        images.local.copy
-        images.local.import
-        images.local.reference
-        images.local.registry
-        images.local.status
-        images.local.version
+        ars:req:images.local.copy
+        ars:req:images.local.import
+        ars:sem:images.local.reference
+        ars:req:images.local.registry
+        ars:req:images.local.status
+        ars:def:images.local.version
     ), covered_claims (
-        {impl_name main, rule images.local.copy}
-        {impl_name main, rule images.local.import}
-        {impl_name main, rule images.local.reference}
-        {impl_name main, rule images.local.registry}
-        {impl_name main, rule images.local.status}
-        {impl_name main, rule images.local.version}
+        {impl_name main, rule ars:req:images.local.copy}
+        {impl_name main, rule ars:req:images.local.import}
+        {impl_name main, rule ars:sem:images.local.reference}
+        {impl_name main, rule ars:req:images.local.registry}
+        {impl_name main, rule ars:req:images.local.status}
+        {impl_name main, rule ars:def:images.local.version}
     ), rule_versions_seen (
-        {id images.local.copy, version 0}
-        {id images.local.import, version 0}
-        {id images.local.reference, version 0}
-        {id images.local.registry, version 0}
-        {id images.local.status, version 0}
-        {id images.local.version, version 0}
+        {id ars:req:images.local.copy, version 0}
+        {id ars:req:images.local.import, version 0}
+        {id ars:sem:images.local.reference, version 0}
+        {id ars:req:images.local.registry, version 0}
+        {id ars:req:images.local.status, version 0}
+        {id ars:def:images.local.version, version 0}
     )}
     {id images.reference-record, covered_rules (
-        images.versions.directory
+        ars:def:images.versions.directory
     ), covered_claims (
-        {impl_name main, rule images.versions.directory}
+        {impl_name main, rule ars:def:images.versions.directory}
     ), rule_versions_seen (
-        {id images.versions.directory, version 3}
+        {id ars:def:images.versions.directory, version 3}
     )}
     {id images.registry, covered_rules (
-        images.registry
-        images.registry.challenge
-        images.registry.credentials
-        images.registry.integrity
-        images.registry.reference
-        images.registry.selector
+        ars:req:images.registry
+        ars:req:images.registry.challenge
+        ars:def:images.registry.credentials
+        ars:req:images.registry.integrity
+        ars:syn:images.registry.reference
+        ars:sem:images.registry.selector
     ), covered_claims (
-        {impl_name main, rule images.registry}
-        {impl_name main, rule images.registry.challenge}
-        {impl_name main, rule images.registry.credentials}
-        {impl_name main, rule images.registry.integrity}
-        {impl_name main, rule images.registry.reference}
-        {impl_name main, rule images.registry.selector}
+        {impl_name main, rule ars:req:images.registry}
+        {impl_name main, rule ars:req:images.registry.challenge}
+        {impl_name main, rule ars:def:images.registry.credentials}
+        {impl_name main, rule ars:req:images.registry.integrity}
+        {impl_name main, rule ars:syn:images.registry.reference}
+        {impl_name main, rule ars:sem:images.registry.selector}
     ), rule_versions_seen (
-        {id images.registry, version 0}
-        {id images.registry.challenge, version 0}
-        {id images.registry.credentials, version 0}
-        {id images.registry.integrity, version 0}
-        {id images.registry.reference, version 0}
-        {id images.registry.selector, version 0}
+        {id ars:req:images.registry, version 0}
+        {id ars:req:images.registry.challenge, version 0}
+        {id ars:def:images.registry.credentials, version 0}
+        {id ars:req:images.registry.integrity, version 0}
+        {id ars:syn:images.registry.reference, version 0}
+        {id ars:sem:images.registry.selector, version 0}
     )}
     {id images.versions, covered_rules (
-        images.versions
-        images.versions.environment
-        images.versions.export
-        images.versions.kernel
-        images.versions.refresh
-        images.versions.retention
-        images.versions.rootfs
+        ars:req:images.versions
+        ars:sem:images.versions.environment
+        ars:sem:images.versions.export
+        ars:req:images.versions.kernel
+        ars:req:images.versions.refresh
+        ars:req:images.versions.retention
+        ars:req:images.versions.rootfs
     ), covered_claims (
-        {impl_name main, rule images.versions}
-        {impl_name main, rule images.versions.environment}
-        {impl_name main, rule images.versions.export}
-        {impl_name main, rule images.versions.kernel}
-        {impl_name main, rule images.versions.refresh}
-        {impl_name main, rule images.versions.retention}
-        {impl_name main, rule images.versions.rootfs}
+        {impl_name main, rule ars:req:images.versions}
+        {impl_name main, rule ars:sem:images.versions.environment}
+        {impl_name main, rule ars:sem:images.versions.export}
+        {impl_name main, rule ars:req:images.versions.kernel}
+        {impl_name main, rule ars:req:images.versions.refresh}
+        {impl_name main, rule ars:req:images.versions.retention}
+        {impl_name main, rule ars:req:images.versions.rootfs}
     ), rule_versions_seen (
-        {id images.versions, version 0}
-        {id images.versions.environment, version 0}
-        {id images.versions.export, version 0}
-        {id images.versions.kernel, version 0}
-        {id images.versions.refresh, version 0}
-        {id images.versions.retention, version 0}
-        {id images.versions.rootfs, version 1}
+        {id ars:req:images.versions, version 0}
+        {id ars:sem:images.versions.environment, version 0}
+        {id ars:sem:images.versions.export, version 0}
+        {id ars:req:images.versions.kernel, version 0}
+        {id ars:req:images.versions.refresh, version 0}
+        {id ars:req:images.versions.retention, version 0}
+        {id ars:req:images.versions.rootfs, version 1}
     )}
     {id networks.cli, covered_rules (
-        mesh.check
-        mesh.status
+        ars:req:mesh.check
+        ars:req:mesh.status
     ), covered_claims (
-        {impl_name main, rule mesh.check}
-        {impl_name main, rule mesh.status}
+        {impl_name main, rule ars:req:mesh.check}
+        {impl_name main, rule ars:req:mesh.status}
     ), rule_versions_seen (
-        {id mesh.check, version 0}
-        {id mesh.status, version 0}
+        {id ars:req:mesh.check, version 0}
+        {id ars:req:mesh.status, version 0}
     )}
     {id networks.config, covered_rules (
-        mesh.name
-        network.addressing
-        network.definition
-        network.grant
-        network.names
+        ars:def:mesh.name
+        ars:req:network.addressing
+        ars:syn:network.definition
+        ars:req:network.grant
+        ars:def:network.names
     ), covered_claims (
-        {impl_name main, rule mesh.name}
-        {impl_name main, rule network.addressing}
-        {impl_name main, rule network.definition}
-        {impl_name main, rule network.grant}
-        {impl_name main, rule network.names}
+        {impl_name main, rule ars:def:mesh.name}
+        {impl_name main, rule ars:req:network.addressing}
+        {impl_name main, rule ars:syn:network.definition}
+        {impl_name main, rule ars:req:network.grant}
+        {impl_name main, rule ars:def:network.names}
     ), rule_versions_seen (
-        {id mesh.name, version 0}
-        {id network.addressing, version 0}
-        {id network.definition, version 0}
-        {id network.grant, version 0}
-        {id network.names, version 0}
+        {id ars:def:mesh.name, version 0}
+        {id ars:req:network.addressing, version 0}
+        {id ars:syn:network.definition, version 0}
+        {id ars:req:network.grant, version 0}
+        {id ars:def:network.names, version 0}
     )}
     {id networks.directory, covered_rules (
-        network.directory
+        ars:req:network.directory
     ), covered_claims (
-        {impl_name main, rule network.directory}
+        {impl_name main, rule ars:req:network.directory}
     ), rule_versions_seen (
-        {id network.directory, version 0}
+        {id ars:req:network.directory, version 0}
     )}
     {id networks.firewall, covered_rules (
-        network.access
-        network.isolation
-        network.same-host
+        ars:req:network.access
+        ars:req:network.isolation
+        ars:req:network.same-host
     ), covered_claims (
-        {impl_name main, rule network.access}
-        {impl_name main, rule network.isolation}
-        {impl_name main, rule network.same-host}
+        {impl_name main, rule ars:req:network.access}
+        {impl_name main, rule ars:req:network.isolation}
+        {impl_name main, rule ars:req:network.same-host}
     ), rule_versions_seen (
-        {id network.access, version 0}
-        {id network.isolation, version 0}
-        {id network.same-host, version 0}
+        {id ars:req:network.access, version 0}
+        {id ars:req:network.isolation, version 0}
+        {id ars:req:network.same-host, version 0}
     )}
     {id networks.forks, covered_rules (
-        network.datagrams
+        ars:req:network.datagrams
     ), covered_claims (
-        {impl_name main, rule network.datagrams}
+        {impl_name main, rule ars:req:network.datagrams}
     ), rule_versions_seen (
-        {id network.datagrams, version 0}
+        {id ars:req:network.datagrams, version 0}
     )}
     {id networks.guest, covered_rules (
         network.guest
@@ -1103,562 +1105,562 @@ impl_evidence (
         {id network.guest, version 0}
     )}
     {id networks.hello-compat, covered_rules (
-        mesh.hello
+        ars:req:mesh.hello
     ), covered_claims (
-        {impl_name main, rule mesh.hello}
+        {impl_name main, rule ars:req:mesh.hello}
     ), rule_versions_seen (
-        {id mesh.hello, version 0}
+        {id ars:req:mesh.hello, version 0}
     )}
     {id networks.jumbo-members, covered_rules (
-        network.guest
+        ars:req:network.guest
     ), covered_claims (
-        {impl_name main, rule network.guest}
+        {impl_name main, rule ars:req:network.guest}
     ), rule_versions_seen (
-        {id network.guest, version 1}
+        {id ars:req:network.guest, version 1}
     )}
     {id networks.mesh, covered_rules (
-        mesh.key
-        mesh.membership
+        ars:req:mesh.key
+        ars:req:mesh.membership
         mesh.relays
         network.agreement
         network.carriage
-        network.failure
-        network.mtu
-        network.throughput
-        network.transport
+        ars:req:network.failure
+        ars:req:network.mtu
+        ars:req:network.throughput
+        ars:req:network.transport
     ), covered_claims (
-        {impl_name main, rule mesh.key}
-        {impl_name main, rule mesh.membership}
+        {impl_name main, rule ars:req:mesh.key}
+        {impl_name main, rule ars:req:mesh.membership}
         {impl_name main, rule mesh.relays}
         {impl_name main, rule network.agreement}
         {impl_name main, rule network.carriage}
-        {impl_name main, rule network.failure}
-        {impl_name main, rule network.mtu}
-        {impl_name main, rule network.throughput}
-        {impl_name main, rule network.transport}
+        {impl_name main, rule ars:req:network.failure}
+        {impl_name main, rule ars:req:network.mtu}
+        {impl_name main, rule ars:req:network.throughput}
+        {impl_name main, rule ars:req:network.transport}
     ), rule_versions_seen (
-        {id mesh.key, version 0}
-        {id mesh.membership, version 0}
+        {id ars:req:mesh.key, version 0}
+        {id ars:req:mesh.membership, version 0}
         {id mesh.relays, version 1}
         {id network.agreement, version 0}
         {id network.carriage, version 0}
-        {id network.failure, version 0}
-        {id network.mtu, version 0}
-        {id network.throughput, version 0}
-        {id network.transport, version 0}
+        {id ars:req:network.failure, version 0}
+        {id ars:req:network.mtu, version 0}
+        {id ars:req:network.throughput, version 0}
+        {id ars:req:network.transport, version 0}
     )}
     {id networks.mesh-config-rules, covered_rules (
-        mesh.addresses
-        mesh.relays
+        ars:def:mesh.addresses
+        ars:req:mesh.relays
     ), covered_claims (
-        {impl_name main, rule mesh.addresses}
-        {impl_name main, rule mesh.relays}
+        {impl_name main, rule ars:def:mesh.addresses}
+        {impl_name main, rule ars:req:mesh.relays}
     ), rule_versions_seen (
-        {id mesh.addresses, version 0}
-        {id mesh.relays, version 2}
+        {id ars:def:mesh.addresses, version 0}
+        {id ars:req:mesh.relays, version 2}
     )}
     {id networks.names, covered_rules (
-        network.agreement
-        network.aliases
+        ars:req:network.agreement
+        ars:req:network.aliases
     ), covered_claims (
-        {impl_name main, rule network.agreement}
-        {impl_name main, rule network.aliases}
+        {impl_name main, rule ars:req:network.agreement}
+        {impl_name main, rule ars:req:network.aliases}
     ), rule_versions_seen (
-        {id network.agreement, version 1}
-        {id network.aliases, version 0}
+        {id ars:req:network.agreement, version 1}
+        {id ars:req:network.aliases, version 0}
     )}
     {id networks.wireguard, covered_rules (
-        network.carriage
-        network.wireguard
+        ars:req:network.carriage
+        ars:req:network.wireguard
     ), covered_claims (
-        {impl_name main, rule network.carriage}
-        {impl_name main, rule network.wireguard}
+        {impl_name main, rule ars:req:network.carriage}
+        {impl_name main, rule ars:req:network.wireguard}
     ), rule_versions_seen (
-        {id network.carriage, version 1}
-        {id network.wireguard, version 0}
+        {id ars:req:network.carriage, version 1}
+        {id ars:req:network.wireguard, version 0}
     )}
     {id runner.oci-guest, covered_rules (
-        runtime.guest.oci-config
+        ars:req:runtime.guest.oci-config
     ), covered_claims (
-        {impl_name main, rule runtime.guest.oci-config}
+        {impl_name main, rule ars:req:runtime.guest.oci-config}
     ), rule_versions_seen (
-        {id runtime.guest.oci-config, version 0}
+        {id ars:req:runtime.guest.oci-config, version 0}
     )}
     {id runner.prepare, covered_rules (
-        runtime.slots.prepare
+        ars:req:runtime.slots.prepare
     ), covered_claims (
-        {impl_name main, rule runtime.slots.prepare}
+        {impl_name main, rule ars:req:runtime.slots.prepare}
     ), rule_versions_seen (
-        {id runtime.slots.prepare, version 0}
+        {id ars:req:runtime.slots.prepare, version 0}
     )}
     {id runtime.boot, covered_rules (
-        runtime.boot
-        runtime.boot.discard
-        runtime.boot.firecracker-release
-        runtime.boot.host-files
-        runtime.boot.kernel-command-line
-        runtime.boot.machine
-        runtime.boot.newc
+        ars:req:runtime.boot
+        ars:req:runtime.boot.discard
+        ars:req:runtime.boot.firecracker-release
+        ars:req:runtime.boot.host-files
+        ars:syn:runtime.boot.kernel-command-line
+        ars:def:runtime.boot.machine
+        ars:syn:runtime.boot.newc
     ), covered_claims (
-        {impl_name main, rule runtime.boot}
-        {impl_name main, rule runtime.boot.discard}
-        {impl_name main, rule runtime.boot.firecracker-release}
-        {impl_name main, rule runtime.boot.host-files}
-        {impl_name main, rule runtime.boot.kernel-command-line}
-        {impl_name main, rule runtime.boot.machine}
-        {impl_name main, rule runtime.boot.newc}
+        {impl_name main, rule ars:req:runtime.boot}
+        {impl_name main, rule ars:req:runtime.boot.discard}
+        {impl_name main, rule ars:req:runtime.boot.firecracker-release}
+        {impl_name main, rule ars:req:runtime.boot.host-files}
+        {impl_name main, rule ars:syn:runtime.boot.kernel-command-line}
+        {impl_name main, rule ars:def:runtime.boot.machine}
+        {impl_name main, rule ars:syn:runtime.boot.newc}
     ), rule_versions_seen (
-        {id runtime.boot, version 0}
-        {id runtime.boot.discard, version 0}
-        {id runtime.boot.firecracker-release, version 0}
-        {id runtime.boot.host-files, version 0}
-        {id runtime.boot.kernel-command-line, version 0}
-        {id runtime.boot.machine, version 0}
-        {id runtime.boot.newc, version 0}
+        {id ars:req:runtime.boot, version 0}
+        {id ars:req:runtime.boot.discard, version 0}
+        {id ars:req:runtime.boot.firecracker-release, version 0}
+        {id ars:req:runtime.boot.host-files, version 0}
+        {id ars:syn:runtime.boot.kernel-command-line, version 0}
+        {id ars:def:runtime.boot.machine, version 0}
+        {id ars:syn:runtime.boot.newc, version 0}
     )}
     {id runtime.console-priority, covered_rules (
-        runtime.slots.console-priority
+        ars:req:runtime.slots.console-priority
     ), covered_claims (
-        {impl_name main, rule runtime.slots.console-priority}
+        {impl_name main, rule ars:req:runtime.slots.console-priority}
     ), rule_versions_seen (
-        {id runtime.slots.console-priority, version 0}
+        {id ars:req:runtime.slots.console-priority, version 0}
     )}
     {id runtime.guest, covered_rules (
-        runtime.guest
-        runtime.guest.bindings
-        runtime.guest.drain
-        runtime.guest.drive-discovery
-        runtime.guest.identity
-        runtime.guest.reset
-        runtime.guest.root
-        runtime.guest.ssh-agent
+        ars:req:runtime.guest
+        ars:sem:runtime.guest.bindings
+        ars:req:runtime.guest.drain
+        ars:req:runtime.guest.drive-discovery
+        ars:def:runtime.guest.identity
+        ars:sem:runtime.guest.reset
+        ars:req:runtime.guest.root
+        ars:req:runtime.guest.ssh-agent
     ), covered_claims (
-        {impl_name main, rule runtime.guest}
-        {impl_name main, rule runtime.guest.bindings}
-        {impl_name main, rule runtime.guest.drain}
-        {impl_name main, rule runtime.guest.drive-discovery}
-        {impl_name main, rule runtime.guest.identity}
-        {impl_name main, rule runtime.guest.reset}
-        {impl_name main, rule runtime.guest.root}
-        {impl_name main, rule runtime.guest.ssh-agent}
+        {impl_name main, rule ars:req:runtime.guest}
+        {impl_name main, rule ars:sem:runtime.guest.bindings}
+        {impl_name main, rule ars:req:runtime.guest.drain}
+        {impl_name main, rule ars:req:runtime.guest.drive-discovery}
+        {impl_name main, rule ars:def:runtime.guest.identity}
+        {impl_name main, rule ars:sem:runtime.guest.reset}
+        {impl_name main, rule ars:req:runtime.guest.root}
+        {impl_name main, rule ars:req:runtime.guest.ssh-agent}
     ), rule_versions_seen (
-        {id runtime.guest, version 0}
-        {id runtime.guest.bindings, version 0}
-        {id runtime.guest.drain, version 0}
-        {id runtime.guest.drive-discovery, version 0}
-        {id runtime.guest.identity, version 0}
-        {id runtime.guest.reset, version 0}
-        {id runtime.guest.root, version 0}
-        {id runtime.guest.ssh-agent, version 0}
+        {id ars:req:runtime.guest, version 0}
+        {id ars:sem:runtime.guest.bindings, version 0}
+        {id ars:req:runtime.guest.drain, version 0}
+        {id ars:req:runtime.guest.drive-discovery, version 0}
+        {id ars:def:runtime.guest.identity, version 0}
+        {id ars:sem:runtime.guest.reset, version 0}
+        {id ars:req:runtime.guest.root, version 0}
+        {id ars:req:runtime.guest.ssh-agent, version 0}
     )}
     {id runtime.slots, covered_rules (
-        runtime.slots
-        runtime.slots.cache
-        runtime.slots.hostname
-        runtime.slots.jail
-        runtime.slots.ready-artifacts
-        runtime.slots.reload
-        runtime.slots.retry
-        runtime.slots.stop
+        ars:req:runtime.slots
+        ars:sem:runtime.slots.cache
+        ars:sem:runtime.slots.hostname
+        ars:req:runtime.slots.jail
+        ars:req:runtime.slots.ready-artifacts
+        ars:sem:runtime.slots.reload
+        ars:sem:runtime.slots.retry
+        ars:req:runtime.slots.stop
     ), covered_claims (
-        {impl_name main, rule runtime.slots}
-        {impl_name main, rule runtime.slots.cache}
-        {impl_name main, rule runtime.slots.hostname}
-        {impl_name main, rule runtime.slots.jail}
-        {impl_name main, rule runtime.slots.ready-artifacts}
-        {impl_name main, rule runtime.slots.reload}
-        {impl_name main, rule runtime.slots.retry}
-        {impl_name main, rule runtime.slots.stop}
+        {impl_name main, rule ars:req:runtime.slots}
+        {impl_name main, rule ars:sem:runtime.slots.cache}
+        {impl_name main, rule ars:sem:runtime.slots.hostname}
+        {impl_name main, rule ars:req:runtime.slots.jail}
+        {impl_name main, rule ars:req:runtime.slots.ready-artifacts}
+        {impl_name main, rule ars:sem:runtime.slots.reload}
+        {impl_name main, rule ars:sem:runtime.slots.retry}
+        {impl_name main, rule ars:req:runtime.slots.stop}
     ), rule_versions_seen (
-        {id runtime.slots, version 1}
-        {id runtime.slots.cache, version 0}
-        {id runtime.slots.hostname, version 1}
-        {id runtime.slots.jail, version 0}
-        {id runtime.slots.ready-artifacts, version 0}
-        {id runtime.slots.reload, version 0}
-        {id runtime.slots.retry, version 0}
-        {id runtime.slots.stop, version 0}
+        {id ars:req:runtime.slots, version 1}
+        {id ars:sem:runtime.slots.cache, version 0}
+        {id ars:sem:runtime.slots.hostname, version 1}
+        {id ars:req:runtime.slots.jail, version 0}
+        {id ars:req:runtime.slots.ready-artifacts, version 0}
+        {id ars:sem:runtime.slots.reload, version 0}
+        {id ars:sem:runtime.slots.retry, version 0}
+        {id ars:req:runtime.slots.stop, version 0}
     )}
     {id sandbox.daemon, covered_rules (
-        sandbox.daemon
+        ars:req:sandbox.daemon
     ), covered_claims (
-        {impl_name main, rule sandbox.daemon}
+        {impl_name main, rule ars:req:sandbox.daemon}
     ), rule_versions_seen (
-        {id sandbox.daemon, version 0}
+        {id ars:req:sandbox.daemon, version 0}
     )}
     {id sandbox.io, covered_rules (
-        sandbox.bridges
-        sandbox.stdio
+        ars:req:sandbox.bridges
+        ars:req:sandbox.stdio
     ), covered_claims (
-        {impl_name main, rule sandbox.bridges}
-        {impl_name main, rule sandbox.stdio}
+        {impl_name main, rule ars:req:sandbox.bridges}
+        {impl_name main, rule ars:req:sandbox.stdio}
     ), rule_versions_seen (
-        {id sandbox.bridges, version 0}
-        {id sandbox.stdio, version 0}
+        {id ars:req:sandbox.bridges, version 0}
+        {id ars:req:sandbox.stdio, version 0}
     )}
     {id sandbox.jail-names, covered_rules (
-        sandbox.jails
+        ars:req:sandbox.jails
     ), covered_claims (
-        {impl_name main, rule sandbox.jails}
+        {impl_name main, rule ars:req:sandbox.jails}
     ), rule_versions_seen (
-        {id sandbox.jails, version 0}
+        {id ars:req:sandbox.jails, version 0}
     )}
     {id sandbox.network, covered_rules (
-        sandbox.network
+        ars:req:sandbox.network
     ), covered_claims (
-        {impl_name main, rule sandbox.network}
+        {impl_name main, rule ars:req:sandbox.network}
     ), rule_versions_seen (
-        {id sandbox.network, version 0}
+        {id ars:req:sandbox.network, version 0}
     )}
     {id sandbox.pipe-identity, covered_rules (
-        sandbox.daemon.pipe-identity
+        ars:req:sandbox.daemon.pipe-identity
     ), covered_claims (
-        {impl_name main, rule sandbox.daemon.pipe-identity}
+        {impl_name main, rule ars:req:sandbox.daemon.pipe-identity}
     ), rule_versions_seen (
-        {id sandbox.daemon.pipe-identity, version 0}
+        {id ars:req:sandbox.daemon.pipe-identity, version 0}
     )}
     {id sandbox.runtime, covered_rules (
-        sandbox.run
+        ars:req:sandbox.run
     ), covered_claims (
-        {impl_name main, rule sandbox.run}
+        {impl_name main, rule ars:req:sandbox.run}
     ), rule_versions_seen (
-        {id sandbox.run, version 0}
+        {id ars:req:sandbox.run, version 0}
     )}
     {id sandbox.server-identity, covered_rules (
-        sandbox.daemon.server-identity
+        ars:req:sandbox.daemon.server-identity
     ), covered_claims (
-        {impl_name main, rule sandbox.daemon.server-identity}
+        {impl_name main, rule ars:req:sandbox.daemon.server-identity}
     ), rule_versions_seen (
-        {id sandbox.daemon.server-identity, version 0}
+        {id ars:req:sandbox.daemon.server-identity, version 0}
     )}
     {id sandbox.unreported-exit, covered_rules (
-        sandbox.run.unreported-exit
+        ars:req:sandbox.run.unreported-exit
     ), covered_claims (
-        {impl_name main, rule sandbox.run.unreported-exit}
+        {impl_name main, rule ars:req:sandbox.run.unreported-exit}
     ), rule_versions_seen (
-        {id sandbox.run.unreported-exit, version 0}
+        {id ars:req:sandbox.run.unreported-exit, version 0}
     )}
     {id sandbox.volumes, covered_rules (
-        sandbox.volumes
+        ars:req:sandbox.volumes
     ), covered_claims (
-        {impl_name main, rule sandbox.volumes}
+        {impl_name main, rule ars:req:sandbox.volumes}
     ), rule_versions_seen (
-        {id sandbox.volumes, version 0}
+        {id ars:req:sandbox.volumes, version 0}
     )}
     {id security-hardening.daemon-admission-bounds, covered_rules (
-        sandbox.daemon.admission
+        ars:req:sandbox.daemon.admission
     ), covered_claims (
-        {impl_name main, rule sandbox.daemon.admission}
+        {impl_name main, rule ars:req:sandbox.daemon.admission}
     ), rule_versions_seen (
-        {id sandbox.daemon.admission, version 0}
+        {id ars:req:sandbox.daemon.admission, version 0}
     )}
     {id security-hardening.daemon-trust-domain, covered_rules (
-        sandbox.daemon.trust-domain
+        ars:req:sandbox.daemon.trust-domain
     ), covered_claims (
-        {impl_name main, rule sandbox.daemon.trust-domain}
+        {impl_name main, rule ars:req:sandbox.daemon.trust-domain}
     ), rule_versions_seen (
-        {id sandbox.daemon.trust-domain, version 0}
+        {id ars:req:sandbox.daemon.trust-domain, version 0}
     )}
     {id security-hardening.dependencies, covered_rules (
-        security.dependencies
+        ars:req:security.dependencies
     ), covered_claims (
-        {impl_name main, rule security.dependencies}
+        {impl_name main, rule ars:req:security.dependencies}
     ), rule_versions_seen (
-        {id security.dependencies, version 0}
+        {id ars:req:security.dependencies, version 0}
     )}
     {id security-hardening.image-reference-identity, covered_rules (
-        images.versions.identity
+        ars:req:images.versions.identity
     ), covered_claims (
-        {impl_name main, rule images.versions.identity}
+        {impl_name main, rule ars:req:images.versions.identity}
     ), rule_versions_seen (
-        {id images.versions.identity, version 0}
+        {id ars:req:images.versions.identity, version 0}
     )}
     {id security-hardening.linux-network-isolation, covered_rules (
-        host.network.destination-isolation
+        ars:req:host.network.destination-isolation
     ), covered_claims (
-        {impl_name main, rule host.network.destination-isolation}
+        {impl_name main, rule ars:req:host.network.destination-isolation}
     ), rule_versions_seen (
-        {id host.network.destination-isolation, version 0}
+        {id ars:req:host.network.destination-isolation, version 0}
     )}
     {id security-hardening.openbao-origin, covered_rules (
-        security.transit.address
-        security.transit.origin
+        ars:syn:security.transit.address
+        ars:req:security.transit.origin
     ), covered_claims (
-        {impl_name main, rule security.transit.address}
-        {impl_name main, rule security.transit.origin}
+        {impl_name main, rule ars:syn:security.transit.address}
+        {impl_name main, rule ars:req:security.transit.origin}
     ), rule_versions_seen (
-        {id security.transit.address, version 1}
-        {id security.transit.origin, version 0}
+        {id ars:syn:security.transit.address, version 1}
+        {id ars:req:security.transit.origin, version 0}
     )}
     {id security-hardening.windows-kvm-privilege-drop, covered_rules (
-        windows-kvm.executor.privilege-drop
+        ars:req:windows-kvm.executor.privilege-drop
     ), covered_claims (
-        {impl_name main, rule windows-kvm.executor.privilege-drop}
+        {impl_name main, rule ars:req:windows-kvm.executor.privilege-drop}
     ), rule_versions_seen (
-        {id windows-kvm.executor.privilege-drop, version 0}
+        {id ars:req:windows-kvm.executor.privilege-drop, version 0}
     )}
     {id security-hardening.windows-layer-extraction, covered_rules (
-        arrowslit.images.extraction-confinement
+        ars:req:arrowslit.images.extraction-confinement
     ), covered_claims (
-        {impl_name main, rule arrowslit.images.extraction-confinement}
+        {impl_name main, rule ars:req:arrowslit.images.extraction-confinement}
     ), rule_versions_seen (
-        {id arrowslit.images.extraction-confinement, version 0}
+        {id ars:req:arrowslit.images.extraction-confinement, version 0}
     )}
     {id security.agent, covered_rules (
-        security.agent
-        security.agent.identity
-        security.agent.listener-lifetime
-        security.agent.refusals
-        security.agent.versioned-signing
+        ars:req:security.agent
+        ars:def:security.agent.identity
+        ars:sem:security.agent.listener-lifetime
+        ars:req:security.agent.refusals
+        ars:req:security.agent.versioned-signing
     ), covered_claims (
-        {impl_name main, rule security.agent}
-        {impl_name main, rule security.agent.identity}
-        {impl_name main, rule security.agent.listener-lifetime}
-        {impl_name main, rule security.agent.refusals}
-        {impl_name main, rule security.agent.versioned-signing}
+        {impl_name main, rule ars:req:security.agent}
+        {impl_name main, rule ars:def:security.agent.identity}
+        {impl_name main, rule ars:sem:security.agent.listener-lifetime}
+        {impl_name main, rule ars:req:security.agent.refusals}
+        {impl_name main, rule ars:req:security.agent.versioned-signing}
     ), rule_versions_seen (
-        {id security.agent, version 0}
-        {id security.agent.identity, version 0}
-        {id security.agent.listener-lifetime, version 0}
-        {id security.agent.refusals, version 0}
-        {id security.agent.versioned-signing, version 0}
+        {id ars:req:security.agent, version 0}
+        {id ars:def:security.agent.identity, version 0}
+        {id ars:sem:security.agent.listener-lifetime, version 0}
+        {id ars:req:security.agent.refusals, version 0}
+        {id ars:req:security.agent.versioned-signing, version 0}
     )}
     {id security.ring-ban, covered_rules (
-        security.ring-ban
+        ars:req:security.ring-ban
     ), covered_claims (
-        {impl_name main, rule security.ring-ban}
+        {impl_name main, rule ars:req:security.ring-ban}
     ), rule_versions_seen (
-        {id security.ring-ban, version 0}
+        {id ars:req:security.ring-ban, version 0}
     )}
     {id security.transit, covered_rules (
-        security.transit
-        security.transit.approle-lease
-        security.transit.platform-trust
-        security.transit.refused-token
-        security.transit.transit-key
+        ars:req:security.transit
+        ars:sem:security.transit.approle-lease
+        ars:req:security.transit.platform-trust
+        ars:req:security.transit.refused-token
+        ars:req:security.transit.transit-key
     ), covered_claims (
-        {impl_name main, rule security.transit}
-        {impl_name main, rule security.transit.approle-lease}
-        {impl_name main, rule security.transit.platform-trust}
-        {impl_name main, rule security.transit.refused-token}
-        {impl_name main, rule security.transit.transit-key}
+        {impl_name main, rule ars:req:security.transit}
+        {impl_name main, rule ars:sem:security.transit.approle-lease}
+        {impl_name main, rule ars:req:security.transit.platform-trust}
+        {impl_name main, rule ars:req:security.transit.refused-token}
+        {impl_name main, rule ars:req:security.transit.transit-key}
     ), rule_versions_seen (
-        {id security.transit, version 0}
-        {id security.transit.approle-lease, version 0}
-        {id security.transit.platform-trust, version 0}
-        {id security.transit.refused-token, version 0}
-        {id security.transit.transit-key, version 0}
+        {id ars:req:security.transit, version 0}
+        {id ars:sem:security.transit.approle-lease, version 0}
+        {id ars:req:security.transit.platform-trust, version 0}
+        {id ars:req:security.transit.refused-token, version 0}
+        {id ars:req:security.transit.transit-key, version 0}
     )}
     {id stacks.after-gate, covered_rules (
-        stack.after-gate
+        ars:req:stack.after-gate
     ), covered_claims (
-        {impl_name main, rule stack.after-gate}
+        {impl_name main, rule ars:req:stack.after-gate}
     ), rule_versions_seen (
-        {id stack.after-gate, version 0}
+        {id ars:req:stack.after-gate, version 0}
     )}
     {id stacks.file, covered_rules (
         host.config.pool-table
-        stack.address
-        stack.file
-        stack.grants
-        stack.host
+        ars:req:stack.address
+        ars:def:stack.file
+        ars:req:stack.grants
+        ars:req:stack.host
     ), covered_claims (
         {impl_name main, rule host.config.pool-table}
-        {impl_name main, rule stack.address}
-        {impl_name main, rule stack.file}
-        {impl_name main, rule stack.grants}
-        {impl_name main, rule stack.host}
+        {impl_name main, rule ars:req:stack.address}
+        {impl_name main, rule ars:def:stack.file}
+        {impl_name main, rule ars:req:stack.grants}
+        {impl_name main, rule ars:req:stack.host}
     ), rule_versions_seen (
         {id host.config.pool-table, version 2}
-        {id stack.address, version 0}
-        {id stack.file, version 0}
-        {id stack.grants, version 0}
-        {id stack.host, version 0}
+        {id ars:req:stack.address, version 0}
+        {id ars:def:stack.file, version 0}
+        {id ars:req:stack.grants, version 0}
+        {id ars:req:stack.host, version 0}
     )}
     {id stacks.file-networks, covered_rules (
-        stack.file.syntax
+        ars:syn:stack.file.syntax
     ), covered_claims (
-        {impl_name main, rule stack.file.syntax}
+        {impl_name main, rule ars:syn:stack.file.syntax}
     ), rule_versions_seen (
-        {id stack.file.syntax, version 1}
+        {id ars:syn:stack.file.syntax, version 1}
     )}
     {id stacks.files, covered_rules (
-        stack.files
+        ars:req:stack.files
     ), covered_claims (
-        {impl_name main, rule stack.files}
+        {impl_name main, rule ars:req:stack.files}
     ), rule_versions_seen (
-        {id stack.files, version 0}
+        {id ars:req:stack.files, version 0}
     )}
     {id stacks.guest, covered_rules (
-        stack.guest
-        stack.identity
+        ars:req:stack.guest
+        ars:def:stack.identity
     ), covered_claims (
-        {impl_name main, rule stack.guest}
-        {impl_name main, rule stack.identity}
+        {impl_name main, rule ars:req:stack.guest}
+        {impl_name main, rule ars:def:stack.identity}
     ), rule_versions_seen (
-        {id stack.guest, version 0}
-        {id stack.identity, version 0}
+        {id ars:req:stack.guest, version 0}
+        {id ars:def:stack.identity, version 0}
     )}
     {id stacks.images, covered_rules (
-        stack.images
+        ars:req:stack.images
     ), covered_claims (
-        {impl_name main, rule stack.images}
+        {impl_name main, rule ars:req:stack.images}
     ), rule_versions_seen (
-        {id stack.images, version 0}
+        {id ars:req:stack.images, version 0}
     )}
     {id stacks.network, covered_rules (
-        stack.network.links
+        ars:req:stack.network.links
         stack.network.publish
-        stack.network.rules
+        ars:req:stack.network.rules
     ), covered_claims (
-        {impl_name main, rule stack.network.links}
+        {impl_name main, rule ars:req:stack.network.links}
         {impl_name main, rule stack.network.publish}
-        {impl_name main, rule stack.network.rules}
+        {impl_name main, rule ars:req:stack.network.rules}
     ), rule_versions_seen (
-        {id stack.network.links, version 0}
+        {id ars:req:stack.network.links, version 0}
         {id stack.network.publish, version 0}
-        {id stack.network.rules, version 0}
+        {id ars:req:stack.network.rules, version 0}
     )}
     {id stacks.network-paths, covered_rules (
-        stack.network.isolation
-        stack.network.modes
+        ars:req:stack.network.isolation
+        ars:req:stack.network.modes
     ), covered_claims (
-        {impl_name main, rule stack.network.isolation}
-        {impl_name main, rule stack.network.modes}
+        {impl_name main, rule ars:req:stack.network.isolation}
+        {impl_name main, rule ars:req:stack.network.modes}
     ), rule_versions_seen (
-        {id stack.network.isolation, version 1}
-        {id stack.network.modes, version 2}
+        {id ars:req:stack.network.isolation, version 1}
+        {id ars:req:stack.network.modes, version 2}
     )}
     {id stacks.ready-attempt, covered_rules (
-        stack.ready.attempt
+        ars:req:stack.ready.attempt
     ), covered_claims (
-        {impl_name main, rule stack.ready.attempt}
+        {impl_name main, rule ars:req:stack.ready.attempt}
     ), rule_versions_seen (
-        {id stack.ready.attempt, version 0}
+        {id ars:req:stack.ready.attempt, version 0}
     )}
     {id stacks.supervisor, covered_rules (
-        stack.file.command
-        stack.files.at-rest
-        stack.lifecycle
-        stack.logs
-        stack.ready
+        ars:req:stack.file.command
+        ars:req:stack.files.at-rest
+        ars:req:stack.lifecycle
+        ars:req:stack.logs
+        ars:req:stack.ready
     ), covered_claims (
-        {impl_name main, rule stack.file.command}
-        {impl_name main, rule stack.files.at-rest}
-        {impl_name main, rule stack.lifecycle}
-        {impl_name main, rule stack.logs}
-        {impl_name main, rule stack.ready}
+        {impl_name main, rule ars:req:stack.file.command}
+        {impl_name main, rule ars:req:stack.files.at-rest}
+        {impl_name main, rule ars:req:stack.lifecycle}
+        {impl_name main, rule ars:req:stack.logs}
+        {impl_name main, rule ars:req:stack.ready}
     ), rule_versions_seen (
-        {id stack.file.command, version 0}
-        {id stack.files.at-rest, version 0}
-        {id stack.lifecycle, version 0}
-        {id stack.logs, version 0}
-        {id stack.ready, version 0}
+        {id ars:req:stack.file.command, version 0}
+        {id ars:req:stack.files.at-rest, version 0}
+        {id ars:req:stack.lifecycle, version 0}
+        {id ars:req:stack.logs, version 0}
+        {id ars:req:stack.ready, version 0}
     )}
     {id stacks.systemd, covered_rules (
-        stack.cli.down
-        stack.cli.ops
-        stack.cli.up
-        stack.units
+        ars:req:stack.cli.down
+        ars:req:stack.cli.ops
+        ars:req:stack.cli.up
+        ars:def:stack.units
     ), covered_claims (
-        {impl_name main, rule stack.cli.down}
-        {impl_name main, rule stack.cli.ops}
-        {impl_name main, rule stack.cli.up}
-        {impl_name main, rule stack.units}
+        {impl_name main, rule ars:req:stack.cli.down}
+        {impl_name main, rule ars:req:stack.cli.ops}
+        {impl_name main, rule ars:req:stack.cli.up}
+        {impl_name main, rule ars:def:stack.units}
     ), rule_versions_seen (
-        {id stack.cli.down, version 0}
-        {id stack.cli.ops, version 0}
-        {id stack.cli.up, version 0}
-        {id stack.units, version 0}
+        {id ars:req:stack.cli.down, version 0}
+        {id ars:req:stack.cli.ops, version 0}
+        {id ars:req:stack.cli.up, version 0}
+        {id ars:def:stack.units, version 0}
     )}
     {id stacks.tls-publish, covered_rules (
-        stack.network.publish
-        stack.network.tls
-        stack.network.tls.names
+        ars:req:stack.network.publish
+        ars:req:stack.network.tls
+        ars:req:stack.network.tls.names
     ), covered_claims (
-        {impl_name main, rule stack.network.publish}
-        {impl_name main, rule stack.network.tls}
-        {impl_name main, rule stack.network.tls.names}
+        {impl_name main, rule ars:req:stack.network.publish}
+        {impl_name main, rule ars:req:stack.network.tls}
+        {impl_name main, rule ars:req:stack.network.tls.names}
     ), rule_versions_seen (
-        {id stack.network.publish, version 1}
-        {id stack.network.tls, version 0}
-        {id stack.network.tls.names, version 0}
+        {id ars:req:stack.network.publish, version 1}
+        {id ars:req:stack.network.tls, version 0}
+        {id ars:req:stack.network.tls.names, version 0}
     )}
     {id stacks.volume-lock-lifetime, covered_rules (
-        stack.volumes.lock-lifetime
+        ars:req:stack.volumes.lock-lifetime
     ), covered_claims (
-        {impl_name main, rule stack.volumes.lock-lifetime}
+        {impl_name main, rule ars:req:stack.volumes.lock-lifetime}
     ), rule_versions_seen (
-        {id stack.volumes.lock-lifetime, version 0}
+        {id ars:req:stack.volumes.lock-lifetime, version 0}
     )}
     {id stacks.volumes, covered_rules (
-        stack.volumes
-        stack.volumes.transfer
+        ars:req:stack.volumes
+        ars:req:stack.volumes.transfer
     ), covered_claims (
-        {impl_name main, rule stack.volumes}
-        {impl_name main, rule stack.volumes.transfer}
+        {impl_name main, rule ars:req:stack.volumes}
+        {impl_name main, rule ars:req:stack.volumes.transfer}
     ), rule_versions_seen (
-        {id stack.volumes, version 0}
-        {id stack.volumes.transfer, version 0}
+        {id ars:req:stack.volumes, version 0}
+        {id ars:req:stack.volumes.transfer, version 0}
     )}
     {id windows-kvm.config, covered_rules (
-        windows-kvm.host.platform
+        ars:req:windows-kvm.host.platform
     ), covered_claims (
-        {impl_name main, rule windows-kvm.host.platform}
+        {impl_name main, rule ars:req:windows-kvm.host.platform}
     ), rule_versions_seen (
-        {id windows-kvm.host.platform, version 0}
+        {id ars:req:windows-kvm.host.platform, version 0}
     )}
     {id windows-kvm.guest-viosock, covered_rules (
-        windows-kvm.guest.viosock
+        ars:req:windows-kvm.guest.viosock
     ), covered_claims (
-        {impl_name main, rule windows-kvm.guest.viosock}
+        {impl_name main, rule ars:req:windows-kvm.guest.viosock}
     ), rule_versions_seen (
-        {id windows-kvm.guest.viosock, version 0}
+        {id ars:req:windows-kvm.guest.viosock, version 0}
     )}
     {id windows-kvm.images, covered_rules (
-        windows-kvm.images.vm
+        ars:req:windows-kvm.images.vm
     ), covered_claims (
-        {impl_name main, rule windows-kvm.images.vm}
+        {impl_name main, rule ars:req:windows-kvm.images.vm}
     ), rule_versions_seen (
-        {id windows-kvm.images.vm, version 0}
+        {id ars:req:windows-kvm.images.vm, version 0}
     )}
     {id windows-kvm.qmp, covered_rules (
-        windows-kvm.executor.qmp
+        ars:req:windows-kvm.executor.qmp
     ), covered_claims (
-        {impl_name main, rule windows-kvm.executor.qmp}
+        {impl_name main, rule ars:req:windows-kvm.executor.qmp}
     ), rule_versions_seen (
-        {id windows-kvm.executor.qmp, version 0}
+        {id ars:req:windows-kvm.executor.qmp, version 0}
     )}
     {id windows-kvm.runtime, covered_rules (
-        windows-kvm.isolation.network
-        windows-kvm.lifecycle
+        ars:req:windows-kvm.isolation.network
+        ars:req:windows-kvm.lifecycle
     ), covered_claims (
-        {impl_name main, rule windows-kvm.isolation.network}
-        {impl_name main, rule windows-kvm.lifecycle}
+        {impl_name main, rule ars:req:windows-kvm.isolation.network}
+        {impl_name main, rule ars:req:windows-kvm.lifecycle}
     ), rule_versions_seen (
-        {id windows-kvm.isolation.network, version 0}
-        {id windows-kvm.lifecycle, version 0}
+        {id ars:req:windows-kvm.isolation.network, version 0}
+        {id ars:req:windows-kvm.lifecycle, version 0}
     )}
     {id windows-kvm.sandbox, covered_rules (
-        windows-kvm.sandbox
+        ars:req:windows-kvm.sandbox
     ), covered_claims (
-        {impl_name main, rule windows-kvm.sandbox}
+        {impl_name main, rule ars:req:windows-kvm.sandbox}
     ), rule_versions_seen (
-        {id windows-kvm.sandbox, version 0}
+        {id ars:req:windows-kvm.sandbox, version 0}
     )}
     {id windows-kvm.snapshots, covered_rules (
-        windows-kvm.snapshot
+        ars:req:windows-kvm.snapshot
     ), covered_claims (
-        {impl_name main, rule windows-kvm.snapshot}
+        {impl_name main, rule ars:req:windows-kvm.snapshot}
     ), rule_versions_seen (
-        {id windows-kvm.snapshot, version 0}
+        {id ars:req:windows-kvm.snapshot, version 0}
     )}
     {id windows-kvm.uvm-containers, covered_rules (
-        windows-kvm.uvm.container
+        ars:req:windows-kvm.uvm.container
     ), covered_claims (
-        {impl_name main, rule windows-kvm.uvm.container}
+        {impl_name main, rule ars:req:windows-kvm.uvm.container}
     ), rule_versions_seen (
-        {id windows-kvm.uvm.container, version 0}
+        {id ars:req:windows-kvm.uvm.container, version 0}
     )}
 )
 
