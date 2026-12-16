@@ -4950,6 +4950,7 @@ children (
                 title "Split the WireGuard switch module and move route updates to netlink"
                 kind @perf
                 deps (networks.wireguard-fast-detect)
+                sealed true
                 log (
                     {
                         at 2026-12-16T18:02:35.578076861Z
@@ -4963,6 +4964,13 @@ children (
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-16T21:01:02.02024523Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }
