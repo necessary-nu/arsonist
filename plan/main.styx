@@ -4957,6 +4957,13 @@ children (
                         kind @decision
                         text "Scope approved by Brendan (2026-12-16). (1) Split src/mesh/switch.rs (1,404 lines, over the complexity limit) into cohesive submodules under src/mesh/switch/, behaviour unchanged. (2) Replace wireguard_routes_up / wireguard_routes_down in src/stack/networks.rs, which spawn one `ip` process per block, with RTM_NEWROUTE / RTM_DELROUTE over NETLINK_ROUTE, no new dependencies. An earlier session reported fallback route switching taking up to 2.8 s under load; that figure and its cause are not recorded anywhere else, so measure where the switch time goes before and after rather than assuming the `ip` processes are the cost. No spec change: behaviour stays under network.wireguard and network.mtu."
                     }
+
+                    {
+                        at 2026-12-16T19:57:12.498580938Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
                 )
             }
 
