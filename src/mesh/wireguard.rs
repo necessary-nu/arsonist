@@ -1,5 +1,6 @@
 //! Kernel WireGuard on jumbo-frame direct paths: the mesh's device
-//! `arswg0`, the key each run of the mesh makes for it, and its peers.
+//! `arswg0`, the key each run of the mesh makes for it, its peers, and the
+//! routes to their blocks through it ([`route`]).
 //! [`super::switch`] decides which pairs of hosts it carries.
 //!
 //! The private key lives only in the kernel: it is made in memory, handed
@@ -7,6 +8,7 @@
 //! half leaves, in the hello on the authenticated iroh connection.
 
 pub mod netlink;
+pub mod route;
 
 use std::net::SocketAddr;
 use std::path::Path;

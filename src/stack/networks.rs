@@ -17,7 +17,7 @@ use anyhow::{Context, Result};
 use super::StacksLock;
 use super::address::{Assignments, TAP_PREFIX};
 use super::file::Stack;
-use super::host::{MESH_DEVICE, MESH_DEVICES, WIREGUARD_DEVICE};
+use super::host::{MESH_DEVICE, MESH_DEVICES};
 use super::member_address::check_member_address;
 use super::members::MemberName;
 use super::network::{UnitRules, address_of, guarded_devices, one_or_set, port_matches, quoted};
@@ -560,47 +560,6 @@ pub fn mesh_routes_up(config: &Config) -> Result<()> {
             .run()?;
     }
     Ok(())
-}
-
-/// Routes `blocks`, a peer's, to the mesh's WireGuard device at
-/// [`WIREGUARD_ROUTE_METRIC`] and `mtu`; again with another `mtu` when the
-/// path's changes.
-// [spec:ars:req:network.wireguard]
-// [spec:ars:req:network.mtu]
-pub fn wireguard_routes_up(blocks: &[Subnet], mtu: u32) -> Result<()> {
-    let (metric, mtu) = (WIREGUARD_ROUTE_METRIC.to_string(), mtu.to_string());
-    for block in blocks {
-        Cmd::new("ip")
-            .args([
-                "route",
-                "replace",
-                &block.to_string(),
-                "dev",
-                WIREGUARD_DEVICE,
-            ])
-            .args(["metric", &metric, "mtu", &mtu])
-            .run()?;
-    }
-    Ok(())
-}
-
-/// Takes the routes [`wireguard_routes_up`] added for `blocks` away,
-/// leaving those to the mesh's TUN device. One already gone is no error.
-// [spec:ars:req:network.wireguard]
-pub fn wireguard_routes_down(blocks: &[Subnet]) -> Result<()> {
-    let mut failed = None;
-    let metric = WIREGUARD_ROUTE_METRIC.to_string();
-    for block in blocks {
-        let removed = Cmd::new("ip")
-            .args(["route", "del", &block.to_string(), "dev", WIREGUARD_DEVICE])
-            .args(["metric", &metric])
-            .ok_codes(&[2])
-            .run();
-        if let Err(e) = removed {
-            failed.get_or_insert(e);
-        }
-    }
-    failed.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]

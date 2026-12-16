@@ -416,6 +416,25 @@ In detail:
   runs, the hosts up to 79 ms apart), nor in the direction WireGuard still
   carried when it failed one way (6 runs, up to 100 ms apart), nor from
   the first host to leave when it failed both ways.
+
+  The mesh moves these routes itself, from the thread that decides, over
+  the kernel's routing netlink: it asks for what `ip route replace <block>
+  dev arswg0 metric 10 mtu <mtu>` and `ip route del <block> dev arswg0
+  metric 10` ask for, a unicast route in the main table, of scope link and
+  protocol boot, which `ip -d route` shows the same either way, and a
+  route already gone is no error. It once started an `ip` for each block:
+  in the netns harness, from the decision to the route gone took 1.2 to
+  1.9 ms with the machine otherwise idle, and 6 ms in the median with 45
+  busy loops on 30 CPUs and 7 ms with 90, up to 16 and 112 ms, nearly all
+  of it starting the process. Over netlink it takes 0.1 ms in the median
+  and at most 6 ms, at each load. The host tells its peer before its
+  routes move and removes the peer from WireGuard after; the kernel holds
+  its routing lock while it does, which took up to 0.39 s with traffic
+  crossing on a busy machine, and meanwhile nothing else on the host that
+  needs the lock (changing a route or a device, or reading WireGuard's)
+  goes on, the mesh's look at its other pairs included. In the harness,
+  whose hosts share one kernel, the other host's next look waited for it
+  too, and followed up to 0.5 s later.
 - **Back to the carriage**, removing the peer and its routes:
   - at once (within 100 ms) when the connection closes, the selected path
     is no longer direct or carries 1472 bytes or less, or the peer comes

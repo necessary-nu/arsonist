@@ -14,7 +14,7 @@ use super::{KEEPALIVE, RETRY, Switch};
 use crate::mesh::liveness::Signal;
 use crate::mesh::reverse_path;
 use crate::mesh::wireguard::netlink::PeerConfig;
-use crate::stack::networks::{wireguard_routes_down, wireguard_routes_up};
+use crate::mesh::wireguard::route;
 use crate::{info, warn};
 
 impl Switch {
@@ -33,7 +33,7 @@ impl Switch {
             Action::Configure(endpoint) => self.configure(peer, pair, endpoint, current, path),
             Action::Route(mtu) => {
                 let setup = pair.setup.as_ref().expect("a configured pair");
-                wireguard_routes_up(&setup.blocks, mtu)?;
+                route::up(&setup.blocks, mtu)?;
                 if let State::Confirming { endpoint, .. } = before {
                     info!(
                         "mesh: WireGuard carries {}'s blocks over {endpoint}, at MTU {mtu}",
@@ -100,8 +100,8 @@ impl Switch {
         let Some(setup) = pair.setup.take() else {
             return;
         };
-        let removed = wireguard_routes_down(&setup.blocks)
-            .and_then(|()| self.device.remove_peer(&setup.public_key));
+        let removed =
+            route::down(&setup.blocks).and_then(|()| self.device.remove_peer(&setup.public_key));
         if let Err(e) = removed {
             warn!(
                 "mesh: taking {}'s WireGuard peer away: {e:#}",

@@ -6,6 +6,12 @@
 //! Reading the device also returns its private key, so every buffer that
 //! held a reply, or a request carrying the key, is wiped before it is
 //! reused or freed.
+//!
+//! The requests and the socket serve other netlink protocols too, whose
+//! messages carry another header than generic netlink's: [`super::route`]
+//! speaks the kernel's routing netlink with them.
+
+mod ack;
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
@@ -15,6 +21,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
+use self::ack::{explanation, refused};
 use crate::net::Subnet;
 
 const NLMSG_HDRLEN: usize = 16;
@@ -68,22 +75,29 @@ pub fn wipe(bytes: &mut [u8]) {
     compiler_fence(Ordering::SeqCst);
 }
 
-/// A netlink request being built: its header, the generic netlink header
-/// and attributes, nested ones measured when they end. Its buffer never
-/// grows past what it was made with, so that a key written into it is
-/// never left behind in a freed allocation.
+/// A netlink request being built: its header, the protocol's own header
+/// (generic netlink's, unless made [`Self::with_header`]) and attributes,
+/// nested ones measured when they end. Its buffer never grows past what it
+/// was made with, so that a key written into it is never left behind in a
+/// freed allocation.
 pub struct Msg(Vec<u8>);
 
 impl Msg {
     const CAPACITY: usize = 4096;
 
     pub fn new(ty: u16, flags: u16, seq: u32, cmd: u8, version: u8) -> Self {
+        Self::with_header(ty, flags, seq, &[cmd, version, 0, 0])
+    }
+
+    /// A request whose netlink header is followed by `header`, the
+    /// protocol's own (a routing request's `struct rtmsg`, say).
+    pub fn with_header(ty: u16, flags: u16, seq: u32, header: &[u8]) -> Self {
         let mut b = Vec::with_capacity(Self::CAPACITY);
         b.resize(NLMSG_HDRLEN, 0);
         b[4..6].copy_from_slice(&ty.to_ne_bytes());
         b[6..8].copy_from_slice(&(NLM_F_REQUEST | flags).to_ne_bytes());
         b[8..12].copy_from_slice(&seq.to_ne_bytes());
-        b.extend_from_slice(&[cmd, version, 0, 0]);
+        b.extend_from_slice(header);
         Self(b)
     }
 
@@ -410,22 +424,25 @@ pub fn family_id(body: &[u8]) -> Option<u16> {
 /// What one netlink message in a reply is.
 #[derive(Debug)]
 pub enum Reply<'a> {
-    /// A message carrying data: the attributes after its generic netlink
+    /// A message carrying data: the attributes after the protocol's own
     /// header.
     Data(&'a [u8]),
     /// The end of a request: an acknowledgement or the end of a dump.
     Done,
-    Failed(io::Error),
+    /// A request the kernel refused, and what it said of it, if it did.
+    Failed(io::Error, Option<String>),
 }
 
 /// The messages of one datagram a netlink socket received, with their
-/// sequence numbers.
-pub fn replies(buf: &[u8]) -> impl Iterator<Item = (u32, Reply<'_>)> {
+/// sequence numbers; each data message's attributes start `header` bytes
+/// after its netlink header.
+pub fn replies(buf: &[u8], header: usize) -> impl Iterator<Item = (u32, Reply<'_>)> {
     let mut off = 0;
     std::iter::from_fn(move || {
         let head = buf.get(off..off + NLMSG_HDRLEN)?;
         let len = u32::from_ne_bytes(head[0..4].try_into().ok()?) as usize;
         let ty = u16::from_ne_bytes(head[4..6].try_into().ok()?);
+        let flags = u16::from_ne_bytes(head[6..8].try_into().ok()?);
         let seq = u32::from_ne_bytes(head[8..12].try_into().ok()?);
         let body = buf
             .get(off + NLMSG_HDRLEN..off.checked_add(len)?)
@@ -435,12 +452,14 @@ pub fn replies(buf: &[u8]) -> impl Iterator<Item = (u32, Reply<'_>)> {
             body.get(..4)
                 .map(|c| i32::from_ne_bytes(c.try_into().unwrap()))
         };
+        let failed = |e: i32, said| Reply::Failed(io::Error::from_raw_os_error(-e), said);
         let reply = match ty {
             NLMSG_ERROR | NLMSG_DONE => match code() {
                 Some(0) | None => Reply::Done,
-                Some(e) => Reply::Failed(io::Error::from_raw_os_error(-e)),
+                Some(e) if ty == NLMSG_ERROR => failed(e, explanation(body, flags)),
+                Some(e) => failed(e, None),
             },
-            _ => Reply::Data(body.get(GENL_HDRLEN..).unwrap_or_default()),
+            _ => Reply::Data(body.get(header..).unwrap_or_default()),
         };
         Some((seq, reply))
     })
@@ -450,16 +469,25 @@ pub struct Socket {
     fd: OwnedFd,
     seq: u32,
     buf: Vec<u8>,
+    /// How long the protocol's own header is, after the netlink header.
+    header: usize,
 }
 
 impl Socket {
+    /// A generic netlink socket.
     pub fn open() -> io::Result<Socket> {
+        Self::with_protocol(libc::NETLINK_GENERIC, GENL_HDRLEN)
+    }
+
+    /// A socket of the netlink `protocol`, whose messages carry a header
+    /// `header` bytes long after the netlink header.
+    pub fn with_protocol(protocol: i32, header: usize) -> io::Result<Socket> {
         // SAFETY: socket(2) with constant arguments.
         let fd = unsafe {
             libc::socket(
                 libc::AF_NETLINK,
                 libc::SOCK_RAW | libc::SOCK_CLOEXEC,
-                libc::NETLINK_GENERIC,
+                protocol,
             )
         };
         if fd < 0 {
@@ -470,7 +498,28 @@ impl Socket {
             fd: unsafe { OwnedFd::from_raw_fd(fd) },
             seq: 0,
             buf: vec![0; 64 << 10],
+            header,
         })
+    }
+
+    /// Has the kernel say why it refuses a request, where it can
+    /// (`NETLINK_EXT_ACK`), as `ip` has it.
+    pub fn explain_refusals(&self) -> io::Result<()> {
+        let on: libc::c_int = 1;
+        // SAFETY: `on` is valid for the length given.
+        let set = unsafe {
+            libc::setsockopt(
+                self.fd.as_raw_fd(),
+                libc::SOL_NETLINK,
+                libc::NETLINK_EXT_ACK,
+                (&on as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as u32,
+            )
+        };
+        match set {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
     }
 
     pub fn next_seq(&mut self) -> u32 {
@@ -526,17 +575,17 @@ impl Socket {
             }
             let n = n as usize;
             let mut outcome = None;
-            for (got, reply) in replies(&self.buf[..n]) {
+            for (got, reply) in replies(&self.buf[..n], self.header) {
                 match reply {
                     _ if got != seq => {}
                     Reply::Data(body) => each(body),
                     Reply::Done => outcome = Some(Ok(())),
-                    Reply::Failed(e) => outcome = Some(Err(e)),
+                    Reply::Failed(e, said) => outcome = Some(Err(refused(e, said))),
                 }
             }
             wipe(&mut self.buf[..n]);
             if let Some(outcome) = outcome {
-                return Ok(outcome?);
+                return outcome;
             }
         }
     }
@@ -773,7 +822,7 @@ mod tests {
         ]);
         let mut device = Device::default();
         for msg in [&first, &second] {
-            for (seq, reply) in replies(msg) {
+            for (seq, reply) in replies(msg, GENL_HDRLEN) {
                 assert_eq!(seq, 1);
                 let Reply::Data(body) = reply else {
                     panic!("{reply:?}")
@@ -816,17 +865,22 @@ mod tests {
         done[4..6].copy_from_slice(&NLMSG_DONE.to_ne_bytes());
         let mut both = dump(&[]);
         both.extend_from_slice(&done);
-        let kinds: Vec<_> = replies(&both).map(|(_, r)| format!("{r:?}")).collect();
+        let kinds: Vec<_> = replies(&both, GENL_HDRLEN)
+            .map(|(_, r)| format!("{r:?}"))
+            .collect();
         assert!(kinds[0].starts_with("Data("), "{kinds:?}");
         assert_eq!(kinds[1], "Done");
-        assert!(matches!(replies(&ack).next(), Some((9, Reply::Done))));
-        match replies(&failed).next() {
-            Some((9, Reply::Failed(e))) => assert_eq!(e.raw_os_error(), Some(libc::ENODEV)),
+        assert!(matches!(
+            replies(&ack, GENL_HDRLEN).next(),
+            Some((9, Reply::Done))
+        ));
+        match replies(&failed, GENL_HDRLEN).next() {
+            Some((9, Reply::Failed(e, None))) => assert_eq!(e.raw_os_error(), Some(libc::ENODEV)),
             other => panic!("{other:?}"),
         }
         // A message that runs past what arrived ends the reading.
-        assert_eq!(replies(&both[..both.len() - 2]).count(), 1);
-        assert_eq!(replies(&[]).count(), 0);
+        assert_eq!(replies(&both[..both.len() - 2], GENL_HDRLEN).count(), 1);
+        assert_eq!(replies(&[], GENL_HDRLEN).count(), 0);
     }
 
     #[test]
