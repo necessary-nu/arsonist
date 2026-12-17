@@ -5406,6 +5406,13 @@ children (
                 kind @note
                 text "Requested 2026-12-17 by the cicada session for cicada's trial fleet (cicada prove-fleet-trial, commit 10b3924), which depends on this node. Every host is on Brendan's tailnet: control plane in a VM on n-vm-2, Linux builders on minsc, Windows builders on jaheira-win11, off-site copies on dynaheir's Garage. Builders should reach the control plane over the tailnet with a private CA, and a stack unit (an FDB backup) should write to dynaheir's Garage over it. Today: (1) host.network.destination-isolation and stack.network.modes+2 let `egress` reach only public unicast IPv4, and `allowlist` reaches named private destinations but nothing else, while a build needs both. (2) egress leaves only by the selected uplink, but tailnet traffic leaves by tailscale0. (3) host.network.host-resolvers skips 100.64.0.0/10, so MagicDNS (100.100.100.100) never reaches guests. Wanted: keep `egress` and also reach operator-named private or shared destinations (CIDRs or host names), forwarded and masqueraded out of whichever device the host routes them by, with the host, slot, loopback, link-local and broadcast denials kept; optionally hand guests the tailnet's resolver. Applies to pools and slots, sandbox runs and stack units. Proposed shape, not yet agreed with Brendan: the host configuration names the extra destinations per pool and per stack grant (least privilege, operator-owned, never the app-shipped stack file); the host's own addresses, tailnet ones included, stay denied; an optional resolver setting gives guests MagicDNS. Spec changes: host.network.destination-isolation, sandbox.network, stack.network.modes, host.network.host-resolvers. Windows (windows-kvm, arrowslit) and macOS have the same gap. Windows work is set aside since 2026-12-12, so the Windows part is not filed until Brendan brings it back. Decompose once the shape is agreed."
             }
+
+            {
+                at 2026-12-17T10:24:25.751524138Z
+                author "brendan@necessary.nu"
+                kind @note
+                text "Correction from the cicada session, 2026-12-17: cicada's trial does not depend on this node, and needs no Windows half. Builders reach the control plane through cicada's own relay (cicada-relay) and then iroh direct paths, both public unicast, so a plain `egress` builder reaches them on Linux and Windows. The control plane can sit behind n-vm-2's NAT; only the relay needs a public port. This node stays as an arsonist capability (for example a stack unit writing to a tailnet-only S3), with no dependent waiting. Whether and when it is done is Brendan's call."
+            }
         )
     }
 )
