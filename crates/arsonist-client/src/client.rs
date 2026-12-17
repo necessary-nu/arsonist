@@ -110,7 +110,7 @@ impl Client {
                 self.endpoint.display()
             );
         }
-        stream.set_write_timeout(Some(self.answer_within))?;
+        crate::transport::unless_shut(stream.set_write_timeout(Some(self.answer_within)))?;
         Ok(stream)
     }
 
@@ -435,7 +435,7 @@ fn refusal(head: &Head, answer: &mut Answer) -> anyhow::Error {
 
 #[cfg(unix)]
 fn unbound_writes(conn: &mut Conn) -> Result<()> {
-    Ok(conn.set_write_timeout(None)?)
+    Ok(crate::transport::unless_shut(conn.set_write_timeout(None))?)
 }
 
 #[cfg(windows)]

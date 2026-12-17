@@ -30,7 +30,22 @@ pub trait ReadTimeout {
 #[cfg(unix)]
 impl ReadTimeout for std::os::unix::net::UnixStream {
     fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
-        std::os::unix::net::UnixStream::set_read_timeout(self, timeout)
+        unless_shut(std::os::unix::net::UnixStream::set_read_timeout(
+            self, timeout,
+        ))
+    }
+}
+
+/// `set`, a socket timeout, with a socket shut both ways taken as bounded.
+/// macOS refuses every socket option with EINVAL from the moment the peer
+/// closes, though what the peer wrote is still there to read; a read then
+/// returns it and then the end, and a write fails at once, so there is no
+/// wait left to bound.
+#[cfg(unix)]
+pub(crate) fn unless_shut(set: io::Result<()>) -> io::Result<()> {
+    match set {
+        Err(e) if e.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+        set => set,
     }
 }
 
@@ -113,4 +128,24 @@ pub fn is_timeout(err: &anyhow::Error) -> bool {
             .downcast_ref::<io::Error>()
             .is_some_and(|e| e.kind() == io::ErrorKind::TimedOut)
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    use super::*;
+
+    #[test]
+    fn a_deadline_reads_what_a_closed_peer_wrote() {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        theirs.write_all(b"answer").unwrap();
+        drop(theirs);
+        let mut answer = Deadline::new(ours, Duration::from_secs(5), "late");
+        let mut read = Vec::new();
+        answer.read_to_end(&mut read).unwrap();
+        assert_eq!(read, b"answer");
+        answer.lift().unwrap();
+    }
 }

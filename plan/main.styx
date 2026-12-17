@@ -5221,6 +5221,22 @@ children (
             {
                 id ci.macos-client-closed
                 title "Read the daemon's answer on macOS after the daemon closes"
+                sealed true
+                log (
+                    {
+                        at 2026-12-17T08:00:25.752389639Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-17T08:01:51.331472379Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {
