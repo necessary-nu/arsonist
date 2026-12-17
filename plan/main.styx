@@ -5179,6 +5179,14 @@ children (
             {
                 id ci.musl-ioctl
                 title "Build the static musl binaries: pass tun ioctl requests as libc::Ioctl"
+                log (
+                    {
+                        at 2026-12-17T07:56:37.079668927Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {
