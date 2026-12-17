@@ -92,6 +92,17 @@ publishes and the links other units declare. The
 > unreachable in both modes, other than the networks the unit joins along
 > their links, and a unit's tap MUST carry no IPv6.
 
+> [spec:ars:req:stack.network.reach]
+> As an exception to stack.network.modes, a grant's `reach` lists IPv4
+> networks that its stack's `egress` units may also open connections to
+> though they are private or special-purpose, such as tailnet addresses.
+> Arsonist MUST forward such a connection out of whichever device the host
+> routes its destination by, masqueraded there, and MUST NOT let it reach
+> the host's own addresses, a unit or a slot. The host configuration MUST
+> be refused when a grant sets `reach` without `egress`, or names a `reach`
+> network that overlaps loopback, link-local, multicast or broadcast
+> addresses, `network.subnet`, `stacks.subnet` or a network's subnet.
+
 > [spec:ars:req:stack.network.publish+1]
 > A service's `publish` entries have the form `[HOSTPORT:]PORT/PROTO`, with
 > protocol `tcp`, `udp` or `tls`; an omitted host port equals the guest

@@ -5399,6 +5399,50 @@ children (
         id egress-reach
         title "Let egress guests also reach operator-named private and tailnet destinations"
         kind @feat
+        children (
+            {
+                id egress-reach.stack-units
+                title "Let a stack grant name private networks its egress units may also reach"
+                implements {
+                    main ([spec:ars:req:stack.network.reach])
+                }
+                log (
+                    {
+                        at 2026-12-17T10:33:24.537806558Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Implementation notes from reading src/stack/network.rs. egress_rules drops the special set (100.64.0.0/10 included) and private set before accepting `oifname <uplink>`, so a unit's reach networks need their own accept ahead of those drops, per unit tap, with any outgoing device but a tap or the mesh's devices; and masquerade_rules needs a matching rule for those destinations whatever the device. The forward chain's `fib saddr . iif oif missing` check must still pass for replies arriving on tailscale0 (tailscale routes by policy table 52). The host's own tailnet address reaches the input chain, which already drops new connections from unit taps. Config: StackGrant gains `reach: Vec<Ipv4Cidr>`, validated in Stacks::validate against network.subnet, stacks.subnet and the networks' subnets. Tests: new /test sites must be shaped (np:req:dod.verify-shape+3). Acceptance: scripts/stack-netns-test.sh as confined root, with a namespace standing in for tailscale0."
+                    }
+                )
+            }
+
+            {
+                id egress-reach.slots
+                title "Let egress slots and sandbox runs also reach operator-named private networks"
+                log (
+                    {
+                        at 2026-12-17T10:33:26.741127193Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Not needed by cicada (builders reach the control plane through cicada-relay and iroh direct paths). Covers pools, slots and sandbox runs on Linux, and on macOS for sandbox.network; spec: host.network.destination-isolation and sandbox.network. Windows (windows-kvm, arrowslit) is out of scope while Windows work is set aside."
+                    }
+                )
+            }
+
+            {
+                id egress-reach.resolver
+                title "Hand egress guests a resolver in shared address space, such as MagicDNS"
+                deps (egress-reach.stack-units)
+                log (
+                    {
+                        at 2026-12-17T10:33:29.65662508Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Not needed by cicada: public DNS already returns bao.necessary.nu's tailnet address. host.network.host-resolvers skips 100.64.0.0/10, so MagicDNS (100.100.100.100) never reaches guests. Wanted: a setting that hands egress guests a resolver in shared address space when their reach covers it."
+                    }
+                )
+            }
+        )
         log (
             {
                 at 2026-12-17T10:23:16.663770675Z
@@ -5419,6 +5463,13 @@ children (
                 author "brendan@necessary.nu"
                 kind @note
                 text "Second correction from the cicada session, 2026-12-17: cicada's prove-fleet-trial does wait on this node, for Linux stack units only. The trial's OpenBao, bao.necessary.nu, resolves in public DNS to the tailnet address 100.88.89.55 and is deliberately not public. cicada-server, an `egress` unit in the cicada stack on the control-plane VM, must reach it for Transit and secrets; stack.network.modes+2 forbids that, and n-bao's private address on n-vm-2's guest bridge (10.0.100.x) is just as unreachable. Cicada needs a grant-named extra destination (100.88.89.55/32 or the tailnet CIDR) routed out of tailscale0 and masqueraded. It does not need MagicDNS (public DNS returns the tailnet address), pools and slots, or Windows. When this node is decomposed, the stack-unit part should be its own child so cicada can depend on just that."
+            }
+
+            {
+                at 2026-12-17T10:33:20.791871387Z
+                author "brendan@necessary.nu"
+                kind @decision
+                text "Shape approved by Brendan (2026-12-17). The host configuration, never the app-shipped stack file, names the extra networks an egress guest may reach: per stack grant (`reach`) for units, and per pool for slots and sandbox runs. Connections to them leave by whichever device the host routes the destination by, such as tailscale0, masqueraded there. The host's own addresses, tailnet ones included, units, slots and the special-address denials stay unreachable. Split three ways: stack-units first, since cicada's prove-fleet-trial waits on it (OpenBao at 100.88.89.55 for cicada-server); slots and resolver when wanted. Spec: a sibling rule, stack.network.reach, states the exception rather than a bump of stack.network.modes, so stacks.network-paths stays done, as the spec already does for host.network.stack-taps."
             }
         )
     }

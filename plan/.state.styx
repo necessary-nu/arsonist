@@ -190,6 +190,7 @@ rule_versions (
     {id ars:req:stack.network.links, version 0}
     {id ars:req:stack.network.modes, version 2}
     {id ars:req:stack.network.publish, version 1}
+    {id ars:req:stack.network.reach, version 0}
     {id ars:req:stack.network.rules, version 0}
     {id ars:req:stack.network.tls, version 0}
     {id ars:req:stack.network.tls.names, version 0}
@@ -303,6 +304,9 @@ derived_priorities (
     {id daemon-api.runs, priority 5, derived_at 2026-12-10T17:06:16.748620824Z}
     {id daemon-api.socket-group, priority 0, derived_at 2026-12-11T14:04:24.521903871Z}
     {id egress-reach, priority 0, derived_at 2026-12-17T10:23:34.300803897Z}
+    {id egress-reach.resolver, priority 1, derived_at 2026-12-17T10:33:41.208873307Z}
+    {id egress-reach.slots, priority 0, derived_at 2026-12-17T10:33:41.208873307Z}
+    {id egress-reach.stack-units, priority 0, derived_at 2026-12-17T10:33:41.208873307Z}
     {id guest-init.acceptance, priority 4, derived_at 2026-12-10T17:31:39.240272659Z}
     {id guest-init.binary, priority 1, derived_at 2026-12-10T16:45:04.082126956Z}
     {id guest-init.host, priority 2, derived_at 2026-12-10T16:45:04.082126956Z}
