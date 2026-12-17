@@ -5170,4 +5170,31 @@ children (
             }
         )
     }
+
+    {
+        id ci
+        title "Restore CI on main"
+        kind @fix
+        children (
+            {
+                id ci.musl-ioctl
+                title "Build the static musl binaries: pass tun ioctl requests as libc::Ioctl"
+            }
+
+            {
+                id ci.windows-tests
+                title "Compile the stack tests on Windows"
+            }
+
+            {
+                id ci.macos-client-closed
+                title "Read the daemon's answer on macOS after the daemon closes"
+            }
+
+            {
+                id ci.macos-tests
+                title "Make the sysfs, path, owner and sparse-copy tests hold on macOS"
+            }
+        )
+    }
 )
