@@ -3862,6 +3862,48 @@ children (
                     }
                 )
             }
+
+            {
+                id stacks.tls-reload-early-stop
+                title "Leave the publish unit healthy when a stop lands before the reload helper handles it"
+                kind @fix
+                log (
+                    {
+                        at 2026-12-17T09:27:01.539079178Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "From stacks.tls-publish-upgrade's second root run (103/104). A SIGTERM that reaches `arsonist stack publish reload` (ExecReload) before it installs its SIGTERM handler, while systemd is still setting up its sandbox, leaves arsonist-publish.service failed until reset-failed or the next start. The helper already exits 0 on a SIGTERM it handles. Brendan decided against a `-` prefix on ExecReload, since that would also hide real reload failures; a fix has to keep real failures visible."
+                    }
+                )
+            }
+
+            {
+                id stacks.tls-tap-rp-filter
+                title "Keep units' answers to the TLS proxy when their taps filter reverse paths strictly"
+                kind @fix
+                log (
+                    {
+                        at 2026-12-17T09:27:05.994236267Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "From stacks.tls-publish-upgrade's rp_filter work. When a unit's tap has strict rp_filter (1) and the host sets net.ipv4.conf.*.src_valid_mark=1, as the build host does, the reverse-path lookup routes the unit's marked answers through table 1443 and the kernel drops them, so the proxy never hears back. Candidate fix: a host rule `pref 1442 iif lo fwmark 0x20000000/0x20000000 lookup main`. It changes [dec:ars:tls-publish]'s \"one rule, one mark bit\" consequence, so it needs Brendan's decision before it lands. Also documented: all=1 breaks everything and cannot be fixed per device (wire and stack up warn); making it work would need a second mark bit, src_valid_mark on the veth and an iif-lo rule into table 1443."
+                    }
+                )
+            }
+
+            {
+                id stacks.tls-install-reload-root
+                title "Run install's publish-proxy reload, and the upgrade of a pre-reload proxy, as root"
+                kind @test
+                log (
+                    {
+                        at 2026-12-17T09:27:08.420882046Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From stacks.tls-publish-upgrade. Its root runs left two paths unit-tested only, because running them would write real host units: `arsonist install` reloading arsonist-publish.service instead of restarting it, and the first upgrade of a proxy that predates reloads (Type=simple, no ExecReload). Run both as root in a way that restores the host's units after."
+                    }
+                )
+            }
         )
     }
 
@@ -5022,6 +5064,76 @@ children (
                         author "brendan@necessary.nu"
                         kind @status
                         text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id networks.real-harness-root-rerun
+                title "Rerun the split real-setup acceptance harness as root"
+                kind @test
+                log (
+                    {
+                        at 2026-12-17T09:26:46.155594722Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "networks.real-setup-coverage passed 262/262 as root (1ed079b). After that run its worker split the root harness into scripts/networks-acceptance.sh and scripts/networks-acceptance-real.sh to stay under the 1500-line limit. Since the split only a syntax check and a source test have run on it. Rerun it whole under confined root (arsacc-* namespaces, runtime units in /run/systemd/system, host snapshot diff at cleanup), asking the cicada session for the root slot first."
+                    }
+                )
+            }
+
+            {
+                id networks.relay-dns-failure
+                title "Report a relay name that does not resolve, and stop resolving it 16 times a second"
+                kind @fix
+                log (
+                    {
+                        at 2026-12-17T09:26:48.804191598Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Found by networks.real-setup-coverage. When mesh.relays names a relay whose DNS name does not resolve, the mesh logs nothing and `arsonist mesh check` gives no reason the relay is unreachable, while the mesh asks the resolver about 16 times a second. Wanted: a log line and a mesh check reason naming the name and the resolver's error, and retries that back off."
+                    }
+                )
+            }
+
+            {
+                id networks.load-flakes
+                title "Stop the rogue-peer check and the hello-before-close test failing under load"
+                kind @test
+                log (
+                    {
+                        at 2026-12-17T09:26:51.885007514Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Two failures seen only on a heavily loaded machine (load 17-72 on 30 cores). (1) scripts/mesh-netns-test.sh, rogue-peer section: \"h2 refused logs with it, which it did not offer: got []\", failing in 2 of 3 loaded runs with the netlink route change; base be216c1 passed its one loaded run. The check reads the peer's refused list after the rogue hangs up, and peers.rs clears that list on disconnect, so it looks like a race in the test. (2) mesh::check::tests::the_peer_reads_the_hello_before_the_close failed once at load 68 and passed alone three times and in the next full run. Make both hold under load without loosening what they check."
+                    }
+                )
+            }
+
+            {
+                id networks.load-loss
+                title "Where do datagrams between WireGuard pairs go missing under heavy load?"
+                kind @docs
+                log (
+                    {
+                        at 2026-12-17T09:26:55.213114267Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From networks.real-setup-coverage run 2 (load 34-39): steady phases lost about 5400 datagrams near->far and 3000 far->near with no mesh switch or path change logged. Most lines up with late wakes (guests up to 2.3 s late, the host up to 2.2 s). About 1700 have no cause, including 2.8 s lost at t=52 s while the pair was back in WireGuard. Run 3 (load 6-10) sampled every device's drop counters, qdisc drops, IP/UDP error counters and softnet drops each second in both hosts and both guests: no loss, and nothing grew but softnet squeeze. The harness now records those counters. Answer: reproduce the load with the counters on and say where the 1700 went (WireGuard, taps, virtio or elsewhere), and whether arsonist can do anything about it."
+                    }
+                )
+            }
+
+            {
+                id networks.fallback-peer-removal
+                title "Stop pairs falling back in one round waiting on each other's peer removals"
+                kind @perf
+                log (
+                    {
+                        at 2026-12-17T09:26:57.701220995Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From reading the code after networks.switch-fast-routes, not measured. Removing a WireGuard peer holds RTNL for up to 0.39 s, so when several pairs fall back in the same round, each pair's route move waits behind the earlier pairs' peer removals. Candidate fixes: move every falling-back pair's routes before removing any peer, or remove peers on another thread. Measure first with several pairs falling back at once."
                     }
                 )
             }
