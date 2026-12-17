@@ -5259,6 +5259,27 @@ children (
                     }
                 )
             }
+
+            {
+                id ci.mesh-linux-paths
+                title "Check the mesh's file paths as Linux reads them, on every host"
+                sealed true
+                log (
+                    {
+                        at 2026-12-17T08:16:12.943919901Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-17T08:17:17.882639648Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 )

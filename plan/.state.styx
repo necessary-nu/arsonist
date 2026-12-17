@@ -275,6 +275,7 @@ derived_priorities (
     {id arrowslit.windows-paths, priority 0, derived_at 2026-12-10T13:25:31.998458706Z}
     {id ci.macos-client-closed, priority 0, derived_at 2026-12-17T07:56:33.715493998Z}
     {id ci.macos-tests, priority 0, derived_at 2026-12-17T07:56:33.715493998Z}
+    {id ci.mesh-linux-paths, priority 0, derived_at 2026-12-17T08:17:37.07255673Z}
     {id ci.musl-ioctl, priority 0, derived_at 2026-12-17T07:56:33.715493998Z}
     {id ci.windows-tests, priority 0, derived_at 2026-12-17T07:56:33.715493998Z}
     {id crabapple.acceptance, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
@@ -537,6 +538,7 @@ assertions (
     {id ci.windows-tests, kind @complete, author "brendan@necessary.nu", at 2026-12-17T07:59:57.621813732Z}
     {id ci.macos-client-closed, kind @complete, author "brendan@necessary.nu", at 2026-12-17T08:01:51.331472379Z}
     {id ci.macos-tests, kind @complete, author "brendan@necessary.nu", at 2026-12-17T08:04:43.378286374Z}
+    {id ci.mesh-linux-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-17T08:17:17.882639648Z}
 )
 
 impl_evidence (

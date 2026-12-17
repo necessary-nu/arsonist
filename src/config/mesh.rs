@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
@@ -50,6 +50,12 @@ pub struct Mesh {
 
 fn default_key_file() -> PathBuf {
     PathBuf::from(DEFAULT_MESH_KEY_FILE)
+}
+
+/// Whether Linux, where the mesh runs, reads `path` as absolute. Every host
+/// parses `[mesh]`, and `Path::is_absolute` on Windows wants a drive.
+fn linux_absolute(path: &Path) -> bool {
+    path.as_os_str().as_encoded_bytes().first() == Some(&b'/')
 }
 
 fn default_port() -> u16 {
@@ -186,7 +192,7 @@ impl Mesh {
                 self.name
             );
         }
-        if !self.key_file.is_absolute() {
+        if !linux_absolute(&self.key_file) {
             bail!(
                 "mesh.key_file: {} must be absolute",
                 self.key_file.display()
@@ -201,7 +207,7 @@ impl Mesh {
             }
         }
         match &self.relay_ca {
-            Some(ca) if !ca.is_absolute() => {
+            Some(ca) if !linux_absolute(ca) => {
                 bail!("mesh.relay_ca: {} must be absolute", ca.display())
             }
             None if !self.relays.is_empty() => {
