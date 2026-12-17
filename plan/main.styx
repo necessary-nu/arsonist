@@ -5179,6 +5179,7 @@ children (
             {
                 id ci.musl-ioctl
                 title "Build the static musl binaries: pass tun ioctl requests as libc::Ioctl"
+                sealed true
                 log (
                     {
                         at 2026-12-17T07:56:37.079668927Z
@@ -5186,12 +5187,35 @@ children (
                         kind @status
                         text "Todo → Doing (nplan start)"
                     }
+
+                    {
+                        at 2026-12-17T07:58:46.422249952Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
                 )
             }
 
             {
                 id ci.windows-tests
                 title "Compile the stack tests on Windows"
+                sealed true
+                log (
+                    {
+                        at 2026-12-17T07:58:53.607694334Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-17T07:59:57.621813732Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

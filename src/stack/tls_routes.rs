@@ -279,7 +279,6 @@ memory = "1G"
     }
 
     // [spec:ars:req:stack.network.tls.names/test]
-    #[cfg(unix)]
     #[test]
     fn the_routes_file_round_trips_world_readable() {
         let config = host(CICADA);

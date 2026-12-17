@@ -162,7 +162,6 @@ pub(crate) fn write_private_file(path: &Path, contents: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 pub(crate) mod testing {
-    #[cfg(unix)]
     use std::path::PathBuf;
 
     /// xorshift64*: deterministic, so a failing case reproduces.
@@ -298,10 +297,8 @@ hosts = {{ arson-2 = "10.78.0.0/25" }}
         crate::config::Config::parse(&text, std::path::Path::new("c.toml"), 16).unwrap()
     }
 
-    #[cfg(unix)]
     pub struct TempDir(PathBuf);
 
-    #[cfg(unix)]
     impl std::ops::Deref for TempDir {
         type Target = std::path::Path;
         fn deref(&self) -> &std::path::Path {
@@ -309,21 +306,18 @@ hosts = {{ arson-2 = "10.78.0.0/25" }}
         }
     }
 
-    #[cfg(unix)]
     impl AsRef<std::path::Path> for TempDir {
         fn as_ref(&self) -> &std::path::Path {
             &self.0
         }
     }
 
-    #[cfg(unix)]
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
-    #[cfg(unix)]
     pub fn temp_dir(name: &str) -> TempDir {
         let dir = std::env::temp_dir().join(format!(
             "arsonist-stack-{name}-{}-{:?}",
