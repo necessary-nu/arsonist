@@ -5413,6 +5413,13 @@ children (
                 kind @note
                 text "Correction from the cicada session, 2026-12-17: cicada's trial does not depend on this node, and needs no Windows half. Builders reach the control plane through cicada's own relay (cicada-relay) and then iroh direct paths, both public unicast, so a plain `egress` builder reaches them on Linux and Windows. The control plane can sit behind n-vm-2's NAT; only the relay needs a public port. This node stays as an arsonist capability (for example a stack unit writing to a tailnet-only S3), with no dependent waiting. Whether and when it is done is Brendan's call."
             }
+
+            {
+                at 2026-12-17T10:27:49.626021144Z
+                author "brendan@necessary.nu"
+                kind @note
+                text "Second correction from the cicada session, 2026-12-17: cicada's prove-fleet-trial does wait on this node, for Linux stack units only. The trial's OpenBao, bao.necessary.nu, resolves in public DNS to the tailnet address 100.88.89.55 and is deliberately not public. cicada-server, an `egress` unit in the cicada stack on the control-plane VM, must reach it for Transit and secrets; stack.network.modes+2 forbids that, and n-bao's private address on n-vm-2's guest bridge (10.0.100.x) is just as unreachable. Cicada needs a grant-named extra destination (100.88.89.55/32 or the tailnet CIDR) routed out of tailscale0 and masqueraded. It does not need MagicDNS (public DNS returns the tailnet address), pools and slots, or Windows. When this node is decomposed, the stack-unit part should be its own child so cicada can depend on just that."
+            }
         )
     }
 )
