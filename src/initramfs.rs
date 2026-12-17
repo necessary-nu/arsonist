@@ -31,7 +31,9 @@ pub fn write_private(
         .mode(0o400)
         .open(path)
         .with_context(|| format!("creating {}", path.display()))?;
-    fchown(&file, Some(uid), Some(uid))?;
+    // The group is left as it is: the mode gives it nothing, and only root
+    // may give a file to a group it is not in.
+    fchown(&file, Some(uid), None)?;
     file.set_permissions(fs::Permissions::from_mode(0o400))?;
     let mut out = BufWriter::new(file);
     write(&mut out)?;

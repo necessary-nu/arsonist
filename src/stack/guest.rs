@@ -745,7 +745,10 @@ image = "x@{DIGEST}"
         let fields = "files = [{ host = \"granted/config.toml\", guest = \"/etc/c.toml\" }]";
         let (grant, unit) = granted_unit(&granted, &dir, fields);
         let files = resolve_unit_files(&grant, &unit).unwrap();
-        assert_eq!(files.host_paths(), [granted.join("config.toml")]);
+        assert_eq!(
+            files.host_paths(),
+            [std::fs::canonicalize(granted.join("config.toml")).unwrap()]
+        );
         std::fs::remove_file(granted.join("config.toml")).unwrap();
         std::os::unix::fs::symlink(dir.join("secret"), granted.join("config.toml")).unwrap();
         let e = format!("{:#}", resolve_unit_files(&grant, &unit).unwrap_err());

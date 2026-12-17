@@ -536,6 +536,7 @@ assertions (
     {id ci.musl-ioctl, kind @complete, author "brendan@necessary.nu", at 2026-12-17T07:58:46.422249952Z}
     {id ci.windows-tests, kind @complete, author "brendan@necessary.nu", at 2026-12-17T07:59:57.621813732Z}
     {id ci.macos-client-closed, kind @complete, author "brendan@necessary.nu", at 2026-12-17T08:01:51.331472379Z}
+    {id ci.macos-tests, kind @complete, author "brendan@necessary.nu", at 2026-12-17T08:04:43.378286374Z}
 )
 
 impl_evidence (

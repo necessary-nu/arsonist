@@ -5242,6 +5242,22 @@ children (
             {
                 id ci.macos-tests
                 title "Make the sysfs, path, owner and sparse-copy tests hold on macOS"
+                sealed true
+                log (
+                    {
+                        at 2026-12-17T08:02:21.960758336Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-17T08:04:43.378286374Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

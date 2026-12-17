@@ -116,6 +116,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn device_mtus_are_read_from_sysfs() {
         assert!(device_mtu("lo").unwrap() >= 1500);

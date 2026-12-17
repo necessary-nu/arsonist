@@ -342,9 +342,13 @@ mod tests {
         {
             let disk = fs::metadata(current.dir.join(DISK_FILE)).unwrap();
             assert_eq!(disk.len(), (16 << 20) + 4);
+            // The copy writes whole 64 KiB pieces, so it may allocate a
+            // little more than its source, but not the 16 MiB zero run
+            // unless the source's filesystem allocated that too.
+            let source = fs::metadata(source.join(DISK_FILE)).unwrap().blocks();
             assert!(
-                disk.blocks() * 512 < 4 << 20,
-                "the zero run was allocated: {} blocks",
+                disk.blocks() * 512 <= source * 512 + (1 << 20),
+                "the copy allocates {} blocks, its source {source}",
                 disk.blocks()
             );
         }
