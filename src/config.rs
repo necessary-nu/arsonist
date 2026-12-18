@@ -64,6 +64,8 @@ pub struct Config {
     #[serde(default)]
     pub images: Images,
     #[serde(default)]
+    pub tools: Tools,
+    #[serde(default)]
     pub cache: Cache,
     #[serde(default)]
     pub files: Vec<SharedFile>,
@@ -212,6 +214,19 @@ impl Default for Images {
             auth_file,
         }
     }
+}
+
+/// Optional host tool path overrides for Linux EROFS/ext4 tooling (used on
+/// macOS when Homebrew tools are in non-standard locations, or on Linux).
+// [spec:ars:req:macos-linux.images.host-tools]
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Tools {
+    pub mkfs_erofs: Option<PathBuf>,
+    pub fsck_erofs: Option<PathBuf>,
+    pub mkfs_ext4: Option<PathBuf>,
+    pub e2fsck: Option<PathBuf>,
+    pub dumpe2fs: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -963,6 +978,37 @@ impl Config {
             }
         }
         images
+    }
+
+    /// Distinct `(image, platform)` pairs across all configured pools.
+    pub fn pool_image_platforms(&self) -> Vec<(&str, Platform)> {
+        let mut out: Vec<(&str, Platform)> = vec![];
+        for pool in self.pools.values() {
+            let pair = (pool.image.as_str(), self.pool_platform(pool));
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
+        }
+        out
+    }
+
+    /// Distinct Linux guest platforms configured across pools, `[sandbox]`, or
+    /// the top-level default.
+    pub fn linux_platforms(&self) -> Vec<Platform> {
+        let mut out = vec![];
+        let mut push = |p: Platform| {
+            if p.is_linux() && !out.contains(&p) {
+                out.push(p);
+            }
+        };
+        push(self.default_platform());
+        for pool in self.pools.values() {
+            push(self.pool_platform(pool));
+        }
+        if self.sandbox.is_some() {
+            push(self.sandbox_platform());
+        }
+        out
     }
 }
 

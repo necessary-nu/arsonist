@@ -75,6 +75,7 @@ pub fn build_vm(
     Ok(Meta {
         image: reference.pinned(&resolved.digest),
         reference: None,
+        platform: Some(crate::registry::Platform::WindowsAmd64),
         env: parse_env(config.config.env.as_deref().unwrap_or_default()),
         entrypoint: config.config.entrypoint.unwrap_or_default(),
         cmd: config.config.cmd.unwrap_or_default(),
@@ -102,6 +103,7 @@ pub fn build_container(
     Ok(Meta {
         image: reference.pinned(&resolved.digest),
         reference: None,
+        platform: Some(crate::registry::Platform::WindowsAmd64),
         env: parse_env(config.config.env.as_deref().unwrap_or_default()),
         entrypoint: config.config.entrypoint.unwrap_or_default(),
         cmd: config.config.cmd.unwrap_or_default(),
@@ -137,6 +139,7 @@ pub fn build_kvm(
     Ok(Meta {
         image: reference.pinned(&resolved.digest),
         reference: None,
+        platform: Some(crate::registry::Platform::WindowsAmd64),
         env: parse_env(config.config.env.as_deref().unwrap_or_default()),
         entrypoint: config.config.entrypoint.unwrap_or_default(),
         cmd: config.config.cmd.unwrap_or_default(),

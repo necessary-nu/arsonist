@@ -138,10 +138,11 @@ pub(crate) fn jailer_args(config: &Config, id: &str, uid: u32, jail: &JailPaths)
 
 #[cfg(unix)]
 pub(crate) fn make_ext4(file: &Path, bytes: u64, label: &str) -> Result<()> {
+    let mkfs = crate::images::tools::HostTool::MkfsExt4.resolve(&crate::config::Tools::default())?;
     let f = File::create(file).with_context(|| format!("{}", file.display()))?;
     f.set_len(bytes)?;
     drop(f);
-    Cmd::new("mkfs.ext4")
+    Cmd::new(mkfs)
         .args(["-q", "-F", "-m", "0", "-L", label])
         .args(["-E", "lazy_itable_init=1,lazy_journal_init=1,nodiscard"])
         .arg(file)
@@ -151,7 +152,9 @@ pub(crate) fn make_ext4(file: &Path, bytes: u64, label: &str) -> Result<()> {
 
 /// How full an ext4 image is, from its superblock.
 pub fn ext4_usage(file: &Path) -> Result<(u64, u64)> {
-    let out = Cmd::new("dumpe2fs").arg("-h").arg(file).run()?.stdout;
+    let dumpe2fs =
+        crate::images::tools::HostTool::Dumpe2fs.resolve(&crate::config::Tools::default())?;
+    let out = Cmd::new(dumpe2fs).arg("-h").arg(file).run()?.stdout;
     let field = |name: &str| -> Result<u64> {
         out.lines()
             .find_map(|l| l.strip_prefix(name)?.strip_prefix(':').map(str::trim))
@@ -179,8 +182,9 @@ fn cache_reset_reason(config: &Config, slot: &Slot, image: &Version) -> Result<O
     if let Some(reason) = policy.identity(existing_bytes, &made_for) {
         return Ok(Some(reason));
     }
+    let e2fsck = crate::images::tools::HostTool::E2fsck.resolve(&config.tools)?;
     // 1 and 2 mean e2fsck repaired the filesystem.
-    let fsck = Cmd::new("e2fsck")
+    let fsck = Cmd::new(e2fsck)
         .arg("-p")
         .arg(&paths.disk)
         .ok_codes(&[1, 2, 4, 8])
@@ -202,7 +206,12 @@ fn prepare_cache(config: &Config, slot: &Slot, image: &Version) -> Result<()> {
     if let Some(reason) = cache_reset_reason(config, slot, image)? {
         info!("making a new cache disk for {}: {reason}", slot.name);
         let _ = fs::remove_file(&paths.disk);
-        make_ext4(&paths.disk, config.pool(slot).cache.0, CACHE_LABEL)?;
+        crate::images::tools::format_ext4(
+            &config.tools,
+            &paths.disk,
+            config.pool(slot).cache.0,
+            CACHE_LABEL,
+        )?;
         fs::write(&paths.marker, format!("{}\n", image.meta.image))?;
     }
     Ok(())
@@ -566,8 +575,9 @@ impl supervisor::Runtime for LinuxRuntime {
 
     // [spec:ars:req:runtime.slots.ready-artifacts]
     fn prepare(&mut self, config: &Config, slot: &Slot) -> Result<Option<Boot>> {
-        let kernel = images::current_kernel(config)?;
-        let image = images::current_image(config, &config.pool(slot).image)?;
+        let platform = config.pool_platform(config.pool(slot));
+        let kernel = images::current_kernel(config, platform)?;
+        let image = images::current_image(config, &config.pool(slot).image, platform)?;
         let (Some(kernel), Some(image)) = (kernel, image) else {
             return Ok(None);
         };

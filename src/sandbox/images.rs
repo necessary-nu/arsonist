@@ -90,11 +90,14 @@ pub fn resolve(
     image: &str,
     platform: crate::registry::Platform,
 ) -> Result<(Version, Option<Version>)> {
-    let version = images::current_image(config, image)?.with_context(|| {
-        format!("image {image} is not installed: pull it with POST /v1/images/pull")
+    let version = images::current_image(config, image, platform)?.with_context(|| {
+        format!("image {image} is not installed for {platform}: pull it with POST /v1/images/pull")
     })?;
     let kernel = if platform.is_linux() {
-        Some(images::current_kernel(config)?.context("kernel image is not installed")?)
+        Some(
+            images::current_kernel(config, platform)?
+                .with_context(|| format!("kernel image is not installed for {platform}"))?,
+        )
     } else {
         None
     };
@@ -117,8 +120,9 @@ impl SandboxManager {
         }
         check_admitted(config, reference)?;
         let canonical = images::canonical_reference(reference)?;
-        let changed = images::pull_one(config, reference)?;
-        let (version, kernel) = resolve(config, reference, config.sandbox_platform())?;
+        let platform = config.sandbox_platform();
+        let changed = images::pull_one(config, reference, platform)?;
+        let (version, kernel) = resolve(config, reference, platform)?;
         Ok(PulledImage {
             reference: canonical,
             pinned: version.meta.image,
@@ -168,8 +172,16 @@ pub(crate) fn plant(dir: &std::path::Path, reference: &str, hex: &str) -> String
 #[cfg(test)]
 pub(crate) fn plant_run(config: &Config, reference: &str) -> (String, String) {
     let hex = |c: char| c.to_string().repeat(64);
-    let image = plant(&images::image_dir(config, reference), reference, &hex('a'));
-    let kernel = plant(&images::kernel_dir(config), &config.kernel.image, &hex('b'));
+    let image = plant(
+        &images::image_dir(config, reference, config.sandbox_platform()),
+        reference,
+        &hex('a'),
+    );
+    let kernel = plant(
+        &images::kernel_dir(config, config.sandbox_platform()),
+        &config.kernel.image,
+        &hex('b'),
+    );
     (image, kernel)
 }
 
@@ -213,11 +225,15 @@ mod tests {
         let dir = scratch("started");
         let config = config(&dir, r#"["ghcr.io/example/*"]"#);
         let image = plant(
-            &images::image_dir(&config, "ghcr.io/example/ci:1"),
+            &images::image_dir(&config, "ghcr.io/example/ci:1", config.sandbox_platform()),
             "ghcr.io/example/ci:1",
             HEX_A,
         );
-        let kernel = plant(&images::kernel_dir(&config), &config.kernel.image, HEX_B);
+        let kernel = plant(
+            &images::kernel_dir(&config, config.sandbox_platform()),
+            &config.kernel.image,
+            HEX_B,
+        );
         let manager = SandboxManager::new(config.into()).unwrap();
         let ask = |image: &str| RunRequest {
             command: Some(vec!["/bin/true".into()]),
@@ -268,12 +284,12 @@ mod tests {
 
         let config = config(&dir, r#"["ghcr.io/example/*"]"#);
         plant(
-            &images::image_dir(&config, "ghcr.io/example/ci:1"),
+            &images::image_dir(&config, "ghcr.io/example/ci:1", config.sandbox_platform()),
             "ghcr.io/example/ci:1",
             HEX_A,
         );
         plant(
-            &images::image_dir(&config, "ghcr.io/other/z:1"),
+            &images::image_dir(&config, "ghcr.io/other/z:1", config.sandbox_platform()),
             "ghcr.io/other/z:1",
             HEX_C,
         );
@@ -352,13 +368,17 @@ mod tests {
         let dir = nix::unistd::mkdtemp("/tmp/arsonist-images-XXXXXX").unwrap();
         let config = config(&dir, r#"["ghcr.io/example/*"]"#);
         let image = plant(
-            &images::image_dir(&config, "ghcr.io/example/ci:1"),
+            &images::image_dir(&config, "ghcr.io/example/ci:1", config.sandbox_platform()),
             "ghcr.io/example/ci:1",
             HEX_A,
         );
-        let kernel = plant(&images::kernel_dir(&config), &config.kernel.image, HEX_B);
+        let kernel = plant(
+            &images::kernel_dir(&config, config.sandbox_platform()),
+            &config.kernel.image,
+            HEX_B,
+        );
         plant(
-            &images::image_dir(&config, "ghcr.io/other/z:1"),
+            &images::image_dir(&config, "ghcr.io/other/z:1", config.sandbox_platform()),
             "ghcr.io/other/z:1",
             HEX_C,
         );

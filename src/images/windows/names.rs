@@ -130,7 +130,7 @@ mod tests {
         let deepest = |form: KeyForm, layer: &str| {
             let layer = format!(
                 r"{STATE_DIR}\images\{}\{version}\layers\{layer}",
-                form.key(&image)
+                form.key(&image, crate::registry::Platform::WindowsAmd64)
             );
             OPENED
                 .iter()
@@ -159,7 +159,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                crate::images::image_dir(&config, &image),
+                crate::images::image_dir(&config, &image, crate::registry::Platform::WindowsAmd64,),
                 Path::new(STATE_DIR)
                     .join("images")
                     .join(WINDOWS_KEY.key(&image))

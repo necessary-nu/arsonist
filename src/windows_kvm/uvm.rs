@@ -90,7 +90,12 @@ pub fn plan_uvm_container(
     let uvm_ref = config.windows_kvm.uvm_image.as_deref().context(
         "windows_kvm.uvm_image must be configured to run Windows OCI container images on windows-kvm",
     )?;
-    let uvm_image = images::current_image(config, uvm_ref)?.with_context(|| {
+    let uvm_image = images::current_image(
+        config,
+        uvm_ref,
+        crate::registry::Platform::WindowsAmd64,
+    )?
+    .with_context(|| {
         format!(
             "windows_kvm.uvm_image {uvm_ref} is not installed; run `arsonist images pull {uvm_ref}`"
         )
@@ -556,7 +561,12 @@ memory = "2G"
         .unwrap();
 
         // Install a mock UVM image generation with disk.qcow2.
-        let uvm_dir = images::image_dir(&cfg, "ghcr.io/example/win2025-uvm:latest").join("aaa");
+        let uvm_dir = images::image_dir(
+            &cfg,
+            "ghcr.io/example/win2025-uvm:latest",
+            crate::registry::Platform::WindowsAmd64,
+        )
+        .join("aaa");
         fs::create_dir_all(&uvm_dir).unwrap();
         fs::write(uvm_dir.join(win_images::DISK_QCOW2_FILE), b"qcow2").unwrap();
         fs::write(
@@ -575,7 +585,11 @@ memory = "2G"
         )
         .unwrap();
         images::set_current(
-            &images::image_dir(&cfg, "ghcr.io/example/win2025-uvm:latest"),
+            &images::image_dir(
+                &cfg,
+                "ghcr.io/example/win2025-uvm:latest",
+                crate::registry::Platform::WindowsAmd64,
+            ),
             "aaa",
         )
         .unwrap();

@@ -119,7 +119,7 @@ env = {{ PATH = "{home}/.arsonist-fixture:/usr/bin:/bin:/usr/sbin:/sbin", FIXTUR
     )
     .unwrap();
     let fixture = PathBuf::from(env("ARSONIST_FIXTURE"));
-    let images = images::image_dir(&config, "fixture");
+    let images = images::image_dir(&config, "fixture", crate::registry::Platform::MacosArm64);
     let version = images.join("0".repeat(64));
     fs::create_dir_all(&version).unwrap();
     for name in ["disk.img", "nvram.bin"] {
@@ -148,7 +148,9 @@ env = {{ PATH = "{home}/.arsonist-fixture:/usr/bin:/bin:/usr/sbin:/sbin", FIXTUR
 fn boot(runtime: &mut AppleRuntime, config: &Config, drain: bool) -> (bool, Option<bool>) {
     let mut boot = runtime.prepare(config, &config.slots[0]).unwrap().unwrap();
     // Stand in for the OpenBao agent, which needs OpenBao.
-    let image = images::current_image(config, "fixture").unwrap().unwrap();
+    let image = images::current_image(config, "fixture", crate::registry::Platform::MacosArm64)
+        .unwrap()
+        .unwrap();
     boot.outgoing = job(config, &config.slots[0], &image, "fixture", true).unwrap();
     boot.link.ssh_agent = Some(ssh_agent(&config.state_dir));
     boot.start().unwrap();
@@ -380,7 +382,7 @@ memory = "8G"
     )
     .unwrap();
     let fixture = PathBuf::from(env("ARSONIST_FIXTURE"));
-    let images = images::image_dir(&config, "fixture");
+    let images = images::image_dir(&config, "fixture", crate::registry::Platform::MacosArm64);
     let version = images.join("0".repeat(64));
     fs::create_dir_all(&version).unwrap();
     for name in ["disk.img", "nvram.bin"] {

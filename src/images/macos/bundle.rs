@@ -31,6 +31,7 @@ pub(in crate::images) fn build(
     fs::remove_dir_all(directory.join("blobs"))?;
     Ok(Meta {
         image: reference.pinned(&resolved.digest),
+        platform: Some(crate::registry::Platform::MacosArm64),
         env: parse_env(config.config.env.as_deref().unwrap_or_default()),
         macos: Some(metadata),
         ..Default::default()

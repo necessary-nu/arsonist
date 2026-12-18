@@ -130,7 +130,12 @@ enum ImagesCommand {
     /// Convert new releases of the kernel and the pools' images.
     Update,
     /// Pull and convert one OCI image (for on-demand sandboxes outside pools).
-    Pull { image: String },
+    Pull {
+        image: String,
+        /// Target guest platform (e.g. `linux/arm64`, `darwin/arm64`).
+        #[arg(long)]
+        platform: Option<arsonist::registry::Platform>,
+    },
     /// Publish a directory's macOS disk.img, nvram.bin and macos.json as a
     /// new generation of a local image, named local/NAME[:TAG], which pools
     /// and sandboxes boot like a pulled one and the updater never pulls.
@@ -464,9 +469,11 @@ fn run_images(config_path: &Path, command: ImagesCommand) -> Result<()> {
             log::set_category("images");
             images::update_all(&Config::load(config_path)?)
         }
-        ImagesCommand::Pull { image } => {
+        ImagesCommand::Pull { image, platform } => {
             log::set_category("images");
-            images::pull_one(&Config::load(config_path)?, &image)?;
+            let config = Config::load(config_path)?;
+            let platform = platform.unwrap_or_else(|| config.sandbox_platform());
+            images::pull_one(&config, &image, platform)?;
             Ok(())
         }
         ImagesCommand::Import { image, directory } => {

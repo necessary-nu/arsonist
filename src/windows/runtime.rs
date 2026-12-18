@@ -608,7 +608,12 @@ impl SupervisorRuntime for WindowsRuntime {
 
     // [spec:ars:req:arrowslit.isolation.freshness]
     fn prepare(&mut self, config: &Config, slot: &Slot) -> Result<Option<Self::Boot>> {
-        let Some(image) = images::current_image(config, &config.pool(slot).image)? else {
+        let Some(image) = images::current_image(
+            config,
+            &config.pool(slot).image,
+            crate::registry::Platform::WindowsAmd64,
+        )?
+        else {
             return Ok(None);
         };
         let boot_dir = boot_dir_for(config, &slot.name);

@@ -15,12 +15,10 @@ use anyhow::{Context, Result, bail, ensure};
 
 use super::{Stack, StacksLock, Unit, lock_file, stacks_dir};
 use crate::config::Config;
-use crate::images::{self, KERNEL_FILE, META, Meta, ROOTFS_FILE, Version};
+use crate::images::{self, META, Meta, ROOTFS_FILE, Version};
 use crate::registry::{Client, Credentials, Platform, Reference};
 use crate::{error, info, warn};
 
-/// Units are Linux guests on Firecracker.
-const PLATFORM: Platform = Platform::LinuxAmd64;
 /// The dot puts this name outside the stack-name syntax, so no stack's own
 /// directory under `state_dir/stacks` can be the store, whose retention
 /// removes whatever it does not pin.
@@ -79,10 +77,10 @@ enum Payload {
 }
 
 impl Payload {
-    fn file(self) -> &'static str {
+    fn file(self, platform: Platform) -> &'static str {
         match self {
             Payload::Rootfs => ROOTFS_FILE,
-            Payload::Kernel => KERNEL_FILE,
+            Payload::Kernel => images::kernel_file_for(platform),
         }
     }
 }
@@ -97,25 +95,30 @@ struct Pin {
     /// it is an index's and the manifest converted has another.
     hex: String,
     payload: Payload,
+    platform: Platform,
 }
 
 impl Pin {
     // [spec:ars:req:stack.images]
-    fn new(image: &str, payload: Payload) -> Result<Pin> {
+    // [spec:ars:req:macos-linux.images.store-keying]
+    fn new(image: &str, payload: Payload, platform: Platform) -> Result<Pin> {
         let digest = pinned_digest(image)?;
         Ok(Pin {
             image: image.to_string(),
             canonical: images::canonical_reference(image)?,
             hex: digest["sha256:".len()..].to_string(),
             payload,
+            platform,
         })
     }
 
     /// The same encoding as the pool side's directories, so two references
-    /// share one only if they are the same complete canonical reference.
+    /// share one only if they are the same complete canonical reference and
+    /// target platform.
     // [spec:ars:req:stack.images]
+    // [spec:ars:req:macos-linux.images.store-keying]
     fn key(&self) -> String {
-        images::ref_key(&self.canonical)
+        images::ref_key(&self.canonical, self.platform)
     }
 
     fn dir(&self, store: &Path) -> PathBuf {
@@ -124,9 +127,10 @@ impl Pin {
 }
 
 /// The completed generation `pin` names, refused unless it is a conversion
-/// of exactly its canonical reference and digest holding what it boots;
-/// none while it is not converted yet.
+/// of exactly its canonical reference, digest, and platform holding what it
+/// boots; none while it is not converted yet.
 // [spec:ars:req:stack.images]
+// [spec:ars:req:macos-linux.images.store-keying]
 fn lookup(store: &Path, pin: &Pin) -> Result<Option<Version>> {
     let dir = pin.dir(store);
     let path = dir.join(META);
@@ -146,22 +150,30 @@ fn lookup(store: &Path, pin: &Pin) -> Result<Option<Version>> {
         pin.canonical
     );
     images::verify(&meta, &pin.canonical).with_context(|| format!("{}", path.display()))?;
-    let payload = dir.join(pin.payload.file());
+    images::verify_platform(&meta, pin.platform).with_context(|| format!("{}", path.display()))?;
+    let payload_file = pin.payload.file(pin.platform);
+    let payload = dir.join(payload_file);
     ensure!(
         fs::symlink_metadata(&payload).is_ok_and(|m| m.is_file()),
-        "{} has no {}, so it is not what {} boots",
+        "{} has no {payload_file}, so it is not what {} boots",
         dir.display(),
-        pin.payload.file(),
         pin.image
     );
     Ok(Some(Version { dir, meta }))
+}
+
+fn stacks_platform(config: &Config) -> Result<Platform> {
+    config
+        .backend
+        .stacks_platform()
+        .context("stacks are not supported on this backend")
 }
 
 /// The generation `unit` boots: the conversion of the digest its image
 /// names, and no other. None until it is converted.
 // [spec:ars:req:stack.images]
 pub fn unit_image(config: &Config, unit: &Unit) -> Result<Option<Version>> {
-    let pin = Pin::new(&unit.image, Payload::Rootfs)?;
+    let pin = Pin::new(&unit.image, Payload::Rootfs, stacks_platform(config)?)?;
     lookup(&store_dir(&config.state_dir), &pin)
 }
 
@@ -169,14 +181,19 @@ pub fn unit_image(config: &Config, unit: &Unit) -> Result<Option<Version>> {
 /// digest. None until it is converted.
 // [spec:ars:req:stack.images]
 pub fn stack_kernel(config: &Config) -> Result<Option<Version>> {
-    let pin = Pin::new(&config.stacks()?.kernel, Payload::Kernel).context("stacks.kernel")?;
+    let pin = Pin::new(
+        &config.stacks()?.kernel,
+        Payload::Kernel,
+        stacks_platform(config)?,
+    )
+    .context("stacks.kernel")?;
     lookup(&store_dir(&config.state_dir), &pin)
 }
 
 /// The kernel pin, then each distinct unit image, and the fields of any
 /// refused.
 // [spec:ars:req:stack.images]
-fn stack_pins(kernel: &str, stack: &Stack) -> (Vec<Pin>, Vec<String>) {
+fn stack_pins(kernel: &str, stack: &Stack, platform: Platform) -> (Vec<Pin>, Vec<String>) {
     let units = stack.units().map(|(name, kind, unit)| {
         let field = format!("{}.{name}.image", kind.table());
         (field, unit.image.as_str(), Payload::Rootfs)
@@ -185,7 +202,7 @@ fn stack_pins(kernel: &str, stack: &Stack) -> (Vec<Pin>, Vec<String>) {
     let mut pins: Vec<Pin> = vec![];
     let mut refused = vec![];
     for (field, image, payload) in wanted.chain(units) {
-        let pin = match Pin::new(image, payload) {
+        let pin = match Pin::new(image, payload, platform) {
             Ok(pin) => pin,
             Err(e) => {
                 error!("{field}: {e:#}");
@@ -244,7 +261,13 @@ fn convert_missing(store: &Path, pins: &[Pin], convert: Convert) -> Vec<String> 
 }
 
 // [spec:ars:req:stack.images]
-fn convert(client: &mut Client, compression: &str, pin: &Pin, dir: &Path) -> Result<()> {
+fn convert(
+    client: &mut Client,
+    compression: &str,
+    host_tools: &crate::config::Tools,
+    pin: &Pin,
+    dir: &Path,
+) -> Result<()> {
     let reference = Reference::parse(&pin.canonical)?;
     let resolved = client.resolve(&reference)?;
     let pinned = reference.pinned(&resolved.digest);
@@ -255,9 +278,14 @@ fn convert(client: &mut Client, compression: &str, pin: &Pin, dir: &Path) -> Res
         &pin.canonical,
         &mut |staging| match pin.payload {
             Payload::Kernel => images::build_kernel(client, &reference, &resolved, staging),
-            Payload::Rootfs => {
-                images::build_image(client, &reference, &resolved, staging, compression)
-            }
+            Payload::Rootfs => images::build_image(
+                client,
+                &reference,
+                &resolved,
+                staging,
+                compression,
+                host_tools,
+            ),
         },
     )?;
     Ok(())
@@ -269,12 +297,15 @@ fn convert(client: &mut Client, compression: &str, pin: &Pin, dir: &Path) -> Res
 /// pull then fails naming each that did.
 // [spec:ars:req:stack.images]
 pub fn pull_stack(config: &Config, stack: &Stack) -> Result<()> {
-    let (pins, mut failures) = stack_pins(&config.stacks()?.kernel, stack);
+    let platform = stacks_platform(config)?;
+    let (pins, mut failures) = stack_pins(&config.stacks()?.kernel, stack, platform);
     let _lock = StoreLock::acquire(&config.state_dir)?;
     let credentials = Credentials::load(&config.images.auth_file)?;
-    let mut client = Client::new(credentials, PLATFORM);
+    let mut client = Client::new(credentials, platform);
     let compression = &config.images.compression;
-    let mut convert = |pin: &Pin, dir: &Path| convert(&mut client, compression, pin, dir);
+    let host_tools = &config.tools;
+    let mut convert =
+        |pin: &Pin, dir: &Path| convert(&mut client, compression, host_tools, pin, dir);
     let store = store_dir(&config.state_dir);
     failures.extend(convert_missing(&store, &pins, &mut convert));
     if !failures.is_empty() {
@@ -301,10 +332,12 @@ pub fn prune_store(config: &Config, registered: &StacksLock, pinned: &[&str]) ->
         registered.dir().display(),
         config.state_dir.display()
     );
-    let kernel = Pin::new(&config.stacks()?.kernel, Payload::Kernel).context("stacks.kernel")?;
+    let platform = stacks_platform(config)?;
+    let kernel =
+        Pin::new(&config.stacks()?.kernel, Payload::Kernel, platform).context("stacks.kernel")?;
     let mut keep = vec![kernel];
     for image in pinned {
-        keep.push(Pin::new(image, Payload::Rootfs)?);
+        keep.push(Pin::new(image, Payload::Rootfs, platform)?);
     }
     let _lock = StoreLock::acquire(&config.state_dir)?;
     prune(&store_dir(&config.state_dir), &keep)
@@ -394,9 +427,13 @@ mod tests {
 
     /// What a conversion leaves, without a registry.
     fn fake_build(pin: &Pin, staging: &Path) -> Result<Meta> {
-        fs::write(staging.join(pin.payload.file()), pin.image.as_bytes())?;
+        fs::write(
+            staging.join(pin.payload.file(pin.platform)),
+            pin.image.as_bytes(),
+        )?;
         Ok(Meta {
             image: pinned_name(pin),
+            platform: Some(pin.platform),
             ..Default::default()
         })
     }
@@ -467,8 +504,8 @@ mod tests {
         let store = store_dir(state);
         assert_eq!(store, state.join("stacks/images.store"));
         let image = format!("ghcr.io/divvun/cicada-server@{DIGEST}");
-        let pin = Pin::new(&image, Payload::Rootfs).unwrap();
-        let pool_dir = images::image_dir(&config, &image);
+        let pin = Pin::new(&image, Payload::Rootfs, Platform::LinuxAmd64).unwrap();
+        let pool_dir = images::image_dir(&config, &image, Platform::LinuxAmd64);
         assert_eq!(pool_dir.parent().unwrap(), state.join("images"));
         assert_eq!(
             pin.dir(&store),
@@ -484,7 +521,11 @@ mod tests {
             format!("docker.io/library/garage@{DIGEST}"),
             format!("index.docker.io/library/garage@{DIGEST}"),
         ];
-        let key = |image: &str| Pin::new(image, Payload::Rootfs).unwrap().key();
+        let key = |image: &str| {
+            Pin::new(image, Payload::Rootfs, Platform::LinuxAmd64)
+                .unwrap()
+                .key()
+        };
         assert!(spellings.iter().all(|s| key(s) == key(&spellings[0])));
         let distinct = [
             spellings[0].clone(),
@@ -522,17 +563,17 @@ mod tests {
         assert!(unit_image(&config, server).unwrap().is_none());
         assert!(stack_kernel(&config).unwrap().is_none());
 
-        let pin = Pin::new(&server.image, Payload::Rootfs).unwrap();
+        let pin = Pin::new(&server.image, Payload::Rootfs, Platform::LinuxAmd64).unwrap();
         let dir = plant(&store, &pin);
         let version = unit_image(&config, server).unwrap().unwrap();
         assert_eq!(version.dir, dir);
         assert_eq!(version.meta.reference.as_deref(), Some(&*pin.canonical));
         assert!(version.dir.join(ROOTFS_FILE).is_file());
         assert!(stack_kernel(&config).unwrap().is_none());
-        let kernel = Pin::new(&kernel(), Payload::Kernel).unwrap();
+        let kernel = Pin::new(&kernel(), Payload::Kernel, Platform::LinuxAmd64).unwrap();
         plant(&store, &kernel);
         let booted = stack_kernel(&config).unwrap().unwrap();
-        assert!(booted.dir.join(KERNEL_FILE).is_file());
+        assert!(booted.dir.join(images::KERNEL_FILE).is_file());
 
         // Another digest of the same image is another generation.
         let mut moved = server.clone();
@@ -580,7 +621,7 @@ mod tests {
         assert!(unit_image(&config, server).is_err());
         write_meta(&dir, &good);
         fs::remove_file(dir.join(ROOTFS_FILE)).unwrap();
-        fs::write(dir.join(KERNEL_FILE), b"\x7fELF").unwrap();
+        fs::write(dir.join(images::KERNEL_FILE), b"\x7fELF").unwrap();
         let e = format!("{:#}", unit_image(&config, server).unwrap_err());
         assert!(e.contains(ROOTFS_FILE), "{e}");
 
@@ -606,7 +647,7 @@ mod tests {
         let root = temp_dir("store-pull");
         let store = root.join("images");
         let stack = stack();
-        let (pins, refused) = stack_pins(&kernel(), &stack);
+        let (pins, refused) = stack_pins(&kernel(), &stack, Platform::LinuxAmd64);
         assert!(refused.is_empty(), "{refused:?}");
         // The kernel, then fdb, garage (a service and a job), server, ui.
         assert_eq!(pins.len(), 5);
@@ -669,7 +710,7 @@ mod tests {
         let mut odd = stack.clone();
         odd.services["ui"].image = kernel();
         odd.jobs["garage-layout"].image = "ghcr.io/a/b:latest".into();
-        let (pins, refused) = stack_pins(&kernel(), &odd);
+        let (pins, refused) = stack_pins(&kernel(), &odd, Platform::LinuxAmd64);
         assert_eq!(pins.len(), 4);
         assert_eq!(refused, ["services.ui.image", "jobs.garage-layout.image"]);
         fs::remove_dir_all(root).unwrap();
@@ -682,7 +723,11 @@ mod tests {
         let config = config_in(&root);
         let store = store_dir(&config.state_dir);
         let stack = stack();
-        let (pins, _) = stack_pins(&config.stacks().unwrap().kernel, &stack);
+        let (pins, _) = stack_pins(
+            &config.stacks().unwrap().kernel,
+            &stack,
+            Platform::LinuxAmd64,
+        );
         for pin in &pins {
             plant(&store, pin);
         }
@@ -709,19 +754,19 @@ mod tests {
         let config = config_in(&root);
         let store = store_dir(&config.state_dir);
         let lock = StacksLock::acquire(&config.state_dir).unwrap();
-        let kernel = Pin::new(&kernel(), Payload::Kernel).unwrap();
+        let kernel = Pin::new(&kernel(), Payload::Kernel, Platform::LinuxAmd64).unwrap();
         let digests = [DIGEST, KERNEL_DIGEST];
         let images: Vec<String> = (0..4)
             .flat_map(|r| digests.map(|d| format!("ghcr.io/example/r{r}@{d}")))
             .collect();
         let pool_image = format!("ghcr.io/example/r0@{DIGEST}");
-        let pool = images::image_dir(&config, &pool_image).join("abc");
+        let pool = images::image_dir(&config, &pool_image, Platform::LinuxAmd64).join("abc");
         fs::create_dir_all(&pool).unwrap();
         let mut rng = Rng::new(17);
         let mut present: HashSet<&str> = HashSet::new();
         for round in 0..40 {
             for image in images.iter().filter(|_| rng.chance(60)) {
-                let pin = Pin::new(image, Payload::Rootfs).unwrap();
+                let pin = Pin::new(image, Payload::Rootfs, Platform::LinuxAmd64).unwrap();
                 let dir = plant(&store, &pin);
                 fs::create_dir_all(dir.with_extension("partial")).unwrap();
                 present.insert(image);
@@ -737,7 +782,11 @@ mod tests {
             present.retain(|image| pinned.contains(image));
             let mut expected: HashSet<PathBuf> = present
                 .iter()
-                .map(|i| Pin::new(i, Payload::Rootfs).unwrap().dir(&store))
+                .map(|i| {
+                    Pin::new(i, Payload::Rootfs, Platform::LinuxAmd64)
+                        .unwrap()
+                        .dir(&store)
+                })
                 .collect();
             expected.insert(kernel.dir(&store));
             let mut kept = HashSet::new();
@@ -751,7 +800,7 @@ mod tests {
         assert!(pool.is_dir(), "pruning reached a pool image");
 
         // A running boot's hard links outlive its generation.
-        let pin = Pin::new(&images[1], Payload::Rootfs).unwrap();
+        let pin = Pin::new(&images[1], Payload::Rootfs, Platform::LinuxAmd64).unwrap();
         let dir = plant(&store, &pin);
         let jailed = root.join("jailed-rootfs");
         fs::hard_link(dir.join(ROOTFS_FILE), &jailed).unwrap();

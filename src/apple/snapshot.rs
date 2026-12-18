@@ -531,8 +531,9 @@ pub fn warm_all(config: &Config, image_override: Option<&str>) -> Result<usize> 
             .sandbox
             .as_ref()
             .context("warming a standalone image requires a [sandbox] table in config")?;
-        let image = images::current_image(config, image_ref)?
-            .with_context(|| format!("image {image_ref:?} is not pulled yet"))?;
+        let image =
+            images::current_image(config, image_ref, crate::registry::Platform::MacosArm64)?
+                .with_context(|| format!("image {image_ref:?} is not pulled yet"))?;
         let macos = image
             .meta
             .macos
@@ -565,7 +566,9 @@ pub fn warm_all(config: &Config, image_override: Option<&str>) -> Result<usize> 
 
     for slot in &config.slots {
         let pool = config.pool(slot);
-        let Some(image) = images::current_image(config, &pool.image)? else {
+        let Some(image) =
+            images::current_image(config, &pool.image, crate::registry::Platform::MacosArm64)?
+        else {
             warn!(
                 "{}: image {} not converted yet; skipping",
                 slot.name, pool.image

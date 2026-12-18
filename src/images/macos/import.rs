@@ -36,7 +36,12 @@ pub fn import(config: &Config, image: &str, source: &Path) -> Result<Version> {
         "local images are macOS images: importing one needs backend = \"crabapple\""
     );
     let _lock = acquire_images_lock(config)?;
-    publish_import(&image_dir(config, image), image, source, SystemTime::now())
+    publish_import(
+        &image_dir(config, image, crate::registry::Platform::MacosArm64),
+        image,
+        source,
+        SystemTime::now(),
+    )
 }
 
 /// What a source directory holds, checked before anything is staged.
@@ -119,6 +124,7 @@ pub(in crate::images) fn publish_import(
     let pinned = format!("{image}@import:{name}");
     let meta = Meta {
         image: pinned.clone(),
+        platform: Some(crate::registry::Platform::MacosArm64),
         macos: Some(input.metadata.clone()),
         local: Some(Local {
             source: input.source.clone(),
@@ -301,8 +307,15 @@ mod tests {
         let source = fixture.source("vm");
         // Where a slot or sandbox booting the pool's image looks for it.
         let pool = config.pools.values().next().unwrap();
-        let dir = images::image_dir(&config, &pool.image);
-        assert_eq!(dir, images::image_dir(&config, "local/xcode:16"));
+        let dir = images::image_dir(&config, &pool.image, crate::registry::Platform::MacosArm64);
+        assert_eq!(
+            dir,
+            images::image_dir(
+                &config,
+                "local/xcode:16",
+                crate::registry::Platform::MacosArm64
+            )
+        );
 
         let first = publish_import(&dir, "local/xcode:16", &source, at(1_796_810_400)).unwrap();
         let current = images::current_version(&dir).unwrap().unwrap();
@@ -385,7 +398,11 @@ mod tests {
     fn bad_imports_leave_current_and_no_staging() {
         let fixture = Fixture::new();
         let config = fixture.config();
-        let dir = images::image_dir(&config, "local/xcode:16");
+        let dir = images::image_dir(
+            &config,
+            "local/xcode:16",
+            crate::registry::Platform::MacosArm64,
+        );
         let good = fixture.source("good");
         let published = publish_import(&dir, "local/xcode:16", &good, at(1)).unwrap();
         let before = entries(&dir);

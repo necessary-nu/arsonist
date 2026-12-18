@@ -183,15 +183,12 @@ impl VolumeStore {
             crate::registry::Platform::LinuxAmd64 | crate::registry::Platform::LinuxArm64 => {
                 #[cfg(unix)]
                 {
-                    let f = File::create(path).with_context(|| format!("{}", path.display()))?;
-                    f.set_len(bytes)?;
-                    drop(f);
-                    crate::cmd::Cmd::new("mkfs.ext4")
-                        .args(["-q", "-F", "-m", "0", "-L", &label])
-                        .args(["-E", "lazy_itable_init=1,lazy_journal_init=1,nodiscard"])
-                        .arg(path)
-                        .run()?;
-                    Ok(())
+                    crate::images::tools::format_ext4(
+                        &crate::config::Tools::default(),
+                        path,
+                        bytes,
+                        &label,
+                    )
                 }
                 #[cfg(not(unix))]
                 {

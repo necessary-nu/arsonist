@@ -23,6 +23,7 @@ use crate::{error, info};
 const VERSIONS_KEPT: usize = 2;
 pub(crate) const META: &str = "image.json";
 pub mod macos;
+pub mod tools;
 pub mod windows;
 pub use macos::import;
 pub const KERNEL_FILE: &str = "vmlinux";
@@ -48,6 +49,11 @@ pub struct Meta {
     /// before it was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
+    /// Target OCI platform (`os/arch`) this generation was built for. Absent
+    /// from legacy generations published before multi-platform keying.
+    // [spec:ars:req:macos-linux.images.store-keying]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<Platform>,
     /// The image config's `Env`, which Docker would have set.
     #[serde(default)]
     pub env: Vec<(String, String)>,
@@ -107,8 +113,12 @@ pub fn check_local(image: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn kernel_dir(config: &Config) -> PathBuf {
-    config.state_dir.join("kernel")
+// [spec:ars:req:macos-linux.images.store-keying]
+pub fn kernel_dir(config: &Config, platform: Platform) -> PathBuf {
+    match platform {
+        Platform::LinuxArm64 => config.state_dir.join("kernel-arm64"),
+        _ => config.state_dir.join("kernel"),
+    }
 }
 
 /// A registry image with its registry and repository spelled out, `latest`
@@ -161,7 +171,8 @@ impl KeyForm {
     /// it.
     // [spec:ars:def:images.versions.directory+3]
     // [spec:ars:req:images.versions.identity]
-    pub(crate) fn key(self, image: &str) -> String {
+    // [spec:ars:req:macos-linux.images.store-keying]
+    pub(crate) fn key(self, image: &str, platform: Platform) -> String {
         let canonical = canonical_reference(image).unwrap_or_else(|_| image.to_string());
         let hint: String = canonical
             .split('@')
@@ -177,7 +188,13 @@ impl KeyForm {
             })
             .take(self.hint)
             .collect();
-        let hash = crate::registry::sha256_hex(canonical.as_bytes());
+        // Keep legacy single-platform keys identical while ensuring linux/arm64
+        // never collides with linux/amd64 or darwin/arm64 in a shared store.
+        let hash_input = match platform {
+            Platform::LinuxArm64 => format!("{canonical}#{}", platform.as_str()),
+            _ => canonical,
+        };
+        let hash = crate::registry::sha256_hex(hash_input.as_bytes());
         format!("{hint}{KEY_SEPARATOR}{}", &hash[..self.hash])
     }
 
@@ -196,19 +213,52 @@ impl KeyForm {
 // [spec:ars:def:images.versions.directory+3]
 // [spec:ars:req:images.versions.identity]
 // [spec:ars:req:stack.images]
-pub(crate) fn ref_key(image: &str) -> String {
-    KEY.key(image)
+// [spec:ars:req:macos-linux.images.store-keying]
+pub(crate) fn ref_key(image: &str, platform: Platform) -> String {
+    KEY.key(image, platform)
 }
 
 fn is_ref_key(name: &str) -> bool {
     KEY.matches(name)
 }
 
-/// One directory per complete canonical reference, tag and digest included.
+/// One directory per complete canonical reference and target platform.
 // [spec:ars:def:images.versions.directory+3]
 // [spec:ars:req:images.versions.identity]
-pub fn image_dir(config: &Config, image: &str) -> PathBuf {
-    config.state_dir.join("images").join(ref_key(image))
+// [spec:ars:req:macos-linux.images.store-keying]
+pub fn image_dir(config: &Config, image: &str, platform: Platform) -> PathBuf {
+    config
+        .state_dir
+        .join("images")
+        .join(ref_key(image, platform))
+}
+
+/// Verify that `meta` was built for `expected` (inferring the legacy
+/// single-platform target when `meta.platform` is absent).
+// [spec:ars:req:macos-linux.images.store-keying]
+pub fn verify_platform(meta: &Meta, expected: Platform) -> Result<()> {
+    match meta.platform {
+        Some(recorded) => ensure!(
+            recorded == expected,
+            "generation {} was built for {recorded}, not {expected}",
+            meta.image
+        ),
+        None => {
+            let inferred = if meta.macos.is_some() {
+                Platform::MacosArm64
+            } else if meta.windows.is_some() {
+                Platform::WindowsAmd64
+            } else {
+                Platform::LinuxAmd64
+            };
+            ensure!(
+                inferred == expected,
+                "legacy generation {} without recorded platform cannot be loaded for {expected}",
+                meta.image
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Refuse a generation unless its record is a conversion of `image`: the
@@ -309,8 +359,9 @@ pub fn current_version(dir: &Path) -> Result<Option<Version>> {
             .reference
             .as_deref()
             .with_context(|| format!("{} records no reference", meta_path.display()))?;
+        let expected_key = ref_key(reference, meta.platform.unwrap_or(Platform::LinuxAmd64));
         ensure!(
-            ref_key(reference) == key,
+            expected_key == key,
             "{} was published for {reference}, which this directory is not named for",
             meta_path.display()
         );
@@ -322,26 +373,32 @@ pub fn current_version(dir: &Path) -> Result<Option<Version>> {
     }))
 }
 
-/// The current generation of `image`, refused unless it is a conversion of
-/// exactly that reference.
+/// The current generation of `image` for `platform`, refused unless it is a
+/// conversion of that exact reference and target platform.
 // [spec:ars:req:images.versions.identity]
-pub fn current_image(config: &Config, image: &str) -> Result<Option<Version>> {
+// [spec:ars:req:macos-linux.images.store-keying]
+pub fn current_image(config: &Config, image: &str, platform: Platform) -> Result<Option<Version>> {
     canonical_reference(image)?;
-    let Some(version) = current_version(&image_dir(config, image))? else {
+    let Some(version) = current_version(&image_dir(config, image, platform))? else {
         return Ok(None);
     };
     verify(&version.meta, image).with_context(|| format!("{}", version.dir.display()))?;
+    verify_platform(&version.meta, platform)
+        .with_context(|| format!("{}", version.dir.display()))?;
     Ok(Some(version))
 }
 
-/// The current kernel, refused unless it is a conversion of the configured
-/// kernel image: the kernel's directory is not named for a reference.
+/// The current kernel for `platform`, refused unless it is a conversion of the
+/// configured kernel image and platform.
 // [spec:ars:req:images.versions.identity]
-pub fn current_kernel(config: &Config) -> Result<Option<Version>> {
-    let Some(version) = current_version(&kernel_dir(config))? else {
+// [spec:ars:req:macos-linux.images.store-keying]
+pub fn current_kernel(config: &Config, platform: Platform) -> Result<Option<Version>> {
+    let Some(version) = current_version(&kernel_dir(config, platform))? else {
         return Ok(None);
     };
     verify(&version.meta, &config.kernel.image)
+        .with_context(|| format!("{}", version.dir.display()))?;
+    verify_platform(&version.meta, platform)
         .with_context(|| format!("{}", version.dir.display()))?;
     Ok(Some(version))
 }
@@ -547,44 +604,69 @@ pub fn parse_env(entries: &[String]) -> Vec<(String, String)> {
         .collect()
 }
 
-// [spec:ars:req:images.versions.kernel]
+// [spec:ars:req:images.versions.kernel+1]
+// [spec:ars:req:macos-linux.images.store-keying]
 pub(crate) fn build_kernel(
     client: &mut Client,
     r: &Reference,
     resolved: &Resolved,
     dir: &Path,
 ) -> Result<Meta> {
+    let kernel_file = kernel_file_for(client.platform);
     let blobs = download_layers(client, r, resolved, dir)?;
     let plan = layers::plan(&blobs)?;
-    let dest = dir.join(KERNEL_FILE);
+    let dest = dir.join(kernel_file);
     let mut out = BufWriter::new(File::create(&dest)?);
-    if !layers::extract(&blobs, &plan, KERNEL_FILE, &mut out)? {
-        bail!("{r} has no /{KERNEL_FILE}");
+    if !layers::extract(&blobs, &plan, kernel_file, &mut out)? {
+        bail!("{r} has no /{kernel_file}");
     }
     out.flush()?;
     drop(out);
     fs::remove_dir_all(dir.join("blobs"))?;
-    let mut magic = [0u8; 4];
-    std::io::Read::read_exact(&mut File::open(&dest)?, &mut magic)?;
-    if magic != *b"\x7fELF" {
-        bail!("{r}: /{KERNEL_FILE} is not an uncompressed ELF kernel");
-    }
+    check_kernel_magic(&dest, client.platform, r)?;
     #[cfg(unix)]
     fs::set_permissions(&dest, fs::Permissions::from_mode(0o644))?;
     Ok(Meta {
         image: r.pinned(&resolved.digest),
+        platform: Some(client.platform),
         ..Default::default()
     })
 }
 
+fn check_kernel_magic(path: &Path, platform: Platform, r: &Reference) -> Result<()> {
+    let mut file = File::open(path)?;
+    match platform {
+        Platform::LinuxArm64 => {
+            let mut header = [0u8; 64];
+            std::io::Read::read_exact(&mut file, &mut header)
+                .with_context(|| format!("{r}: /{KERNEL_FILE_ARM64} is truncated"))?;
+            if &header[0x38..0x3c] != b"ARM\x64" {
+                bail!("{r}: /{KERNEL_FILE_ARM64} is not an uncompressed arm64 Linux Image");
+            }
+        }
+        _ => {
+            let mut magic = [0u8; 4];
+            std::io::Read::read_exact(&mut file, &mut magic)
+                .with_context(|| format!("{r}: /{KERNEL_FILE} is truncated"))?;
+            if magic != *b"\x7fELF" {
+                bail!("{r}: /{KERNEL_FILE} is not an uncompressed ELF kernel");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Stream the flattened layers through `mkfs.erofs --tar`.
+// [spec:ars:req:macos-linux.images.host-tools]
 pub fn make_erofs(
     blobs: &[PathBuf],
     plan: &layers::Plan,
     dest: &Path,
     compression: &str,
+    host_tools: &crate::config::Tools,
 ) -> Result<()> {
-    let mut cmd = Command::new("mkfs.erofs");
+    let mkfs = tools::HostTool::MkfsErofs.resolve(host_tools)?;
+    let mut cmd = Command::new(&mkfs);
     cmd.arg("--tar=f").arg("--quiet");
     if compression != "none" {
         cmd.arg(format!("-z{compression}"));
@@ -595,7 +677,7 @@ pub fn make_erofs(
         .stderr(Stdio::inherit());
     let mut child = cmd
         .spawn()
-        .context("could not run mkfs.erofs (erofs-utils)")?;
+        .with_context(|| format!("could not run {} (erofs-utils)", mkfs.display()))?;
     let stdin = child.stdin.take().expect("stdin is piped");
     let written = layers::write_tar(blobs, plan, BufWriter::with_capacity(1 << 20, stdin));
     let status = child.wait()?;
@@ -606,13 +688,16 @@ pub fn make_erofs(
     Ok(())
 }
 
-// [spec:ars:req:images.versions.rootfs+1]
+// [spec:ars:req:images.versions.rootfs+2]
+// [spec:ars:req:macos-linux.images.store-keying]
+// [spec:ars:req:macos-linux.images.host-tools]
 pub(crate) fn build_image(
     client: &mut Client,
     r: &Reference,
     resolved: &Resolved,
     dir: &Path,
     compression: &str,
+    host_tools: &crate::config::Tools,
 ) -> Result<Meta> {
     let image_config = client.image_config(r, &resolved.manifest)?;
     client
@@ -625,9 +710,10 @@ pub(crate) fn build_image(
     let plan = layers::plan(&blobs)?;
 
     let rootfs = dir.join(ROOTFS_FILE);
-    make_erofs(&blobs, &plan, &rootfs, compression)?;
+    make_erofs(&blobs, &plan, &rootfs, compression, host_tools)?;
     fs::remove_dir_all(dir.join("blobs"))?;
-    Cmd::new("fsck.erofs")
+    let fsck = tools::HostTool::FsckErofs.resolve(host_tools)?;
+    Cmd::new(&fsck)
         .arg(&rootfs)
         .run()
         .context("checking the new root filesystem")?;
@@ -642,6 +728,7 @@ pub(crate) fn build_image(
     Ok(Meta {
         image: r.pinned(&resolved.digest),
         reference: None,
+        platform: Some(client.platform),
         env,
         entrypoint: image_config.config.entrypoint.unwrap_or_default(),
         cmd: image_config.config.cmd.unwrap_or_default(),
@@ -653,13 +740,39 @@ pub(crate) fn build_image(
     })
 }
 
-fn backend_platform(backend: crate::backend::Backend) -> Platform {
-    match backend {
-        crate::backend::Backend::Firecracker => Platform::LinuxAmd64,
-        crate::backend::Backend::Crabapple => Platform::MacosArm64,
-        crate::backend::Backend::WindowsContainer
-        | crate::backend::Backend::WindowsHyperv
-        | crate::backend::Backend::WindowsKvm => Platform::WindowsAmd64,
+fn build_for_platform(
+    config: &Config,
+    platform: Platform,
+    client: &mut Client,
+    r: &Reference,
+    resolved: &Resolved,
+    dir: &Path,
+) -> Result<Meta> {
+    match (config.backend, platform) {
+        (_, Platform::LinuxAmd64 | Platform::LinuxArm64) => build_image(
+            client,
+            r,
+            resolved,
+            dir,
+            &config.images.compression,
+            &config.tools,
+        ),
+        (crate::backend::Backend::Crabapple, Platform::MacosArm64) => {
+            macos::build(client, r, resolved, dir)
+        }
+        (crate::backend::Backend::WindowsContainer, Platform::WindowsAmd64) => {
+            windows::build_container(client, r, resolved, dir)
+        }
+        (crate::backend::Backend::WindowsHyperv, Platform::WindowsAmd64) => {
+            windows::build_vm(client, r, resolved, dir)
+        }
+        (crate::backend::Backend::WindowsKvm, Platform::WindowsAmd64) => {
+            windows::build_kvm(client, r, resolved, dir)
+        }
+        _ => bail!(
+            "backend {} does not support guest platform {platform}",
+            config.backend.name()
+        ),
     }
 }
 
@@ -675,36 +788,37 @@ fn acquire_images_lock(config: &Config) -> Result<File> {
     Ok(lock)
 }
 
-/// Pull and convert one image (plus the Firecracker kernel on Linux if not yet
-/// converted), for standalone on-demand sandboxes outside `[pools.*]`.
+/// Pull and convert one image for `platform` (plus the Linux kernel for that
+/// platform if not yet converted), for standalone on-demand sandboxes outside
+/// `[pools.*]`.
 // [spec:ars:req:images.versions]
 // [spec:ars:req:images.local.registry]
-pub fn pull_one(config: &Config, image: &str) -> Result<bool> {
+// [spec:ars:req:macos-linux.images.store-keying]
+pub fn pull_one(config: &Config, image: &str, platform: Platform) -> Result<bool> {
     ensure!(
         !is_local(image),
         "{image} is a local image: publish it with `arsonist images import {image} <directory>`"
     );
+    config.backend.check_guest_platform(platform)?;
     let _lock = acquire_images_lock(config)?;
-    let platform = backend_platform(config.backend);
     let mut client = Client::new(Credentials::load(&config.images.auth_file)?, platform);
-    if platform == Platform::LinuxAmd64 && !matches!(current_kernel(config), Ok(Some(_))) {
+    if platform.is_linux() && !matches!(current_kernel(config, platform), Ok(Some(_))) {
         update(
             &mut client,
-            &kernel_dir(config),
+            &kernel_dir(config, platform),
             &config.kernel.image,
             &mut build_kernel,
         )?;
     }
-    let compression = &config.images.compression;
-    let backend = config.backend;
-    let mut build = |c: &mut Client, r: &Reference, res: &Resolved, d: &Path| match backend {
-        crate::backend::Backend::Firecracker => build_image(c, r, res, d, compression),
-        crate::backend::Backend::Crabapple => macos::build(c, r, res, d),
-        crate::backend::Backend::WindowsContainer => windows::build_container(c, r, res, d),
-        crate::backend::Backend::WindowsHyperv => windows::build_vm(c, r, res, d),
-        crate::backend::Backend::WindowsKvm => windows::build_kvm(c, r, res, d),
+    let mut build = |c: &mut Client, r: &Reference, res: &Resolved, d: &Path| {
+        build_for_platform(config, platform, c, r, res, d)
     };
-    let moved = update(&mut client, &image_dir(config, image), image, &mut build)?;
+    let moved = update(
+        &mut client,
+        &image_dir(config, image, platform),
+        image,
+        &mut build,
+    )?;
     if !moved {
         info!("{image}: up to date");
     }
@@ -742,22 +856,20 @@ pub fn list_installed(config: &Config) -> Result<Vec<(String, Meta)>> {
 // [spec:ars:req:images.versions.refresh]
 pub fn update_all(config: &Config) -> Result<()> {
     let _lock = acquire_images_lock(config)?;
-    let platform = backend_platform(config.backend);
-    let mut client = Client::new(Credentials::load(&config.images.auth_file)?, platform);
-    let compression = &config.images.compression;
     let mut failures = vec![];
 
-    if platform == Platform::LinuxAmd64 {
+    for linux_platform in config.linux_platforms() {
+        let mut client = Client::new(Credentials::load(&config.images.auth_file)?, linux_platform);
         match update(
             &mut client,
-            &kernel_dir(config),
+            &kernel_dir(config, linux_platform),
             &config.kernel.image,
             &mut build_kernel,
         ) {
-            Ok(false) => info!("{}: up to date", config.kernel.image),
+            Ok(false) => info!("{} ({linux_platform}): up to date", config.kernel.image),
             Ok(true) => {}
             Err(e) => {
-                error!("{}: {e:#}", config.kernel.image);
+                error!("{} ({linux_platform}): {e:#}", config.kernel.image);
                 failures.push(config.kernel.image.clone());
             }
         }
@@ -765,12 +877,16 @@ pub fn update_all(config: &Config) -> Result<()> {
     if config.backend == crate::backend::Backend::WindowsKvm
         && let Some(uvm_image) = &config.windows_kvm.uvm_image
     {
+        let mut client = Client::new(
+            Credentials::load(&config.images.auth_file)?,
+            Platform::WindowsAmd64,
+        );
         let mut build = |c: &mut Client, r: &Reference, res: &Resolved, d: &Path| {
             windows::build_kvm(c, r, res, d)
         };
         match update(
             &mut client,
-            &image_dir(config, uvm_image),
+            &image_dir(config, uvm_image, Platform::WindowsAmd64),
             uvm_image,
             &mut build,
         ) {
@@ -782,28 +898,28 @@ pub fn update_all(config: &Config) -> Result<()> {
             }
         }
     }
-    for image in config.pool_images() {
+    for (image, platform) in config.pool_image_platforms() {
         if is_local(image) {
-            if let Err(e) = check_imported(config, image) {
+            if let Err(e) = check_imported(config, image, platform) {
                 error!("{image}: {e:#}");
                 failures.push(image.to_string());
             }
             continue;
         }
-        let backend = config.backend;
-        let mut build = |c: &mut Client, r: &Reference, res: &Resolved, d: &Path| match backend {
-            crate::backend::Backend::Firecracker => build_image(c, r, res, d, compression),
-            crate::backend::Backend::Crabapple => macos::build(c, r, res, d),
-            crate::backend::Backend::WindowsContainer => windows::build_container(c, r, res, d),
-            crate::backend::Backend::WindowsHyperv | crate::backend::Backend::WindowsKvm => {
-                windows::build_vm(c, r, res, d)
-            }
+        let mut client = Client::new(Credentials::load(&config.images.auth_file)?, platform);
+        let mut build = |c: &mut Client, r: &Reference, res: &Resolved, d: &Path| {
+            build_for_platform(config, platform, c, r, res, d)
         };
-        match update(&mut client, &image_dir(config, image), image, &mut build) {
-            Ok(false) => info!("{image}: up to date"),
+        match update(
+            &mut client,
+            &image_dir(config, image, platform),
+            image,
+            &mut build,
+        ) {
+            Ok(false) => info!("{image} ({platform}): up to date"),
             Ok(true) => {}
             Err(e) => {
-                error!("{image}: {e:#}");
+                error!("{image} ({platform}): {e:#}");
                 failures.push(image.to_string());
             }
         }
@@ -817,8 +933,8 @@ pub fn update_all(config: &Config) -> Result<()> {
 /// A local pool image has nothing to pull: it is up to date if something
 /// has been imported.
 // [spec:ars:req:images.local.registry]
-fn check_imported(config: &Config, image: &str) -> Result<()> {
-    match current_image(config, image)? {
+fn check_imported(config: &Config, image: &str, platform: Platform) -> Result<()> {
+    match current_image(config, image, platform)? {
         Some(version) => {
             info!("{}: up to date", describe(&version.meta));
             Ok(())
@@ -953,7 +1069,7 @@ mod tests {
     fn each_canonical_reference_gets_its_own_directory() {
         use std::collections::HashSet;
         let config = config_in(Path::new("/state"));
-        let dir = |image: &str| image_dir(&config, image);
+        let dir = |image: &str| image_dir(&config, image, Platform::LinuxAmd64);
         for spelling in [
             "ubuntu:latest",
             "library/ubuntu",
@@ -983,7 +1099,7 @@ mod tests {
         for image in &distinct {
             assert!(seen.insert(dir(image)), "{image} shares a directory");
             assert!(
-                windows.insert(WINDOWS_KEY.key(image)),
+                windows.insert(WINDOWS_KEY.key(image, Platform::WindowsAmd64)),
                 "{image} shares a key"
             );
             if let Ok(canonical) = canonical_reference(image) {
@@ -1008,24 +1124,30 @@ mod tests {
         let hash = crate::registry::sha256_hex(pinned.as_bytes());
         assert_eq!(
             dir(&pinned),
-            config.state_dir.join("images").join(KEY.key(&pinned))
+            config
+                .state_dir
+                .join("images")
+                .join(KEY.key(&pinned, Platform::LinuxAmd64))
         );
         assert_eq!(
-            READABLE_KEY.key(&pinned),
+            READABLE_KEY.key(&pinned, Platform::LinuxAmd64),
             format!("ghcr.io_divvun_divvun-actions_ubuntu-latest+{hash}")
         );
-        assert_eq!(WINDOWS_KEY.key(&pinned), format!("+{}", &hash[..32]));
+        assert_eq!(
+            WINDOWS_KEY.key(&pinned, Platform::WindowsAmd64),
+            format!("+{}", &hash[..32])
+        );
         let long = format!("ghcr.io/{}:{}", "a".repeat(200), "T".repeat(128));
         assert!(is_ref_key(
             dir(&long).file_name().unwrap().to_str().unwrap()
         ));
         for form in [READABLE_KEY, WINDOWS_KEY] {
-            let key = form.key(&long);
+            let key = form.key(&long, Platform::LinuxAmd64);
             assert!(form.matches(&key), "{key}");
             assert_eq!(key.len(), form.hint + 1 + form.hash);
         }
-        assert!(!WINDOWS_KEY.matches(&READABLE_KEY.key(&pinned)));
-        assert!(!READABLE_KEY.matches(&WINDOWS_KEY.key(&pinned)));
+        assert!(!WINDOWS_KEY.matches(&READABLE_KEY.key(&pinned, Platform::LinuxAmd64)));
+        assert!(!READABLE_KEY.matches(&WINDOWS_KEY.key(&pinned, Platform::WindowsAmd64)));
         for earlier in [
             "ghcr.io_divvun_divvun-actions_ubuntu-latest",
             "local_xcode_16",
@@ -1151,8 +1273,12 @@ mod tests {
         let config = config_in(&root);
         let hex = &DA["sha256:".len()..];
         let agent = "ghcr.io/example/agent:1";
-        let dir = image_dir(&config, agent);
-        assert!(current_image(&config, agent).unwrap().is_none());
+        let dir = image_dir(&config, agent, Platform::LinuxAmd64);
+        assert!(
+            current_image(&config, agent, Platform::LinuxAmd64)
+                .unwrap()
+                .is_none()
+        );
 
         // As if another reference's key collided with this one's.
         for meta in [
@@ -1167,7 +1293,10 @@ mod tests {
             pulled(&format!("ghcr.io/example/agent@{DA}"), None),
         ] {
             plant(&dir, hex, &meta);
-            assert!(current_image(&config, agent).is_err(), "{meta:?}");
+            assert!(
+                current_image(&config, agent, Platform::LinuxAmd64).is_err(),
+                "{meta:?}"
+            );
             assert!(current_version(&dir).is_err(), "{meta:?}");
             assert!(list_installed(&config).is_err(), "{meta:?}");
         }
@@ -1176,16 +1305,26 @@ mod tests {
             Some("ghcr.io/example/agent:1"),
         );
         plant(&dir, hex, &meta);
-        assert_eq!(current_image(&config, agent).unwrap().unwrap().meta, meta);
-        assert!(
-            current_image(&config, &format!("ghcr.io/example/agent@{DB}"))
+        assert_eq!(
+            current_image(&config, agent, Platform::LinuxAmd64)
                 .unwrap()
-                .is_none()
+                .unwrap()
+                .meta,
+            meta
         );
-        assert!(current_image(&config, "Not A Reference").is_err());
+        assert!(
+            current_image(
+                &config,
+                &format!("ghcr.io/example/agent@{DB}"),
+                Platform::LinuxAmd64
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(current_image(&config, "Not A Reference", Platform::LinuxAmd64).is_err());
 
         // The kernel's directory is not named for a reference.
-        let kernel = kernel_dir(&config);
+        let kernel = kernel_dir(&config, Platform::LinuxAmd64);
         let name = Reference::parse(&config.kernel.image).unwrap().name();
         let pinned = format!("{name}@{DA}");
         let reference = canonical_reference(&config.kernel.image).unwrap();
@@ -1194,15 +1333,17 @@ mod tests {
             hex,
             &pulled(&format!("ghcr.io/example/kernel@{DA}"), None),
         );
-        assert!(current_kernel(&config).is_err());
+        assert!(current_kernel(&config, Platform::LinuxAmd64).is_err());
         plant(
             &kernel,
             hex,
             &pulled(&pinned, Some("ghcr.io/example/kernel:latest")),
         );
-        assert!(current_kernel(&config).is_err());
+        assert!(current_kernel(&config, Platform::LinuxAmd64).is_err());
         plant(&kernel, hex, &pulled(&pinned, None));
-        current_kernel(&config).unwrap().unwrap();
+        current_kernel(&config, Platform::LinuxAmd64)
+            .unwrap()
+            .unwrap();
 
         // Publishing the same manifest records the reference without a
         // conversion; a generation recorded for another image is rebuilt.
@@ -1220,7 +1361,10 @@ mod tests {
         assert!(publish(&kernel, hex, &pinned, &reference, &mut build).unwrap());
         assert_eq!(builds, 1);
         assert_eq!(
-            current_kernel(&config).unwrap().unwrap().meta,
+            current_kernel(&config, Platform::LinuxAmd64)
+                .unwrap()
+                .unwrap()
+                .meta,
             pulled(&pinned, Some(&reference))
         );
         fs::remove_dir_all(root).unwrap();
@@ -1256,8 +1400,8 @@ mod tests {
         )
         .unwrap();
         assert_ne!(
-            image_dir(&config, "local/xcode"),
-            image_dir(&config, "docker.io/local/xcode")
+            image_dir(&config, "local/xcode", Platform::MacosArm64),
+            image_dir(&config, "docker.io/local/xcode", Platform::MacosArm64)
         );
     }
 
@@ -1276,7 +1420,7 @@ mod tests {
             8,
         )
         .unwrap();
-        let pull = pull_one(&config, "local/xcode").unwrap_err();
+        let pull = pull_one(&config, "local/xcode", Platform::MacosArm64).unwrap_err();
         assert!(format!("{pull:#}").contains("images import"), "{pull:#}");
         assert!(
             export(
@@ -1291,19 +1435,20 @@ mod tests {
             Credentials::load(&config.images.auth_file).unwrap(),
             Platform::MacosArm64,
         );
-        let target = image_dir(&config, "local/xcode");
+        let target = image_dir(&config, "local/xcode", Platform::MacosArm64);
         let mut build = |_: &mut Client, _: &Reference, _: &Resolved, _: &Path| -> Result<Meta> {
             panic!("a local image was converted")
         };
         assert!(update(&mut client, &target, "local/xcode", &mut build).is_err());
         assert!(!dir.exists(), "nothing is written for a refused pull");
 
-        assert!(check_imported(&config, "local/xcode").is_err());
+        assert!(check_imported(&config, "local/xcode", Platform::MacosArm64).is_err());
         let version = target.join("a".repeat(64));
         fs::create_dir_all(&version).unwrap();
         let meta = Meta {
             image: format!("local/xcode@import:{}", "a".repeat(64)),
             reference: Some("local/xcode".into()),
+            platform: Some(Platform::MacosArm64),
             local: Some(Local {
                 source: "/vm".into(),
                 imported_at: 0,
@@ -1312,7 +1457,7 @@ mod tests {
         };
         fs::write(version.join(META), serde_json::to_vec(&meta).unwrap()).unwrap();
         set_current(&target, &"a".repeat(64)).unwrap();
-        check_imported(&config, "local/xcode").unwrap();
+        check_imported(&config, "local/xcode", Platform::MacosArm64).unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1345,19 +1490,19 @@ mod tests {
     #[test]
     fn backend_platform_and_list_installed_work() {
         assert_eq!(
-            backend_platform(crate::backend::Backend::Firecracker),
+            crate::backend::Backend::Firecracker.default_platform(),
             Platform::LinuxAmd64
         );
         assert_eq!(
-            backend_platform(crate::backend::Backend::Crabapple),
+            crate::backend::Backend::Crabapple.default_platform(),
             Platform::MacosArm64
         );
         assert_eq!(
-            backend_platform(crate::backend::Backend::WindowsContainer),
+            crate::backend::Backend::WindowsContainer.default_platform(),
             Platform::WindowsAmd64
         );
         assert_eq!(
-            backend_platform(crate::backend::Backend::WindowsHyperv),
+            crate::backend::Backend::WindowsHyperv.default_platform(),
             Platform::WindowsAmd64
         );
         let dir = std::env::temp_dir().join(format!("arsonist-img-list-{}", std::process::id()));
@@ -1373,7 +1518,11 @@ mod tests {
         )
         .unwrap();
         assert!(list_installed(&config).unwrap().is_empty());
-        let img = image_dir(&config, "ghcr.io/example/agent:latest");
+        let img = image_dir(
+            &config,
+            "ghcr.io/example/agent:latest",
+            Platform::LinuxAmd64,
+        );
         let meta = pulled(
             "ghcr.io/example/agent@sha256:abc123",
             Some("ghcr.io/example/agent:latest"),
@@ -1402,9 +1551,13 @@ mod tests {
         );
         assert!(list_installed(&config).unwrap().is_empty());
         assert!(
-            current_image(&config, "ghcr.io/example/agent:latest")
-                .unwrap()
-                .is_none()
+            current_image(
+                &config,
+                "ghcr.io/example/agent:latest",
+                Platform::LinuxAmd64
+            )
+            .unwrap()
+            .is_none()
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -1498,6 +1651,156 @@ mod tests {
                     arm64_cfg.contains(arm_req),
                     "arm64 config missing {arm_req}"
                 );
+            }
+            Ok(())
+        }
+        check(produce())
+    }
+
+    // [spec:ars:req:macos-linux.images.store-keying/test]
+    #[test]
+    fn store_keys_isolate_platforms_and_verify_metadata() -> Result<(), String> {
+        struct Observed {
+            legacy_amd64_matches: bool,
+            arm64_distinct_from_amd64: bool,
+            arm64_distinct_from_macos: bool,
+            arm64_matches_ref_key_syntax: bool,
+            kernel_dirs_distinct: bool,
+            loaded_arm64_platform: Option<Platform>,
+            loaded_macos_platform: Option<Platform>,
+            mismatched_platform_rejected: bool,
+            legacy_amd64_accepted_for_amd64: bool,
+            legacy_amd64_rejected_for_arm64: bool,
+            arm64_kernel_magic_ok: bool,
+            arm64_kernel_elf_rejected: bool,
+        }
+        fn produce() -> Observed {
+            let root = std::env::temp_dir()
+                .join(format!("arsonist-store-keying-test-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let config = config_in(&root);
+            let reference = format!("ghcr.io/example/multiarch@{DA}");
+            let amd64_dir = image_dir(&config, &reference, Platform::LinuxAmd64);
+            let macos_dir = image_dir(&config, &reference, Platform::MacosArm64);
+            let arm64_dir = image_dir(&config, &reference, Platform::LinuxArm64);
+
+            let legacy_amd64_matches = amd64_dir
+                == config
+                    .state_dir
+                    .join("images")
+                    .join(ref_key(&reference, Platform::LinuxAmd64));
+            let arm64_distinct_from_amd64 = arm64_dir != amd64_dir;
+            let arm64_distinct_from_macos = arm64_dir != macos_dir;
+            let arm64_matches_ref_key_syntax =
+                is_ref_key(arm64_dir.file_name().unwrap().to_str().unwrap());
+            let kernel_dirs_distinct = kernel_dir(&config, Platform::LinuxAmd64)
+                != kernel_dir(&config, Platform::LinuxArm64);
+
+            let canonical = canonical_reference(&reference).unwrap();
+            let arm64_meta = Meta {
+                image: format!("ghcr.io/example/multiarch@{DB}"),
+                reference: Some(canonical.clone()),
+                platform: Some(Platform::LinuxArm64),
+                ..Default::default()
+            };
+            plant(&arm64_dir, "arm64gen", &arm64_meta);
+
+            let macos_meta = Meta {
+                image: format!("ghcr.io/example/multiarch@{DA}"),
+                reference: Some(canonical.clone()),
+                platform: Some(Platform::MacosArm64),
+                macos: Some(macos::Metadata {
+                    hardware_model: "AQ==".into(),
+                }),
+                ..Default::default()
+            };
+            plant(&macos_dir, "macosgen", &macos_meta);
+
+            let loaded_arm64_platform = current_image(&config, &reference, Platform::LinuxArm64)
+                .unwrap()
+                .and_then(|v| v.meta.platform);
+            let loaded_macos_platform = current_image(&config, &reference, Platform::MacosArm64)
+                .unwrap()
+                .and_then(|v| v.meta.platform);
+            let mismatched_platform_rejected =
+                verify_platform(&arm64_meta, Platform::LinuxAmd64).is_err();
+
+            let legacy_meta = pulled(&format!("ghcr.io/example/multiarch@{DA}"), Some(&canonical));
+            let legacy_amd64_accepted_for_amd64 =
+                verify_platform(&legacy_meta, Platform::LinuxAmd64).is_ok();
+            let legacy_amd64_rejected_for_arm64 =
+                verify_platform(&legacy_meta, Platform::LinuxArm64).is_err();
+
+            let r = Reference::parse(&reference).unwrap();
+            let arm_img = root.join("Image");
+            let mut header = [0u8; 64];
+            header[0x38..0x3c].copy_from_slice(b"ARM\x64");
+            fs::write(&arm_img, header).unwrap();
+            let arm64_kernel_magic_ok =
+                check_kernel_magic(&arm_img, Platform::LinuxArm64, &r).is_ok();
+            let elf_img = root.join("vmlinux");
+            fs::write(
+                &elf_img,
+                b"\x7fELF000000000000000000000000000000000000000000000000000000000000",
+            )
+            .unwrap();
+            let arm64_kernel_elf_rejected =
+                check_kernel_magic(&elf_img, Platform::LinuxArm64, &r).is_err();
+
+            let _ = fs::remove_dir_all(&root);
+            Observed {
+                legacy_amd64_matches,
+                arm64_distinct_from_amd64,
+                arm64_distinct_from_macos,
+                arm64_matches_ref_key_syntax,
+                kernel_dirs_distinct,
+                loaded_arm64_platform,
+                loaded_macos_platform,
+                mismatched_platform_rejected,
+                legacy_amd64_accepted_for_amd64,
+                legacy_amd64_rejected_for_arm64,
+                arm64_kernel_magic_ok,
+                arm64_kernel_elf_rejected,
+            }
+        }
+        fn check(
+            Observed {
+                legacy_amd64_matches,
+                arm64_distinct_from_amd64,
+                arm64_distinct_from_macos,
+                arm64_matches_ref_key_syntax,
+                kernel_dirs_distinct,
+                loaded_arm64_platform,
+                loaded_macos_platform,
+                mismatched_platform_rejected,
+                legacy_amd64_accepted_for_amd64,
+                legacy_amd64_rejected_for_arm64,
+                arm64_kernel_magic_ok,
+                arm64_kernel_elf_rejected,
+            }: Observed,
+        ) -> Result<(), String> {
+            if !legacy_amd64_matches {
+                return Err("linux/amd64 key drifted from legacy layout".into());
+            }
+            if !arm64_distinct_from_amd64 || !arm64_distinct_from_macos {
+                return Err("linux/arm64 collided with another platform key".into());
+            }
+            if !arm64_matches_ref_key_syntax || !kernel_dirs_distinct {
+                return Err("arm64 store keying invalid".into());
+            }
+            if loaded_arm64_platform != Some(Platform::LinuxArm64)
+                || loaded_macos_platform != Some(Platform::MacosArm64)
+            {
+                return Err("multi-platform store load returned wrong platform".into());
+            }
+            if !mismatched_platform_rejected
+                || !legacy_amd64_accepted_for_amd64
+                || !legacy_amd64_rejected_for_arm64
+            {
+                return Err("platform verification rules failed".into());
+            }
+            if !arm64_kernel_magic_ok || !arm64_kernel_elf_rejected {
+                return Err("arm64 kernel magic check failed".into());
             }
             Ok(())
         }

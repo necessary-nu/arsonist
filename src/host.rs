@@ -427,24 +427,25 @@ fn slot_state(config: &Config, slot: &str) -> String {
 // [spec:ars:req:host.operations]
 // [spec:ars:req:images.local.status]
 pub fn status(config: &Config) -> Result<()> {
-    if config.backend == Backend::Firecracker {
-        let kernel = images::current_kernel(config)?;
+    for linux_platform in config.linux_platforms() {
+        let kernel = images::current_kernel(config, linux_platform)?;
         println!(
-            "kernel  {}",
+            "kernel  ({linux_platform}) {}",
             kernel.map_or_else(
                 || format!("{}, not converted yet", config.kernel.image),
                 |k| k.meta.image
             )
         );
     }
-    if config.backend == Backend::Firecracker || config.stacks.is_some() {
+    if !config.linux_platforms().is_empty() || config.stacks.is_some() {
         let init = elf::init_path(config.linux_init_path())?;
         println!("init    {}", elf::describe_init(&init));
     }
     for pool in config.pools.values() {
-        let image = images::current_image(config, &pool.image)?;
+        let platform = config.pool_platform(pool);
+        let image = images::current_image(config, &pool.image, platform)?;
         println!(
-            "pool    {}: {} x {} vCPU, {} GiB",
+            "pool    {}: {} x {} vCPU, {} GiB ({platform})",
             pool.name,
             pool.count,
             pool.vcpus(),
@@ -459,12 +460,12 @@ pub fn status(config: &Config) -> Result<()> {
         );
     }
     println!();
-    let pool_images: std::collections::HashSet<&str> = config.pool_images().into_iter().collect();
+    let pool_images = config.pool_image_platforms();
     let extra_images: Vec<_> = images::list_installed(config)?
         .into_iter()
         .filter(|(dir_name, _)| {
-            !pool_images.iter().any(|img| {
-                images::image_dir(config, img)
+            !pool_images.iter().any(|&(img, platform)| {
+                images::image_dir(config, img, platform)
                     .file_name()
                     .and_then(|n| n.to_str())
                     == Some(dir_name.as_str())

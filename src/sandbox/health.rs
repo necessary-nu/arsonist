@@ -85,7 +85,7 @@ pub fn host_problems(config: &Config) -> Vec<Problem> {
 // [spec:ars:req:sandbox.daemon.readiness]
 pub fn kernel_status(config: &Config, problems: &mut Vec<Problem>) -> KernelStatus {
     let image = config.kernel.image.clone();
-    let pinned = match images::current_kernel(config) {
+    let pinned = match images::current_kernel(config, config.sandbox_platform()) {
         Ok(Some(version)) => Some(version.meta.image),
         Ok(None) => {
             let msg = format!("{image} is not converted yet: run `arsonist images pull`");

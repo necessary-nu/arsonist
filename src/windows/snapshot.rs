@@ -406,7 +406,9 @@ pub fn warm_all(config: &Config, image_override: Option<&str>) -> Result<usize> 
     let mut warmed = 0usize;
     for slot in &config.slots {
         let image_ref = image_override.unwrap_or(&config.pool(slot).image);
-        let Some(ver) = images::current_image(config, image_ref)? else {
+        let Some(ver) =
+            images::current_image(config, image_ref, crate::registry::Platform::WindowsAmd64)?
+        else {
             warn!(
                 "{}: image {image_ref} not pulled yet; skipping warm",
                 slot.name

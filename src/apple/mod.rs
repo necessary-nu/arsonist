@@ -64,7 +64,8 @@ impl supervisor::Runtime for AppleRuntime {
     // [spec:ars:req:crabapple.boundary]
     // [spec:ars:req:crabapple.images.clone]
     fn prepare(&mut self, config: &Config, slot: &Slot) -> Result<Option<Boot>> {
-        let image = images::current_image(config, &config.pool(slot).image)?;
+        let pool = config.pool(slot);
+        let image = images::current_image(config, &pool.image, config.pool_platform(pool))?;
         let Some(image) = image else {
             return Ok(None);
         };

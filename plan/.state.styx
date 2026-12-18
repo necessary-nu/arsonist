@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-18T23:05:59.249303Z
+last_sync_at 2026-12-18T23:17:22.085253Z
 
 rule_versions (
     {id ars:def:host.config.slot-identity, version 0}
@@ -1092,9 +1092,6 @@ impl_evidence (
         {impl_name main, rule ars:req:images.versions.rootfs}
         {impl_name main, rule ars:sem:images.versions.environment}
         {impl_name main, rule ars:sem:images.versions.export}
-    ), lost_claims (
-        {impl_name main, rule ars:req:images.versions.kernel}
-        {impl_name main, rule ars:req:images.versions.rootfs}
     ), rule_versions_seen (
         {id ars:req:images.versions, version 0}
         {id ars:req:images.versions.kernel, version 0}
@@ -1126,6 +1123,16 @@ impl_evidence (
         {id ars:req:macos-linux.guest-init.aarch64-bundle, version 0}
         {id ars:req:macos-linux.guest-init.poweroff, version 0}
         {id ars:req:macos-linux.guest-init.vsock-drain, version 0}
+    )}
+    {id macos-linux.images, covered_rules (
+        ars:req:macos-linux.images.host-tools
+        ars:req:macos-linux.images.store-keying
+    ), covered_claims (
+        {impl_name main, rule ars:req:macos-linux.images.host-tools}
+        {impl_name main, rule ars:req:macos-linux.images.store-keying}
+    ), rule_versions_seen (
+        {id ars:req:macos-linux.images.host-tools, version 0}
+        {id ars:req:macos-linux.images.store-keying, version 0}
     )}
     {id macos-linux.kernel, covered_rules (
         ars:req:macos-linux.kernel.arm64
