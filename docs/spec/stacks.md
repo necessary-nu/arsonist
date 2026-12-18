@@ -37,17 +37,18 @@ publishes and the links other units declare. The
 > surrounding whitespace. Preparation MUST fail when the argument list is
 > empty or an environment file is unreadable or empty.
 
-> [spec:ars:req:stack.host]
-> A host runs stacks only with the Firecracker backend and a `[stacks]`
-> table in its configuration. The table's `kernel` names the stack kernel
-> image by `sha256` digest. Its `subnet`, `172.31.0.0/24` by default, MUST
-> be aligned to a prefix length from 8 through 30 and MUST NOT overlap
+> [spec:ars:req:stack.host+1]
+> A host runs stacks with a Linux-capable backend (`firecracker` on Linux
+> or `crabapple` on Apple silicon macOS) and a `[stacks]` table in its
+> configuration. The table's `kernel` names the stack kernel image by
+> `sha256` digest. Its `subnet`, `172.31.0.0/24` by default, MUST be
+> aligned to a prefix length from 8 through 30 and MUST NOT overlap
 > `network.subnet`. Its `uid_base`, 800000 by default, MUST leave one UID
 > for each /30 block of the subnet without overlapping the UIDs of slots
-> and sandbox runs. Loading the configuration MUST fail otherwise. Because
-> another program may run slots or sandbox runs on the same host from its
-> own configuration, `stack up` MUST also refuse a subnet that overlaps an
-> IPv4 address or route the host has outside stack taps.
+> and sandbox runs. Loading the configuration MUST fail otherwise. On Linux
+> hosts, because another program may run slots or sandbox runs on the same
+> host from its own configuration, `stack up` MUST also refuse a subnet
+> that overlaps an IPv4 address or route the host has outside stack taps.
 
 > [spec:ars:req:stack.grants]
 > A stack file is the application's request; the host configuration bounds

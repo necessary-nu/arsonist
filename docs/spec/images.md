@@ -2,8 +2,8 @@
 
 ## Registry pulls
 
-> [spec:ars:req:images.registry]
-> A pull MUST resolve an OCI or Docker image to a single manifest. For an index, it MUST choose the first entry that declares `linux/amd64` and fail if none matches. The identity returned to the caller MUST be the SHA-256 digest of the selected manifest's bytes.
+> [spec:ars:req:images.registry+1]
+> A pull MUST resolve an OCI or Docker image to a single manifest. For an index, it MUST choose the first entry that declares the requested target platform (`linux/amd64`, `linux/arm64`, `darwin/arm64`, or `windows/amd64`) and fail if none matches. The identity returned to the caller MUST be the SHA-256 digest of the selected manifest's bytes.
 
 > [spec:ars:syn:images.registry.reference]
 > An image reference has the form `[registry/]repository[:tag][@digest]`. Each repository component starts with a lowercase ASCII letter or digit and may also contain dots, underscores and hyphens. A tag has 1–128 ASCII letters, digits, dots, underscores or hyphens and starts with a letter, digit or underscore. A digest consists of `sha256:` followed by 64 lowercase hexadecimal digits.
@@ -71,11 +71,11 @@
 > [spec:ars:sem:images.versions.environment]
 > Image environment entries split at the first equals sign and retain their input order, including empty values and additional equals signs. Entries with an empty name or without an equals sign are discarded.
 
-> [spec:ars:req:images.versions.kernel]
-> Kernel conversion MUST extract the surviving regular-file contents of `/vmlinux`, check the four ELF magic bytes, and publish the file with mode 0644. A missing file, short header or magic mismatch MUST fail conversion.
+> [spec:ars:req:images.versions.kernel+1]
+> Kernel conversion MUST extract the surviving regular-file kernel for the target Linux platform (`/vmlinux` checked for the four ELF magic bytes on `linux/amd64`; `/Image` checked for the ARM64 boot header magic `ARM\x64` at offset `0x38` on `linux/arm64`) and publish the file with mode 0644. A missing file, short header or magic mismatch MUST fail conversion.
 
-> [spec:ars:req:images.versions.rootfs+1]
-> Pool image conversion MUST reject a nonempty config OS or architecture other than `linux` or `amd64`, respectively. It MUST stream the merged tar into `mkfs.erofs` and pass `fsck.erofs` before publishing `rootfs.erofs` with mode 0644, without requiring any specific CI agent binary on `PATH`.
+> [spec:ars:req:images.versions.rootfs+2]
+> Linux image conversion MUST reject a nonempty config OS or architecture other than the requested Linux target (`linux/amd64` or `linux/arm64`). It MUST stream the merged tar into `mkfs.erofs` and pass `fsck.erofs` before publishing `rootfs.erofs` with mode 0644, without requiring any specific CI agent binary on `PATH`.
 
 > [spec:ars:req:images.versions.retention]
 > After switching `current`, pruning MUST keep the selected generation and at most one other completed generation, chosen by directory modification time. It MUST remove leftover partial directories. Hard links already held by a running jail keep that boot's files alive after their generation directory is removed.

@@ -2,12 +2,15 @@
 
 ## Boot artifacts and machine configuration
 
-> [spec:ars:req:runtime.boot.static-init+1]
-> The guest init is the separate `arsonist-init` program, at `firecracker.init`
-> when set and beside the arsonist executable otherwise. Before booting it, the
-> host MUST check that it is a 64-bit little-endian ELF with no `PT_INTERP`
-> program header and that its boot protocol version equals the host's, and
-> MUST refuse the boot otherwise. The initramfs carries it as `/init`.
+> [spec:ars:req:runtime.boot.static-init+2]
+> The guest init is the separate `arsonist-init` program, at `kernel.init`
+> (or `firecracker.init` for compatibility) when set and beside the arsonist
+> executable otherwise. Before booting it, the host MUST check that it is a
+> 64-bit little-endian ELF whose `e_machine` matches the guest architecture
+> (`EM_X86_64` for `linux/amd64`, `EM_AARCH64` for `linux/arm64`), with no
+> `PT_INTERP` program header and whose boot protocol version equals the
+> host's, and MUST refuse the boot otherwise. The initramfs carries it as
+> `/init`.
 
 > [spec:ars:req:runtime.boot.init-scope]
 > `arsonist-init` MUST share only the boot protocol with arsonist, and MUST NOT

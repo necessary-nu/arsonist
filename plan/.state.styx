@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-18T22:23:38.378001Z
+last_sync_at 2026-12-18T22:25:59.789411Z
 
 rule_versions (
     {id ars:def:host.config.slot-identity, version 0}
@@ -11,6 +11,7 @@ rule_versions (
     {id ars:def:images.local.version, version 0}
     {id ars:def:images.registry.credentials, version 0}
     {id ars:def:images.versions.directory, version 3}
+    {id ars:def:macos-linux.platform.matrix, version 0}
     {id ars:def:mesh.addresses, version 0}
     {id ars:def:mesh.name, version 0}
     {id ars:def:network.names, version 0}
@@ -56,7 +57,7 @@ rule_versions (
     {id ars:req:crabapple.guest.job, version 1}
     {id ars:req:crabapple.guest.protocol, version 0}
     {id ars:req:crabapple.host.compatibility, version 0}
-    {id ars:req:crabapple.host.platform, version 0}
+    {id ars:req:crabapple.host.platform, version 1}
     {id ars:req:crabapple.host.service, version 0}
     {id ars:req:crabapple.images.bundle, version 0}
     {id ars:req:crabapple.images.clone, version 0}
@@ -91,15 +92,29 @@ rule_versions (
     {id ars:req:images.local.import, version 0}
     {id ars:req:images.local.registry, version 0}
     {id ars:req:images.local.status, version 0}
-    {id ars:req:images.registry, version 0}
+    {id ars:req:images.registry, version 1}
     {id ars:req:images.registry.challenge, version 0}
     {id ars:req:images.registry.integrity, version 0}
     {id ars:req:images.versions, version 0}
     {id ars:req:images.versions.identity, version 0}
-    {id ars:req:images.versions.kernel, version 0}
+    {id ars:req:images.versions.kernel, version 1}
     {id ars:req:images.versions.refresh, version 0}
     {id ars:req:images.versions.retention, version 0}
-    {id ars:req:images.versions.rootfs, version 1}
+    {id ars:req:images.versions.rootfs, version 2}
+    {id ars:req:macos-linux.executor.linux-config, version 0}
+    {id ars:req:macos-linux.executor.vsock-fd, version 0}
+    {id ars:req:macos-linux.guest-init.aarch64-bundle, version 0}
+    {id ars:req:macos-linux.guest-init.poweroff, version 0}
+    {id ars:req:macos-linux.guest-init.vsock-drain, version 0}
+    {id ars:req:macos-linux.images.host-tools, version 0}
+    {id ars:req:macos-linux.images.store-keying, version 0}
+    {id ars:req:macos-linux.kernel.arm64, version 0}
+    {id ars:req:macos-linux.link.destination-isolation, version 0}
+    {id ars:req:macos-linux.platform.validation, version 0}
+    {id ars:req:macos-linux.runtime.boot, version 0}
+    {id ars:req:macos-linux.stack-router.policy, version 0}
+    {id ars:req:macos-linux.stack-router.publish, version 0}
+    {id ars:req:macos-linux.stacks.supervisor, version 0}
     {id ars:req:mesh.check, version 0}
     {id ars:req:mesh.hello, version 0}
     {id ars:req:mesh.key, version 0}
@@ -127,7 +142,7 @@ rule_versions (
     {id ars:req:runtime.boot.firecracker-release, version 0}
     {id ars:req:runtime.boot.host-files, version 0}
     {id ars:req:runtime.boot.init-scope, version 0}
-    {id ars:req:runtime.boot.static-init, version 1}
+    {id ars:req:runtime.boot.static-init, version 2}
     {id ars:req:runtime.guest, version 0}
     {id ars:req:runtime.guest.drain, version 0}
     {id ars:req:runtime.guest.drive-discovery, version 0}
@@ -140,7 +155,7 @@ rule_versions (
     {id ars:req:runtime.slots.prepare, version 0}
     {id ars:req:runtime.slots.ready-artifacts, version 0}
     {id ars:req:runtime.slots.stop, version 0}
-    {id ars:req:sandbox.bridges, version 0}
+    {id ars:req:sandbox.bridges, version 1}
     {id ars:req:sandbox.daemon, version 0}
     {id ars:req:sandbox.daemon.admission, version 0}
     {id ars:req:sandbox.daemon.api-version, version 0}
@@ -156,11 +171,11 @@ rule_versions (
     {id ars:req:sandbox.run.detach, version 0}
     {id ars:req:sandbox.run.labels, version 0}
     {id ars:req:sandbox.run.scratch, version 0}
-    {id ars:req:sandbox.run.secrets-at-rest, version 0}
+    {id ars:req:sandbox.run.secrets-at-rest, version 1}
     {id ars:req:sandbox.run.ssh-agent-grant, version 0}
     {id ars:req:sandbox.run.unreported-exit, version 0}
-    {id ars:req:sandbox.stdio, version 0}
-    {id ars:req:sandbox.volumes, version 0}
+    {id ars:req:sandbox.stdio, version 1}
+    {id ars:req:sandbox.volumes, version 1}
     {id ars:req:security.agent, version 0}
     {id ars:req:security.agent.refusals, version 0}
     {id ars:req:security.agent.versioned-signing, version 0}
@@ -182,7 +197,7 @@ rule_versions (
     {id ars:req:stack.files.at-rest, version 0}
     {id ars:req:stack.grants, version 0}
     {id ars:req:stack.guest, version 0}
-    {id ars:req:stack.host, version 0}
+    {id ars:req:stack.host, version 1}
     {id ars:req:stack.images, version 0}
     {id ars:req:stack.lifecycle, version 0}
     {id ars:req:stack.logs, version 0}
@@ -564,6 +579,7 @@ assertions (
     {id ci.macos-tests, kind @complete, author "brendan@necessary.nu", at 2026-12-17T08:04:43.378286374Z}
     {id ci.mesh-linux-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-17T08:17:17.882639648Z}
     {id macos-linux.vsock-probe, kind @complete, author "brendan@necessary.nu", at 2026-12-18T22:23:38.191447Z}
+    {id macos-linux.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-18T22:25:59.694374Z}
 )
 
 impl_evidence (
@@ -736,6 +752,8 @@ impl_evidence (
         {impl_name main, rule ars:req:crabapple.boundary}
         {impl_name main, rule ars:req:crabapple.host.platform}
         {impl_name main, rule ars:req:crabapple.host.service}
+    ), lost_claims (
+        {impl_name main, rule ars:req:crabapple.host.platform}
     ), rule_versions_seen (
         {id ars:req:crabapple.boundary, version 0}
         {id ars:req:crabapple.host.platform, version 0}
@@ -838,6 +856,8 @@ impl_evidence (
         {impl_name main, rule ars:req:sandbox.run.scratch}
         {impl_name main, rule ars:req:sandbox.run.secrets-at-rest}
         {impl_name main, rule ars:req:sandbox.run.ssh-agent-grant}
+    ), lost_claims (
+        {impl_name main, rule ars:req:sandbox.run.secrets-at-rest}
     ), rule_versions_seen (
         {id ars:req:sandbox.run.labels, version 0}
         {id ars:req:sandbox.run.scratch, version 0}
@@ -861,6 +881,8 @@ impl_evidence (
     {id guest-init.host, covered_rules (
         ars:req:runtime.boot.static-init
     ), covered_claims (
+        {impl_name main, rule ars:req:runtime.boot.static-init}
+    ), lost_claims (
         {impl_name main, rule ars:req:runtime.boot.static-init}
     ), rule_versions_seen (
         {id ars:req:runtime.boot.static-init, version 1}
@@ -1044,6 +1066,8 @@ impl_evidence (
         {impl_name main, rule ars:req:images.registry.integrity}
         {impl_name main, rule ars:sem:images.registry.selector}
         {impl_name main, rule ars:syn:images.registry.reference}
+    ), lost_claims (
+        {impl_name main, rule ars:req:images.registry}
     ), rule_versions_seen (
         {id ars:def:images.registry.credentials, version 0}
         {id ars:req:images.registry, version 0}
@@ -1068,6 +1092,9 @@ impl_evidence (
         {impl_name main, rule ars:req:images.versions.rootfs}
         {impl_name main, rule ars:sem:images.versions.environment}
         {impl_name main, rule ars:sem:images.versions.export}
+    ), lost_claims (
+        {impl_name main, rule ars:req:images.versions.kernel}
+        {impl_name main, rule ars:req:images.versions.rootfs}
     ), rule_versions_seen (
         {id ars:req:images.versions, version 0}
         {id ars:req:images.versions.kernel, version 0}
@@ -1315,6 +1342,9 @@ impl_evidence (
     ), covered_claims (
         {impl_name main, rule ars:req:sandbox.bridges}
         {impl_name main, rule ars:req:sandbox.stdio}
+    ), lost_claims (
+        {impl_name main, rule ars:req:sandbox.stdio}
+        {impl_name main, rule ars:req:sandbox.bridges}
     ), rule_versions_seen (
         {id ars:req:sandbox.bridges, version 0}
         {id ars:req:sandbox.stdio, version 0}
@@ -1364,6 +1394,8 @@ impl_evidence (
     {id sandbox.volumes, covered_rules (
         ars:req:sandbox.volumes
     ), covered_claims (
+        {impl_name main, rule ars:req:sandbox.volumes}
+    ), lost_claims (
         {impl_name main, rule ars:req:sandbox.volumes}
     ), rule_versions_seen (
         {id ars:req:sandbox.volumes, version 0}
@@ -1488,6 +1520,8 @@ impl_evidence (
         {impl_name main, rule ars:def:stack.file}
         {impl_name main, rule ars:req:stack.address}
         {impl_name main, rule ars:req:stack.grants}
+        {impl_name main, rule ars:req:stack.host}
+    ), lost_claims (
         {impl_name main, rule ars:req:stack.host}
     ), rule_versions_seen (
         {id ars:def:stack.file, version 0}

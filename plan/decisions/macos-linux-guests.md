@@ -6,7 +6,24 @@ category @existence
 author "brendan@necessary.nu"
 decided_at "2026-12-10T07:43:57Z"
 scope {
-    elements ([arch:ars:crabapple] [arch:ars:apple-adapter] [arch:ars:stacks])
+    elements ([arch:ars:crabapple] [arch:ars:apple-adapter] [arch:ars:stacks] [arch:ars:configuration] [arch:ars:images] [arch:ars:guest-init])
+    rules (
+        [spec:ars:def:macos-linux.platform.matrix]
+        [spec:ars:req:macos-linux.platform.validation]
+        [spec:ars:req:macos-linux.kernel.arm64]
+        [spec:ars:req:macos-linux.guest-init.poweroff]
+        [spec:ars:req:macos-linux.guest-init.vsock-drain]
+        [spec:ars:req:macos-linux.guest-init.aarch64-bundle]
+        [spec:ars:req:macos-linux.images.store-keying]
+        [spec:ars:req:macos-linux.images.host-tools]
+        [spec:ars:req:macos-linux.executor.linux-config]
+        [spec:ars:req:macos-linux.executor.vsock-fd]
+        [spec:ars:req:macos-linux.link.destination-isolation]
+        [spec:ars:req:macos-linux.runtime.boot]
+        [spec:ars:req:macos-linux.stack-router.policy]
+        [spec:ars:req:macos-linux.stack-router.publish]
+        [spec:ars:req:macos-linux.stacks.supervisor]
+    )
 }
 edges {
     requires ([dec:ars:stacks])
@@ -19,9 +36,13 @@ alternatives (
 consequences {
     accepted (
         "The Apple backend will boot Linux guests from the same converted images, init and stack files as Firecracker, behind Arsonist's own network link."
+        "Host backend (executor) and guest platform (os/arch) are separated in configuration so crabapple runs both darwin/arm64 (default) and linux/arm64 guests without introducing a second Apple backend name."
+        "Crabapple passes VZVirtioSocketConnection descriptors to Arsonist over inherited fd 4 via SCM_RIGHTS and releases the connection object immediately, preserving the 2-entitlement App Sandbox without reading guest payload bytes."
+        "macOS uses Homebrew erofs-utils and e2fsprogs for Linux image conversion and ext4 disks."
+        "Stacks on macOS run under a single stack supervisor process embedding the userspace stack router, working unprivileged for local development and dropping to per-unit UIDs when run as root."
     )
     deferred (
-        "Not scheduled. No plan nodes exist until the work is taken up; the macOS backend's own decision still excludes Linux guests until then."
+        "Multi-host mesh networks ([networks.*]) on macOS are not part of the initial macos-linux delivery."
     )
 }
 ---

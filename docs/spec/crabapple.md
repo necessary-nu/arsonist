@@ -13,11 +13,12 @@ Virtualization.framework. The [design](../design/crabapple.md) says how.
 > is given, from files Arsonist prepared, and MUST NOT fetch images,
 > schedule, or hold credentials.
 
-> [spec:ars:req:crabapple.host.platform]
-> The macOS backend MUST run on Apple silicon Macs and boot macOS guests.
-> Arsonist MUST select it explicitly with `backend = "crabapple"` and refuse
-> a backend this host cannot run. Linux configs and Firecracker behavior MUST
-> be unchanged.
+> [spec:ars:req:crabapple.host.platform+1]
+> The macOS backend MUST run on Apple silicon Macs and boot macOS
+> (`darwin/arm64`, the default) or Linux (`linux/arm64`) guests. Arsonist
+> MUST select it explicitly with `backend = "crabapple"` and refuse a
+> backend or guest platform this host cannot run. Linux configs and
+> Firecracker behavior MUST be unchanged.
 
 > [spec:ars:req:crabapple.host.compatibility]
 > Crabapple MUST refuse an image whose hardware model this Mac cannot run,

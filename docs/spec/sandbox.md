@@ -30,37 +30,39 @@ describes the wire protocols and backend mechanics.
 
 ## Streaming stdio
 
-> [spec:ars:req:sandbox.stdio]
+> [spec:ars:req:sandbox.stdio+1]
 > When an on-demand run enables streaming stdio, the host and guest MUST
 > carry stdin, stdout and stderr between the caller and the guest process
-> over the boot-private channel (Firecracker vsock on Linux; the guest
-> Link on macOS). The transport MUST preserve byte order, propagate stdin
-> EOF as half-close without aborting stdout/stderr, bound in-flight memory
-> with backpressure, and flush remaining output before reporting the guest
-> process's exit status.
+> over the boot-private channel (`AF_VSOCK` for Linux guests on Firecracker
+> or Crabapple; the guest Link for macOS guests). The transport MUST
+> preserve byte order, propagate stdin EOF as half-close without aborting
+> stdout/stderr, bound in-flight memory with backpressure, and flush
+> remaining output before reporting the guest process's exit status.
 
 ## Named per-tenant volumes
 
-> [spec:ars:req:sandbox.volumes]
+> [spec:ars:req:sandbox.volumes+1]
 > Arsonist MUST manage named persistent volumes under `state_dir/volumes`,
 > accepting only path-safe names (lowercase ASCII letters, digits, hyphens
 > and underscores, up to 64 bytes). Each volume MUST be an isolated ext4
-> image on Linux or APFS image on macOS, held under an exclusive advisory
-> lock for the duration of a run so concurrent runs MUST NOT mount the same
-> volume simultaneously. Mounting a volume at a configured guest path MUST
-> preserve writes across runs for that volume only. Arsonist MUST support
-> listing and deleting volumes, refusing to delete a volume held by an
-> active run.
+> image for Linux guests, APFS image for macOS guests, or NTFS image for
+> Windows guests—dispatched by guest platform rather than host OS—held
+> under an exclusive advisory lock for the duration of a run so concurrent
+> runs MUST NOT mount the same volume simultaneously. Mounting a volume at
+> a configured guest path MUST preserve writes across runs for that volume
+> only. Arsonist MUST support listing and deleting volumes, refusing to
+> delete a volume held by an active run.
 
 ## Scoped host-service bridges
 
-> [spec:ars:req:sandbox.bridges]
+> [spec:ars:req:sandbox.bridges+1]
 > An on-demand run MAY declare host-service bridges that expose a named
 > host Unix socket or loopback TCP endpoint inside the guest at a guest
-> Unix socket or loopback TCP port, carried over vsock on Linux or the
-> guest Link on macOS. Each bridge MUST target only an endpoint permitted
-> by the host's configured bridge allowlist, MUST remain unreachable from
-> other runs, and MUST be revoked and closed when the run ends.
+> Unix socket or loopback TCP port, carried over `AF_VSOCK` for Linux
+> guests on Firecracker or Crabapple or the guest Link for macOS guests.
+> Each bridge MUST target only an endpoint permitted by the host's
+> configured bridge allowlist, MUST remain unreachable from other runs, and
+> MUST be revoked and closed when the run ends.
 
 ## Per-run network policy
 
@@ -154,11 +156,11 @@ describes the wire protocols and backend mechanics.
 > A run request MAY set `scratch_mib`, which MUST NOT exceed the sandbox
 > configuration's scratch size.
 
-> [spec:ars:req:sandbox.run.secrets-at-rest]
+> [spec:ars:req:sandbox.run.secrets-at-rest+1]
 > No daemon call or log line MAY reveal a run's environment or inline files.
 > The host copy of a Linux run's initramfs MUST be readable only by root and
-> the run's UID, and MUST be removed once Firecracker reports the instance
-> running.
+> the run's UID, and MUST be removed once the VM reports running
+> (Firecracker enters `Running`, or Crabapple finishes starting the VM).
 
 > [spec:ars:req:sandbox.run.ssh-agent-grant]
 > A run MUST receive the host's SSH signing agent only when its peer is

@@ -5513,12 +5513,31 @@ children (
                 title "Specify Linux guests, guest platform selection, and macOS stacks"
                 kind @docs
                 deps (macos-linux.vsock-probe)
+                sealed true
+                log (
+                    {
+                        at 2026-12-18T22:24:29.408698Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-18T22:25:59.694374Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {
                 id macos-linux.platform
                 title "Decouple guest platform from host backend in config and validation"
                 kind @feat
+                implements {
+                    main ([spec:ars:def:macos-linux.platform.matrix] [spec:ars:req:macos-linux.platform.validation])
+                }
                 deps (macos-linux.spec)
             }
 
@@ -5526,6 +5545,9 @@ children (
                 id macos-linux.kernel
                 title "Build and publish multi-arch linux/arm64 guest kernel image"
                 kind @feat
+                implements {
+                    main ([spec:ars:req:macos-linux.kernel.arm64])
+                }
                 deps (macos-linux.spec)
             }
 
@@ -5533,6 +5555,9 @@ children (
                 id macos-linux.guest-init
                 title "Support aarch64 arsonist-init with poweroff, vsock drain, and ELF machine checks"
                 kind @feat
+                implements {
+                    main ([spec:ars:req:macos-linux.guest-init.poweroff] [spec:ars:req:macos-linux.guest-init.vsock-drain] [spec:ars:req:macos-linux.guest-init.aarch64-bundle])
+                }
                 deps (macos-linux.spec)
             }
 
@@ -5540,6 +5565,9 @@ children (
                 id macos-linux.executor
                 title "Add Linux VM mode, hvc0 console, and vsock fd 4 relay to Crabapple"
                 kind @feat
+                implements {
+                    main ([spec:ars:req:macos-linux.executor.linux-config] [spec:ars:req:macos-linux.executor.vsock-fd])
+                }
                 deps (macos-linux.spec)
             }
 
@@ -5547,6 +5575,9 @@ children (
                 id macos-linux.link-hardening
                 title "Align Apple link egress denials with Linux destination isolation"
                 kind @feat
+                implements {
+                    main ([spec:ars:req:macos-linux.link.destination-isolation])
+                }
                 deps (macos-linux.spec)
             }
 
@@ -5554,6 +5585,9 @@ children (
                 id macos-linux.images
                 title "Convert linux/arm64 OCI images, kernels, and ext4 disks on macOS"
                 kind @feat
+                implements {
+                    main ([spec:ars:req:macos-linux.images.store-keying] [spec:ars:req:macos-linux.images.host-tools])
+                }
                 deps (macos-linux.platform)
             }
 
@@ -5561,6 +5595,9 @@ children (
                 id macos-linux.runtime
                 title "Run Linux sandboxes and slots on Crabapple"
                 kind @feat
+                implements {
+                    main ([spec:ars:req:macos-linux.runtime.boot])
+                }
                 deps (
                     macos-linux.images
                     macos-linux.guest-init
@@ -5573,6 +5610,9 @@ children (
                 id macos-linux.stack-router
                 title "Build shared userspace stack router for macOS"
                 kind @feat
+                implements {
+                    main ([spec:ars:req:macos-linux.stack-router.policy] [spec:ars:req:macos-linux.stack-router.publish])
+                }
                 deps (macos-linux.link-hardening macos-linux.platform)
             }
 
@@ -5580,6 +5620,9 @@ children (
                 id macos-linux.stacks
                 title "Run stacks under a single macOS stack supervisor with embedded router"
                 kind @feat
+                implements {
+                    main ([spec:ars:req:macos-linux.stacks.supervisor])
+                }
                 deps (macos-linux.runtime macos-linux.stack-router)
             }
         )
