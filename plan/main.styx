@@ -5473,4 +5473,115 @@ children (
             }
         )
     }
+
+    {
+        id macos-linux
+        title "Run Linux guests and stacks on macOS via Crabapple"
+        kind @feat
+        children (
+            {
+                id macos-linux.vsock-probe
+                title "Verify whether VZVirtioSocketConnection fds survive SCM_RIGHTS under the App Sandbox"
+                kind @docs
+                sealed true
+                log (
+                    {
+                        at 2026-12-18T22:17:46.594507Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-18T22:23:32.68867Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Verified on macOS 27.2 (26B123) arm64 under Crabapple's exact 2-entitlement App Sandbox: VZVirtioSocketConnection fds survive SCM_RIGHTS over inherited fd 4 even when VZVirtioSocketConnection is released immediately after sendmsg; host close delivers immediate EOF to guest; host-initiated connectToPort also survives SCM_RIGHTS; RB_POWER_OFF transitions VZVirtualMachine to Stopped (exit 0), whereas reboot/panic-reboot loops."
+                    }
+
+                    {
+                        at 2026-12-18T22:23:38.191447Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id macos-linux.spec
+                title "Specify Linux guests, guest platform selection, and macOS stacks"
+                kind @docs
+                deps (macos-linux.vsock-probe)
+            }
+
+            {
+                id macos-linux.platform
+                title "Decouple guest platform from host backend in config and validation"
+                kind @feat
+                deps (macos-linux.spec)
+            }
+
+            {
+                id macos-linux.kernel
+                title "Build and publish multi-arch linux/arm64 guest kernel image"
+                kind @feat
+                deps (macos-linux.spec)
+            }
+
+            {
+                id macos-linux.guest-init
+                title "Support aarch64 arsonist-init with poweroff, vsock drain, and ELF machine checks"
+                kind @feat
+                deps (macos-linux.spec)
+            }
+
+            {
+                id macos-linux.executor
+                title "Add Linux VM mode, hvc0 console, and vsock fd 4 relay to Crabapple"
+                kind @feat
+                deps (macos-linux.spec)
+            }
+
+            {
+                id macos-linux.link-hardening
+                title "Align Apple link egress denials with Linux destination isolation"
+                kind @feat
+                deps (macos-linux.spec)
+            }
+
+            {
+                id macos-linux.images
+                title "Convert linux/arm64 OCI images, kernels, and ext4 disks on macOS"
+                kind @feat
+                deps (macos-linux.platform)
+            }
+
+            {
+                id macos-linux.runtime
+                title "Run Linux sandboxes and slots on Crabapple"
+                kind @feat
+                deps (
+                    macos-linux.images
+                    macos-linux.guest-init
+                    macos-linux.executor
+                    macos-linux.link-hardening
+                )
+            }
+
+            {
+                id macos-linux.stack-router
+                title "Build shared userspace stack router for macOS"
+                kind @feat
+                deps (macos-linux.link-hardening macos-linux.platform)
+            }
+
+            {
+                id macos-linux.stacks
+                title "Run stacks under a single macOS stack supervisor with embedded router"
+                kind @feat
+                deps (macos-linux.runtime macos-linux.stack-router)
+            }
+        )
+    }
 )

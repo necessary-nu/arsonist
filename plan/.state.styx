@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-16T19:56:49.610246476Z
+last_sync_at 2026-12-18T22:23:38.378001Z
 
 rule_versions (
     {id ars:def:host.config.slot-identity, version 0}
@@ -327,6 +327,17 @@ derived_priorities (
     {id images.reference-record, priority 0, derived_at 2026-12-10T08:55:13.258655659Z}
     {id images.registry, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
     {id images.versions, priority 2, derived_at 2026-12-01T16:51:00.867298Z}
+    {id macos-linux.executor, priority 2, derived_at 2026-12-18T22:23:38.378001Z}
+    {id macos-linux.guest-init, priority 2, derived_at 2026-12-18T22:23:38.378001Z}
+    {id macos-linux.images, priority 3, derived_at 2026-12-18T22:23:38.378001Z}
+    {id macos-linux.kernel, priority 2, derived_at 2026-12-18T22:23:38.378001Z}
+    {id macos-linux.link-hardening, priority 2, derived_at 2026-12-18T22:23:38.378001Z}
+    {id macos-linux.platform, priority 2, derived_at 2026-12-18T22:23:38.378001Z}
+    {id macos-linux.runtime, priority 4, derived_at 2026-12-18T22:23:38.378001Z}
+    {id macos-linux.spec, priority 1, derived_at 2026-12-18T22:23:38.378001Z}
+    {id macos-linux.stack-router, priority 3, derived_at 2026-12-18T22:23:38.378001Z}
+    {id macos-linux.stacks, priority 5, derived_at 2026-12-18T22:23:38.378001Z}
+    {id macos-linux.vsock-probe, priority 0, derived_at 2026-12-18T22:23:38.378001Z}
     {id networks.acceptance, priority 6, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.benchmark, priority 1, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.cli, priority 4, derived_at 2026-12-10T16:45:04.082126956Z}
@@ -552,6 +563,7 @@ assertions (
     {id ci.macos-client-closed, kind @complete, author "brendan@necessary.nu", at 2026-12-17T08:01:51.331472379Z}
     {id ci.macos-tests, kind @complete, author "brendan@necessary.nu", at 2026-12-17T08:04:43.378286374Z}
     {id ci.mesh-linux-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-17T08:17:17.882639648Z}
+    {id macos-linux.vsock-probe, kind @complete, author "brendan@necessary.nu", at 2026-12-18T22:23:38.191447Z}
 )
 
 impl_evidence (
