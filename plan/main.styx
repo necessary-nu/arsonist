@@ -5557,6 +5557,14 @@ children (
                     main ([spec:ars:req:macos-linux.kernel.arm64])
                 }
                 deps (macos-linux.spec)
+                log (
+                    {
+                        at 2026-12-18T22:47:23.507997Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

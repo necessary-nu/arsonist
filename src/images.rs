@@ -26,7 +26,16 @@ pub mod macos;
 pub mod windows;
 pub use macos::import;
 pub const KERNEL_FILE: &str = "vmlinux";
+pub const KERNEL_FILE_ARM64: &str = "Image";
 pub const ROOTFS_FILE: &str = "rootfs.erofs";
+
+// [spec:ars:req:macos-linux.kernel.arm64]
+pub fn kernel_file_for(platform: Platform) -> &'static str {
+    match platform {
+        Platform::LinuxArm64 => KERNEL_FILE_ARM64,
+        _ => KERNEL_FILE,
+    }
+}
 
 // [spec:ars:def:images.versions.directory+3]
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1398,5 +1407,100 @@ mod tests {
                 .is_none()
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    // [spec:ars:req:macos-linux.kernel.arm64/test]
+    #[test]
+    fn kernel_build_supports_multi_arch_arm64_image() -> Result<()> {
+        struct Observed {
+            amd64_file: &'static str,
+            arm64_file: &'static str,
+            dockerfile: &'static str,
+            workflow: &'static str,
+            common_cfg: &'static str,
+            x86_cfg: &'static str,
+            arm64_cfg: &'static str,
+        }
+        fn produce() -> Observed {
+            Observed {
+                amd64_file: kernel_file_for(Platform::LinuxAmd64),
+                arm64_file: kernel_file_for(Platform::LinuxArm64),
+                dockerfile: include_str!("../kernel/Dockerfile"),
+                workflow: include_str!("../.github/workflows/kernel.yml"),
+                common_cfg: include_str!("../kernel/arsonist.config"),
+                x86_cfg: include_str!("../kernel/arsonist-x86_64.config"),
+                arm64_cfg: include_str!("../kernel/arsonist-arm64.config"),
+            }
+        }
+        fn check(
+            Observed {
+                amd64_file,
+                arm64_file,
+                dockerfile,
+                workflow,
+                common_cfg,
+                x86_cfg,
+                arm64_cfg,
+            }: Observed,
+        ) -> Result<()> {
+            ensure!(amd64_file == "vmlinux", "{amd64_file}");
+            ensure!(arm64_file == "Image", "{arm64_file}");
+            ensure!(
+                workflow.contains("platforms: linux/amd64,linux/arm64"),
+                "kernel workflow missing multi-arch platforms"
+            );
+            for needle in [
+                "microvm-kernel-ci-x86_64-6.18.config",
+                "microvm-kernel-ci-aarch64-6.18.config",
+                "arch/arm64/boot/Image",
+                "arsonist-x86_64.config",
+                "arsonist-arm64.config",
+            ] {
+                ensure!(dockerfile.contains(needle), "Dockerfile missing {needle}");
+            }
+            for x86_only in [
+                "CONFIG_SERIO_I8042=y",
+                "CONFIG_SERIO_LIBPS2=y",
+                "CONFIG_KEYBOARD_ATKBD=y",
+            ] {
+                ensure!(
+                    !common_cfg.contains(x86_only),
+                    "common config still contains x86-only {x86_only}"
+                );
+                ensure!(x86_cfg.contains(x86_only), "x86 config missing {x86_only}");
+            }
+            for req in [
+                "CONFIG_BLK_DEV_INITRD=y",
+                "CONFIG_DEVTMPFS=y",
+                "CONFIG_TMPFS=y",
+                "CONFIG_OVERLAY_FS=y",
+                "CONFIG_EXT4_FS=y",
+                "CONFIG_EROFS_FS=y",
+                "CONFIG_EROFS_FS_XATTR=y",
+                "CONFIG_EROFS_FS_POSIX_ACL=y",
+                "CONFIG_EROFS_FS_SECURITY=y",
+                "CONFIG_EROFS_FS_ZIP=y",
+                "CONFIG_VIRTIO_BLK=y",
+                "CONFIG_VIRTIO_NET=y",
+                "CONFIG_IP_PNP=y",
+                "CONFIG_CGROUPS=y",
+            ] {
+                ensure!(common_cfg.contains(req), "common config missing {req}");
+            }
+            for arm_req in [
+                "CONFIG_PCI_HOST_GENERIC=y",
+                "CONFIG_VIRTIO_PCI=y",
+                "CONFIG_HVC_DRIVER=y",
+                "CONFIG_VIRTIO_CONSOLE=y",
+                "CONFIG_VIRTIO_VSOCKETS=y",
+            ] {
+                ensure!(
+                    arm64_cfg.contains(arm_req),
+                    "arm64 config missing {arm_req}"
+                );
+            }
+            Ok(())
+        }
+        check(produce())
     }
 }
