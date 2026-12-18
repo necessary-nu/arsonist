@@ -10,11 +10,20 @@ description = "Arsonist's macOS VM executor: boots one VM and exits when it stop
 anyhow = "1.0.104"
 serde = { version = "1.0.229", features = ["derive"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 base64 = "0.23.1"
 block2 = "0.6.2"
-libc = "0.2.191"
 objc2 = "0.6.4"
 objc2-foundation = "0.3.2"
 objc2-virtualization = "0.3.2"
 serde_json = "1.0.154"
+
+[dev-dependencies]
+serde_json = "1.0.154"
+
+[lints.rust]
+dead_code = "deny"
+unused_variables = "deny"

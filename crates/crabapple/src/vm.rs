@@ -10,14 +10,14 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use block2::{DynBlock, RcBlock};
-use crabapple::{Config, NETWORK_FD, machine_id_path};
+use crabapple::{Config, MacosConfig, NETWORK_FD, machine_id_path};
 use objc2::{AnyThread, rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSError, NSFileHandle, NSRunLoop, NSString, NSURL,
 };
 use objc2_virtualization::*;
 
-static STOP: AtomicBool = AtomicBool::new(false);
+pub(crate) static STOP: AtomicBool = AtomicBool::new(false);
 static SAVE: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn stop(_: libc::c_int) {
@@ -28,16 +28,30 @@ extern "C" fn save_signal(_: libc::c_int) {
     SAVE.store(true, Ordering::Relaxed);
 }
 
+pub(crate) fn install_stop_signals() {
+    // SAFETY: handler only stores to an atomic, which is async-signal-safe.
+    unsafe {
+        libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t);
+    }
+}
+
 // [spec:ars:req:crabapple.executor.process]
 /// Boot or restore the VM and return once it has stopped, saved its state on
 /// SIGUSR1, or been terminated by SIGTERM.
 pub fn run(config: &Config) -> Result<()> {
+    match config {
+        Config::Macos(macos) => run_macos(macos),
+        Config::Linux(linux) => crate::linux::run(linux),
+    }
+}
+
+fn run_macos(config: &MacosConfig) -> Result<()> {
     config.validate_snapshot_fields()?;
 
-    // SAFETY: both handlers only store to atomics, which is async-signal-safe.
+    install_stop_signals();
+    // SAFETY: handler only stores to an atomic, which is async-signal-safe.
     unsafe {
-        libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t);
         libc::signal(
             libc::SIGUSR1,
             save_signal as *const () as libc::sighandler_t,
@@ -130,13 +144,13 @@ unsafe fn attach_usb_disks(vm: &VZVirtualMachine, paths: &[&PathBuf]) -> Result<
     Ok(())
 }
 
-fn url(path: &Path) -> Result<Retained<NSURL>> {
+pub(crate) fn url(path: &Path) -> Result<Retained<NSURL>> {
     let path = path.to_str().context("non-UTF-8 path")?;
     Ok(NSURL::fileURLWithPath(&NSString::from_str(path)))
 }
 
 // [spec:ars:req:crabapple.host.compatibility]
-fn machine(config: &Config) -> Result<(Retained<VZVirtualMachine>, String)> {
+fn machine(config: &MacosConfig) -> Result<(Retained<VZVirtualMachine>, String)> {
     // SAFETY: F_SETFD on the descriptor Arsonist passed. Virtualization's
     // helpers are XPC services rather than children, but nothing else that
     // this process might start has any business with the guest's network.
@@ -286,7 +300,7 @@ fn machine(config: &Config) -> Result<(Retained<VZVirtualMachine>, String)> {
     }
 }
 
-fn pump(duration: Duration) {
+pub(crate) fn pump(duration: Duration) {
     NSRunLoop::mainRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(
         duration.as_secs_f64(),
     ));
@@ -294,7 +308,7 @@ fn pump(duration: Duration) {
 
 /// Call a framework method that reports through a completion handler, and
 /// run the main run loop until it does.
-fn completion(call: impl FnOnce(&DynBlock<dyn Fn(*mut NSError)>)) -> Result<()> {
+pub(crate) fn completion(call: impl FnOnce(&DynBlock<dyn Fn(*mut NSError)>)) -> Result<()> {
     let result = Rc::new(RefCell::new(None));
     let set = result.clone();
     let done = RcBlock::new(move |error: *mut NSError| {

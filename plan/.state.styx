@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-18T22:53:48.014985Z
+last_sync_at 2026-12-18T23:01:32.985443Z
 
 rule_versions (
     {id ars:def:host.config.slot-identity, version 0}
@@ -1103,6 +1103,16 @@ impl_evidence (
         {id ars:req:images.versions.rootfs, version 1}
         {id ars:sem:images.versions.environment, version 0}
         {id ars:sem:images.versions.export, version 0}
+    )}
+    {id macos-linux.executor, covered_rules (
+        ars:req:macos-linux.executor.linux-config
+        ars:req:macos-linux.executor.vsock-fd
+    ), covered_claims (
+        {impl_name main, rule ars:req:macos-linux.executor.linux-config}
+        {impl_name main, rule ars:req:macos-linux.executor.vsock-fd}
+    ), rule_versions_seen (
+        {id ars:req:macos-linux.executor.linux-config, version 0}
+        {id ars:req:macos-linux.executor.vsock-fd, version 0}
     )}
     {id macos-linux.guest-init, covered_rules (
         ars:req:macos-linux.guest-init.aarch64-bundle

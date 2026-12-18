@@ -1,6 +1,8 @@
 use std::process::ExitCode;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod linux;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod vm;
 
 fn main() -> ExitCode {

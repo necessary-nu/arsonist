@@ -142,7 +142,7 @@ fn stage_boot_dir(
         });
     }
 
-    let vm = crabapple::Config {
+    let vm = crabapple::MacosConfig {
         cpus: validated.vcpus.try_into()?,
         memory_mib: validated.memory_mib,
         hardware_model: hardware_model.to_owned(),
@@ -156,7 +156,10 @@ fn stage_boot_dir(
         restore_state,
     };
     let config_path = dir.join(crabapple::CONFIG_FILE);
-    fs::write(&config_path, serde_json::to_vec_pretty(&vm)?)?;
+    fs::write(
+        &config_path,
+        serde_json::to_vec_pretty(&crabapple::Config::Macos(vm.clone()))?,
+    )?;
     for path in [dir, &vm.disk, &vm.nvram, &config_path] {
         user.own(path)?;
     }

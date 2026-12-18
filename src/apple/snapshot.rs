@@ -221,7 +221,7 @@ fn warm_in_staging(spec: &SnapshotSpec<'_>, staging: &Path, key: &str) -> Result
         fs::set_permissions(to, fs::Permissions::from_mode(0o600))?;
     }
 
-    let vm = crabapple::Config {
+    let vm = crabapple::Config::Macos(crabapple::MacosConfig {
         cpus: spec.cpus.try_into()?,
         memory_mib: spec.memory_mib,
         hardware_model: spec.hardware_model.to_owned(),
@@ -233,7 +233,7 @@ fn warm_in_staging(spec: &SnapshotSpec<'_>, staging: &Path, key: &str) -> Result
         machine_id: None,
         save_state: Some(state.clone()),
         restore_state: None,
-    };
+    });
     let vm_json = staging.join(crabapple::CONFIG_FILE);
     fs::write(&vm_json, serde_json::to_vec_pretty(&vm)?)?;
     for path in [staging, &disk, &nvram, &vm_json] {

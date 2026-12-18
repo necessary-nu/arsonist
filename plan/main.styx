@@ -5593,6 +5593,14 @@ children (
                     main ([spec:ars:req:macos-linux.executor.linux-config] [spec:ars:req:macos-linux.executor.vsock-fd])
                 }
                 deps (macos-linux.spec)
+                log (
+                    {
+                        at 2026-12-18T22:56:46.021525Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

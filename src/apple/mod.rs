@@ -125,7 +125,7 @@ impl supervisor::Runtime for AppleRuntime {
                 user.own(&disk)?;
                 Some(disk)
             };
-            let vm = crabapple::Config {
+            let vm = crabapple::MacosConfig {
                 cpus: pool.vcpus().try_into()?,
                 memory_mib: pool.memory_mib(),
                 hardware_model: macos.hardware_model.clone(),
@@ -138,11 +138,12 @@ impl supervisor::Runtime for AppleRuntime {
                 save_state: None,
                 restore_state,
             };
+            let config_path = dir.join(crabapple::CONFIG_FILE);
             fs::write(
-                dir.join(crabapple::CONFIG_FILE),
-                serde_json::to_vec_pretty(&vm)?,
+                &config_path,
+                serde_json::to_vec_pretty(&crabapple::Config::Macos(vm.clone()))?,
             )?;
-            for path in [&dir, &vm.disk, &vm.nvram, &dir.join(crabapple::CONFIG_FILE)] {
+            for path in [&dir, &vm.disk, &vm.nvram, &config_path] {
                 user.own(path)?;
             }
 
