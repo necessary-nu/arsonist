@@ -36,38 +36,48 @@ fn egress_excludes_host_siblings_and_nonunicast() {
     addresses
         .broadcast
         .insert("192.168.10.255".parse().unwrap());
+    addresses
+        .uplink_networks
+        .push("144.76.103.128/26".parse().unwrap());
     for denied in [
         "0.1.2.3",
+        "10.4.5.6",
+        "100.64.0.1",
+        "100.66.1.2",
         "127.0.0.1",
         "127.2.3.4",
+        "144.76.103.129",
         "169.254.1.2",
-        "224.0.0.1",
-        "239.1.2.3",
-        "240.1.2.3",
-        "255.255.255.255",
+        "172.16.0.1",
+        "172.29.255.255",
         "172.30.0.0",
         "172.30.0.1",
         "172.30.0.2",
         "172.30.2.2",
         "172.30.255.255",
+        "172.31.0.1",
+        "192.0.0.1",
+        "192.0.2.1",
+        "192.88.99.1",
+        "192.168.10.1",
         "192.168.10.2",
         "192.168.10.255",
-        "100.66.1.2",
+        "198.18.0.1",
+        "198.51.100.1",
+        "203.0.113.1",
+        "224.0.0.1",
+        "239.1.2.3",
+        "240.1.2.3",
+        "255.255.255.255",
     ] {
         assert!(
-            !addresses.permits(subnet, denied.parse().unwrap()),
+            !addresses.permits(subnet, denied.parse().unwrap(), false),
             "{denied}"
         );
     }
-    for allowed in [
-        "1.1.1.1",
-        "192.168.10.1",
-        "10.4.5.6",
-        "172.29.255.255",
-        "172.31.0.0",
-    ] {
+    for allowed in ["1.1.1.1", "8.8.8.8", "144.76.103.192", "93.184.216.34"] {
         assert!(
-            addresses.permits(subnet, allowed.parse().unwrap()),
+            addresses.permits(subnet, allowed.parse().unwrap(), false),
             "{allowed}"
         );
     }
@@ -222,7 +232,7 @@ fn resolver_selection_uses_the_egress_policy() {
         .current
         .broadcast
         .insert("192.168.1.255".parse().unwrap());
-    let candidates: Vec<_> = ["1.1.1.1", "192.168.1.1", "1.1.1.1", "9.9.9.9"]
+    let candidates: Vec<_> = ["1.1.1.1", "8.8.8.8", "1.1.1.1", "9.9.9.9"]
         .map(|s| s.parse().unwrap())
         .into();
     assert_eq!(
@@ -236,7 +246,10 @@ fn resolver_selection_uses_the_egress_policy() {
     for invalid in [
         "127.0.0.1",
         "0.0.0.0",
+        "10.0.0.1",
+        "100.100.100.100",
         "169.254.1.1",
+        "192.168.1.1",
         "192.168.1.2",
         "192.168.1.255",
         "172.30.0.2",
@@ -266,13 +279,148 @@ fn allowlist_restricts_uplink_egress_and_permits_dns() {
     };
     uplink.current.host.insert("192.168.1.2".parse().unwrap());
     uplink.set_allowlist(
-        vec!["203.0.113.0/24".parse().unwrap()],
+        vec![
+            "93.184.216.0/24".parse().unwrap(),
+            "10.20.0.0/24".parse().unwrap(),
+        ],
         &[Ipv4Addr::new(1, 1, 1, 1)],
     );
-    assert!(uplink.allows("203.0.113.5:443".parse().unwrap()));
+    assert!(uplink.allows("93.184.216.34:443".parse().unwrap()));
+    assert!(uplink.allows("10.20.0.5:443".parse().unwrap()));
     assert!(uplink.allows("1.1.1.1:53".parse().unwrap()));
     assert!(!uplink.allows("1.1.1.1:443".parse().unwrap()));
     assert!(!uplink.allows("8.8.8.8:443".parse().unwrap()));
     assert!(!uplink.allows("192.168.1.2:443".parse().unwrap()));
     assert!(!uplink.allows("172.30.0.2:443".parse().unwrap()));
+}
+
+// [spec:ars:req:macos-linux.link.destination-isolation/test]
+#[test]
+fn apple_egress_matches_linux_destination_isolation() -> Result<(), String> {
+    struct Observed {
+        egress_denied: Vec<(&'static str, bool)>,
+        egress_public_allowed: bool,
+        allowlist_private_allowed: bool,
+        allowlist_uplink_peer_allowed: bool,
+        allowlist_still_denied: Vec<(&'static str, bool)>,
+        netmask_cidr: Option<String>,
+        bad_netmask_none: bool,
+    }
+    fn produce() -> Observed {
+        let mut uplink = Uplink {
+            name: "en0".into(),
+            index: 1,
+            subnet: "172.30.0.0/16".parse().unwrap(),
+            current: Addresses::default(),
+            allowlist: None,
+            allowed_dns: BTreeSet::new(),
+        };
+        uplink.current.host.insert("10.20.0.2".parse().unwrap());
+        uplink
+            .current
+            .broadcast
+            .insert("10.20.0.255".parse().unwrap());
+        uplink
+            .current
+            .uplink_networks
+            .push("144.76.103.128/26".parse().unwrap());
+
+        let egress_cases = [
+            "10.20.0.5:443",
+            "172.16.1.1:443",
+            "192.168.1.1:443",
+            "100.64.0.1:443",
+            "144.76.103.129:443",
+            "127.0.0.1:443",
+            "169.254.169.254:80",
+            "203.0.113.5:443",
+            "224.0.0.1:443",
+            "172.30.0.2:443",
+        ];
+        let egress_denied = egress_cases
+            .into_iter()
+            .map(|addr| (addr, uplink.allows(addr.parse().unwrap())))
+            .collect();
+        let egress_public_allowed = uplink.allows("1.1.1.1:443".parse().unwrap());
+
+        uplink.set_allowlist(
+            vec![
+                "10.20.0.0/24".parse().unwrap(),
+                "144.76.103.128/26".parse().unwrap(),
+                "127.0.0.0/8".parse().unwrap(),
+                "169.254.0.0/16".parse().unwrap(),
+                "203.0.113.0/24".parse().unwrap(),
+                "224.0.0.0/4".parse().unwrap(),
+                "172.30.0.0/16".parse().unwrap(),
+            ],
+            &[Ipv4Addr::new(1, 1, 1, 1)],
+        );
+        let allowlist_private_allowed = uplink.allows("10.20.0.5:443".parse().unwrap());
+        let allowlist_uplink_peer_allowed = uplink.allows("144.76.103.129:443".parse().unwrap());
+        let still_denied_cases = [
+            "10.20.0.2:443",
+            "10.20.0.255:443",
+            "127.0.0.1:443",
+            "169.254.169.254:80",
+            "203.0.113.5:443",
+            "224.0.0.1:443",
+            "172.30.0.2:443",
+        ];
+        let allowlist_still_denied = still_denied_cases
+            .into_iter()
+            .map(|addr| (addr, uplink.allows(addr.parse().unwrap())))
+            .collect();
+
+        let netmask_cidr = Ipv4Cidr::from_netmask(
+            Ipv4Addr::new(144, 76, 103, 150),
+            Ipv4Addr::new(255, 255, 255, 192),
+        )
+        .map(|c| c.to_string());
+        let bad_netmask_none =
+            Ipv4Cidr::from_netmask(Ipv4Addr::new(10, 0, 0, 1), Ipv4Addr::new(255, 0, 255, 0))
+                .is_none();
+
+        Observed {
+            egress_denied,
+            egress_public_allowed,
+            allowlist_private_allowed,
+            allowlist_uplink_peer_allowed,
+            allowlist_still_denied,
+            netmask_cidr,
+            bad_netmask_none,
+        }
+    }
+    fn check(
+        Observed {
+            egress_denied,
+            egress_public_allowed,
+            allowlist_private_allowed,
+            allowlist_uplink_peer_allowed,
+            allowlist_still_denied,
+            netmask_cidr,
+            bad_netmask_none,
+        }: Observed,
+    ) -> Result<(), String> {
+        for (addr, allowed) in egress_denied {
+            if allowed {
+                return Err(format!("egress must deny {addr}"));
+            }
+        }
+        if !egress_public_allowed {
+            return Err("egress must allow public unicast".into());
+        }
+        if !allowlist_private_allowed || !allowlist_uplink_peer_allowed {
+            return Err("allowlist must permit explicitly allowed private/uplink peers".into());
+        }
+        for (addr, allowed) in allowlist_still_denied {
+            if allowed {
+                return Err(format!("allowlist must still deny {addr}"));
+            }
+        }
+        if netmask_cidr.as_deref() != Some("144.76.103.128/26") || !bad_netmask_none {
+            return Err(format!("unexpected netmask parsing: {netmask_cidr:?}"));
+        }
+        Ok(())
+    }
+    check(produce())
 }

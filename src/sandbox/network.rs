@@ -23,12 +23,30 @@ pub struct Ipv4Cidr {
 }
 
 impl Ipv4Cidr {
-    pub fn host(ip: Ipv4Addr) -> Self {
+    pub const fn new(ip: Ipv4Addr, prefix: u8) -> Self {
+        let mask = if prefix == 0 {
+            0
+        } else {
+            u32::MAX << (32 - prefix)
+        };
         Self {
-            network: u32::from(ip),
-            mask: u32::MAX,
-            prefix: 32,
+            network: ip.to_bits() & mask,
+            mask,
+            prefix,
         }
+    }
+
+    pub fn from_netmask(ip: Ipv4Addr, netmask: Ipv4Addr) -> Option<Self> {
+        let bits = netmask.to_bits();
+        let prefix = bits.leading_ones();
+        if prefix == 0 || prefix + bits.trailing_zeros() != 32 {
+            return None;
+        }
+        Some(Self::new(ip, prefix as u8))
+    }
+
+    pub fn host(ip: Ipv4Addr) -> Self {
+        Self::new(ip, 32)
     }
 
     pub fn contains(&self, ip: Ipv4Addr) -> bool {

@@ -24,6 +24,7 @@ pub struct Uplink {
 struct Addresses {
     host: BTreeSet<Ipv4Addr>,
     broadcast: BTreeSet<Ipv4Addr>,
+    uplink_networks: Vec<Ipv4Cidr>,
     uplink_ready: bool,
 }
 
@@ -66,20 +67,24 @@ impl Uplink {
         self.allowed_dns = dns.iter().copied().collect();
     }
 
-    fn allowlist_permits(&self, destination: SocketAddrV4) -> bool {
-        let Some(cidrs) = &self.allowlist else {
-            return true;
-        };
-        if destination.port() == 53 && self.allowed_dns.contains(destination.ip()) {
-            return true;
+    // [spec:ars:req:macos-linux.link.destination-isolation]
+    fn allows_with(&self, addresses: &Addresses, destination: SocketAddrV4) -> bool {
+        if destination.port() == 0 {
+            return false;
         }
-        cidrs.iter().any(|c| c.contains(*destination.ip()))
+        let ip = *destination.ip();
+        match &self.allowlist {
+            None => addresses.permits(self.subnet, ip, false),
+            Some(cidrs) => {
+                addresses.permits(self.subnet, ip, true)
+                    && ((destination.port() == 53 && self.allowed_dns.contains(&ip))
+                        || cidrs.iter().any(|c| c.contains(ip)))
+            }
+        }
     }
 
     pub(crate) fn allows(&self, destination: SocketAddrV4) -> bool {
-        destination.port() != 0
-            && self.current.permits(self.subnet, *destination.ip())
-            && self.allowlist_permits(destination)
+        self.allows_with(&self.current, destination)
     }
 
     pub fn resolvers(&self, configured: &[Ipv4Addr]) -> Result<Vec<Ipv4Addr>> {
@@ -87,18 +92,22 @@ impl Uplink {
             let dhcp = Cmd::new("/usr/sbin/ipconfig")
                 .args(["getoption", &self.name, "domain_name_server"])
                 .run();
-            let servers = dhcp
+            let servers: Vec<Ipv4Addr> = dhcp
                 .ok()
                 .map(|output| {
                     output
                         .stdout
                         .split_whitespace()
                         .filter_map(|word| word.parse::<Ipv4Addr>().ok())
-                        .collect::<Vec<_>>()
+                        .filter(|&ip| self.allows(SocketAddrV4::new(ip, 53)))
+                        .collect()
                 })
                 .unwrap_or_default();
             if servers.is_empty() {
                 crate::net::host_resolvers()?
+                    .into_iter()
+                    .filter(|&ip| self.allows(SocketAddrV4::new(ip, 53)))
+                    .collect()
             } else {
                 servers
             }
@@ -129,12 +138,11 @@ impl Uplink {
     /// The socket is nonblocking and bound to the selected interface before connect.
     /// TCP callers must finish the pending connection before forwarding guest data.
     // [spec:ars:req:crabapple.isolation.network]
+    // [spec:ars:req:macos-linux.link.destination-isolation]
     pub fn connect(&self, destination: SocketAddrV4, kind: SockType) -> Result<OwnedFd> {
         let addresses = self.addresses()?;
         ensure!(
-            destination.port() != 0
-                && addresses.permits(self.subnet, *destination.ip())
-                && self.allowlist_permits(destination),
+            self.allows_with(&addresses, destination),
             "guest destination {destination} is outside the egress policy"
         );
         socket::connect(self.index, destination, kind)
@@ -162,11 +170,21 @@ impl Uplink {
                 addresses.broadcast.insert(broadcast);
             }
             if interface.interface_name == self.name {
-                addresses.uplink_ready |= interface
+                let active = interface
                     .flags
                     .contains(InterfaceFlags::IFF_UP | InterfaceFlags::IFF_RUNNING)
                     && !interface.flags.contains(InterfaceFlags::IFF_LOOPBACK)
                     && unicast(ip);
+                addresses.uplink_ready |= active;
+                if active
+                    && let Some(mask) = interface
+                        .netmask
+                        .and_then(|a| a.as_sockaddr_in().map(|a| a.ip()))
+                    && let Some(cidr) = Ipv4Cidr::from_netmask(ip, mask)
+                    && !addresses.uplink_networks.contains(&cidr)
+                {
+                    addresses.uplink_networks.push(cidr);
+                }
             }
         }
         ensure!(
@@ -179,11 +197,25 @@ impl Uplink {
 }
 
 impl Addresses {
-    fn permits(&self, subnet: Subnet, destination: Ipv4Addr) -> bool {
-        unicast(destination)
-            && !subnet.contains(destination)
-            && !self.host.contains(&destination)
-            && !self.broadcast.contains(&destination)
+    // [spec:ars:req:macos-linux.link.destination-isolation]
+    fn permits(&self, subnet: Subnet, destination: Ipv4Addr, allow_private: bool) -> bool {
+        if crate::net::is_special_destination(destination)
+            || subnet.contains(destination)
+            || self.host.contains(&destination)
+            || self.broadcast.contains(&destination)
+        {
+            return false;
+        }
+        if !allow_private
+            && (crate::net::is_private_destination(destination)
+                || self
+                    .uplink_networks
+                    .iter()
+                    .any(|cidr| cidr.contains(destination)))
+        {
+            return false;
+        }
+        true
     }
 }
 

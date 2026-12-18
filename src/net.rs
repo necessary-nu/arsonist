@@ -244,28 +244,40 @@ pub const ALLOWED_MARK: u32 = 0x1000_0000;
 /// link-local, IETF protocol assignments, the documentation networks, the
 /// 6to4 relay anycast block, benchmarking, multicast, and the reserved
 /// block that holds the limited broadcast address.
-const SPECIAL_DESTINATIONS: [&str; 11] = [
-    "0.0.0.0/8",
-    "127.0.0.0/8",
-    "169.254.0.0/16",
-    "192.0.0.0/24",
-    "192.0.2.0/24",
-    "192.88.99.0/24",
-    "198.18.0.0/15",
-    "198.51.100.0/24",
-    "203.0.113.0/24",
-    "224.0.0.0/4",
-    "240.0.0.0/4",
+const SPECIAL_DESTINATIONS: [Ipv4Cidr; 11] = [
+    Ipv4Cidr::new(Ipv4Addr::new(0, 0, 0, 0), 8),
+    Ipv4Cidr::new(Ipv4Addr::new(127, 0, 0, 0), 8),
+    Ipv4Cidr::new(Ipv4Addr::new(169, 254, 0, 0), 16),
+    Ipv4Cidr::new(Ipv4Addr::new(192, 0, 0, 0), 24),
+    Ipv4Cidr::new(Ipv4Addr::new(192, 0, 2, 0), 24),
+    Ipv4Cidr::new(Ipv4Addr::new(192, 88, 99, 0), 24),
+    Ipv4Cidr::new(Ipv4Addr::new(198, 18, 0, 0), 15),
+    Ipv4Cidr::new(Ipv4Addr::new(198, 51, 100, 0), 24),
+    Ipv4Cidr::new(Ipv4Addr::new(203, 0, 113, 0), 24),
+    Ipv4Cidr::new(Ipv4Addr::new(224, 0, 0, 0), 4),
+    Ipv4Cidr::new(Ipv4Addr::new(240, 0, 0, 0), 4),
 ];
 
 /// Private and shared address space, which only an allowlist run that
 /// names a destination in it may reach.
-const PRIVATE_DESTINATIONS: [&str; 4] = [
-    "10.0.0.0/8",
-    "100.64.0.0/10",
-    "172.16.0.0/12",
-    "192.168.0.0/16",
+const PRIVATE_DESTINATIONS: [Ipv4Cidr; 4] = [
+    Ipv4Cidr::new(Ipv4Addr::new(10, 0, 0, 0), 8),
+    Ipv4Cidr::new(Ipv4Addr::new(100, 64, 0, 0), 10),
+    Ipv4Cidr::new(Ipv4Addr::new(172, 16, 0, 0), 12),
+    Ipv4Cidr::new(Ipv4Addr::new(192, 168, 0, 0), 16),
 ];
+
+// [spec:ars:req:host.network.destination-isolation]
+// [spec:ars:req:macos-linux.link.destination-isolation]
+pub(crate) fn is_special_destination(ip: Ipv4Addr) -> bool {
+    SPECIAL_DESTINATIONS.iter().any(|cidr| cidr.contains(ip))
+}
+
+// [spec:ars:req:host.network.destination-isolation]
+// [spec:ars:req:macos-linux.link.destination-isolation]
+pub(crate) fn is_private_destination(ip: Ipv4Addr) -> bool {
+    PRIVATE_DESTINATIONS.iter().any(|cidr| cidr.contains(ip))
+}
 
 // [spec:ars:req:host.network.destination-isolation]
 fn allowed_mark_reset() -> String {
@@ -306,20 +318,9 @@ impl DeniedDestinations {
             let listed: Vec<String> = disjoint(cidrs).iter().map(ToString::to_string).collect();
             listed.join(", ")
         };
-        let parse = |cidrs: &[&str]| -> Vec<Ipv4Cidr> {
-            cidrs
-                .iter()
-                .map(|cidr| cidr.parse().expect("a valid built-in CIDR"))
-                .collect()
-        };
-        let mut special = parse(&SPECIAL_DESTINATIONS);
-        special.push(
-            guest_subnet
-                .to_string()
-                .parse()
-                .expect("a subnet is a valid CIDR"),
-        );
-        let mut private = parse(&PRIVATE_DESTINATIONS);
+        let mut special = SPECIAL_DESTINATIONS.to_vec();
+        special.push(Ipv4Cidr::new(guest_subnet.base(), guest_subnet.prefix()));
+        let mut private = PRIVATE_DESTINATIONS.to_vec();
         private.extend_from_slice(uplink_networks);
         DeniedDestinations {
             special: set(special),
@@ -713,7 +714,11 @@ mod tests {
             .lines()
             .find(|line| line.starts_with(r#"    iifname "arsonist*" ip daddr {"#))
             .expect("a special destination drop");
-        for cidr in SPECIAL_DESTINATIONS.iter().chain(&["172.30.0.0/16"]) {
+        for cidr in SPECIAL_DESTINATIONS
+            .iter()
+            .copied()
+            .chain(["172.30.0.0/16".parse().unwrap()])
+        {
             assert!(
                 special.contains(&format!(" {cidr},")) || special.contains(&format!(" {cidr} ")),
                 "{cidr}"
@@ -724,17 +729,20 @@ mod tests {
             .lines()
             .find(|line| line.contains("meta mark & 0x10000000 == 0 ip daddr {"))
             .expect("a private destination drop");
-        for cidr in PRIVATE_DESTINATIONS.iter().chain(&["144.76.103.128/26"]) {
-            assert!(private.contains(cidr), "{cidr}");
+        for cidr in PRIVATE_DESTINATIONS
+            .iter()
+            .copied()
+            .chain(["144.76.103.128/26".parse().unwrap()])
+        {
+            assert!(private.contains(&cidr.to_string()), "{cidr}");
         }
         assert!(!private.contains("192.168.1.0/24"), "{private}");
         assert!(private.starts_with(r#"    iifname "arsonist*" "#) && private.ends_with("} drop"));
 
-        let denied = cidrs(&SPECIAL_DESTINATIONS)
-            .into_iter()
-            .chain(cidrs(&PRIVATE_DESTINATIONS))
-            .collect::<Vec<_>>();
-        let is_denied = |ip: &str| denied.iter().any(|cidr| cidr.contains(ip.parse().unwrap()));
+        let is_denied = |ip: &str| {
+            let ip: Ipv4Addr = ip.parse().unwrap();
+            is_special_destination(ip) || is_private_destination(ip)
+        };
         for ip in [
             "0.1.2.3",
             "10.1.2.3",
