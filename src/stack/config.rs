@@ -16,7 +16,7 @@ use crate::config::{MAX_POOL_NAME, NetworkDefinition, Size, valid_pool_name};
 use crate::net::Subnet;
 
 /// Long-lived service VMs from stack files.
-// [spec:ars:req:stack.host]
+// [spec:ars:req:stack.host+1]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stacks {
@@ -118,7 +118,7 @@ impl Stacks {
             .with_context(|| format!("the host has no [stacks.grants.{stack}] for stack {stack}"))
     }
 
-    // [spec:ars:req:stack.host]
+    // [spec:ars:req:stack.host+1]
     // [spec:ars:req:stack.grants]
     // [spec:ars:req:stack.images]
     // [spec:ars:req:network.grant]
@@ -129,8 +129,10 @@ impl Stacks {
         slot_uids: Range<u64>,
         networks: &IndexMap<String, NetworkDefinition>,
     ) -> Result<()> {
-        if backend != Backend::Firecracker {
-            bail!("stacks: stacks need the firecracker backend, not {backend:?}");
+        if backend.stacks_platform().is_none() {
+            bail!(
+                "stacks: stacks need a Linux-capable backend (firecracker or crabapple), not {backend:?}"
+            );
         }
         check_pinned(&self.kernel).context("stacks.kernel")?;
         if self.subnet.overlaps(&network) {
@@ -266,7 +268,7 @@ volumes = "400G"
     }
 
     // [spec:ars:syn:host.config.pool-table+3/test]
-    // [spec:ars:req:stack.host/test]
+    // [spec:ars:req:stack.host+1/test]
     #[cfg(unix)]
     #[test]
     fn a_host_with_stacks_needs_no_pools() {
@@ -307,7 +309,7 @@ volumes = "400G"
         assert!(both.stacks.is_some());
     }
 
-    // [spec:ars:req:stack.host/test]
+    // [spec:ars:req:stack.host+1/test]
     #[test]
     fn stacks_tables_that_cannot_work_are_refused() {
         let kernel = "kernel = \"ghcr.io/a/k@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n";
@@ -361,14 +363,15 @@ volumes = "400G"
                 "ports",
             ),
             (
-                format!("backend = \"crabapple\"\n{}", stacks("")),
-                "need the firecracker backend",
+                format!("backend = \"windows-kvm\"\n{}", stacks("")),
+                "need a Linux-capable backend",
             ),
         ];
         for (text, expected) in cases {
             let e = format!("{:#}", parse(&text).unwrap_err());
             assert!(e.contains(expected), "{expected}: {e}");
         }
+        assert!(parse(&format!("backend = \"crabapple\"\n{}", stacks(""))).is_ok());
         let elsewhere = format!(
             "[network]\nsubnet = \"10.0.0.0/8\"\n{}",
             stacks("subnet = \"172.30.0.0/16\"")
@@ -459,7 +462,7 @@ volumes = "400G"
         assert!(host(&format!("{cicada}{fine}")).is_ok());
     }
 
-    // [spec:ars:req:stack.host/test]
+    // [spec:ars:req:stack.host+1/test]
     #[test]
     fn stack_uids_never_overlap_slot_and_sandbox_uids() {
         let mut rng = crate::stack::testing::Rng::new(13);

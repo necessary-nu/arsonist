@@ -299,7 +299,7 @@ impl SandboxManager {
         let slots = SlotAllocator::new(config.slots.len() as u32, sandbox.max_concurrent);
         let volumes = VolumeStore::new(&config.state_dir);
         #[cfg(unix)]
-        let linux_init_path = config.firecracker.init.clone();
+        let linux_init_path = config.linux_init_path().map(std::path::Path::to_path_buf);
         Ok(Self {
             config,
             slots,
@@ -347,7 +347,7 @@ impl SandboxManager {
         #[cfg(unix)]
         return self.linux_init_path.as_deref();
         #[cfg(not(unix))]
-        return self.config.firecracker.init.as_deref();
+        return self.config.linux_init_path();
     }
 
     /// The shared volumes, which runs started with `Scope::All` mount.
@@ -445,7 +445,8 @@ impl SandboxManager {
         let scope = &peer.scope;
         let mut validated = validate_request(&self.config, request)?;
         validated.ssh_agent = peer.ssh_agent;
-        let (image, kernel) = sandbox_images::resolve(&self.config, &validated.image)?;
+        let (image, kernel) =
+            sandbox_images::resolve(&self.config, &validated.image, validated.platform)?;
         validated.boot_image = Some(image);
         validated.boot_kernel = kernel;
         let slot_lease = self.slots.acquire()?;
@@ -485,15 +486,12 @@ impl SandboxManager {
         let volumes = self.volumes_in(scope);
         let mut volume_leases = Vec::with_capacity(validated.volumes.len());
         for mount in &validated.volumes {
-            let lease = if self.config.backend == Backend::WindowsKvm {
-                volumes.acquire_ntfs(
-                    &mount.name,
-                    mount.size_mib,
-                    &self.config.windows_kvm.mkfs_ntfs,
-                )?
-            } else {
-                volumes.acquire(&mount.name, mount.size_mib)?
-            };
+            let lease = volumes.acquire_for(
+                validated.platform,
+                &mount.name,
+                mount.size_mib,
+                &self.config.windows_kvm.mkfs_ntfs,
+            )?;
             volume_leases.push((lease, mount.guest_path.clone()));
         }
 

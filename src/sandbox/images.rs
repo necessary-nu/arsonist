@@ -8,7 +8,6 @@ use anyhow::{Context, Result, ensure};
 use arsonist_client::{ImageInfo, PulledImage};
 
 use crate::{
-    backend::Backend,
     config::Config,
     images::{self, Version},
     sandbox::{
@@ -85,15 +84,19 @@ pub fn check_admitted(config: &Config, image: &str) -> Result<()> {
 /// What a run boots, resolved once before it starts, so that the
 /// generations its `started` event names are the ones it boots.
 // [spec:ars:req:sandbox.daemon.images]
-pub fn resolve(config: &Config, image: &str) -> Result<(Version, Option<Version>)> {
+// [spec:ars:req:macos-linux.platform.validation]
+pub fn resolve(
+    config: &Config,
+    image: &str,
+    platform: crate::registry::Platform,
+) -> Result<(Version, Option<Version>)> {
     let version = images::current_image(config, image)?.with_context(|| {
         format!("image {image} is not installed: pull it with POST /v1/images/pull")
     })?;
-    let kernel = match config.backend {
-        Backend::Firecracker => {
-            Some(images::current_kernel(config)?.context("kernel image is not installed")?)
-        }
-        _ => None,
+    let kernel = if platform.is_linux() {
+        Some(images::current_kernel(config)?.context("kernel image is not installed")?)
+    } else {
+        None
     };
     Ok((version, kernel))
 }
@@ -115,7 +118,7 @@ impl SandboxManager {
         check_admitted(config, reference)?;
         let canonical = images::canonical_reference(reference)?;
         let changed = images::pull_one(config, reference)?;
-        let (version, kernel) = resolve(config, reference)?;
+        let (version, kernel) = resolve(config, reference, config.sandbox_platform())?;
         Ok(PulledImage {
             reference: canonical,
             pinned: version.meta.image,

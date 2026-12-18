@@ -10,6 +10,7 @@ use crate::{
     backend::Backend,
     config::{Config, IoEngine, check_guest_path, validate_vm_memory_mib, validate_vm_vcpus},
     images::Version,
+    registry::Platform,
     sandbox::{
         images::check_admitted,
         io::{ResolvedBridge, resolve_bridges},
@@ -34,15 +35,15 @@ pub struct DecodedFile {
 // [spec:ars:req:sandbox.run]
 pub trait DecodeInlineFile {
     fn decode(&self) -> Result<DecodedFile> {
-        self.decode_for(Backend::Firecracker)
+        self.decode_for(Platform::LinuxAmd64)
     }
 
-    fn decode_for(&self, backend: Backend) -> Result<DecodedFile>;
+    fn decode_for(&self, platform: Platform) -> Result<DecodedFile>;
 }
 
 impl DecodeInlineFile for InlineFile {
-    fn decode_for(&self, backend: Backend) -> Result<DecodedFile> {
-        check_guest_path(backend, &self.guest_path, "files.guest_path")?;
+    fn decode_for(&self, platform: Platform) -> Result<DecodedFile> {
+        check_guest_path(platform, &self.guest_path, "files.guest_path")?;
         Ok(DecodedFile {
             guest_path: self.guest_path.clone(),
             data: self.data()?,
@@ -67,6 +68,7 @@ impl fmt::Debug for DecodedFile {
 #[derive(Clone)]
 pub struct ValidatedRun {
     pub image: String,
+    pub platform: Platform,
     pub command: Option<Vec<String>>,
     pub env: Vec<(String, String)>,
     pub files: Vec<DecodedFile>,
@@ -105,6 +107,7 @@ impl fmt::Debug for ValidatedRun {
         let env: Vec<&str> = self.env.iter().map(|(k, _)| k.as_str()).collect();
         f.debug_struct("ValidatedRun")
             .field("image", &self.image)
+            .field("platform", &self.platform)
             .field("command", &self.command)
             .field("env", &env)
             .field("files", &self.files)
@@ -132,6 +135,7 @@ impl fmt::Debug for ValidatedRun {
 }
 
 // [spec:ars:req:sandbox.run]
+// [spec:ars:req:macos-linux.platform.validation]
 pub fn validate_request(config: &Config, request: &RunRequest) -> Result<ValidatedRun> {
     let sandbox = config
         .sandbox
@@ -139,24 +143,34 @@ pub fn validate_request(config: &Config, request: &RunRequest) -> Result<Validat
         .context("no [sandbox] table in config")?;
     ensure!(!request.image.trim().is_empty(), "image must be nonempty");
     check_admitted(config, &request.image)?;
+    let platform = match request.platform.as_deref() {
+        Some(raw) => raw.parse::<Platform>().context("platform")?,
+        None => config.sandbox_platform(),
+    };
+    config
+        .backend
+        .check_guest_platform(platform)
+        .context("platform")?;
     if let Some(command) = &request.command {
         ensure!(
             !command.is_empty() && !command[0].is_empty(),
             "command must be nonempty when set"
         );
-    } else if matches!(
-        config.backend,
-        Backend::Crabapple | Backend::WindowsHyperv | Backend::WindowsKvm
-    ) && config.windows_kvm.uvm_image.is_none()
+    } else if !platform.is_linux()
+        && matches!(
+            config.backend,
+            Backend::Crabapple | Backend::WindowsHyperv | Backend::WindowsKvm
+        )
+        && config.windows_kvm.uvm_image.is_none()
     {
         bail!(
-            "{:?} sandbox runs require an explicit command",
+            "{:?} ({platform}) sandbox runs require an explicit command",
             config.backend
         );
     }
 
     let vcpus = match request.vcpus {
-        Some(v) => validate_vm_vcpus(config.backend, Some(v), v, "run")?,
+        Some(v) => validate_vm_vcpus(config.backend, platform, Some(v), v, "run")?,
         None => sandbox.vcpus(),
     };
     // [spec:ars:req:sandbox.daemon.readiness]
@@ -167,7 +181,7 @@ pub fn validate_request(config: &Config, request: &RunRequest) -> Result<Validat
     );
     let memory_mib = match request.memory_mib {
         Some(m) => {
-            validate_vm_memory_mib(config.backend, m, "run")?;
+            validate_vm_memory_mib(config.backend, platform, m, "run")?;
             m
         }
         None => sandbox.memory_mib(),
@@ -185,7 +199,7 @@ pub fn validate_request(config: &Config, request: &RunRequest) -> Result<Validat
     let mut seen_files = HashSet::new();
     let mut files = Vec::with_capacity(request.files.len());
     for f in &request.files {
-        let decoded = f.decode_for(config.backend)?;
+        let decoded = f.decode_for(platform)?;
         ensure!(
             seen_files.insert(decoded.guest_path.clone()),
             "duplicate inline file path {:?}",
@@ -199,7 +213,7 @@ pub fn validate_request(config: &Config, request: &RunRequest) -> Result<Validat
     let mut volumes = request.volumes.clone();
     for v in &volumes {
         validate_name(&v.name)?;
-        check_guest_path(config.backend, &v.guest_path, "volumes.guest_path")?;
+        check_guest_path(platform, &v.guest_path, "volumes.guest_path")?;
         ensure!(
             v.size_mib >= 16,
             "volume {:?}: size_mib must be at least 16",
@@ -224,6 +238,7 @@ pub fn validate_request(config: &Config, request: &RunRequest) -> Result<Validat
 
     Ok(ValidatedRun {
         image: request.image.clone(),
+        platform,
         command: request.command.clone(),
         env: request
             .env
@@ -463,5 +478,62 @@ memory = "2G"
                 assert!(!shown.contains(secret), "{shown}");
             }
         }
+    }
+
+    // [spec:ars:req:macos-linux.platform.validation/test]
+    // [spec:ars:def:macos-linux.platform.matrix/test]
+    #[test]
+    fn crabapple_sandbox_request_selects_linux_arm64_platform() -> Result<()> {
+        struct Observed {
+            mac_no_cmd_err: bool,
+            platform: Platform,
+            vcpus: u32,
+            memory_mib: u64,
+            command_none: bool,
+            bad_platform_err: bool,
+        }
+        fn produce() -> Observed {
+            let text = "backend = \"crabapple\"\n[sandbox]\nmax_concurrent = 1\nvcpus = 2\nmemory = \"4G\"\n";
+            let cfg = Config::parse(text, Path::new("c.toml"), 8).unwrap();
+            let mac_no_cmd = RunRequest::new("ghcr.io/example/macos:1");
+            let linux_req = RunRequest {
+                platform: Some("linux/arm64".into()),
+                vcpus: Some(1),
+                memory_mib: Some(256),
+                ..RunRequest::new("ghcr.io/example/alpine:latest")
+            };
+            let validated = validate_request(&cfg, &linux_req).unwrap();
+            let bad = RunRequest {
+                platform: Some("linux/amd64".into()),
+                ..RunRequest::new("ghcr.io/example/alpine:latest")
+            };
+            Observed {
+                mac_no_cmd_err: validate_request(&cfg, &mac_no_cmd).is_err(),
+                platform: validated.platform,
+                vcpus: validated.vcpus,
+                memory_mib: validated.memory_mib,
+                command_none: validated.command.is_none(),
+                bad_platform_err: validate_request(&cfg, &bad).is_err(),
+            }
+        }
+        fn check(
+            Observed {
+                mac_no_cmd_err,
+                platform,
+                vcpus,
+                memory_mib,
+                command_none,
+                bad_platform_err,
+            }: Observed,
+        ) -> Result<()> {
+            ensure!(mac_no_cmd_err);
+            ensure!(platform == Platform::LinuxArm64, "{platform}");
+            ensure!(vcpus == 1, "{vcpus}");
+            ensure!(memory_mib == 256, "{memory_mib}");
+            ensure!(command_none);
+            ensure!(bad_platform_err);
+            Ok(())
+        }
+        check(produce())
     }
 }

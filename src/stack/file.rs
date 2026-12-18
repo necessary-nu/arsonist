@@ -15,6 +15,7 @@ use crate::config::{
     validate_vm_vcpus,
 };
 use crate::protocol::FileOwner;
+use crate::registry::Platform;
 
 use super::images::check_pinned;
 use super::members::Membership;
@@ -452,8 +453,19 @@ impl Stack {
     // [spec:ars:req:stack.images]
     fn validate_unit(&self, name: &str, kind: UnitKind, unit: &Unit, field: &str) -> Result<()> {
         check_pinned(&unit.image).with_context(|| format!("{field}.image"))?;
-        validate_vm_vcpus(Backend::Firecracker, Some(unit.vcpus), 0, field)?;
-        validate_vm_memory_mib(Backend::Firecracker, unit.memory.0 >> 20, field)?;
+        validate_vm_vcpus(
+            Backend::Firecracker,
+            Platform::LinuxAmd64,
+            Some(unit.vcpus),
+            0,
+            field,
+        )?;
+        validate_vm_memory_mib(
+            Backend::Firecracker,
+            Platform::LinuxAmd64,
+            unit.memory.0 >> 20,
+            field,
+        )?;
         if kind == UnitKind::Job {
             let service_only = [
                 ("publish", unit.publish.is_some()),
@@ -471,7 +483,7 @@ impl Stack {
         }
         for (i, file) in unit.files.iter().enumerate() {
             let at = format!("{field}.files[{i}]");
-            check_guest_path(Backend::Firecracker, &file.guest, &format!("{at}.guest"))?;
+            check_guest_path(Platform::LinuxAmd64, &file.guest, &format!("{at}.guest"))?;
             check_owner(file.owner, &format!("{at}.owner"))?;
             if let Some(mode) = file.mode {
                 check_mode(mode, &format!("{at}.mode"))?;
@@ -487,7 +499,7 @@ impl Stack {
             if unit.volumes[..i].iter().any(|v| v.name == volume.name) {
                 bail!("{at}: volume {} is attached twice", volume.name);
             }
-            check_guest_path(Backend::Firecracker, &volume.guest, &format!("{at}.guest"))?;
+            check_guest_path(Platform::LinuxAmd64, &volume.guest, &format!("{at}.guest"))?;
             check_volume_size(volume.size.0).with_context(|| format!("{at}.size"))?;
             if let Some(owner) = volume.owner {
                 check_owner(owner, &format!("{at}.owner"))?;

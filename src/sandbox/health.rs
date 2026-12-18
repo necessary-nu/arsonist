@@ -148,7 +148,7 @@ impl SandboxManager {
             kernel: None,
             init: None,
         };
-        if config.backend == Backend::Firecracker {
+        if config.sandbox_platform().is_linux() {
             backend.kernel = Some(kernel_status(config, &mut problems));
             backend.init = Some(init_status(self.linux_init_path(), &mut problems));
         }

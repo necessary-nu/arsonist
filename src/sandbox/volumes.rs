@@ -162,7 +162,15 @@ impl VolumeStore {
         })
     }
 
-    pub fn acquire(&self, name: &str, size_mib: u64) -> Result<VolumeLease> {
+    // [spec:ars:req:sandbox.volumes+1]
+    // [spec:ars:req:macos-linux.platform.validation]
+    pub fn acquire_for(
+        &self,
+        platform: crate::registry::Platform,
+        name: &str,
+        size_mib: u64,
+        mkfs_ntfs: &Path,
+    ) -> Result<VolumeLease> {
         ensure!(
             size_mib >= 16,
             "volume {name:?}: size_mib must be at least 16"
@@ -171,29 +179,61 @@ impl VolumeStore {
             .checked_mul(1024 * 1024)
             .context("volume size overflows u64")?;
         let label = volume_label(name);
-        self.acquire_with(name, &label, |path| {
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            {
-                crate::apple::cache::create_apfs(path, bytes, &label)
+        self.acquire_with(name, &label, |path| match platform {
+            crate::registry::Platform::LinuxAmd64 | crate::registry::Platform::LinuxArm64 => {
+                #[cfg(unix)]
+                {
+                    let f = File::create(path).with_context(|| format!("{}", path.display()))?;
+                    f.set_len(bytes)?;
+                    drop(f);
+                    crate::cmd::Cmd::new("mkfs.ext4")
+                        .args(["-q", "-F", "-m", "0", "-L", &label])
+                        .args(["-E", "lazy_itable_init=1,lazy_journal_init=1,nodiscard"])
+                        .arg(path)
+                        .run()?;
+                    Ok(())
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = (path, bytes, &label);
+                    bail!("Linux ext4 volumes require a Unix host")
+                }
             }
-            #[cfg(windows)]
-            {
-                // [spec:ars:req:arrowslit.sandbox.io]
-                arrowslit::hcs::create_dynamic_vhdx(path, bytes)
+            crate::registry::Platform::MacosArm64 => {
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                {
+                    crate::apple::cache::create_apfs(path, bytes, &label)
+                }
+                #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+                {
+                    let _ = (path, bytes, &label);
+                    bail!("macOS APFS volumes require an Apple silicon macOS host")
+                }
             }
-            #[cfg(all(unix, not(all(target_os = "macos", target_arch = "aarch64"))))]
-            {
-                let f = File::create(path).with_context(|| format!("{}", path.display()))?;
-                f.set_len(bytes)?;
-                drop(f);
-                crate::cmd::Cmd::new("mkfs.ext4")
-                    .args(["-q", "-F", "-m", "0", "-L", &label])
-                    .args(["-E", "lazy_itable_init=1,lazy_journal_init=1,nodiscard"])
-                    .arg(path)
-                    .run()?;
-                Ok(())
+            crate::registry::Platform::WindowsAmd64 => {
+                #[cfg(windows)]
+                {
+                    let _ = mkfs_ntfs;
+                    // [spec:ars:req:arrowslit.sandbox.io]
+                    arrowslit::hcs::create_dynamic_vhdx(path, bytes)
+                }
+                #[cfg(not(windows))]
+                {
+                    crate::windows_kvm::cache::create_ntfs_image(mkfs_ntfs, path, bytes, &label)
+                }
             }
         })
+    }
+
+    pub fn acquire(&self, name: &str, size_mib: u64) -> Result<VolumeLease> {
+        let platform = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            crate::registry::Platform::MacosArm64
+        } else if cfg!(windows) {
+            crate::registry::Platform::WindowsAmd64
+        } else {
+            crate::registry::Platform::LinuxAmd64
+        };
+        self.acquire_for(platform, name, size_mib, Path::new("/usr/sbin/mkfs.ntfs"))
     }
 
     pub(crate) fn acquire_with(

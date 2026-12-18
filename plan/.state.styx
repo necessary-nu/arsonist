@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-18T22:25:59.789411Z
+last_sync_at 2026-12-18T22:45:59.475211Z
 
 rule_versions (
     {id ars:def:host.config.slot-identity, version 0}
@@ -1103,6 +1103,16 @@ impl_evidence (
         {id ars:req:images.versions.rootfs, version 1}
         {id ars:sem:images.versions.environment, version 0}
         {id ars:sem:images.versions.export, version 0}
+    )}
+    {id macos-linux.platform, covered_rules (
+        ars:def:macos-linux.platform.matrix
+        ars:req:macos-linux.platform.validation
+    ), covered_claims (
+        {impl_name main, rule ars:def:macos-linux.platform.matrix}
+        {impl_name main, rule ars:req:macos-linux.platform.validation}
+    ), rule_versions_seen (
+        {id ars:def:macos-linux.platform.matrix, version 0}
+        {id ars:req:macos-linux.platform.validation, version 0}
     )}
     {id networks.cli, covered_rules (
         ars:req:mesh.check

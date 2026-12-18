@@ -5539,6 +5539,14 @@ children (
                     main ([spec:ars:def:macos-linux.platform.matrix] [spec:ars:req:macos-linux.platform.validation])
                 }
                 deps (macos-linux.spec)
+                log (
+                    {
+                        at 2026-12-18T22:39:39.462986Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

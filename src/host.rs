@@ -432,7 +432,7 @@ pub fn status(config: &Config) -> Result<()> {
         );
     }
     if config.backend == Backend::Firecracker || config.stacks.is_some() {
-        let init = elf::init_path(config.firecracker.init.as_deref())?;
+        let init = elf::init_path(config.linux_init_path())?;
         println!("init    {}", elf::describe_init(&init));
     }
     for pool in config.pools.values() {

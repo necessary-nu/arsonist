@@ -650,7 +650,7 @@ pub fn run(config_path: &Path, target: &str) -> Result<u8> {
     config.stacks()?;
     // Before any thread starts, so that every thread leaves these to it.
     let signals = Signals::listen(true)?;
-    let init = elf::load_init(config.firecracker.init.as_deref())?;
+    let init = elf::load_init(config.linux_init_path())?;
     let Some(pinned) = wait_to_boot(&config, &signals, &mut HostSystemctl, &stack, &unit)? else {
         info!("{target}: stopped before it booted");
         return Ok(0);

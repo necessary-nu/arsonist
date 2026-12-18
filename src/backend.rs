@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 
+use crate::registry::Platform;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Arrowslit {
@@ -102,11 +104,55 @@ impl Backend {
         )
     }
 
+    // [spec:ars:def:macos-linux.platform.matrix]
+    pub fn default_platform(self) -> Platform {
+        match self {
+            Self::Firecracker => Platform::LinuxAmd64,
+            Self::Crabapple => Platform::MacosArm64,
+            Self::WindowsContainer | Self::WindowsHyperv | Self::WindowsKvm => {
+                Platform::WindowsAmd64
+            }
+        }
+    }
+
+    // [spec:ars:def:macos-linux.platform.matrix]
+    pub fn supports_platform(self, platform: Platform) -> bool {
+        matches!(
+            (self, platform),
+            (Self::Firecracker, Platform::LinuxAmd64)
+                | (Self::Crabapple, Platform::MacosArm64 | Platform::LinuxArm64)
+                | (
+                    Self::WindowsContainer | Self::WindowsHyperv | Self::WindowsKvm,
+                    Platform::WindowsAmd64,
+                )
+        )
+    }
+
+    // [spec:ars:req:macos-linux.platform.validation]
+    // [spec:ars:req:crabapple.host.platform+1]
+    pub fn check_guest_platform(self, platform: Platform) -> Result<()> {
+        ensure!(
+            self.supports_platform(platform),
+            "backend {:?} does not support guest platform {platform}",
+            self.name()
+        );
+        Ok(())
+    }
+
+    // [spec:ars:def:macos-linux.platform.matrix]
+    pub fn stacks_platform(self) -> Option<Platform> {
+        match self {
+            Self::Firecracker => Some(Platform::LinuxAmd64),
+            Self::Crabapple => Some(Platform::LinuxArm64),
+            Self::WindowsContainer | Self::WindowsHyperv | Self::WindowsKvm => None,
+        }
+    }
+
     pub fn check_host(self) -> Result<()> {
         self.check_platform(std::env::consts::OS, std::env::consts::ARCH)
     }
 
-    // [spec:ars:req:crabapple.host.platform]
+    // [spec:ars:req:crabapple.host.platform+1]
     // [spec:ars:req:arrowslit.host.platform]
     // [spec:ars:req:windows-kvm.host.platform]
     pub fn check_platform(self, os: &str, arch: &str) -> Result<()> {
@@ -127,7 +173,7 @@ impl Backend {
 mod tests {
     use super::*;
 
-    // [spec:ars:req:crabapple.host.platform/test]
+    // [spec:ars:req:crabapple.host.platform+1/test]
     // [spec:ars:req:arrowslit.host.platform/test]
     // [spec:ars:req:windows-kvm.host.platform/test]
     #[test]
@@ -178,5 +224,74 @@ mod tests {
             let parsed: Wrapper = toml::from_str(&format!("backend = {raw:?}")).unwrap();
             assert_eq!(parsed.backend, expected);
         }
+    }
+
+    // [spec:ars:def:macos-linux.platform.matrix/test]
+    // [spec:ars:req:macos-linux.platform.validation/test]
+    // [spec:ars:req:crabapple.host.platform+1/test]
+    #[test]
+    fn backend_guest_platform_matrix() -> Result<()> {
+        struct Observed {
+            defaults: [Platform; 3],
+            stacks: [Option<Platform>; 3],
+            checks: Vec<(Backend, Platform, bool, bool)>,
+        }
+        fn produce() -> Observed {
+            let pairs = [
+                (Backend::Firecracker, Platform::LinuxAmd64, true),
+                (Backend::Firecracker, Platform::LinuxArm64, false),
+                (Backend::Firecracker, Platform::MacosArm64, false),
+                (Backend::Crabapple, Platform::MacosArm64, true),
+                (Backend::Crabapple, Platform::LinuxArm64, true),
+                (Backend::Crabapple, Platform::LinuxAmd64, false),
+                (Backend::Crabapple, Platform::WindowsAmd64, false),
+                (Backend::WindowsContainer, Platform::WindowsAmd64, true),
+                (Backend::WindowsHyperv, Platform::WindowsAmd64, true),
+                (Backend::WindowsKvm, Platform::WindowsAmd64, true),
+                (Backend::WindowsKvm, Platform::LinuxAmd64, false),
+            ];
+            Observed {
+                defaults: [
+                    Backend::Firecracker.default_platform(),
+                    Backend::Crabapple.default_platform(),
+                    Backend::WindowsKvm.default_platform(),
+                ],
+                stacks: [
+                    Backend::Firecracker.stacks_platform(),
+                    Backend::Crabapple.stacks_platform(),
+                    Backend::WindowsKvm.stacks_platform(),
+                ],
+                checks: pairs
+                    .into_iter()
+                    .map(|(b, p, want)| (b, p, b.check_guest_platform(p).is_ok(), want))
+                    .collect(),
+            }
+        }
+        fn check(
+            Observed {
+                defaults,
+                stacks,
+                checks,
+            }: Observed,
+        ) -> Result<()> {
+            ensure!(
+                defaults
+                    == [
+                        Platform::LinuxAmd64,
+                        Platform::MacosArm64,
+                        Platform::WindowsAmd64
+                    ],
+                "{defaults:?}"
+            );
+            ensure!(
+                stacks == [Some(Platform::LinuxAmd64), Some(Platform::LinuxArm64), None],
+                "{stacks:?}"
+            );
+            for (b, p, got, want) in checks {
+                ensure!(got == want, "{b:?} x {p}: got {got}, expected {want}");
+            }
+            Ok(())
+        }
+        check(produce())
     }
 }

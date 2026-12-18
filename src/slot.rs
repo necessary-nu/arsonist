@@ -529,7 +529,7 @@ pub fn run(config_path: &Path, slot_name: &str) -> Result<supervisor::Exit> {
     }
     crate::backend::Backend::Firecracker.check_host()?;
     let config = Config::load(config_path)?;
-    let init = elf::load_init(config.firecracker.init.as_deref())?;
+    let init = elf::load_init(config.linux_init_path())?;
     let mut runtime = LinuxRuntime {
         init,
         ssh_agents: SshAgents::default(),

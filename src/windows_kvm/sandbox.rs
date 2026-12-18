@@ -593,6 +593,7 @@ mod tests {
         };
         let validated = ValidatedRun {
             image: "ghcr.io/example/win2025:latest".into(),
+            platform: crate::registry::Platform::WindowsAmd64,
             command: Some(vec![r"C:\app\agent.exe".into()]),
             env: vec![("MODE".into(), "acp".into())],
             files: vec![],

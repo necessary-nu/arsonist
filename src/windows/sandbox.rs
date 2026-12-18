@@ -814,6 +814,7 @@ mod tests {
         };
         let validated = ValidatedRun {
             image: image.meta.image.clone(),
+            platform: crate::registry::Platform::WindowsAmd64,
             command: None,
             env: vec![("TENANT".into(), "a".into())],
             files: vec![],

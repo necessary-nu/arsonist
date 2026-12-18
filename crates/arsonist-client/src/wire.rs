@@ -24,6 +24,8 @@ const DEFAULT_VOLUME_MIB: u64 = 1024;
 pub struct RunRequest {
     pub image: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<Vec<String>>,
     #[serde(default)]
     pub env: IndexMap<String, String>,
@@ -68,6 +70,7 @@ impl fmt::Debug for RunRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RunRequest")
             .field("image", &self.image)
+            .field("platform", &self.platform)
             .field("command", &self.command)
             .field("env", &self.env.keys().collect::<Vec<_>>())
             .field("files", &self.files)
@@ -95,6 +98,7 @@ impl RunRequest {
     pub fn new(image: impl Into<String>) -> Self {
         Self {
             image: image.into(),
+            platform: None,
             command: None,
             env: IndexMap::new(),
             files: Vec::new(),

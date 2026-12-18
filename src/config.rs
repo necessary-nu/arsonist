@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::{Arrowslit, Backend, WindowsKvm};
 use crate::net::Subnet;
+use crate::registry::Platform;
 
 pub mod mesh;
 mod socket_group;
@@ -32,6 +33,11 @@ const MAX_VCPUS: u32 = 32;
 pub struct Config {
     #[serde(default)]
     pub backend: Backend,
+    /// Optional guest platform override (`os/arch`); defaults to the backend's
+    /// default platform when omitted.
+    // [spec:ars:def:macos-linux.platform.matrix]
+    #[serde(default)]
+    pub platform: Option<Platform>,
     #[serde(default)]
     pub crabapple: Crabapple,
     #[serde(default)]
@@ -171,6 +177,9 @@ pub struct Kernel {
     pub image: String,
     /// Appended to the kernel command line.
     pub args: String,
+    /// Path to the static `arsonist-init` binary for Linux guests. Unset:
+    /// falls back to `firecracker.init` or `arsonist-init` beside `arsonist`.
+    pub init: Option<PathBuf>,
 }
 
 impl Default for Kernel {
@@ -178,6 +187,7 @@ impl Default for Kernel {
         Kernel {
             image: KERNEL_IMAGE.into(),
             args: "quiet".into(),
+            init: None,
         }
     }
 }
@@ -313,6 +323,10 @@ pub enum DaemonTrust {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Sandbox {
+    /// Default guest platform for sandbox runs; inherits top-level `platform`
+    /// or the backend default when unset.
+    // [spec:ars:def:macos-linux.platform.matrix]
+    pub platform: Option<Platform>,
     pub socket: PathBuf,
     /// The group that owns the socket, which stays mode 0660. Unset: the
     /// group the socket is created with.
@@ -361,6 +375,7 @@ impl Default for Sandbox {
         #[cfg(windows)]
         let socket = PathBuf::from(r"\\.\pipe\arsonist");
         Self {
+            platform: None,
             socket,
             socket_group: None,
             max_concurrent: 4,
@@ -410,6 +425,11 @@ impl Sandbox {
 pub struct Pool {
     #[serde(skip)]
     pub name: String,
+    /// Optional guest platform for this pool; inherits top-level `platform` or
+    /// the backend default when unset.
+    // [spec:ars:def:macos-linux.platform.matrix]
+    #[serde(default)]
+    pub platform: Option<Platform>,
     pub image: String,
     pub count: u32,
     /// Defaults to the host's CPU count, capped and made even.
@@ -536,8 +556,9 @@ pub(crate) fn valid_pool_name(name: &str) -> bool {
 
 // [spec:ars:syn:host.config.guest-path]
 // [spec:ars:req:windows-kvm.host.platform]
-pub(crate) fn check_guest_path(backend: Backend, path: &str, what: &str) -> Result<()> {
-    if !backend.is_windows_guest() {
+// [spec:ars:req:macos-linux.platform.validation]
+pub(crate) fn check_guest_path(platform: Platform, path: &str, what: &str) -> Result<()> {
+    if !platform.is_windows() {
         if !path.starts_with('/') || path == "/" || path.split('/').any(|c| c == ".." || c == ".") {
             bail!("{what}: {path:?} must be an absolute path below /, without . or ..");
         }
@@ -559,42 +580,51 @@ pub(crate) fn check_guest_path(backend: Backend, path: &str, what: &str) -> Resu
     Ok(())
 }
 
+// [spec:ars:req:macos-linux.platform.validation]
 pub(crate) fn validate_vm_vcpus(
     backend: Backend,
+    platform: Platform,
     vcpus: Option<u32>,
     host_cpus: u32,
     field: &str,
 ) -> Result<u32> {
-    match backend {
-        Backend::Firecracker => {
+    match (backend, platform) {
+        (Backend::Firecracker, _) => {
             let vcpus = vcpus.unwrap_or_else(|| default_vcpus(host_cpus));
             if vcpus == 0 || vcpus > MAX_VCPUS || (vcpus > 1 && !vcpus.is_multiple_of(2)) {
                 bail!("{field}.vcpus: Firecracker takes 1 or an even number up to {MAX_VCPUS}");
             }
             Ok(vcpus)
         }
-        Backend::Crabapple => {
+        (Backend::Crabapple, Platform::MacosArm64) => {
             let vcpus = vcpus.unwrap_or(host_cpus.max(2));
             if vcpus < 2 || vcpus > u16::MAX as u32 {
                 bail!("{field}.vcpus: macOS guests require at least 2 CPUs");
             }
             Ok(vcpus)
         }
-        Backend::WindowsContainer => {
+        (Backend::Crabapple, _) => {
+            let vcpus = vcpus.unwrap_or(host_cpus.clamp(1, MAX_VCPUS));
+            if vcpus == 0 || vcpus > u16::MAX as u32 {
+                bail!("{field}.vcpus: Linux guests on Crabapple require at least 1 CPU");
+            }
+            Ok(vcpus)
+        }
+        (Backend::WindowsContainer, _) => {
             let vcpus = vcpus.unwrap_or(host_cpus.clamp(1, MAX_VCPUS));
             if vcpus == 0 || vcpus > 64 {
                 bail!("{field}.vcpus: Windows containers take 1..=64 CPUs");
             }
             Ok(vcpus)
         }
-        Backend::WindowsHyperv => {
+        (Backend::WindowsHyperv, _) => {
             let vcpus = vcpus.unwrap_or(host_cpus.clamp(2, MAX_VCPUS));
             if !(2..=64).contains(&vcpus) {
                 bail!("{field}.vcpus: Windows Hyper-V VMs require 2..=64 CPUs");
             }
             Ok(vcpus)
         }
-        Backend::WindowsKvm => {
+        (Backend::WindowsKvm, _) => {
             let vcpus = vcpus.unwrap_or(host_cpus.clamp(2, MAX_VCPUS));
             if !(2..=64).contains(&vcpus) {
                 bail!("{field}.vcpus: Windows KVM VMs require 2..=64 CPUs");
@@ -604,21 +634,27 @@ pub(crate) fn validate_vm_vcpus(
     }
 }
 
-pub(crate) fn validate_vm_memory_mib(backend: Backend, memory_mib: u64, field: &str) -> Result<()> {
+// [spec:ars:req:macos-linux.platform.validation]
+pub(crate) fn validate_vm_memory_mib(
+    backend: Backend,
+    platform: Platform,
+    memory_mib: u64,
+    field: &str,
+) -> Result<()> {
     if memory_mib < 128 {
         bail!("{field}.memory: at least 128M");
     }
-    match backend {
-        Backend::Crabapple if memory_mib < 4096 => {
+    match (backend, platform) {
+        (Backend::Crabapple, Platform::MacosArm64) if memory_mib < 4096 => {
             bail!("{field}.memory: macOS guests require at least 4G");
         }
-        Backend::WindowsContainer if memory_mib < 512 => {
+        (Backend::WindowsContainer, _) if memory_mib < 512 => {
             bail!("{field}.memory: Windows containers require at least 512M");
         }
-        Backend::WindowsHyperv if memory_mib < 2048 => {
+        (Backend::WindowsHyperv, _) if memory_mib < 2048 => {
             bail!("{field}.memory: Windows Hyper-V VMs require at least 2G");
         }
-        Backend::WindowsKvm if memory_mib < 1024 => {
+        (Backend::WindowsKvm, _) if memory_mib < 1024 => {
             bail!("{field}.memory: Windows KVM VMs require at least 1G");
         }
         _ => {}
@@ -662,11 +698,18 @@ impl Config {
     // [spec:ars:def:host.config.slot-identity]
     // [spec:ars:req:host.config.capacity]
     // [spec:ars:req:host.config.vm-size]
-    // [spec:ars:req:stack.host]
+    // [spec:ars:req:stack.host+1]
+    // [spec:ars:req:macos-linux.platform.validation]
     fn validate(&mut self, host_cpus: u32) -> Result<()> {
         if self.pools.is_empty() && self.stacks.is_none() && self.sandbox.is_none() {
             bail!("no [pools.<name>], [stacks] or [sandbox] tables");
         }
+        if let Some(platform) = self.platform {
+            self.backend
+                .check_guest_platform(platform)
+                .context("platform")?;
+        }
+        let default_platform = self.default_platform();
         if self.runner.command.first().is_some_and(String::is_empty) {
             bail!("runner.command: first element must be nonempty");
         }
@@ -680,10 +723,10 @@ impl Config {
             bail!("images.compression: a mkfs.erofs -z algorithm, or \"none\"");
         }
         for p in &self.cache.paths {
-            check_guest_path(self.backend, p, "cache.paths")?;
+            check_guest_path(default_platform, p, "cache.paths")?;
         }
         for f in &self.files {
-            check_guest_path(self.backend, &f.guest, "files.guest")?;
+            check_guest_path(default_platform, &f.guest, "files.guest")?;
         }
         if let Some(agent) = &self.ssh_agent {
             bao_ssh_agent::openbao::check_address(&agent.openbao).context("ssh_agent.openbao")?;
@@ -699,14 +742,19 @@ impl Config {
                     "{field}: pool names are up to {MAX_POOL_NAME} lowercase letters, digits and single hyphens"
                 );
             }
+            let pool_platform = pool.platform.unwrap_or(default_platform);
+            self.backend
+                .check_guest_platform(pool_platform)
+                .with_context(|| format!("{field}.platform"))?;
             pool.name = name.clone();
             pool.vcpus = Some(validate_vm_vcpus(
                 self.backend,
+                pool_platform,
                 pool.vcpus,
                 host_cpus,
                 &field,
             )?);
-            validate_vm_memory_mib(self.backend, pool.memory_mib(), &field)?;
+            validate_vm_memory_mib(self.backend, pool_platform, pool.memory_mib(), &field)?;
             if let Some(command) = &pool.command
                 && (command.is_empty() || command[0].is_empty())
             {
@@ -719,10 +767,10 @@ impl Config {
             }
             let effective_command = pool.command.as_deref().unwrap_or(&self.runner.command);
             let effective_prepare = pool.prepare.as_deref().unwrap_or(&self.runner.prepare);
-            let needs_explicit_command =
-                matches!(self.backend, Backend::Crabapple | Backend::WindowsHyperv)
+            let needs_explicit_command = !pool_platform.is_linux()
+                && (matches!(self.backend, Backend::Crabapple | Backend::WindowsHyperv)
                     || (self.backend == Backend::WindowsKvm
-                        && self.windows_kvm.uvm_image.is_none());
+                        && self.windows_kvm.uvm_image.is_none()));
             if needs_explicit_command
                 && effective_command.is_empty()
                 && effective_prepare.is_empty()
@@ -746,6 +794,10 @@ impl Config {
             }
         }
         if let Some(sandbox) = self.sandbox.as_mut() {
+            let sandbox_platform = sandbox.platform.unwrap_or(default_platform);
+            self.backend
+                .check_guest_platform(sandbox_platform)
+                .context("sandbox.platform")?;
             if sandbox.max_concurrent == 0 {
                 bail!("sandbox.max_concurrent: must be at least 1");
             }
@@ -765,20 +817,28 @@ impl Config {
             socket_group::validate(sandbox.socket_group.as_ref(), cfg!(unix))?;
             sandbox.vcpus = Some(validate_vm_vcpus(
                 self.backend,
+                sandbox_platform,
                 sandbox.vcpus,
                 host_cpus,
                 "sandbox",
             )?);
-            let default_mem = match self.backend {
-                Backend::Firecracker | Backend::WindowsContainer => Size(2 << 30),
-                Backend::Crabapple | Backend::WindowsHyperv | Backend::WindowsKvm => Size(4 << 30),
+            let default_mem = match (self.backend, sandbox_platform) {
+                (_, p) if p.is_linux() => Size(2 << 30),
+                (Backend::WindowsContainer, _) => Size(2 << 30),
+                _ => Size(4 << 30),
             };
             let memory = sandbox.memory.unwrap_or(default_mem);
-            validate_vm_memory_mib(self.backend, memory.0 >> 20, "sandbox")?;
+            validate_vm_memory_mib(self.backend, sandbox_platform, memory.0 >> 20, "sandbox")?;
             sandbox.memory = Some(memory);
             // [spec:ars:req:sandbox.daemon.readiness]
             let max_vcpus = match sandbox.max_vcpus {
-                Some(max) => validate_vm_vcpus(self.backend, Some(max), host_cpus, "sandbox.max")?,
+                Some(max) => validate_vm_vcpus(
+                    self.backend,
+                    sandbox_platform,
+                    Some(max),
+                    host_cpus,
+                    "sandbox.max",
+                )?,
                 None => sandbox.vcpus(),
             };
             ensure!(
@@ -828,7 +888,7 @@ impl Config {
         self.refuse_root_uid()
     }
 
-    // [spec:ars:req:stack.host]
+    // [spec:ars:req:stack.host+1]
     pub fn stacks(&self) -> Result<&crate::stack::Stacks> {
         self.stacks.as_ref().with_context(|| {
             format!(
@@ -836,6 +896,34 @@ impl Config {
                 self.path.display()
             )
         })
+    }
+
+    // [spec:ars:def:macos-linux.platform.matrix]
+    pub fn default_platform(&self) -> Platform {
+        self.platform
+            .unwrap_or_else(|| self.backend.default_platform())
+    }
+
+    // [spec:ars:def:macos-linux.platform.matrix]
+    pub fn pool_platform(&self, pool: &Pool) -> Platform {
+        pool.platform.unwrap_or_else(|| self.default_platform())
+    }
+
+    // [spec:ars:def:macos-linux.platform.matrix]
+    pub fn sandbox_platform(&self) -> Platform {
+        self.sandbox
+            .as_ref()
+            .and_then(|s| s.platform)
+            .unwrap_or_else(|| self.default_platform())
+    }
+
+    /// Configured path to the static `arsonist-init` binary (`kernel.init`,
+    /// falling back to `firecracker.init` for compatibility).
+    pub fn linux_init_path(&self) -> Option<&Path> {
+        self.kernel
+            .init
+            .as_deref()
+            .or(self.firecracker.init.as_deref())
     }
 
     pub fn pool(&self, slot: &Slot) -> &Pool {
@@ -1164,5 +1252,127 @@ memory = "2G"
         let bad_bridge =
             format!("{MINIMAL}\n[sandbox]\n[sandbox.bridges.bad]\nkind = \"tcp\"\nport = 0\n");
         assert!(parse(&bad_bridge).is_err());
+    }
+
+    // [spec:ars:def:macos-linux.platform.matrix/test]
+    // [spec:ars:req:macos-linux.platform.validation/test]
+    #[test]
+    fn crabapple_supports_mixed_macos_and_linux_guest_platforms() -> Result<()> {
+        struct Observed {
+            mixed_platforms: [Platform; 4],
+            init_path: Option<PathBuf>,
+            top_platforms: [Platform; 3],
+            bad_macos_mem_err: bool,
+            bad_pair_err: String,
+            bad_fc_pair_err: String,
+        }
+        fn produce() -> Observed {
+            let mixed = r#"
+backend = "crabapple"
+
+[kernel]
+init = "/opt/arsonist/arsonist-init"
+
+[firecracker]
+init = "/old/arsonist-init"
+
+[pools.macos]
+image = "ghcr.io/example/macos:latest"
+count = 1
+vcpus = 4
+memory = "8G"
+command = ["/usr/local/bin/agent"]
+
+[pools.linux]
+platform = "linux/arm64"
+image = "ghcr.io/example/ubuntu:latest"
+count = 2
+vcpus = 1
+memory = "256M"
+
+[sandbox]
+platform = "linux/arm64"
+vcpus = 1
+memory = "128M"
+"#;
+            let cfg = parse(mixed).unwrap();
+            let top_linux = r#"
+backend = "crabapple"
+platform = "linux/arm64"
+
+[pools.ci]
+image = "ghcr.io/example/ubuntu:latest"
+count = 1
+vcpus = 1
+memory = "128M"
+"#;
+            let top = parse(top_linux).unwrap();
+            let bad_macos_mem = r#"
+backend = "crabapple"
+
+[pools.macos]
+image = "ghcr.io/example/macos:latest"
+count = 1
+vcpus = 2
+memory = "2G"
+command = ["/bin/true"]
+"#;
+            let bad_pair = "backend = \"crabapple\"\nplatform = \"linux/amd64\"\n[sandbox]\n";
+            let bad_fc = "backend = \"firecracker\"\nplatform = \"linux/arm64\"\n[sandbox]\n";
+            Observed {
+                mixed_platforms: [
+                    cfg.default_platform(),
+                    cfg.pool_platform(&cfg.pools["macos"]),
+                    cfg.pool_platform(&cfg.pools["linux"]),
+                    cfg.sandbox_platform(),
+                ],
+                init_path: cfg.linux_init_path().map(Path::to_path_buf),
+                top_platforms: [
+                    top.default_platform(),
+                    top.pool_platform(&top.pools["ci"]),
+                    top.sandbox_platform(),
+                ],
+                bad_macos_mem_err: parse(bad_macos_mem).is_err(),
+                bad_pair_err: format!("{:#}", parse(bad_pair).unwrap_err()),
+                bad_fc_pair_err: format!("{:#}", parse(bad_fc).unwrap_err()),
+            }
+        }
+        fn check(
+            Observed {
+                mixed_platforms,
+                init_path,
+                top_platforms,
+                bad_macos_mem_err,
+                bad_pair_err,
+                bad_fc_pair_err,
+            }: Observed,
+        ) -> Result<()> {
+            ensure!(
+                mixed_platforms
+                    == [
+                        Platform::MacosArm64,
+                        Platform::MacosArm64,
+                        Platform::LinuxArm64,
+                        Platform::LinuxArm64,
+                    ],
+                "{mixed_platforms:?}"
+            );
+            ensure!(
+                init_path.as_deref() == Some(Path::new("/opt/arsonist/arsonist-init")),
+                "{init_path:?}"
+            );
+            ensure!(
+                top_platforms == [Platform::LinuxArm64; 3],
+                "{top_platforms:?}"
+            );
+            ensure!(bad_macos_mem_err);
+            ensure!(bad_pair_err.contains("does not support"), "{bad_pair_err}");
+            ensure!(
+                bad_fc_pair_err.contains("does not support"),
+                "{bad_fc_pair_err}"
+            );
+            Ok(())
+        }
+        check(produce())
     }
 }

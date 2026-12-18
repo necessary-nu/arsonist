@@ -79,6 +79,8 @@ enum Command {
     Run {
         #[arg(long)]
         image: String,
+        #[arg(long, value_enum)]
+        platform: Option<arsonist::registry::Platform>,
         #[arg(long = "env", value_name = "KEY=VALUE")]
         envs: Vec<String>,
         #[arg(long = "file", value_name = "HOST:GUEST[:MODE]")]
@@ -607,6 +609,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Run {
             image,
+            platform,
             envs,
             files,
             volumes,
@@ -639,6 +642,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 .collect::<Result<Vec<_>>>()?;
             let network: NetworkMode = sandbox_cli::parse_network_arg(&network)?;
             let request = RunRequest {
+                platform: platform.map(|p| p.as_str().to_owned()),
                 command: (!command.is_empty()).then_some(command),
                 env,
                 files,
