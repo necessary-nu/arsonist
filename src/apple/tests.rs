@@ -143,7 +143,7 @@ fn guest_hangup_before_exit_fails_boot() {
     host_control.set_nonblocking(true).unwrap();
     drop(guest_control);
 
-    let mut boot = Boot {
+    let mut boot = MacosBoot {
         slot: "macos-1".into(),
         dir: PathBuf::from("/nonexistent"),
         command: Command::new("/usr/bin/true"),
@@ -185,7 +185,7 @@ fn boot_dials_stdio_and_rejects_unknown_bridge() {
     let (host_control, mut guest_control) = UnixStream::pair().unwrap();
     host_control.set_nonblocking(true).unwrap();
 
-    let mut boot = Boot {
+    let mut boot = MacosBoot {
         slot: "macos-1".into(),
         dir: PathBuf::from("/nonexistent"),
         command: Command::new("/usr/bin/true"),

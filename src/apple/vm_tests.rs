@@ -146,7 +146,9 @@ env = {{ PATH = "{home}/.arsonist-fixture:/usr/bin:/bin:/usr/sbin:/sbin", FIXTUR
 /// Run one boot to its end, draining it once its agent runs if asked to.
 /// Whether the boot succeeded, and the job's own result.
 fn boot(runtime: &mut AppleRuntime, config: &Config, drain: bool) -> (bool, Option<bool>) {
-    let mut boot = runtime.prepare(config, &config.slots[0]).unwrap().unwrap();
+    let Boot::Macos(mut boot) = runtime.prepare(config, &config.slots[0]).unwrap().unwrap() else {
+        panic!("expected macOS boot")
+    };
     // Stand in for the OpenBao agent, which needs OpenBao.
     let image = images::current_image(config, "fixture", crate::registry::Platform::MacosArm64)
         .unwrap()
@@ -253,7 +255,9 @@ fn crabapple_confines_env_fds_and_entitlements() {
     assert!(!denied.status.success());
 
     let mut runtime = AppleRuntime::default();
-    let mut boot = runtime.prepare(&config, &config.slots[0]).unwrap().unwrap();
+    let Boot::Macos(mut boot) = runtime.prepare(&config, &config.slots[0]).unwrap().unwrap() else {
+        panic!("expected macOS boot")
+    };
     let envs: Vec<_> = boot
         .command
         .get_envs()
@@ -312,7 +316,10 @@ fn a_failed_boot_recovers_cleanly() {
     let stale = stale_dir.join("stale-from-crash");
     fs::write(&stale, "leftover").unwrap();
 
-    let mut timed_out = runtime.prepare(&config, &config.slots[0]).unwrap().unwrap();
+    let Boot::Macos(mut timed_out) = runtime.prepare(&config, &config.slots[0]).unwrap().unwrap()
+    else {
+        panic!("expected macOS boot")
+    };
     assert!(!stale.exists());
     // Expire immediately so the test remains deterministic with fast warm snapshots.
     timed_out.deadline = Instant::now();
@@ -329,7 +336,10 @@ fn a_failed_boot_recovers_cleanly() {
     timed_out.dispose().unwrap();
     assert!(!timed_out.dir.exists());
 
-    let mut crashed = runtime.prepare(&config, &config.slots[0]).unwrap().unwrap();
+    let Boot::Macos(mut crashed) = runtime.prepare(&config, &config.slots[0]).unwrap().unwrap()
+    else {
+        panic!("expected macOS boot")
+    };
     crashed.start().unwrap();
     crashed.child.as_mut().unwrap().kill().unwrap();
     let result = loop {

@@ -506,11 +506,17 @@ impl SandboxManager {
             Backend::Crabapple => {
                 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
                 {
+                    let init = if validated.platform.is_linux() {
+                        Some(self.load_linux_init(validated.platform)?)
+                    } else {
+                        None
+                    };
                     crate::apple::sandbox::run(
                         &self.config,
                         &slot_lease,
                         &validated,
                         &volume_leases,
+                        init.as_deref().map(Vec::as_slice),
                         &self.ssh_agents,
                         io,
                         &cancel,

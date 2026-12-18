@@ -39,6 +39,7 @@ use crate::{
 pub(crate) mod cache;
 pub mod guest;
 pub(crate) mod link;
+pub(crate) mod linux;
 pub mod network;
 pub mod protocol;
 pub(crate) mod sandbox;
@@ -65,10 +66,15 @@ impl supervisor::Runtime for AppleRuntime {
     // [spec:ars:req:crabapple.images.clone]
     fn prepare(&mut self, config: &Config, slot: &Slot) -> Result<Option<Boot>> {
         let pool = config.pool(slot);
-        let image = images::current_image(config, &pool.image, config.pool_platform(pool))?;
+        let platform = config.pool_platform(pool);
+        let image = images::current_image(config, &pool.image, platform)?;
         let Some(image) = image else {
             return Ok(None);
         };
+        if platform.is_linux() {
+            return linux::LinuxSlotBoot::prepare(config, slot, &image, &mut self.ssh_agents)
+                .map(|boot| boot.map(|b| Boot::Linux(Box::new(b))));
+        }
         let macos = image
             .meta
             .macos
@@ -168,7 +174,7 @@ impl supervisor::Runtime for AppleRuntime {
                 "booting {} ({mode}) as {hostname}: {}",
                 slot.name, image.meta.image
             );
-            Ok(Boot {
+            Ok(Boot::Macos(Box::new(MacosBoot {
                 slot: slot.name.clone(),
                 dir: dir.clone(),
                 command: user.command(&config.crabapple.executable),
@@ -192,7 +198,7 @@ impl supervisor::Runtime for AppleRuntime {
                 stdio_shutdown: None,
                 stdio_thread: None,
                 snapshot_key: snap.map(|s| (data.clone(), s.key)),
-            })
+            })))
         })();
         if result.is_err() {
             let _ = remove(&dir);
@@ -255,24 +261,34 @@ fn job(
     Ok(bytes)
 }
 
-/// Byte size of the slot's APFS cache disk inside its Crabapple container, if created.
+/// Byte size of the slot's cache disk inside its Crabapple container, if created.
 pub fn cache_disk_bytes(config: &Config, slot: &Slot) -> Option<u64> {
     let user = User::from_uid(Uid::from_raw(config.slot_uid(slot))).ok()??;
+    let file = if config.pool_platform(config.pool(slot)).is_linux() {
+        vm::jail::CACHE
+    } else {
+        cache::DISK
+    };
     let disk = user
         .dir
         .join("Library/Containers")
         .join(crabapple::BUNDLE_ID)
         .join("Data")
-        .join(cache::DISK);
+        .join(file);
     fs::metadata(disk).ok().map(|m| m.len())
 }
 
-/// `arsonist slot reset-cache` for a macOS slot: the next boot makes a new
+/// `arsonist slot reset-cache` for a Crabapple slot: the next boot makes a new
 /// disk, as on Linux.
 // [spec:ars:sem:runtime.slots.cache]
 pub fn reset_cache(config: &Config, slot: &Slot) -> Result<()> {
     let user = SlotUser::for_uid(config.slot_uid(slot), &slot.name)?;
-    let disk = user.data().join(cache::DISK);
+    let file = if config.pool_platform(config.pool(slot)).is_linux() {
+        vm::jail::CACHE
+    } else {
+        cache::DISK
+    };
+    let disk = user.data().join(file);
     match fs::remove_file(&disk) {
         Ok(()) => info!(
             "removed {}; {} starts a new one at its next boot",
@@ -285,7 +301,12 @@ pub fn reset_cache(config: &Config, slot: &Slot) -> Result<()> {
     Ok(())
 }
 
-pub struct Boot {
+pub enum Boot {
+    Macos(Box<MacosBoot>),
+    Linux(Box<linux::LinuxSlotBoot>),
+}
+
+pub struct MacosBoot {
     slot: String,
     dir: PathBuf,
     command: Command,
@@ -312,7 +333,7 @@ pub struct Boot {
     snapshot_key: Option<(PathBuf, String)>,
 }
 
-impl Boot {
+impl MacosBoot {
     /// Ask Crabapple to power the VM off, once.
     fn stop(&mut self) -> Result<()> {
         if self.stopped.is_none()
@@ -447,6 +468,47 @@ fn spawn_slot_log_relay(mut stream: UnixStream, done: Arc<AtomicBool>) -> Result
 }
 
 impl supervisor::Boot for Boot {
+    fn start(&mut self) -> Result<()> {
+        match self {
+            Boot::Macos(boot) => boot.start(),
+            Boot::Linux(boot) => boot.start(),
+        }
+    }
+
+    fn poll(&mut self) -> Result<Option<bool>> {
+        match self {
+            Boot::Macos(boot) => boot.poll(),
+            Boot::Linux(boot) => boot.poll(),
+        }
+    }
+
+    fn drain(&mut self) -> Result<()> {
+        match self {
+            Boot::Macos(boot) => boot.drain(),
+            Boot::Linux(boot) => boot.drain(),
+        }
+    }
+
+    fn force(&mut self) -> Result<()> {
+        match self {
+            Boot::Macos(boot) => boot.force(),
+            Boot::Linux(boot) => boot.force(),
+        }
+    }
+
+    fn dispose(&mut self) -> Result<()> {
+        match self {
+            Boot::Macos(boot) => boot.dispose(),
+            Boot::Linux(boot) => boot.dispose(),
+        }
+    }
+
+    fn poll_interval(&self) -> Option<Duration> {
+        Some(Duration::from_millis(5))
+    }
+}
+
+impl supervisor::Boot for MacosBoot {
     fn start(&mut self) -> Result<()> {
         let worker = self.worker.take().context("boot already started")?;
         let fd = std::os::fd::AsRawFd::as_raw_fd(&worker);
@@ -584,6 +646,10 @@ impl SlotUser {
             )
         })?;
         Ok(Self { user, root })
+    }
+
+    pub(super) fn uid(&self) -> u32 {
+        self.user.uid.as_raw()
     }
 
     fn data(&self) -> PathBuf {

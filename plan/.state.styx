@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-18T23:17:22.085253Z
+last_sync_at 2026-12-18T23:23:03.769181Z
 
 rule_versions (
     {id ars:def:host.config.slot-identity, version 0}
@@ -1094,10 +1094,10 @@ impl_evidence (
         {impl_name main, rule ars:sem:images.versions.export}
     ), rule_versions_seen (
         {id ars:req:images.versions, version 0}
-        {id ars:req:images.versions.kernel, version 0}
+        {id ars:req:images.versions.kernel, version 1}
         {id ars:req:images.versions.refresh, version 0}
         {id ars:req:images.versions.retention, version 0}
-        {id ars:req:images.versions.rootfs, version 1}
+        {id ars:req:images.versions.rootfs, version 2}
         {id ars:sem:images.versions.environment, version 0}
         {id ars:sem:images.versions.export, version 0}
     )}
@@ -1157,6 +1157,13 @@ impl_evidence (
     ), rule_versions_seen (
         {id ars:def:macos-linux.platform.matrix, version 0}
         {id ars:req:macos-linux.platform.validation, version 0}
+    )}
+    {id macos-linux.runtime, covered_rules (
+        ars:req:macos-linux.runtime.boot
+    ), covered_claims (
+        {impl_name main, rule ars:req:macos-linux.runtime.boot}
+    ), rule_versions_seen (
+        {id ars:req:macos-linux.runtime.boot, version 0}
     )}
     {id networks.cli, covered_rules (
         ars:req:mesh.check

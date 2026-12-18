@@ -191,15 +191,24 @@ fn build_uplink(
 
 // [spec:ars:req:sandbox.run]
 // [spec:ars:req:crabapple.snapshot]
+// [spec:ars:req:macos-linux.runtime.boot]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     config: &Config,
     slot: &SlotLease,
     validated: &ValidatedRun,
     volumes: &[(VolumeLease, String)],
+    init: Option<&[u8]>,
     ssh_agents: &Mutex<crate::slot::SshAgents>,
     mut io: RunIo,
     cancel: &CancelToken,
 ) -> Result<RunOutcome> {
+    if validated.platform.is_linux() {
+        let init = init.context("missing arm64 arsonist-init for Linux sandbox on Crabapple")?;
+        return super::linux::run_sandbox(
+            config, slot, validated, volumes, init, ssh_agents, io, cancel,
+        );
+    }
     let image = validated.image_version()?.clone();
     let macos = image
         .meta
