@@ -24,10 +24,11 @@ const BUFFER: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Where a flow's bytes go on the host. Both are nonblocking; the TCP one
-/// may still be connecting.
+/// may still be connecting. `Probe` only verifies the TCP handshake.
 pub(super) enum Upstream {
     Tcp(TcpStream),
     Unix(UnixStream),
+    Probe,
 }
 
 impl Upstream {
@@ -35,6 +36,7 @@ impl Upstream {
         match self {
             Self::Tcp(stream) => stream.read(bytes),
             Self::Unix(stream) => stream.read(bytes),
+            Self::Probe => Err(io::Error::from(io::ErrorKind::WouldBlock)),
         }
     }
 
@@ -42,6 +44,7 @@ impl Upstream {
         match self {
             Self::Tcp(stream) => stream.write(bytes),
             Self::Unix(stream) => stream.write(bytes),
+            Self::Probe => Ok(bytes.len()),
         }
     }
 
@@ -49,6 +52,7 @@ impl Upstream {
         match self {
             Self::Tcp(stream) => stream.shutdown(Shutdown::Write),
             Self::Unix(stream) => stream.shutdown(Shutdown::Write),
+            Self::Probe => Ok(()),
         }
     }
 
@@ -70,17 +74,16 @@ impl Upstream {
 #[derive(Default)]
 pub(super) struct Flows {
     flows: Vec<Flow>,
-    #[cfg(test)]
     limit: Option<usize>,
 }
 
 impl Flows {
+    pub(super) fn set_limit(&mut self, limit: usize) {
+        self.limit = Some(limit);
+    }
+
     fn limit(&self) -> usize {
-        #[cfg(test)]
-        if let Some(limit) = self.limit {
-            return limit;
-        }
-        MAX_FLOWS
+        self.limit.unwrap_or(MAX_FLOWS)
     }
 }
 

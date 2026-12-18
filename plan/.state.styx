@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-18T23:23:03.769181Z
+last_sync_at 2026-12-18T23:29:25.852829Z
 
 rule_versions (
     {id ars:def:host.config.slot-identity, version 0}
@@ -1164,6 +1164,16 @@ impl_evidence (
         {impl_name main, rule ars:req:macos-linux.runtime.boot}
     ), rule_versions_seen (
         {id ars:req:macos-linux.runtime.boot, version 0}
+    )}
+    {id macos-linux.stack-router, covered_rules (
+        ars:req:macos-linux.stack-router.policy
+        ars:req:macos-linux.stack-router.publish
+    ), covered_claims (
+        {impl_name main, rule ars:req:macos-linux.stack-router.policy}
+        {impl_name main, rule ars:req:macos-linux.stack-router.publish}
+    ), rule_versions_seen (
+        {id ars:req:macos-linux.stack-router.policy, version 0}
+        {id ars:req:macos-linux.stack-router.publish, version 0}
     )}
     {id networks.cli, covered_rules (
         ars:req:mesh.check

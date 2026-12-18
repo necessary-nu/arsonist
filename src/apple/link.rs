@@ -77,6 +77,13 @@ enum Control {
     Taken,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProbeStatus {
+    Pending,
+    Connected,
+    Failed,
+}
+
 impl Link {
     /// The link, and the socket to give Crabapple for the guest's NIC.
     pub fn new(
@@ -132,6 +139,130 @@ impl Link {
             },
             worker,
         ))
+    }
+
+    /// Reconfigure this link for a Linux stack unit: disable macOS guest
+    /// control-port redialing and raise the concurrent TCP flow limit.
+    // [spec:ars:req:macos-linux.stack-router.policy]
+    pub(crate) fn configure_stack(&mut self, max_flows: usize) {
+        self.control = Control::Taken;
+        self.flows.set_limit(max_flows);
+    }
+
+    pub(crate) fn address(&self) -> &SlotAddress {
+        &self.address
+    }
+
+    pub(crate) fn guest_mac(&self) -> EthernetAddress {
+        self.guest_mac
+    }
+
+    pub(crate) fn host_mac(&self) -> EthernetAddress {
+        self.host_mac
+    }
+
+    pub(crate) fn recv_raw(&mut self, buffer: &mut [u8]) -> Result<Option<usize>> {
+        if self.device.outgoing.len() >= device::BURST {
+            return Ok(None);
+        }
+        match self.endpoint.recv(buffer) {
+            Ok(length) => Ok(Some(length)),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(error) => Err(error).context("receiving guest Ethernet"),
+        }
+    }
+
+    pub(crate) fn enqueue_outgoing(&mut self, frame: Vec<u8>) {
+        if self.device.outgoing.len() < device::BURST * 4 {
+            self.device.outgoing.push_back(frame);
+        }
+    }
+
+    pub(crate) fn accept_local(&mut self, frame: &[u8]) {
+        self.accept(frame);
+        let now = StackInstant::from_millis(self.clock.elapsed().as_millis() as i64);
+        self.interface
+            .poll(now, &mut self.device, &mut self.sockets);
+    }
+
+    pub(crate) fn dial_tcp_stream(
+        &mut self,
+        guest_port: u16,
+        stream: TcpStream,
+    ) -> Result<SocketHandle> {
+        stream.set_nonblocking(true)?;
+        self.dial(guest_port, flows::Upstream::Tcp(stream))
+    }
+
+    pub(crate) fn dial_unix_stream(
+        &mut self,
+        guest_port: u16,
+        stream: UnixStream,
+    ) -> Result<SocketHandle> {
+        stream.set_nonblocking(true)?;
+        self.dial(guest_port, flows::Upstream::Unix(stream))
+    }
+
+    pub(crate) fn dial_probe(&mut self, guest_port: u16) -> Result<SocketHandle> {
+        self.dial(guest_port, flows::Upstream::Probe)
+    }
+
+    pub(crate) fn probe_status(&self, handle: SocketHandle) -> ProbeStatus {
+        if !self.flows.contains(handle) {
+            return ProbeStatus::Failed;
+        }
+        match self.sockets.get::<tcp::Socket>(handle).state() {
+            tcp::State::Established => ProbeStatus::Connected,
+            tcp::State::SynSent | tcp::State::SynReceived => ProbeStatus::Pending,
+            _ => ProbeStatus::Failed,
+        }
+    }
+
+    pub(crate) fn abort_flow(&mut self, handle: SocketHandle) {
+        self.flows.abort(handle, &mut self.sockets);
+    }
+
+    pub(crate) fn poll_without_recv(&mut self) -> Result<bool> {
+        if let Some(uplink) = &mut self.uplink
+            && self.refreshed.elapsed() >= REFRESH
+        {
+            uplink.refresh()?;
+            self.refreshed = Instant::now();
+        }
+        let now = StackInstant::from_millis(self.clock.elapsed().as_millis() as i64);
+        let mut moved = false;
+        self.flows.poll(&mut self.sockets);
+        self.interface
+            .poll(now, &mut self.device, &mut self.sockets);
+        let mut buffer = [0; 4096];
+        self.answer_dhcp(&mut buffer)?;
+        self.interface
+            .poll(now, &mut self.device, &mut self.sockets);
+        if let Some(uplink) = &self.uplink {
+            self.datagrams.poll(
+                &self.address,
+                self.guest_mac,
+                self.host_mac,
+                &mut self.device.outgoing,
+                |destination| uplink.allows(destination),
+            );
+        }
+        while let Some(frame) = self.device.outgoing.front() {
+            match self.endpoint.send(frame) {
+                Ok(written) => ensure!(written == frame.len(), "partial guest Ethernet datagram"),
+                // Darwin says ENOBUFS when the peer's receive queue is full.
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock
+                        || error.raw_os_error() == Some(libc::ENOBUFS) =>
+                {
+                    break;
+                }
+                Err(error) => return Err(error).context("sending guest Ethernet"),
+            }
+            self.device.outgoing.pop_front();
+            moved = true;
+        }
+        Ok(moved)
     }
 
     /// The guest's control connection, once it has answered.

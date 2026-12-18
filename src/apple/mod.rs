@@ -44,6 +44,7 @@ pub mod network;
 pub mod protocol;
 pub(crate) mod sandbox;
 pub mod snapshot;
+pub mod stack_router;
 
 use protocol::{Job, ToGuest, ToHost};
 
