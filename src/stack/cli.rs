@@ -15,10 +15,8 @@ use crate::config::Config;
 
 #[derive(Debug, Subcommand)]
 pub enum StackCommand {
-    /// Register a stack file's stack, convert its images, write its systemd
-    /// units and start them: every unit that does not run, and every
-    /// service whose definition changed.
-    #[cfg(target_os = "linux")]
+    /// Register a stack file's stack, convert its images, and start its units.
+    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
     Up {
         #[arg(short, long, default_value = DEFAULT_STACK_FILE)]
         file: PathBuf,
@@ -30,9 +28,9 @@ pub enum StackCommand {
         /// registered.
         units: Vec<String>,
     },
-    /// Stop a stack's units and remove them, its addresses, firewall rules
+    /// Stop a stack's units and remove them, its addresses, network rules
     /// and registration.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
     Down {
         stack: String,
         /// Delete the stack's volumes too.
@@ -40,35 +38,35 @@ pub enum StackCommand {
         volumes: bool,
     },
     /// List the registered stacks.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
     Ls,
     /// Each unit's kind, state, readiness, address, published ports and
     /// image.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
     Ps { stack: Option<String> },
     /// Show or follow a stack's logs, or one unit's.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
     Logs {
         stack: String,
         unit: Option<String>,
         #[arg(short, long)]
         follow: bool,
-        /// As journalctl takes it, e.g. "-1h" or "today".
+        /// As journalctl takes it, e.g. "-1h" or "today" (Linux only).
         #[arg(long, allow_hyphen_values = true)]
         since: Option<String>,
     },
     /// Start a stack's units, or the units named.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
     Start { stack: String, units: Vec<String> },
     /// Stop a stack's units, or the units named, each before the units it
     /// starts after.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
     Stop { stack: String, units: Vec<String> },
     /// Stop and start a stack's units, or the units named.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
     Restart { stack: String, units: Vec<String> },
     /// Convert a stack file's images without registering it.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
     Pull {
         #[arg(short, long, default_value = DEFAULT_STACK_FILE)]
         file: PathBuf,
@@ -97,6 +95,10 @@ pub enum StackCommand {
         /// <stack>:<unit>
         unit: String,
     },
+    /// Run the single-process macOS stack supervisor embedding the userspace
+    /// stack router until SIGTERM.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    RunSupervisor,
 }
 
 #[derive(Debug, Subcommand)]
@@ -161,7 +163,7 @@ pub enum StackVolumeCommand {
 impl StackCommand {
     /// Whether it prints a listing, which may be piped into `head`.
     pub fn lists(&self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
         if matches!(self, StackCommand::Ls | StackCommand::Ps { .. }) {
             return true;
         }
@@ -180,16 +182,29 @@ pub fn run(config_path: &Path, command: StackCommand) -> Result<ExitCode> {
     let act = |stack: &str, units: &[String], act| ops::act(config_path, stack, units, act);
     match command {
         // [spec:ars:req:stack.cli.up]
+        // [spec:ars:req:macos-linux.stacks.supervisor]
         #[cfg(target_os = "linux")]
         StackCommand::Up { file, wait, units } => ops::up(config_path, &file, wait, &units),
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        StackCommand::Up { file, wait, units } => {
+            crate::apple::stacks::up(config_path, &file, wait, &units)
+        }
         // [spec:ars:req:stack.cli.down]
         #[cfg(target_os = "linux")]
         StackCommand::Down { stack, volumes } => ops::down(config_path, &stack, volumes),
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        StackCommand::Down { stack, volumes } => {
+            crate::apple::stacks::down(config_path, &stack, volumes)
+        }
         // [spec:ars:req:stack.cli.ops]
         #[cfg(target_os = "linux")]
         StackCommand::Ls => ops::ls(config_path),
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        StackCommand::Ls => crate::apple::stacks::ls(config_path),
         #[cfg(target_os = "linux")]
         StackCommand::Ps { stack } => ops::ps(config_path, stack.as_deref()),
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        StackCommand::Ps { stack } => crate::apple::stacks::ps(config_path, stack.as_deref()),
         #[cfg(target_os = "linux")]
         StackCommand::Logs {
             stack,
@@ -197,14 +212,44 @@ pub fn run(config_path: &Path, command: StackCommand) -> Result<ExitCode> {
             follow,
             since,
         } => ops::logs(&stack, unit.as_deref(), follow, since.as_deref()),
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        StackCommand::Logs {
+            stack,
+            unit,
+            follow,
+            since: _,
+        } => crate::apple::stacks::logs(config_path, &stack, unit.as_deref(), follow),
         #[cfg(target_os = "linux")]
         StackCommand::Start { stack, units } => act(&stack, &units, Act::Start),
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        StackCommand::Start { stack, units } => crate::apple::stacks::act(
+            config_path,
+            &stack,
+            &units,
+            crate::apple::stacks::UnitAction::Start,
+        ),
         #[cfg(target_os = "linux")]
         StackCommand::Stop { stack, units } => act(&stack, &units, Act::Stop),
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        StackCommand::Stop { stack, units } => crate::apple::stacks::act(
+            config_path,
+            &stack,
+            &units,
+            crate::apple::stacks::UnitAction::Stop,
+        ),
         #[cfg(target_os = "linux")]
         StackCommand::Restart { stack, units } => act(&stack, &units, Act::Restart),
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        StackCommand::Restart { stack, units } => crate::apple::stacks::act(
+            config_path,
+            &stack,
+            &units,
+            crate::apple::stacks::UnitAction::Restart,
+        ),
         #[cfg(target_os = "linux")]
         StackCommand::Pull { file } => ops::pull(config_path, &file),
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        StackCommand::Pull { file } => crate::apple::stacks::pull(config_path, &file),
         StackCommand::Config { file } => {
             print!("{}", toml::to_string(&Stack::load(&file)?)?);
             Ok(())
@@ -238,6 +283,9 @@ pub fn run(config_path: &Path, command: StackCommand) -> Result<ExitCode> {
             let code = super::supervisor::run(config_path, &unit)?;
             return Ok(ExitCode::from(code));
         }
+        // [spec:ars:req:macos-linux.stacks.supervisor]
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        StackCommand::RunSupervisor => crate::apple::stacks::run_supervisor(config_path),
     }
     .map(|()| ExitCode::SUCCESS)
 }

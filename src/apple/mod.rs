@@ -45,6 +45,7 @@ pub mod protocol;
 pub(crate) mod sandbox;
 pub mod snapshot;
 pub mod stack_router;
+pub mod stacks;
 
 use protocol::{Job, ToGuest, ToHost};
 
@@ -647,6 +648,16 @@ impl SlotUser {
             )
         })?;
         Ok(Self { user, root })
+    }
+
+    pub(super) fn current_user() -> Result<Self> {
+        let uid = nix::unistd::geteuid();
+        let user = User::from_uid(uid)?
+            .with_context(|| format!("current uid {} has no user account", uid.as_raw()))?;
+        Ok(Self {
+            user,
+            root: uid.is_root(),
+        })
     }
 
     pub(super) fn uid(&self) -> u32 {

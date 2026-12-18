@@ -191,21 +191,24 @@ fn stage_readonly_file(from: &Path, to: &Path, user: &SlotUser) -> Result<()> {
     Ok(())
 }
 
-/// Copy `hvc0` console output through `console::Lines` into `log::write_guest_line`
+/// Copy `hvc0` console output through `console::Lines` into `on_line`
 /// so guests cannot inject NULs, unbounded lines, or log prefixes.
 // [spec:ars:req:macos-linux.runtime.boot]
-pub(crate) fn spawn_console_log_relay(mut console_rx: File) -> JoinHandle<()> {
+pub(crate) fn spawn_console_sink(
+    mut console_rx: File,
+    mut on_line: impl FnMut(&str) + Send + 'static,
+) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut lines = console::Lines::new(b"");
         let mut chunk = vec![0u8; 4096];
         let mut out = Vec::new();
-        let emit = |buf: &mut Vec<u8>| {
+        let mut emit = |buf: &mut Vec<u8>| {
             if buf.is_empty() {
                 return;
             }
             let text = String::from_utf8_lossy(buf);
             for line in text.lines() {
-                log::write_guest_line(false, line);
+                on_line(line);
             }
             buf.clear();
         };
@@ -226,6 +229,7 @@ pub(crate) fn spawn_console_log_relay(mut console_rx: File) -> JoinHandle<()> {
 }
 
 pub(crate) type ByteCallback = Box<dyn FnMut(&[u8]) + Send>;
+pub(crate) type LineCallback = Box<dyn FnMut(bool, &str) + Send>;
 
 pub(crate) enum StdioHandler {
     Sandbox {
@@ -235,6 +239,7 @@ pub(crate) enum StdioHandler {
         on_stderr: ByteCallback,
     },
     SlotLog,
+    LineSink(LineCallback),
 }
 
 pub(crate) struct VsockRelayConfig {
@@ -482,6 +487,42 @@ fn run_stdio_connection(
             flush_lines(&mut out_buf, false, true);
             flush_lines(&mut err_buf, true, true);
         }
+        StdioHandler::LineSink(mut on_line) => {
+            let _ = write_frame(&mut writer, &StdioFrame::StdinEof);
+            let mut out_lines = console::Lines::new(b"");
+            let mut err_lines = console::Lines::new(b"");
+            let mut buf = Vec::new();
+            let mut emit = |is_err: bool, data: &mut Vec<u8>| {
+                if !data.is_empty() {
+                    let text = String::from_utf8_lossy(data);
+                    for line in text.lines() {
+                        on_line(is_err, line);
+                    }
+                    data.clear();
+                }
+            };
+            while let Ok(Some(frame)) = read_frame(&mut reader) {
+                match frame {
+                    StdioFrame::Stdout(bytes) => {
+                        out_lines.push(&bytes, &mut buf);
+                        emit(false, &mut buf);
+                    }
+                    StdioFrame::Stderr(bytes) => {
+                        err_lines.push(&bytes, &mut buf);
+                        emit(true, &mut buf);
+                    }
+                    StdioFrame::Exit(code) => {
+                        *exit_code.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
+                        break;
+                    }
+                    StdioFrame::Stdin(_) | StdioFrame::StdinEof => {}
+                }
+            }
+            out_lines.finish(&mut buf);
+            emit(false, &mut buf);
+            err_lines.finish(&mut buf);
+            emit(true, &mut buf);
+        }
     }
     stdio_done.store(true, Ordering::Release);
 }
@@ -528,13 +569,13 @@ fn relay_bidirectional_files(mut a_rx: File, mut b_rx: File, active: &Mutex<Vec<
     let _ = a_to_b.join();
 }
 
-struct StagedLinuxBoot {
-    config_path: PathBuf,
-    initrd_path: PathBuf,
+pub(crate) struct StagedLinuxBoot {
+    pub(crate) config_path: PathBuf,
+    pub(crate) initrd_path: PathBuf,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn stage_linux_boot(
+pub(crate) fn stage_linux_boot(
     dir: &Path,
     user: &SlotUser,
     config: &Config,
@@ -606,7 +647,11 @@ fn stage_linux_boot(
     })
 }
 
-fn collect_vsock_ports(ssh_agent: bool, bridge_count: usize, include_ready: bool) -> Vec<u32> {
+pub(crate) fn collect_vsock_ports(
+    ssh_agent: bool,
+    bridge_count: usize,
+    include_ready: bool,
+) -> Vec<u32> {
     let mut ports = vec![STDIO_VSOCK_PORT];
     if include_ready {
         ports.push(READY_VSOCK_PORT);
@@ -1227,7 +1272,9 @@ impl LinuxSlotBoot {
             &self.config_path,
             Some(worker),
         )?;
-        self.console_thread = Some(spawn_console_log_relay(spawned.console_rx));
+        self.console_thread = Some(spawn_console_sink(spawned.console_rx, |line| {
+            log::write_guest_line(false, line);
+        }));
         let ssh_agent_socket = self.ssh_agent.as_ref().map(|(_, s)| s.clone());
         let relay = VsockRelay::spawn(
             spawned.vsock_ctrl,
