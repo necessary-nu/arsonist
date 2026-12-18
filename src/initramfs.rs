@@ -449,6 +449,7 @@ mod tests {
                 arsonist: "0".into(),
             },
             unit: None,
+            power_off: false,
         }
     }
 

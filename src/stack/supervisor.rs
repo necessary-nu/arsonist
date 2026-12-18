@@ -650,7 +650,10 @@ pub fn run(config_path: &Path, target: &str) -> Result<u8> {
     config.stacks()?;
     // Before any thread starts, so that every thread leaves these to it.
     let signals = Signals::listen(true)?;
-    let init = elf::load_init(config.linux_init_path())?;
+    let init = elf::load_init(
+        config.linux_init_path(),
+        crate::registry::Platform::LinuxAmd64,
+    )?;
     let Some(pinned) = wait_to_boot(&config, &signals, &mut HostSystemctl, &stack, &unit)? else {
         info!("{target}: stopped before it booted");
         return Ok(0);

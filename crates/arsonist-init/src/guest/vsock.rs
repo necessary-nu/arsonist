@@ -4,7 +4,7 @@
 //! and end with the VM.
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
@@ -13,10 +13,15 @@ use std::path::Path;
 use std::thread;
 
 use anyhow::{Context, Result};
-use arsonist_boot::{BRIDGE_VSOCK_BASE, GuestEndpoint, SSH_AGENT_PORT, SSH_AUTH_SOCK};
-use nix::sys::socket::{
-    AddressFamily, Shutdown, SockFlag, SockType, VsockAddr, connect, shutdown, socket,
+use arsonist_boot::{
+    BRIDGE_VSOCK_BASE, DRAIN_ACK, DRAIN_VSOCK_PORT, GuestEndpoint, SSH_AGENT_PORT, SSH_AUTH_SOCK,
 };
+use nix::sys::signal::{Signal, kill};
+use nix::sys::socket::{
+    AddressFamily, Backlog, Shutdown, SockFlag, SockType, VsockAddr, accept4, bind, connect,
+    listen, shutdown, socket,
+};
+use nix::unistd::Pid;
 
 use crate::warn;
 
@@ -39,6 +44,45 @@ pub(super) fn bridge_ssh_agent() -> Result<()> {
                     });
                 }
                 Err(e) => warn!("ssh agent: {e}"),
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Listen on [`DRAIN_VSOCK_PORT`] and deliver `SIGTERM` to PID 1 on each
+/// host connection so VMMs without x86 Ctrl-Alt-Del trigger the same
+/// single-SIGTERM drain path.
+// [spec:ars:req:macos-linux.guest-init.vsock-drain]
+pub(super) fn start_vsock_drain() -> Result<()> {
+    let listener = socket(
+        AddressFamily::Vsock,
+        SockType::Stream,
+        SockFlag::SOCK_CLOEXEC,
+        None,
+    )
+    .context("creating vsock drain socket")?;
+    bind(
+        listener.as_raw_fd(),
+        &VsockAddr::new(libc::VMADDR_CID_ANY, DRAIN_VSOCK_PORT),
+    )
+    .with_context(|| format!("binding vsock drain port {DRAIN_VSOCK_PORT}"))?;
+    listen(&listener, Backlog::new(4).expect("valid backlog"))
+        .context("listening on vsock drain port")?;
+    thread::spawn(move || {
+        loop {
+            match accept4(&listener, SockFlag::SOCK_CLOEXEC) {
+                Ok(fd) => {
+                    let mut conn = File::from(fd);
+                    let _ = conn.write_all(DRAIN_ACK);
+                    drop(conn);
+                    let _ = kill(Pid::this(), Signal::SIGTERM);
+                }
+                Err(nix::errno::Errno::EINTR) => continue,
+                Err(e) => {
+                    warn!("vsock drain accept: {e}");
+                    break;
+                }
             }
         }
     });

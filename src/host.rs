@@ -91,7 +91,7 @@ pub fn setup(config_path: &Path, init: Option<&Path>) -> Result<()> {
         firecracker::install(Path::new(BIN_DIR))?;
         install_init(init)?;
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     if let Some(init) = init {
         warn!(
             "ignoring --init {}: only Linux guests boot it",
@@ -99,7 +99,12 @@ pub fn setup(config_path: &Path, init: Option<&Path>) -> Result<()> {
         );
     }
     #[cfg(target_os = "macos")]
-    crate::backend::Backend::Crabapple.check_host()?;
+    {
+        crate::backend::Backend::Crabapple.check_host()?;
+        if init.is_some() || elf::BUILT_WITH_INIT.is_some() {
+            install_init(init)?;
+        }
+    }
     #[cfg(target_os = "windows")]
     crate::backend::Backend::WindowsContainer.check_host()?;
 
@@ -149,14 +154,15 @@ pub fn setup(config_path: &Path, init: Option<&Path>) -> Result<()> {
 
 /// Put the guests' init beside this executable: `from`, else the one this
 /// build carries. A build that carries none only checks the one there.
-#[cfg(target_os = "linux")]
+// [spec:ars:req:macos-linux.guest-init.aarch64-bundle]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn install_init(from: Option<&Path>) -> Result<()> {
     let dest = elf::init_path(None)?;
     let init = match (from, elf::BUILT_WITH_INIT) {
         (Some(from), _) => fs::read(from).with_context(|| format!("reading {}", from.display()))?,
         (None, Some(init)) => init.to_vec(),
         (None, None) => {
-            match elf::load_init(Some(&dest)) {
+            match elf::load_init(Some(&dest), elf::default_linux_platform()) {
                 Ok(_) => info!("guest init {}", elf::describe_init(&dest)),
                 Err(e) => warn!(
                     "{e:#}; this arsonist was built without an init to install, \
@@ -166,7 +172,7 @@ fn install_init(from: Option<&Path>) -> Result<()> {
             return Ok(());
         }
     };
-    let installed = elf::install_init(&init, &dest)
+    let installed = elf::install_init(&init, &dest, elf::default_linux_platform())
         .with_context(|| format!("installing the guest init at {}", dest.display()))?;
     let verb = if installed { "installed" } else { "kept" };
     info!("{verb} guest init {}", elf::describe_init(&dest));

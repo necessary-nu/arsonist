@@ -40,11 +40,19 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal
+      - run: rustup toolchain install stable --profile minimal --target aarch64-unknown-linux-musl
       - run: cargo test --workspace --locked
-      - run: cargo build --workspace --release --locked
+      - run: cargo build --release --locked --target aarch64-unknown-linux-musl -p arsonist-init
+        env:
+          RUSTFLAGS: -C linker=rust-lld -C linker-flavor=ld.lld
       - run: |
           mkdir -p dist
+          cp target/aarch64-unknown-linux-musl/release/arsonist-init dist/arsonist-init-aarch64-linux
+          (cd dist && shasum -a 256 arsonist-init-aarch64-linux > arsonist-init-aarch64-linux.sha256)
+      - run: cargo build --workspace --release --locked
+        env:
+          ARSONIST_INIT: ${{ github.workspace }}/dist/arsonist-init-aarch64-linux
+      - run: |
           for bin in arsonist bao-ssh-agent; do
             cp "target/release/$bin" "dist/$bin-aarch64-darwin"
             (cd dist && shasum -a 256 "$bin-aarch64-darwin" > "$bin-aarch64-darwin.sha256")

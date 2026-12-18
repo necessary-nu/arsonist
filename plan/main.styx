@@ -5575,6 +5575,14 @@ children (
                     main ([spec:ars:req:macos-linux.guest-init.poweroff] [spec:ars:req:macos-linux.guest-init.vsock-drain] [spec:ars:req:macos-linux.guest-init.aarch64-bundle])
                 }
                 deps (macos-linux.spec)
+                log (
+                    {
+                        at 2026-12-18T22:48:57.972305Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

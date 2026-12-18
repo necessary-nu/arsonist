@@ -405,12 +405,12 @@ impl SandboxManager {
     }
 
     #[cfg(unix)]
-    fn load_linux_init(&self) -> Result<Arc<Vec<u8>>> {
+    fn load_linux_init(&self, platform: crate::registry::Platform) -> Result<Arc<Vec<u8>>> {
         let mut guard = self.linux_init.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(init) = guard.as_ref() {
             return Ok(init.clone());
         }
-        let init = Arc::new(elf::load_init(self.linux_init_path.as_deref())?);
+        let init = Arc::new(elf::load_init(self.linux_init_path.as_deref(), platform)?);
         *guard = Some(init.clone());
         Ok(init)
     }
@@ -526,7 +526,7 @@ impl SandboxManager {
                 #[cfg(unix)]
                 {
                     Backend::Firecracker.check_host()?;
-                    let init = self.load_linux_init()?;
+                    let init = self.load_linux_init(validated.platform)?;
                     run_firecracker(
                         &self.config,
                         &slot_lease,
@@ -781,6 +781,7 @@ fn run_firecracker(
             arsonist: env!("CARGO_PKG_VERSION").into(),
         },
         unit: None,
+        power_off: false,
     };
 
     // The initramfs holds the run's environment and files: the run's UID
@@ -1230,7 +1231,9 @@ memory = "2G"
         let mgr = SandboxManager::new(cfg)
             .unwrap()
             .with_linux_init(&init_path);
-        let loaded = mgr.load_linux_init().unwrap();
+        let loaded = mgr
+            .load_linux_init(crate::elf::default_linux_platform())
+            .unwrap();
         assert_eq!(&*loaded, &elf);
 
         let parsed = Config::parse(
@@ -1258,7 +1261,12 @@ memory = "1G"
             Some(init_path.as_path())
         );
         let mgr2 = SandboxManager::new(Arc::new(parsed)).unwrap();
-        assert_eq!(&*mgr2.load_linux_init().unwrap(), &elf);
+        assert_eq!(
+            &*mgr2
+                .load_linux_init(crate::elf::default_linux_platform())
+                .unwrap(),
+            &elf
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

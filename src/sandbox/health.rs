@@ -102,7 +102,11 @@ pub fn kernel_status(config: &Config, problems: &mut Vec<Problem>) -> KernelStat
 
 /// The guest init a Linux run would boot, checked as a boot checks it.
 // [spec:ars:req:sandbox.daemon.readiness]
-pub fn init_status(configured: Option<&Path>, problems: &mut Vec<Problem>) -> InitStatus {
+pub fn init_status(
+    configured: Option<&Path>,
+    platform: crate::registry::Platform,
+    problems: &mut Vec<Problem>,
+) -> InitStatus {
     let mut status = InitStatus {
         path: String::new(),
         sha256: None,
@@ -121,7 +125,7 @@ pub fn init_status(configured: Option<&Path>, problems: &mut Vec<Problem>) -> In
         Ok(init) => {
             status.sha256 = Some(sha256_hex(&init));
             status.boot_protocol = boot_protocol_of(&init);
-            if let Err(e) = elf::check_init(&init) {
+            if let Err(e) = elf::check_init(&init, platform) {
                 let msg = format!("{}, unusable: {e:#}", path.display());
                 problems.push(problem("init", msg));
             }
@@ -150,7 +154,11 @@ impl SandboxManager {
         };
         if config.sandbox_platform().is_linux() {
             backend.kernel = Some(kernel_status(config, &mut problems));
-            backend.init = Some(init_status(self.linux_init_path(), &mut problems));
+            backend.init = Some(init_status(
+                self.linux_init_path(),
+                config.sandbox_platform(),
+                &mut problems,
+            ));
         }
         if self.slots_in_use() >= sandbox.max_concurrent as usize {
             let msg = format!("all {} sandbox slots are busy", sandbox.max_concurrent);
@@ -226,14 +234,22 @@ mod tests {
             (None, BOOT_PROTOCOL_VERSION)
         );
 
-        fs::write(&init, elf::test_elf(1, Some(BOOT_PROTOCOL_VERSION))).unwrap();
+        fs::write(
+            &init,
+            elf::test_elf_for(1, Some(BOOT_PROTOCOL_VERSION), elf::EM_X86_64),
+        )
+        .unwrap();
         let health = manager.health_in(&Scope::All);
         assert!(!checks(&health).contains(&"init"), "{:?}", health.problems);
         let init_status = health.backend.unwrap().init.unwrap();
         assert_eq!(init_status.boot_protocol, Some(BOOT_PROTOCOL_VERSION));
         assert_eq!(init_status.sha256.unwrap().len(), 64);
 
-        fs::write(&init, elf::test_elf(1, Some(BOOT_PROTOCOL_VERSION + 1))).unwrap();
+        fs::write(
+            &init,
+            elf::test_elf_for(1, Some(BOOT_PROTOCOL_VERSION + 1), elf::EM_X86_64),
+        )
+        .unwrap();
         let health = manager.health_in(&Scope::All);
         assert!(checks(&health).contains(&"init"), "{:?}", health.problems);
         fs::remove_dir_all(dir).unwrap();

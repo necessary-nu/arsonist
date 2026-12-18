@@ -41,10 +41,22 @@ pub struct GuestConfig {
     /// Set only for a stack unit, which init then runs as one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<UnitGuest>,
+    /// Terminate the VM with `RB_POWER_OFF` instead of `RB_AUTOBOOT` and
+    /// listen on [`DRAIN_VSOCK_PORT`](crate::DRAIN_VSOCK_PORT) for graceful
+    /// drain requests (needed on VMMs such as Apple Virtualization.framework
+    /// where reboot restarts the VM and x86 i8042 Ctrl-Alt-Del does not exist).
+    // [spec:ars:req:macos-linux.guest-init.poweroff]
+    // [spec:ars:req:macos-linux.guest-init.vsock-drain]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub power_off: bool,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Which stack unit a boot is, and the names that resolve in it.
@@ -263,5 +275,61 @@ mod tests {
         assert!(
             serde_json::from_str::<GuestEndpoint>(r#"{"kind":"tcp","port":1,"host":"x"}"#).is_err()
         );
+    }
+
+    // [spec:ars:req:macos-linux.guest-init.poweroff/test]
+    // [spec:ars:req:macos-linux.guest-init.vsock-drain/test]
+    #[test]
+    fn power_off_defaults_false_and_round_trips() -> Result<(), String> {
+        struct Observed {
+            default_power_off: bool,
+            default_omits_key: bool,
+            enabled_power_off: bool,
+            enabled_has_key: bool,
+            drain_port: u32,
+            drain_ack: &'static [u8],
+        }
+        fn produce() -> Observed {
+            let json = r#"{"hostname":"h","dns":[],"env":[],"agent":["a"],"cache_paths":[],"files":[],"discard":false,"ssh_agent":false,"info":{"slot":"s","host":"h","image":"i","kernel":"k","arsonist":"0"}}"#;
+            let default_cfg: GuestConfig = serde_json::from_str(json).unwrap();
+            let default_json = serde_json::to_string(&default_cfg).unwrap();
+            let mut enabled = default_cfg.clone();
+            enabled.power_off = true;
+            let enabled_json = serde_json::to_string(&enabled).unwrap();
+            let reparsed: GuestConfig = serde_json::from_str(&enabled_json).unwrap();
+            Observed {
+                default_power_off: default_cfg.power_off,
+                default_omits_key: !default_json.contains(r#""power_off""#),
+                enabled_power_off: reparsed.power_off,
+                enabled_has_key: enabled_json.contains(r#""power_off":true"#),
+                drain_port: crate::DRAIN_VSOCK_PORT,
+                drain_ack: crate::DRAIN_ACK,
+            }
+        }
+        fn check(
+            Observed {
+                default_power_off,
+                default_omits_key,
+                enabled_power_off,
+                enabled_has_key,
+                drain_port,
+                drain_ack,
+            }: Observed,
+        ) -> Result<(), String> {
+            if default_power_off {
+                return Err("default power_off must be false".into());
+            }
+            if !default_omits_key {
+                return Err("default serialization must omit power_off".into());
+            }
+            if !enabled_power_off || !enabled_has_key {
+                return Err("enabled power_off did not round-trip".into());
+            }
+            if drain_port != 1020 || drain_ack != b"ok\n" {
+                return Err(format!("unexpected drain port/ack: {drain_port}"));
+            }
+            Ok(())
+        }
+        check(produce())
     }
 }

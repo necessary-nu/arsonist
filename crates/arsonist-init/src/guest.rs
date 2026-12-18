@@ -42,7 +42,7 @@ use crate::signals::{self, Signals};
 use crate::user::{GuestIdentity, resolve_user};
 use crate::{info, warn};
 use unstarted::{OnFailure, program_to_run, start, unstarted_status};
-use vsock::{bridge_ssh_agent, connect_vsock, start_vsock_bridges};
+use vsock::{bridge_ssh_agent, connect_vsock, start_vsock_bridges, start_vsock_drain};
 
 mod network;
 mod unit;
@@ -79,7 +79,7 @@ pub fn main() -> ! {
         Ok(Err(e)) => on_failure.fail(&format!("{e:#}"), unstarted_status(&e)),
         Err(_) => on_failure.fail("init panicked", 1),
     }
-    reset()
+    reset(on_failure.power_off)
 }
 
 /// How long a failed boot waits before it resets. Only a slot waits: the
@@ -98,9 +98,19 @@ fn fail_delay(config: &GuestConfig) -> Duration {
     }
 }
 
-fn reset() -> ! {
+// [spec:ars:req:macos-linux.guest-init.poweroff]
+fn shutdown_mode(power_off: bool) -> RebootMode {
+    if power_off {
+        RebootMode::RB_POWER_OFF
+    } else {
+        RebootMode::RB_AUTOBOOT
+    }
+}
+
+// [spec:ars:req:macos-linux.guest-init.poweroff]
+fn reset(power_off: bool) -> ! {
     sync();
-    let _ = reboot(RebootMode::RB_AUTOBOOT);
+    let _ = reboot(shutdown_mode(power_off));
     // Only reached if reboot failed. PID 1 exiting panics the kernel, and
     // panic=1 resets the VM all the same.
     std::process::exit(1)
@@ -842,6 +852,10 @@ fn run(on_failure: &mut OnFailure) -> Result<()> {
     let config: GuestConfig =
         serde_json::from_slice(&fs::read(&config_path)?).context("reading the boot's config")?;
     on_failure.delay = fail_delay(&config);
+    on_failure.power_off = config.power_off;
+    if config.power_off {
+        start_vsock_drain()?;
+    }
     if config.stdio {
         on_failure.stdio = Some(connect_vsock(STDIO_VSOCK_PORT)?);
     }
@@ -1025,6 +1039,7 @@ mod tests {
                 arsonist: "1.2.3".into(),
             },
             unit: None,
+            power_off: false,
         }
     }
 

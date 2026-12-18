@@ -27,8 +27,8 @@ pub use stdio::{MAX_FRAME, StdioFrame, read_frame, write_frame};
 /// or the stdio framing. An init that ignores a field the host writes
 /// misreads it too: one that ignored a unit's networks would boot the
 /// member without them. 2 added a unit's networks; 3 a member's `eth0`
-/// MTU.
-pub const BOOT_PROTOCOL_VERSION: u32 = 3;
+/// MTU; 4 `power_off` and `DRAIN_VSOCK_PORT` for non-Firecracker VMMs.
+pub const BOOT_PROTOCOL_VERSION: u32 = 4;
 
 /// Where the initramfs holds the config and the shared files.
 pub const INITRAMFS_DIR: &str = "arsonist";
@@ -47,6 +47,13 @@ pub const VM_INFO_PATH: &str = "/run/arsonist/vm.json";
 /// agent on vsock port [`SSH_AGENT_PORT`].
 pub const SSH_AUTH_SOCK: &str = "/run/arsonist/ssh-agent.sock";
 pub const SSH_AGENT_PORT: u32 = 1022;
+
+/// Host connects here when `power_off` is set to request a graceful drain
+/// without x86 Ctrl-Alt-Del; init writes [`DRAIN_ACK`] and delivers one
+/// `SIGTERM` to the guest process.
+// [spec:ars:req:macos-linux.guest-init.vsock-drain]
+pub const DRAIN_VSOCK_PORT: u32 = 1020;
+pub const DRAIN_ACK: &[u8] = b"ok\n";
 
 /// Init connects here and writes [`READY_MESSAGE`] once a unit's ready
 /// command has exited zero. Readiness travels over vsock so that the

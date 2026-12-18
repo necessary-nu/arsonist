@@ -100,6 +100,7 @@ pub fn guest_config(config: &Config, boot: &UnitBoot) -> Result<GuestConfig> {
             boot.assignments,
             boot.networks,
         )?),
+        power_off: false,
     })
 }
 

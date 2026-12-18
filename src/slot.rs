@@ -409,6 +409,7 @@ fn guest_config(
             arsonist: env!("CARGO_PKG_VERSION").into(),
         },
         unit: None,
+        power_off: false,
     })
 }
 
@@ -529,7 +530,10 @@ pub fn run(config_path: &Path, slot_name: &str) -> Result<supervisor::Exit> {
     }
     crate::backend::Backend::Firecracker.check_host()?;
     let config = Config::load(config_path)?;
-    let init = elf::load_init(config.linux_init_path())?;
+    let init = elf::load_init(
+        config.linux_init_path(),
+        crate::registry::Platform::LinuxAmd64,
+    )?;
     let mut runtime = LinuxRuntime {
         init,
         ssh_agents: SshAgents::default(),

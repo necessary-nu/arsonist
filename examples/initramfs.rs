@@ -19,7 +19,7 @@ fn main() -> anyhow::Result<()> {
         );
     };
     let init = fs::read(init)?;
-    arsonist::elf::check_init(&init)?;
+    arsonist::elf::check_init(&init, arsonist::elf::default_linux_platform())?;
     let config: GuestConfig = serde_json::from_slice(&fs::read(config)?)?;
     let files: Vec<arsonist::initramfs::FileSource<'_>> = files
         .iter()

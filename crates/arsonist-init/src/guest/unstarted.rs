@@ -27,11 +27,16 @@ pub(super) struct OnFailure {
     pub(super) delay: Duration,
     /// The stdio channel, until the process's relay takes it.
     pub(super) stdio: Option<File>,
+    pub(super) power_off: bool,
 }
 
 impl OnFailure {
     pub(super) fn new(delay: Duration) -> OnFailure {
-        OnFailure { delay, stdio: None }
+        OnFailure {
+            delay,
+            stdio: None,
+            power_off: false,
+        }
     }
 
     /// A failure with the stdio channel still here came before the process
