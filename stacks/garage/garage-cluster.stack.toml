@@ -1,0 +1,115 @@
+# Garage as a cluster of three nodes in three zones, one on each of three
+# hosts, as the arsonist stack `garage` on each
+# ([spec:ars:req:garage.stacks], [dec:ars:garage]). It takes the place of
+# garage.stack.toml, a single node, and differs from it in how Garage is
+# laid out and in Garage's peers. Every host of the cluster runs this very
+# file: Garage, booted from an image pinned by digest, and setup, a job that
+# sets the node up.
+#
+# Garage publishes no port. On the network `garage` it is member `garage`
+# of its host, `garage.<host>`, and serves its S3 API on 3900/tcp and its
+# cluster RPC on 3901/tcp. It links only to the RPC port of the three names
+# `garage-1`, `garage-2` and `garage-3`, which the host configuration's
+# `[networks.garage] names`, the same on every host of the network, map to
+# the three nodes' members. One of the three is the node itself: arsonist
+# accepts a link to the member itself and opens nothing for it
+# ([spec:ars:req:network.self-link]), and the node resolves that name to
+# its own address. Clients reach Garage as `garage`, which the same table
+# maps to one of the nodes. The admin API, on 3903/tcp, is on no network:
+# only setup reaches it, over a link of this stack.
+#
+# Each node's key is a host secret, secrets/garage-node-key, made by
+# `garage-setup node-key`, which prints the node's ID. The setup file, the
+# same on every host, lists the cluster's nodes, each with its name, ID,
+# zone and capacity, then the keys and buckets. The node it lists first
+# lays the cluster out and makes the keys and buckets; the others join it.
+#
+# The file is complete as it ships and names nothing of a deployment. Copy
+# it, with garage-cluster.toml, unchanged into a directory such as
+# /etc/garage on each host of the cluster, beside what the deployment
+# provides there:
+#
+#   secrets/garage-rpc-secret    64 hex digits, the same on every host
+#   secrets/garage-admin-token   this node's own token
+#   secrets/garage-node-key      this node's key, from garage-setup node-key
+#   garage-setup/setup.toml      the setup file, the same on every host
+#   garage-setup/...             the key files setup.toml names
+#
+# and bring it up on each:
+#
+#   sudo arsonist stack pull -f /etc/garage/garage-cluster.stack.toml
+#   sudo arsonist stack up -f /etc/garage/garage-cluster.stack.toml --wait
+#
+# Garage boots once the three names resolve, that is once the other hosts
+# have brought the stack up, and `stack up --wait` returns once the cluster
+# has a write quorum and its setup holds.
+#
+# Each host grants exactly what this file asks for in
+# /etc/arsonist/config.toml, beside the `[networks.garage]` whose `names`
+# map `garage-1`, `garage-2`, `garage-3` and `garage` to their members:
+#
+#   [stacks.grants.garage]
+#   networks = ["garage"]
+#   paths = ["/etc/garage"]
+#   vcpus = 3
+#   memory = "2304M"
+#   volumes = "104G"
+#
+# Volume sizes apply when a volume is created; an existing volume keeps its
+# size.
+name = "garage"
+
+# Garage, a node of the cluster. Its node key is bound at
+# metadata_dir/node_key, where Garage keeps it, so the node's ID is the one
+# the setup file names it by from its first start, and stays so if its
+# metadata volume is lost. Garage opens its S3 port as it starts, before the
+# cluster is laid out; setup waits for the layout and a write quorum.
+[services.object-store]
+image = "dxflrs/garage:v2.6.0@sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013"
+command = ["/garage", "-c", "/etc/garage.toml", "server"]
+memory = "2G"
+files = [
+  { host = "garage-cluster.toml", guest = "/etc/garage.toml", mode = 0o444 },
+  { host = "secrets/garage-rpc-secret", guest = "/run/secrets/garage-rpc-secret", mode = 0o400 },
+  { host = "secrets/garage-admin-token", guest = "/run/secrets/garage-admin-token", mode = 0o400 },
+  { host = "secrets/garage-node-key", guest = "/var/lib/garage/meta/node_key", mode = 0o400 },
+]
+volumes = [
+  { name = "garage-meta", guest = "/var/lib/garage/meta", size = "4G" },
+  { name = "garage-data", guest = "/var/lib/garage/data", size = "100G" },
+]
+ready = { tcp = 3900 }
+
+[services.object-store.networks.garage]
+name = "garage"
+serve = ["3900/tcp", "3901/tcp"]
+links = { garage-1 = ["3901/tcp"], garage-2 = ["3901/tcp"], garage-3 = ["3901/tcp"] }
+
+# Sets this node up at every boot ([spec:ars:req:garage.setup.cluster]): it
+# connects the node to the other two, and on the node the setup file lists
+# first lays the cluster out when Garage has no layout and, once two of the
+# three nodes are up, makes the keys and buckets the file names. On the
+# other two it waits until that layout has reached the node and two of the
+# three are up. Once all of that holds a run changes nothing. It refuses,
+# before any change, a node the file does not list, a layout that differs
+# from the file, and a key Garage holds with another secret. It is the only
+# unit besides Garage that holds the node's admin token; it reaches its own
+# node's admin API over this stack's link to object-store, and joins no
+# network.
+[jobs.setup]
+image = "ghcr.io/necessary-nu/arsonist-garage-setup@sha256:bd8083cc6b249fe0bd2e2026eb07b5648ee614504d4d0b6fdb7b5f7845ff975b"
+vcpus = 1
+memory = "256M"
+command = [
+  "/garage-setup",
+  "setup",
+  "--admin-url=http://object-store:3903",
+  "--admin-token-file=/run/secrets/garage-admin-token",
+  "--file=/run/garage-setup/setup.toml",
+]
+files = [
+  { host = "secrets/garage-admin-token", guest = "/run/secrets/garage-admin-token", owner = "65532:65532", mode = 0o400 },
+  { host = "garage-setup", guest = "/run/garage-setup", owner = "65532:65532" },
+]
+links = { object-store = ["3903/tcp"] }
+after = ["object-store"]

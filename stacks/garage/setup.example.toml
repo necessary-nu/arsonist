@@ -1,0 +1,50 @@
+# An example setup file for the Garage stacks' setup job
+# ([spec:ars:syn:garage.setup.file]). Copy it to garage-setup/setup.toml
+# beside the stack file, the same file on every host of a cluster, and
+# put the key files it names beside it.
+
+# A cluster's nodes, in order. The first one lays the cluster out and makes
+# the keys and buckets; the others join it. Each name is one the network
+# `garage`'s names table maps to the node's member, each ID is what
+# `garage-setup node-key` printed on that node's host, and each zone is
+# one of three. A single node's setup file lists no [[node]]: Garage lays
+# a lone node out itself.
+[[node]]
+name = "garage-1"
+id = "0101010101010101010101010101010101010101010101010101010101010101"
+zone = "dc1"
+capacity = "100G"
+
+[[node]]
+name = "garage-2"
+id = "0202020202020202020202020202020202020202020202020202020202020202"
+zone = "dc2"
+capacity = "100G"
+
+[[node]]
+name = "garage-3"
+id = "0303030303030303030303030303030303030303030303030303030303030303"
+zone = "dc3"
+capacity = "100G"
+
+# Each key, by the name Garage keeps it under. Relative paths resolve
+# beside this file. An ID file holds a key ID such as
+# GK0123456789abcdef01234567; a secret file holds its 64 hex digit secret,
+# private to its owner.
+[keys.app]
+id_file = "keys/app.id"
+secret_file = "keys/app.secret"
+
+[keys.backups]
+id_file = "keys/backups.id"
+secret_file = "keys/backups.secret"
+
+# Each bucket, by its global name, with each key's rights on it: read,
+# write and owner. Every other key loses its rights on these buckets. To
+# move a client to a new key, list both, move the client, then drop the old
+# one.
+[buckets.app]
+app = ["read", "write", "owner"]
+
+[buckets.app-backups]
+backups = ["read", "write"]

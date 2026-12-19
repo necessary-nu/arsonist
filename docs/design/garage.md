@@ -94,3 +94,45 @@ A cluster needs every ID in the setup file before any node starts, so the
 cluster's stack binds a host secret there instead, made by `garage-setup
 node-key`. A node that loses its metadata volume comes back under the same
 ID.
+
+## The stacks
+
+`stacks/garage` ships two stack files, both named `garage`, with Garage's
+configuration for each: `garage.stack.toml` and `garage.toml` for a single
+node, `garage-cluster.stack.toml` and `garage-cluster.toml` for one node of
+a cluster of three in three zones. `setup.example.toml` is an example
+setup file. A deployment copies the files it picks, unchanged, into a
+directory such as `/etc/garage`, and puts its own beside them:
+
+```
+/etc/garage/
+  garage-cluster.stack.toml     shipped
+  garage-cluster.toml           shipped
+  secrets/garage-rpc-secret     64 hex digits, the same on every node
+  secrets/garage-admin-token    each node's own
+  secrets/garage-node-key       a cluster node's key, from node-key
+  garage-setup/setup.toml       the setup file
+  garage-setup/keys/...         the key files it names
+```
+
+The host grants the stack that one directory. In both stacks Garage is
+the service `object-store`, member `garage` of the network `garage`,
+serving S3 on 3900/tcp and RPC on 3901/tcp, with nothing published. The
+job `setup` runs from the setup image once Garage serves S3. It receives
+the admin token and the `garage-setup` directory as UID 65532, and reaches
+Garage's admin port over a link inside the stack, since no network serves
+that port. The directory's entries keep their host modes, so a key's
+secret file stays private to the job.
+
+A single node runs `garage server --single-node` with replication
+factor 1 and advertises `garage:3901`, the network's name for it. A
+cluster node runs with replication factor 3 in consistent mode and links
+to 3901/tcp of `garage-1`, `garage-2` and `garage-3`, one of which is
+itself ([spec:ars:req:network.self-link]). It advertises no RPC address.
+Garage's autodetection would advertise the VM's stack address, which no
+other host reaches, so `rpc_public_addr_subnet` names a subnet no
+interface carries. Peers then call the node back at the source address of
+its connections, which arsonist makes its address on the network. That is
+Garage's behaviour as of v2.6.0 rather than a documented setting. The
+cluster stack binds the host's node key at `metadata_dir/node_key`, so a
+node keeps its ID if its metadata volume is lost.

@@ -34,6 +34,8 @@ pub mod proxy_rules;
 pub mod proxy_wire;
 pub mod registration;
 pub mod server_name;
+#[cfg(test)]
+mod shipped_garage;
 #[cfg(target_os = "linux")]
 pub mod splice;
 #[cfg(target_os = "linux")]

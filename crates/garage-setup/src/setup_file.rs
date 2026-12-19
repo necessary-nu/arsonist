@@ -377,6 +377,7 @@ mod tests {
         struct Parsing {
             cluster: Result<Parsed, String>,
             single: Result<Parsed, String>,
+            example: Result<Parsed, String>,
             capacities: Vec<(&'static str, Result<u64, String>)>,
             refused: Vec<(&'static str, Result<Parsed, String>)>,
         }
@@ -450,6 +451,7 @@ mod tests {
             Parsing {
                 cluster: Parsed::parse(&format!("{}{KEYS}", nodes_text())),
                 single: Parsed::parse(KEYS),
+                example: Parsed::parse(include_str!("../../../stacks/garage/setup.example.toml")),
                 capacities: ["100G", "100GB", "4Gi", "4GiB", "1T", "2048", "2048B"]
                     .into_iter()
                     .map(|text| (text, bytes(text)))
@@ -464,6 +466,7 @@ mod tests {
             Parsing {
                 cluster,
                 single,
+                example,
                 capacities,
                 refused,
             }: Parsing,
@@ -521,6 +524,11 @@ mod tests {
             holds(
                 single.nodes.is_empty() && single.keys.len() == 2 && single.buckets.len() == 2,
                 format!("a single node: {single:?}"),
+            )?;
+            let example = example?;
+            holds(
+                example.nodes.len() == 3 && example.keys.len() == 2 && example.buckets.len() == 2,
+                format!("the shipped example: {example:?}"),
             )?;
             let want: [u64; 7] = [
                 100_000_000_000,

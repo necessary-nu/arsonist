@@ -7,9 +7,9 @@ name: Garage setup
 on:
   push:
     branches: [main]
-    paths: ["crates/garage-setup/**", ".github/workflows/garage-setup.yml"]
+    paths: ["crates/garage-setup/**", "stacks/garage/setup.example.toml", ".github/workflows/garage-setup.yml"]
   pull_request:
-    paths: ["crates/garage-setup/**", ".github/workflows/garage-setup.yml"]
+    paths: ["crates/garage-setup/**", "stacks/garage/setup.example.toml", ".github/workflows/garage-setup.yml"]
   workflow_dispatch:
 
 permissions:

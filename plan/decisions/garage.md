@@ -16,6 +16,7 @@ scope {
         [spec:ars:req:garage.setup.single]
         [spec:ars:req:garage.setup.keys]
         [spec:ars:req:garage.setup.image]
+        [spec:ars:req:garage.stacks]
     )
 }
 edges {

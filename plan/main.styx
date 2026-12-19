@@ -5889,6 +5889,9 @@ children (
             {
                 id garage.stack
                 title "Lift cicada's Garage stacks and setup into arsonist's repository, with keys and buckets as configuration"
+                implements {
+                    main ([spec:ars:req:garage.stacks])
+                }
                 deps (garage.setup)
                 log (
                     {
@@ -5917,6 +5920,20 @@ children (
                         author "brendan@necessary.nu"
                         kind @status
                         text "Doing → Todo (nplan unclaim)"
+                    }
+
+                    {
+                        at 2026-12-19T14:08:59.534517689Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-19T14:17:12.51825273Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Delivery record.\n- stacks/garage ships the four files below. Both stack files pin dxflrs/garage:v2.6.0 and ghcr.io/necessary-nu/arsonist-garage-setup@sha256:bd8083cc6b249fe0bd2e2026eb07b5648ee614504d4d0b6fdb7b5f7845ff975b, the image CI pushed from c1935d3.\n  - garage.stack.toml with garage.toml: a single node.\n  - garage-cluster.stack.toml with garage-cluster.toml: one node of a three-node cluster.\n  - setup.example.toml: an example setup file.\n- Neither stack file names a deployment. Units: object-store (Garage) and setup (the job, after object-store, UID 65532, linking to object-store's 3903/tcp alone, on no network). The host grants one directory, such as /etc/garage, with vcpus 3, memory 2304M and volumes 104G.\n- src/stack/shipped_garage.rs reads both files with arsonist's own Stack::load and checks every point of garage.stacks, along with Garage's configurations. Six mutations of the files were each caught: no --single-node, the admin port served, an advertised cluster address, setup linking S3 as well, no node key, factor 2.\n- garage-setup's tests parse setup.example.toml.\n- scripts/garage-docker-test.sh now runs Garage on the shipped garage.toml and garage-cluster.toml: 34 passed, 0 failed.\n- Not covered here: booting the files under arsonist, which is garage.stack-boot."
                     }
                 )
             }
@@ -5985,6 +6002,29 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "Delivery record.\n- Unit tests: 12 pass against the fake Garage (setup file, key files, node keys, keys and buckets, cluster lead and followers, refusals, single node). 14 mutations, each removing one check (other keys' rights, foreign secret, create-bucket right, extra rights, rights elsewhere, followers writing keys, single node taking a cluster layout, foreign layout, foreign staged change, redial, readable secret, one key ID twice, readable node key, foreign public half), were all caught.\n- scripts/garage-docker-test.sh against dxflrs/garage:v2.6.0 (pinned digest): 34 passed, 0 failed, nothing left behind.\n  - The image runs as 65532:65532 and holds /garage-setup alone; the release build is a 1.7 MB static-pie with no interpreter.\n  - Garage reports each node ID as node-key printed it.\n  - Three nodes' setups were started together, last node first. garage-1 applied layout 1 and made the keys and buckets; garage-2 and garage-3 joined and wrote nothing; a rerun changed nothing.\n  - Over S3 (curl --aws-sigv4): each key reads and writes its own bucket and gets 403 on the other's.\n  - UpdateKey with {\"deny\": {\"createBucket\": true}} takes the right away, as Garage then reports. A stranger's read on a named bucket is revoked. A key held with another secret is refused, and neither secret is printed.\n  - A single node under `server --single-node` lays itself out with no --default-bucket; its setup dials nobody, makes the keys and buckets, and a rerun changes nothing. A setup file without [[node]] is refused on a cluster node.\n- nplan check passes on both platforms (arsonist's and garage-setup's).\n- Not yet run: the image workflow, which first runs on this push; the release binaries, at the next tag."
+                    }
+
+                    {
+                        at 2026-12-19T14:11:49.729866844Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "The image workflow passed on c1935d3 (check and image jobs). It pushed ghcr.io/necessary-nu/arsonist-garage-setup:latest and :c1935d37100543b983ca983a57129beff0ebc5de, manifest list sha256:bd8083cc6b249fe0bd2e2026eb07b5648ee614504d4d0b6fdb7b5f7845ff975b. The manifest fetches with an anonymous token (200). The amd64 image runs (garage-setup 0.1.0). The arm64 image holds an aarch64 static binary (this host has no arm64 emulation to run it)."
+                        after_done true
+                    }
+                )
+            }
+
+            {
+                id garage.stack-boot
+                title "Boot the shipped Garage stacks under arsonist as root, single node and three-host cluster"
+                kind @test
+                deps (garage.stack)
+                log (
+                    {
+                        at 2026-12-19T14:17:01.883557555Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "What garage.stack's own checks do not cover: Firecracker booting stacks/garage's files unchanged under arsonist, with the setup job reaching object-store over its link, and the cluster across three hosts on the network `garage`. cicada's root proofs already do exactly this for its own copies (garage_cluster on three simulated hosts, backup_key on one). Once cicada's garage-out points them at stacks/garage, a passing run of both on a named arsonist commit is this proof: record it here with the run's numbers and complete the node. Root runs need Brendan's go-ahead and a slot coordinated with cicada."
                     }
                 )
             }

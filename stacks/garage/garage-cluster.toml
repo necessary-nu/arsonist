@@ -1,0 +1,45 @@
+# Garage's configuration for a cluster's stack, garage-cluster.stack.toml
+# ([spec:ars:req:garage.stacks]), the same file on every node: three nodes
+# in three zones, each object kept in all three, so that reads and writes,
+# which each need two of the three, go on with any one zone down. Garage
+# has no way to change a running cluster's replication factor, so a
+# deployment picks this file's stack or the single node when it starts.
+#
+# Nothing here names a node, a peer or an address. Each node's ID comes
+# from its key, which the stack binds at metadata_dir/node_key, and its
+# setup job connects it to the others by the names the network `garage`
+# maps to their members.
+#
+# A node advertises no RPC address. Garage has no setting that could name
+# a node's own address in a file every node shares, and its autodetection
+# would advertise the first address of the VM's first interface, the stack
+# address, which no other host reaches. rpc_public_addr_subnet names a
+# subnet no interface carries, so autodetection finds nothing. A peer then
+# calls the node back at the source address of the node's own connections.
+# That is Garage's behaviour as of v2.6.0, not a documented setting: its
+# hello handler takes the connection's remote address when the hello names
+# none. arsonist makes that source the node's address on the network
+# `garage`: the network's route in the VM has it as its source, and
+# arsonist drops whatever leaves the VM from another. RPC binds IPv4 so
+# those addresses are plain IPv4.
+#
+# The RPC secret, the same on every node, and the admin token, each node's
+# own, are files the stack delivers, mode 0400. Only Garage and the stack's
+# setup job receive the admin token, and no network carries the admin port.
+metadata_dir = "/var/lib/garage/meta"
+data_dir = "/var/lib/garage/data"
+db_engine = "sqlite"
+replication_factor = 3
+consistency_mode = "consistent"
+rpc_bind_addr = "0.0.0.0:3901"
+rpc_public_addr_subnet = "0.0.0.0/32"
+rpc_secret_file = "/run/secrets/garage-rpc-secret"
+
+[s3_api]
+s3_region = "garage"
+api_bind_addr = "[::]:3900"
+root_domain = ".s3.garage"
+
+[admin]
+api_bind_addr = "[::]:3903"
+admin_token_file = "/run/secrets/garage-admin-token"

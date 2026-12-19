@@ -13,6 +13,7 @@ platforms (
             src/**/*.rs crates/bao-ssh-agent/**/*.rs examples/**/*.rs
             config.example.toml config.macos.example.toml config.windows.example.toml kernel/Dockerfile
             crates/crabapple/package.sh crates/crabapple/bundle/*.plist
+            stacks/garage/*.toml
         )
         checks {
             format {
@@ -35,7 +36,7 @@ platforms (
         platform "garage-setup"
         files (
             crates/garage-setup/Cargo.toml crates/garage-setup/Cargo.lock
-            crates/garage-setup/src/**/*.rs
+            crates/garage-setup/src/**/*.rs stacks/garage/setup.example.toml
         )
         checks {
             format {

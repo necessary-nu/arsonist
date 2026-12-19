@@ -4,7 +4,7 @@ specs ({
     impls ({
         name main
         languages (@rust)
-        include (src/**/*.rs crates/**/src/**/*.rs examples/**/*.rs deny.toml crates/garage-setup/Dockerfile .github/workflows/garage-setup.yml .github/workflows/release.yml)
+        include (src/**/*.rs crates/**/src/**/*.rs examples/**/*.rs deny.toml crates/garage-setup/Dockerfile .github/workflows/garage-setup.yml .github/workflows/release.yml stacks/garage/*.toml)
         test_include (tests/**/*.rs crates/**/tests/**/*.rs scripts/qemu-boot.sh scripts/mesh-netns-test.sh scripts/networks-acceptance.sh crates/bao-ssh-agent/scripts/e2e.sh .github/workflows/advisories.yml scripts/garage-docker-test.sh)
     }),
     verify_required (

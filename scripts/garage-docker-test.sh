@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
-# garage-setup against real Garage, in Docker rather than arsonist stacks:
-# the image builds from crates/garage-setup alone and holds the binary
-# alone, run as 65532:65532; node keys made by `garage-setup node-key` are
-# the node IDs Garage reports; a three-node cluster is laid out once by its
-# first node and joined by the others; a single node started with
-# `server --single-node` gets its keys and buckets; each key reaches its
-# own bucket over S3 and no other; reruns change nothing; and a foreign
-# secret is refused without being printed. Run it as a user in the docker
-# group, from a checkout:
+# garage-setup against real Garage, in Docker rather than arsonist stacks,
+# with Garage on the configurations stacks/garage ships: the image builds
+# from crates/garage-setup alone and holds the binary alone, run as
+# 65532:65532; node keys made by `garage-setup node-key` are the node IDs
+# Garage reports; a three-node cluster is laid out once by its first node
+# and joined by the others; a single node started with `server
+# --single-node` gets its keys and buckets; each key reaches its own bucket
+# over S3 and no other; reruns change nothing; and a foreign secret is
+# refused without being printed. Run it as a user in the docker group, from
+# a checkout:
 #
 #   scripts/garage-docker-test.sh [--keep]
 #
 # Everything runs on a Docker network of its own, garage-setup-test-<pid>,
 # and in containers named after it, all removed at the end unless --keep.
-# Nothing here runs arsonist: the shipped stacks' own proof boots them under
-# arsonist.
+# Nothing here runs arsonist or its stack files; src/stack/shipped_garage.rs
+# reads those.
 set -euo pipefail
 
 GARAGE="dxflrs/garage:v2.6.0@sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013"
@@ -49,6 +50,7 @@ hex() { od -An -tx1 -N"$1" /dev/urandom | tr -d ' \n'; }
 # == the image
 # [spec:ars:def:garage.setup/test]
 # [spec:ars:req:garage.setup.image/test]
+# [spec:ars:req:garage.stacks/test]
 docker build -q -t "$IMAGE" "$root/crates/garage-setup" >/dev/null
 check "the image runs as 65532:65532" \
 	test "$(docker image inspect -f '{{.Config.User}}' "$IMAGE")" = 65532:65532
@@ -90,31 +92,15 @@ s3() { # IP KEY-ID SECRET METHOD BUCKET/OBJECT: prints the HTTP status
 		--aws-sigv4 "aws:amz:garage:s3" --user "$2:$3" "http://$1:3900/$5"
 }
 
-# A node's files: Garage's configuration, its secrets, and the setup
-# directory with its setup file and the keys'.
-make_node_dir() { # DIR RPC-SECRET REPLICATION
+# A node's files: Garage's configuration as the stacks ship it, its
+# secrets, and the setup directory for its setup file and the keys'.
+make_node_dir() { # DIR RPC-SECRET CONFIG
 	local dir=$1
 	mkdir -p "$dir/setup/keys"
 	printf '%s' "$2" >"$dir/rpc-secret"
 	hex 32 >"$dir/admin-token"
 	chmod 600 "$dir/rpc-secret" "$dir/admin-token"
-	cat >"$dir/garage.toml" <<-EOF
-		metadata_dir = "/var/lib/garage/meta"
-		data_dir = "/var/lib/garage/data"
-		db_engine = "sqlite"
-		replication_factor = $3
-		consistency_mode = "consistent"
-		rpc_bind_addr = "0.0.0.0:3901"
-		rpc_public_addr_subnet = "0.0.0.0/32"
-		rpc_secret_file = "/run/secrets/garage-rpc-secret"
-		[s3_api]
-		s3_region = "garage"
-		api_bind_addr = "[::]:3900"
-		root_domain = ".s3.garage"
-		[admin]
-		api_bind_addr = "[::]:3903"
-		admin_token_file = "/run/secrets/garage-admin-token"
-	EOF
+	cp "$root/stacks/garage/$3" "$dir/garage.toml"
 }
 
 start_garage() { # NAME DIR [GARAGE SERVER ARGS...]
@@ -168,7 +154,7 @@ key_bin() { docker run --rm --user "$(id -u):$(id -g)" -v "$1:/out" "$IMAGE" nod
 rpc=$(hex 32)
 declare -A ids
 for n in 1 2 3; do
-	make_node_dir "$work/n$n" "$rpc" 3
+	make_node_dir "$work/n$n" "$rpc" garage-cluster.toml
 	ids[$n]=$(key_bin "$work/n$n")
 	again=$(key_bin "$work/n$n")
 	check "node-key prints garage-$n's ID again on a second run" test "$again" = "${ids[$n]}"
@@ -253,12 +239,14 @@ fi
 
 # == a single node
 # [spec:ars:req:garage.setup.single/test]
-make_node_dir "$work/single" "$(hex 32)" 1
+make_node_dir "$work/single" "$(hex 32)" garage.toml
 { write_keys "$work/single"; } >"$work/single/setup/setup.toml"
-start_garage single "$work/single" --single-node
-sip=$(ip_of "$NET-single")
+# Named garage, as the network's names table names a single node, which
+# its configuration advertises.
+start_garage garage "$work/single" --single-node
+sip=$(ip_of "$NET-garage")
 wait_admin "$sip" "$(cat "$work/single/admin-token")" || fail "the single node's admin API answers"
-if setup single "$work/single" --wait-secs 60 >"$work/single.out" 2>&1; then
+if setup garage "$work/single" --wait-secs 60 >"$work/single.out" 2>&1; then
 	pass "the single node's setup succeeds"
 else
 	fail "the single node's setup succeeds" "$(cat "$work/single.out")"
@@ -270,7 +258,7 @@ check "the single node's app key writes its bucket" \
 	test "$(s3 "$sip" "$(cat "$skeys/app.id")" "$(cat "$skeys/app.secret")" PUT app/one)" = 200
 check "the single node's backups' key cannot read the app's bucket" \
 	test "$(s3 "$sip" "$(cat "$skeys/backups.id")" "$(cat "$skeys/backups.secret")" GET app/one)" = 403
-setup single "$work/single" --wait-secs 60 >"$work/single-again.out" 2>&1 || fail "the single node's rerun succeeds"
+setup garage "$work/single" --wait-secs 60 >"$work/single-again.out" 2>&1 || fail "the single node's rerun succeeds"
 check "a rerun on the single node changes nothing" grep -q '^nothing to change: 2 keys and 2 buckets' "$work/single-again.out"
 # The single node's setup file run against a cluster node is refused.
 cp -a "$work/single/setup" "$work/n2/setup-single"

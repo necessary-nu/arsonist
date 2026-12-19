@@ -128,3 +128,30 @@ and buckets that the file does not name alone.
 > program on main, tagged `latest` and with the commit. Each arsonist
 > release MUST carry the static binary for x86_64 and aarch64 Linux, so
 > that a host can run `node-key` without the image.
+
+## The stacks
+
+Arsonist ships Garage as two stack files, both named `garage`, in
+`stacks/garage`. A deployment picks one when it starts, because Garage
+has no way to change a running cluster's replication factor. Either file
+is complete as it ships and names nothing of a deployment. A deployment
+copies it unchanged beside its own secrets and setup file.
+
+> [spec:ars:req:garage.stacks]
+> `stacks/garage` MUST ship `garage.stack.toml`, a single node, and
+> `garage-cluster.stack.toml`, one node of a cluster of three in three
+> zones, each with Garage's configuration for it. Every unit's image MUST
+> be pinned by digest. In each stack:
+> - Garage is the service `object-store`: member `garage` of the network
+>   `garage`, serving 3900/tcp and 3901/tcp, with no published port;
+> - the job `setup` runs `garage-setup setup` once `object-store` is ready,
+>   links to `object-store`'s 3903/tcp alone, and joins no network;
+> - `object-store` and `setup` alone receive the admin token, and no
+>   network serves 3903/tcp.
+>
+> The single node MUST run `garage server --single-node` with
+> replication factor 1. A cluster node MUST run with replication factor 3
+> in consistent mode, MUST advertise no RPC address, MUST link to 3901/tcp
+> of `garage-1`, `garage-2` and `garage-3` on the network `garage`, and
+> MUST have a host secret bound as its node key at Garage's
+> `metadata_dir/node_key`.

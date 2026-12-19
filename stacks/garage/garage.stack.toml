@@ -1,0 +1,87 @@
+# Garage, an S3 object store, as a single node in an arsonist stack
+# ([spec:ars:req:garage.stacks], [dec:ars:garage]): Garage, booted from an
+# image pinned by digest, and setup, a job that makes the keys and buckets
+# the setup file names. Garage publishes no port: it is member `garage` of
+# the network `garage`, serving its S3 API on 3900/tcp to the members that
+# link to it, on this host or another, and its RPC on 3901/tcp, which no
+# member links to while it runs alone. Its admin API, on 3903/tcp, is on no
+# network: only setup reaches it, over a link of this stack.
+#
+# Clients name Garage `garage`, the name the host configuration's
+# `[networks.garage] names` maps to its member `garage.<host>`, and so does
+# garage.toml, so no file names the host it runs on. Its unit is
+# `object-store`, as a unit of a stack on the network may not be named like
+# one of the network's names.
+#
+# The file is complete as it ships and names nothing of a deployment. Copy
+# it, with garage.toml, unchanged into a directory such as /etc/garage,
+# beside what the deployment provides there:
+#
+#   secrets/garage-rpc-secret    64 hex digits, private
+#   secrets/garage-admin-token   a token of its own, private
+#   garage-setup/setup.toml      the setup file, with no [[node]]
+#   garage-setup/...             the key files setup.toml names
+#
+# and bring it up:
+#
+#   sudo arsonist stack pull -f /etc/garage/garage.stack.toml
+#   sudo arsonist stack up -f /etc/garage/garage.stack.toml --wait
+#
+# The host grants exactly what this file asks for in
+# /etc/arsonist/config.toml, beside the `[networks.garage]` whose `names`
+# map `garage` to its member:
+#
+#   [stacks.grants.garage]
+#   networks = ["garage"]
+#   paths = ["/etc/garage"]
+#   vcpus = 3
+#   memory = "2304M"
+#   volumes = "104G"
+#
+# Volume sizes apply when a volume is created; an existing volume keeps its
+# size.
+name = "garage"
+
+# Garage lays itself out as a single node at its first start; a later start
+# changes nothing. It opens its S3 port once that layout holds.
+[services.object-store]
+image = "dxflrs/garage:v2.6.0@sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013"
+command = ["/garage", "-c", "/etc/garage.toml", "server", "--single-node"]
+memory = "2G"
+files = [
+  { host = "garage.toml", guest = "/etc/garage.toml", mode = 0o444 },
+  { host = "secrets/garage-rpc-secret", guest = "/run/secrets/garage-rpc-secret", mode = 0o400 },
+  { host = "secrets/garage-admin-token", guest = "/run/secrets/garage-admin-token", mode = 0o400 },
+]
+volumes = [
+  { name = "garage-meta", guest = "/var/lib/garage/meta", size = "4G" },
+  { name = "garage-data", guest = "/var/lib/garage/data", size = "100G" },
+]
+networks.garage = { name = "garage", serve = ["3900/tcp", "3901/tcp"] }
+ready = { tcp = 3900 }
+
+# Makes, at every boot, the keys and buckets the setup file names, with
+# each key's rights, and takes every right on those buckets from every
+# other key ([spec:ars:req:garage.setup.single]). Once all of that holds a
+# run changes nothing. It refuses, before any change, a key Garage holds
+# with another secret, and a key that holds a right on a bucket the file
+# does not name. It is the only unit besides Garage that holds the admin
+# token; it reaches Garage's admin API over this stack's link to
+# object-store, and joins no network.
+[jobs.setup]
+image = "ghcr.io/necessary-nu/arsonist-garage-setup@sha256:bd8083cc6b249fe0bd2e2026eb07b5648ee614504d4d0b6fdb7b5f7845ff975b"
+vcpus = 1
+memory = "256M"
+command = [
+  "/garage-setup",
+  "setup",
+  "--admin-url=http://object-store:3903",
+  "--admin-token-file=/run/secrets/garage-admin-token",
+  "--file=/run/garage-setup/setup.toml",
+]
+files = [
+  { host = "secrets/garage-admin-token", guest = "/run/secrets/garage-admin-token", owner = "65532:65532", mode = 0o400 },
+  { host = "garage-setup", guest = "/run/garage-setup", owner = "65532:65532" },
+]
+links = { object-store = ["3903/tcp"] }
+after = ["object-store"]
