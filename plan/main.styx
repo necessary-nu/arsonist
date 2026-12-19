@@ -5398,6 +5398,34 @@ children (
                     }
                 )
             }
+
+            {
+                id ci.macos-linux-builds
+                title "Build Linux, static and Windows again after the macOS Linux-guest work"
+                sealed true
+                log (
+                    {
+                        at 2026-12-19T01:12:15.697889439Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-19T01:12:15.697889439Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "single-flight overridden: started while egress-reach.stack-units had uncommitted WIP"
+                    }
+
+                    {
+                        at 2026-12-19T01:13:46.495781345Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 
@@ -5418,6 +5446,13 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "Implementation notes from reading src/stack/network.rs. egress_rules drops the special set (100.64.0.0/10 included) and private set before accepting `oifname <uplink>`, so a unit's reach networks need their own accept ahead of those drops, per unit tap, with any outgoing device but a tap or the mesh's devices; and masquerade_rules needs a matching rule for those destinations whatever the device. The forward chain's `fib saddr . iif oif missing` check must still pass for replies arriving on tailscale0 (tailscale routes by policy table 52). The host's own tailnet address reaches the input chain, which already drops new connections from unit taps. Config: StackGrant gains `reach: Vec<Ipv4Cidr>`, validated in Stacks::validate against network.subnet, stacks.subnet and the networks' subnets. Tests: new /test sites must be shaped (np:req:dod.verify-shape+3). Acceptance: scripts/stack-netns-test.sh as confined root, with a namespace standing in for tailscale0."
+                    }
+
+                    {
+                        at 2026-12-17T11:32:27.465867923Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
                     }
                 )
             }

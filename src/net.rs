@@ -269,12 +269,14 @@ const PRIVATE_DESTINATIONS: [Ipv4Cidr; 4] = [
 
 // [spec:ars:req:host.network.destination-isolation]
 // [spec:ars:req:macos-linux.link.destination-isolation]
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
 pub(crate) fn is_special_destination(ip: Ipv4Addr) -> bool {
     SPECIAL_DESTINATIONS.iter().any(|cidr| cidr.contains(ip))
 }
 
 // [spec:ars:req:host.network.destination-isolation]
 // [spec:ars:req:macos-linux.link.destination-isolation]
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
 pub(crate) fn is_private_destination(ip: Ipv4Addr) -> bool {
     PRIVATE_DESTINATIONS.iter().any(|cidr| cidr.contains(ip))
 }

@@ -162,7 +162,7 @@ mod tests {
                 crate::images::image_dir(&config, &image, crate::registry::Platform::WindowsAmd64,),
                 Path::new(STATE_DIR)
                     .join("images")
-                    .join(WINDOWS_KEY.key(&image))
+                    .join(WINDOWS_KEY.key(&image, crate::registry::Platform::WindowsAmd64))
             );
         }
     }
