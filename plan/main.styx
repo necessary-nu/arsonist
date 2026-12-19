@@ -5143,6 +5143,20 @@ children (
                     }
                 )
             }
+
+            {
+                id networks.self-link
+                title "Accept a member's link to itself, by name or member name, opening nothing"
+                kind @feat
+                log (
+                    {
+                        at 2026-12-19T01:47:59.160858713Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Requested 2026-12-19 by the cicada session for its Garage cluster: one garage-cluster stack file for every Garage host, whose object-store links to the aliases garage-1, garage-2 and garage-3 on 3901. network.agreement+1 makes the names table identical on every host, so on each host one of the three names is the member itself, and check_network_grant (src/stack/members.rs, run by register() on every stack up) refuses it: \"a member cannot link to itself\". Its tests: members.rs link(\"fdb\", \"fdb\") and link(\"a.arson-1\"). The guest side already skips a link that resolves to its own member (member_guest.rs unit_networks), and networks.rs links_by_name_get_their_members_rules covers fdb linking to itself through a name. The spec does not require the refusal; network.aliases already has a member's own guest resolve a name for itself. Proposed: accept the link, by name or member name, when its target is the linking member on its own host, with no rule; a spec line saying such a link is allowed and opens nothing; the two tests changed to accept it. Cicada's fallback today is three near-identical stack files, one per host, which risks a host running the wrong one. Brendan decides whether it is taken."
+                    }
+                )
+            }
         )
     }
 
