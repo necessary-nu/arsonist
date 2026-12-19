@@ -134,6 +134,7 @@ rule_versions (
     {id ars:req:network.isolation, version 0}
     {id ars:req:network.mtu, version 0}
     {id ars:req:network.same-host, version 0}
+    {id ars:req:network.self-link, version 0}
     {id ars:req:network.throughput, version 0}
     {id ars:req:network.transport, version 0}
     {id ars:req:network.wireguard, version 0}
@@ -1305,6 +1306,13 @@ impl_evidence (
     ), rule_versions_seen (
         {id ars:req:network.agreement, version 1}
         {id ars:req:network.aliases, version 0}
+    )}
+    {id networks.self-link, covered_rules (
+        ars:req:network.self-link
+    ), covered_claims (
+        {impl_name main, rule ars:req:network.self-link}
+    ), rule_versions_seen (
+        {id ars:req:network.self-link, version 0}
     )}
     {id networks.wireguard, covered_rules (
         ars:req:network.carriage

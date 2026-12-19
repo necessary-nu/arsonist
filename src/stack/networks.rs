@@ -573,6 +573,7 @@ mod tests {
     use crate::stack::config::Stacks;
     use crate::stack::network::{stack_ruleset, unit_rules};
     use crate::stack::testing::{DIGEST, Rng, chain, cicada, network_host};
+    use anyhow::ensure;
 
     /// A stacks host with no mesh or networks.
     fn plain_host() -> Config {
@@ -1039,6 +1040,93 @@ mod tests {
         assert_eq!(found.len(), 2, "{found:?}");
         config.networks["fdb"].names.clear();
         assert_eq!(links(&config, &named), ["drop"]);
+    }
+
+    // [spec:ars:req:network.self-link/test]
+    #[test]
+    fn a_member_may_link_to_itself_opening_nothing() -> Result<()> {
+        struct SelfLinks {
+            refusals: Vec<String>,
+            targets: Vec<Vec<String>>,
+            rules: Vec<(String, Vec<String>)>,
+        }
+        fn link() -> SelfLinks {
+            let mut config = network_host(
+                "[stacks.grants.garage]\nvcpus = 2\nmemory = \"1G\"\nnetworks = [\"fdb\"]\n",
+            );
+            let names = &mut config.networks["fdb"].names;
+            names.insert(
+                "garage-1".into(),
+                "store.arson-1".parse().expect("a member"),
+            );
+            names.insert(
+                "garage-2".into(),
+                "store.arson-2".parse().expect("a member"),
+            );
+            let directory = remote(&[("fdb", "store.arson-2", "10.77.0.17")]);
+            // One stack file for both hosts, linking by the shared names, and
+            // the same links by member name.
+            let stacks = [
+                "garage-1 = [\"3901/tcp\"], garage-2 = [\"3901/tcp\"]",
+                "\"store.arson-1\" = [\"3901/tcp\"], \"store.arson-2\" = [\"3901/tcp\"]",
+            ]
+            .map(|links| {
+                members_stack(
+                    "garage",
+                    &format!("[services.store]\nIMAGE\nnetworks.fdb = {{ serve = [\"3901/tcp\"], links = {{ {links} }} }}\n"),
+                )
+            });
+            let mut found = SelfLinks {
+                refusals: vec![],
+                targets: vec![],
+                rules: vec![],
+            };
+            for stack in stacks {
+                if let Err(e) = crate::stack::members::check_network_grant(&stack, &config) {
+                    found.refusals.push(format!("{e:#}"));
+                }
+                let stacks = [stack];
+                let assignments = register_members(&config, &stacks);
+                let units =
+                    unit_rules(&config, &stacks, &assignments, &directory).expect("the rules");
+                let member = &units[0].members[0];
+                found
+                    .targets
+                    .push(member.links.iter().map(|l| l.target.to_string()).collect());
+                let rules = chain_owned(&network_ruleset(&config, &units), "network_links");
+                found.rules.push((member.address.to_string(), rules));
+            }
+            found
+        }
+        fn check(
+            SelfLinks {
+                refusals,
+                targets,
+                rules,
+            }: SelfLinks,
+        ) -> Result<()> {
+            ensure!(refusals.is_empty(), "stack up refused: {refusals:?}");
+            ensure!(
+                targets == [["store.arson-2"], ["store.arson-2"]],
+                "only the other host's member is a target: {targets:?}"
+            );
+            for (own, rules) in rules {
+                ensure!(
+                    rules
+                        .iter()
+                        .any(|r| r.contains("10.77.0.17") && r.contains("3901")),
+                    "the other host's member is opened: {rules:?}"
+                );
+                ensure!(
+                    !rules
+                        .iter()
+                        .any(|r| r.contains(&format!("ip daddr {own} "))),
+                    "nothing is opened to {own} itself: {rules:?}"
+                );
+            }
+            Ok(())
+        }
+        check(link())
     }
 
     // [spec:ars:req:network.access/test]

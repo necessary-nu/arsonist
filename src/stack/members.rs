@@ -217,11 +217,13 @@ impl Stack {
 /// Refuses a stack whose units join a network the host has no
 /// `[networks.<name>]` for, one that does not list the host itself, or one
 /// that `[stacks.grants.<stack>] networks` does not list; that link to a
-/// name the network's `names` table does not hold, to a member on a host
-/// the network does not list, or to themselves; or that has a unit named
-/// as one of the network's names.
+/// name the network's `names` table does not hold, or to a member on a host
+/// the network does not list; or that has a unit named as one of the
+/// network's names. A link to the member itself passes: the rules give it
+/// nothing, and one stack file then serves every host the names list.
 // [spec:ars:req:network.grant]
 // [spec:ars:req:network.aliases]
+// [spec:ars:req:network.self-link]
 pub fn check_network_grant(stack: &Stack, config: &Config) -> Result<()> {
     let Some(first) = stack.memberships().next() else {
         return Ok(());
@@ -257,9 +259,6 @@ pub fn check_network_grant(stack: &Stack, config: &Config) -> Result<()> {
                     "{field}.links.{target}: network {network} does not list host {}",
                     member.host
                 );
-            }
-            if member.member == joined.member() && member.host == *host {
-                bail!("{field}.links.{target}: a member cannot link to itself");
             }
         }
     }
@@ -510,10 +509,6 @@ mod tests {
             link("a", "db"),
             "services.a.networks.fdb.links.db: [networks.fdb] names has no db"
         );
-        assert_eq!(
-            link("fdb", "fdb"),
-            "services.a.networks.fdb.links.fdb: a member cannot link to itself"
-        );
     }
 
     // [spec:ars:def:network.names/test]
@@ -627,10 +622,6 @@ mod tests {
                 link("x.arson-4"),
                 "links.x.arson-4: network fdb does not list host arson-4",
             ),
-            (
-                link("a.arson-1"),
-                "links.a.arson-1: a member cannot link to itself",
-            ),
         ];
         for (units, expected) in cases {
             let e = format!(
@@ -639,7 +630,12 @@ mod tests {
             );
             assert!(e.contains(expected), "{expected}: {e}");
         }
-        for ok in [link("b.arson-1"), link("a.arson-2"), link("a-1.arson-3")] {
+        for ok in [
+            link("b.arson-1"),
+            link("a.arson-2"),
+            link("a-1.arson-3"),
+            link("a.arson-1"),
+        ] {
             check_network_grant(&stack("fdb", &ok).unwrap(), &host).unwrap();
         }
         let bare = network_host(&grants("[]"));

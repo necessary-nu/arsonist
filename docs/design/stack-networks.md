@@ -204,7 +204,10 @@ networks.fdb = { links = { fdb = ["4500/tcp"], "fdb-3.arson-3" = ["4500/tcp"] } 
 - `serve` lists the ports a unit accepts from members of that network.
   Nothing else reaches it over the network.
 - `links` lists what a unit may open, by member name and port. Nothing else
-  leaves it onto the network.
+  leaves it onto the network. A link may name the member itself, as one
+  stack file for every host of a Garage cluster links to all of
+  `garage-1`, `garage-2` and `garage-3` and so on each host to itself:
+  `stack up` accepts it, and it opens nothing.
 - Both are enforced: `links` on the source host, `serve` on the target host,
   so a compromised member host still reaches only served ports.
 - The same declarations work when both units are on one host, in one stack

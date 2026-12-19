@@ -95,6 +95,12 @@ and why.
 > MUST allow only the links and the target host MUST allow only the served
 > ports, whether the two members share a host or not.
 
+> [spec:ars:req:network.self-link]
+> A member's `links` MAY name the member itself, by its member name or by a
+> name the network's `names` table maps to it, so that one stack file can
+> serve every host such a table lists. `stack up` MUST accept such a link,
+> and it MUST open nothing.
+
 > [spec:ars:req:network.isolation]
 > Builder slots and sandbox runs MUST NOT send to or receive from any
 > network, on any host. Traffic on a network MUST NOT reach the host
