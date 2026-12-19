@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-19T10:16:35.34612673Z
+last_sync_at 2026-12-19T10:29:10.910677494Z
 
 rule_versions (
     {id ars:def:host.config.slot-identity, version 0}
@@ -326,6 +326,9 @@ derived_priorities (
     {id egress-reach.resolver, priority 1, derived_at 2026-12-17T10:33:41.208873307Z}
     {id egress-reach.slots, priority 0, derived_at 2026-12-17T10:33:41.208873307Z}
     {id egress-reach.stack-units, priority 0, derived_at 2026-12-17T10:33:41.208873307Z}
+    {id garage.layout, priority 1, derived_at 2026-12-19T10:29:10.910677494Z}
+    {id garage.replacement, priority 1, derived_at 2026-12-19T10:29:10.910677494Z}
+    {id garage.stack, priority 0, derived_at 2026-12-19T10:29:10.910677494Z}
     {id guest-init.acceptance, priority 4, derived_at 2026-12-10T17:31:39.240272659Z}
     {id guest-init.binary, priority 1, derived_at 2026-12-10T16:45:04.082126956Z}
     {id guest-init.host, priority 2, derived_at 2026-12-10T16:45:04.082126956Z}
@@ -358,6 +361,7 @@ derived_priorities (
     {id macos-linux.stacks, priority 5, derived_at 2026-12-18T22:23:38.378001Z}
     {id macos-linux.vsock-probe, priority 0, derived_at 2026-12-18T22:23:38.378001Z}
     {id networks.acceptance, priority 6, derived_at 2026-12-10T16:45:04.082126956Z}
+    {id networks.balanced-names, priority 1, derived_at 2026-12-19T10:29:10.910677494Z}
     {id networks.benchmark, priority 1, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.cli, priority 4, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.config, priority 1, derived_at 2026-12-10T16:45:04.082126956Z}
@@ -372,6 +376,7 @@ derived_priorities (
     {id networks.jumbo-members, priority 6, derived_at 2026-12-12T03:11:08.532996139Z}
     {id networks.load-flakes, priority 0, derived_at 2026-12-17T09:27:18.503214281Z}
     {id networks.load-loss, priority 0, derived_at 2026-12-17T09:27:18.503214281Z}
+    {id networks.lost-host-reset, priority 0, derived_at 2026-12-19T10:29:10.910677494Z}
     {id networks.mesh, priority 3, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.mesh-config-rules, priority 4, derived_at 2026-12-11T14:04:24.521903871Z}
     {id networks.mesh-rp-filter, priority 9, derived_at 2026-12-12T07:50:22.588042762Z}
@@ -381,6 +386,7 @@ derived_priorities (
     {id networks.relay-dns-failure, priority 0, derived_at 2026-12-17T09:27:18.503214281Z}
     {id networks.same-host-acceptance, priority 4, derived_at 2026-12-10T16:47:36.257051512Z}
     {id networks.self-link, priority 0, derived_at 2026-12-19T01:48:11.994347269Z}
+    {id networks.shared-host-config, priority 0, derived_at 2026-12-19T10:29:10.910677494Z}
     {id networks.spec, priority 0, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.switch-fast-routes, priority 12, derived_at 2026-12-16T18:03:11.857437418Z}
     {id networks.switch-reverse-path, priority 8, derived_at 2026-12-12T06:51:18.482718009Z}
@@ -453,6 +459,7 @@ derived_priorities (
     {id stacks.netns-test-cleanup, priority 1, derived_at 2026-12-10T12:35:38.701478651Z}
     {id stacks.network, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.network-paths, priority 3, derived_at 2026-12-10T17:59:41.233598976Z}
+    {id stacks.off-host-secrets, priority 0, derived_at 2026-12-19T10:29:10.910677494Z}
     {id stacks.ready-attempt, priority 5, derived_at 2026-12-10T11:14:10.359806027Z}
     {id stacks.spec, priority 0, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.store-name, priority 3, derived_at 2026-12-10T09:55:02.043264712Z}

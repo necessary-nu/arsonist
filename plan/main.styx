@@ -3947,6 +3947,20 @@ children (
                     }
                 )
             }
+
+            {
+                id stacks.off-host-secrets
+                title "Keep an off-host copy of a member's identity key, so a replacement host can take its place"
+                kind @feat
+                log (
+                    {
+                        at 2026-12-19T10:28:50.794238445Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From cicada's Garage trial. A Garage node's ID is the public half of its key file, so a replacement host given the old node's key is the same node to Garage, and the other nodes copy its data back. That needs an off-host copy of each node key, but today each key exists only on its own host. The general form: keep an off-host copy of a member's identity key or secret, and let a replacement host restore it. Shape not chosen yet: where the copy lives, and who may read it."
+                    }
+                )
+            }
         )
     }
 
@@ -5212,6 +5226,49 @@ children (
                     }
                 )
             }
+
+            {
+                id networks.lost-host-reset
+                title "Reset TCP connections to a lost host's members at once, rather than answering with ICMP"
+                kind @feat
+                log (
+                    {
+                        at 2026-12-19T10:28:36.804500097Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From cicada's garage_cluster proof (open limit 3): with one zone cut off silently, some Garage reads stall for 60-70 s. Garage gives up on a peer only after several failed pings about 15 s apart, and the stalled traffic is Garage-to-Garage RPC on connections already open. Today the mesh declares a host lost when its QUIC connection idles out (6 s, keep-alives every 1 s, src/mesh/transport.rs), and network.failure then answers each packet for the host's members with ICMP host unreachable (src/mesh/carriage.rs, Carriage::answer). Linux treats that as a soft error on an established connection and retransmits until TCP times out. Ask: answer a guest's TCP packets toward a lost host's members with a TCP reset, so Garage drops the connection at once, retries on another node and marks the peer down. Spec: a sibling rule beside network.failure rather than a bump, so done nodes stay done. To check: whether packets on the kernel WireGuard path (network.wireguard) reach the carriage once the host is lost; the reset has to come from the destination member's address and port, which the stack firewall must accept from the mesh device; the \"lost\" threshold must stay above the mesh's brief cuts (the 1.1 s cicada measured is the switch from WireGuard back to iroh, not loss). A hung process on a healthy host is not this node's: that needs continuous readiness, under networks.balanced-names."
+                    }
+                )
+            }
+
+            {
+                id networks.shared-host-config
+                title "Keep each network's names, mesh hosts and member placement the same on every host without hand copies"
+                kind @feat
+                log (
+                    {
+                        at 2026-12-19T10:28:46.628471584Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From cicada's Garage trial. The names table, [mesh.hosts], [mesh.addresses] and a clustered stack's nodes file must match on every host. Today each is copied to each host by hand, and the host configuration pins each member to a host, so replacing a host means editing every host's configuration. This node gives arsonist a way to keep them the same everywhere. Shape not chosen yet."
+                    }
+                )
+            }
+
+            {
+                id networks.balanced-names
+                title "Let a network name stand for several members on one address, each connection sent to a live one"
+                kind @feat
+                deps (networks.lost-host-reset)
+                log (
+                    {
+                        at 2026-12-19T10:28:42.823020667Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From cicada's Garage trial (open limit 1). The trial runs three zones at rf3, consistent mode, and `[networks.garage] names` maps `garage` to garage.n-cicada, so every S3 client (cicada-server, the fdb backup-agent, the fdb-backup job, fdb-restore) goes through one node. When that host is lost, an operator edits the names line on every host, restarts the mesh and restarts each client. Ask: a name that maps to several members, e.g. garage = [\"garage.n-cicada\", \"garage.n-garage\", \"garage.cicada-garage\"], with one stable virtual address on the network. Every host's stack firewall sends each new connection to that address to a live member, like kube-proxy's ClusterIP, with no balancer host to lose. It prefers the local member and crosses hosts only when it has to. When a member is lost, the connections already sent to it are dropped so they fail at once. A member is live when the mesh is connected to its host and the member is registered and ready. Readiness today (stack.ready) only gates a unit's start, so this needs a continuous readiness probe on the member's port, announced to peers (network.directory), which also catches a hung or dead process on a healthy host the mesh can't see. Needs a decision record and spec rules for Brendan's review before code. Depends on networks.lost-host-reset for dropping connections to a lost member."
+                    }
+                )
+            }
         )
     }
 
@@ -5802,6 +5859,62 @@ children (
                     main ([spec:ars:req:macos-linux.stacks.supervisor])
                 }
                 deps (macos-linux.runtime macos-linux.stack-router)
+            }
+        )
+    }
+
+    {
+        id garage
+        title "Ship Garage clusters as a stack and setup job alongside arsonist"
+        kind @feat
+        children (
+            {
+                id garage.stack
+                title "Lift cicada's Garage stacks and setup into arsonist's repository, with keys and buckets as configuration"
+                log (
+                    {
+                        at 2026-12-19T10:28:56.419950424Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Starting point, in cicada today:\n- bundle/garage.stack.toml and bundle/garage-cluster.stack.toml, with their prod configs;\n- `cicada garage node-key` and `cicada garage setup`, in crates/cicada-cli/src/garage/;\n- the garage-setup and backup-key jobs, which run the cicada-server image;\n- the garage_cluster and backup_key proofs in crates/cicada-stack-acceptance.\n\nChanges:\n- The keys and buckets to create become configuration. Today cicada hard-codes the control plane's key and bucket, and the backups' key and bucket.\n- The admin API stays inside the stack: only the setup job holds the admin token, and clients get S3 keys.\n- The setup job needs an image of its own rather than cicada-server's.\n\nConstraints cicada already found:\n- Nodes set rpc_public_addr_subnet = \"0.0.0.0/32\", so peers call a node back at the source address of its connections, its address on the network `garage`. That is undocumented Garage behaviour as of v2.6.0.\n- Each node links to all three names, its own included (network.self-link).\n- Only the first-listed node writes the layout, the keys and the buckets."
+                    }
+                )
+            }
+
+            {
+                id garage.layout
+                title "Change a running cluster's layout through a versioned nodes file"
+                deps (garage.stack)
+                log (
+                    {
+                        at 2026-12-19T10:29:01.590030458Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From cicada's Garage trial: nothing changes a running cluster's layout today. Real changes (capacity, adding a node, moving a zone, replacing a node with a new ID) go through a versioned nodes file with a `layout_version` key. The setup job on the first-listed node compares the file with the live layout:\n- if they match, it does nothing;\n- if they differ at the live version, it logs the plan from Garage's own preview and changes nothing;\n- if the file's version is the live one plus 1, it applies exactly that version. Garage's apply takes the version number, so two hosts can't race.\n\nA node taken out of the file while it is down gets skipped in Garage's layout history; otherwise the old version never retires. A node that returns under its old key with empty metadata gets Garage's table and block repair started on it. Check Garage v2.6.0's admin API for preview, versioned apply, skip-dead-nodes and repair before building on them."
+                    }
+                )
+            }
+
+            {
+                id garage.replacement
+                title "Replace a lost Garage host under its node's old key, with no layout change"
+                deps (garage.stack stacks.off-host-secrets networks.shared-host-config)
+                log (
+                    {
+                        at 2026-12-19T10:29:06.047857137Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "From cicada's Garage trial. A node's Garage ID is the public half of its key file, so replacing a host needs no layout change: copy the old node's key to the new host (stacks.off-host-secrets), repoint the node's name and the host configuration (networks.shared-host-config), bring the stack up, and Garage copies the data back from the other two nodes. Prove it in an acceptance run that loses a host and replaces it."
+                    }
+                )
+            }
+        )
+        log (
+            {
+                at 2026-12-19T10:28:30.206980276Z
+                author "brendan@necessary.nu"
+                kind @decision
+                text "Brendan decided (2026-12-19) that cicada should not own Garage, since some cicada configurations use no Garage at all (external S3, Azure Blob). He chose the split: arsonist itself takes the parts any clustered service needs, which are networks.balanced-names, networks.lost-host-reset, networks.shared-host-config and stacks.off-host-secrets. The Garage-specific logic (layout versions, repair, keys and buckets) ships as a stack and a setup job alongside arsonist, not in the arsonist binary, so arsonist does not depend on Garage's admin API. Once this lands, cicada drops its Garage pieces and reaches S3 under a neutral name."
             }
         )
     }
