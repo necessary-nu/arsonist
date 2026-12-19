@@ -3937,6 +3937,14 @@ children (
                         kind @status
                         text "Doing → Done (nplan complete)"
                     }
+
+                    {
+                        at 2026-12-19T10:16:26.516304866Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Cicada reports that the trial's 443 publish now works end to end on n-cicada, which still wires through the nsenter drop-in. Its last blocker was outside arsonist: n-edge's Traefik answered acme-tls/1 handshakes itself until allowACMEByPass was set. Cicada will re-pin to af9eae7, set Environment=ARSONIST_HOST_NETNS in confine_publish in place of replacing ExecStartPost, and drop n-cicada's host-netns.conf once that host runs af9eae7."
+                        after_done true
+                    }
                 )
             }
         )

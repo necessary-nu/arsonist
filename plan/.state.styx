@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-19T10:09:53.7065578Z
+last_sync_at 2026-12-19T10:16:35.34612673Z
 
 rule_versions (
     {id ars:def:host.config.slot-identity, version 0}
