@@ -2051,6 +2051,12 @@ children (
                     }
                 )
             }
+
+            {
+                id ops.readme-guides
+                title "Break README into concise overview and topic guides"
+                kind @docs
+            }
         )
     }
 

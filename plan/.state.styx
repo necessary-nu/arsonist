@@ -389,6 +389,7 @@ derived_priorities (
     {id ops.docs, priority 0, derived_at 2026-12-05T14:56:54.8194Z}
     {id ops.images-pull, priority 0, derived_at 2026-12-05T14:56:54.8194Z}
     {id ops.macos-setup, priority 0, derived_at 2026-12-05T14:56:54.8194Z}
+    {id ops.readme-guides, priority 0, derived_at 2026-12-19T00:14:35.78577Z}
     {id ops.run-signals, priority 0, derived_at 2026-12-05T14:56:54.8194Z}
     {id parity.logging, priority 0, derived_at 2026-12-05T00:47:01.294785Z}
     {id parity.readme, priority 0, derived_at 2026-12-05T00:47:01.294785Z}
