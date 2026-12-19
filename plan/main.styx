@@ -5465,6 +5465,20 @@ children (
                     }
                 )
             }
+
+            {
+                id ci.macos-vsock-relay-flake
+                title "Stop the Apple Linux runtime's SSH agent relay test closing before it relays"
+                kind @fix
+                log (
+                    {
+                        at 2026-12-19T02:28:36.914970444Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Seen once on CI 2026-12-19 (run 50427593265, commit 7abd353, test-macos), passing on the runs either side (35b1575, 29080d7, 70479d4). apple::linux::tests::apple_linux_runtime_args_staging_and_vsock_channels failed with UnexpectedEof on both ends of the SSH agent channel (port 1022): the mock agent's read_exact of 5 bytes (src/apple/linux.rs:1492) and the guest's read_exact of the reply (1577). So relay_vsock_to_unix connected to the agent socket and closed both directions without passing \"agent\" through. Nothing in the relay revokes early, and the agent step starts only after stdio is done. Suspects, unconfirmed without a Mac: how macOS stream sockets deliver SCM_RIGHTS over the control descriptor (two sends read in one recvmsg, or a truncated control buffer closing the second descriptor), or the relay's io::copy returning early on the received descriptor. Needs a Mac to reproduce, for example by looping the test."
+                    }
+                )
+            }
         )
     }
 

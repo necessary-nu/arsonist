@@ -293,6 +293,7 @@ derived_priorities (
     {id ci.macos-client-closed, priority 0, derived_at 2026-12-17T07:56:33.715493998Z}
     {id ci.macos-linux-builds, priority 0, derived_at 2026-12-19T01:15:30.04527335Z}
     {id ci.macos-tests, priority 0, derived_at 2026-12-17T07:56:33.715493998Z}
+    {id ci.macos-vsock-relay-flake, priority 0, derived_at 2026-12-19T02:28:56.187287961Z}
     {id ci.mesh-linux-paths, priority 0, derived_at 2026-12-17T08:17:37.07255673Z}
     {id ci.musl-ioctl, priority 0, derived_at 2026-12-17T07:56:33.715493998Z}
     {id ci.stale-rule-sites, priority 0, derived_at 2026-12-19T02:20:22.851575673Z}
