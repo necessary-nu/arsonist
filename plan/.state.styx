@@ -1,8 +1,9 @@
 schema_version 8
 
-last_sync_at 2026-12-19T10:59:54.427039089Z
+last_sync_at 2026-12-19T14:05:03.22096775Z
 
 rule_versions (
+    {id ars:def:garage.setup, version 0}
     {id ars:def:host.config.slot-identity, version 0}
     {id ars:def:host.config.ssh-agent, version 0}
     {id ars:def:host.network.slot-link, version 0}
@@ -70,6 +71,12 @@ rule_versions (
     {id ars:req:crabapple.lifecycle.dispose, version 0}
     {id ars:req:crabapple.lifecycle.drain, version 0}
     {id ars:req:crabapple.lifecycle.recovery, version 0}
+    {id ars:req:garage.setup.cluster, version 0}
+    {id ars:req:garage.setup.file, version 0}
+    {id ars:req:garage.setup.image, version 0}
+    {id ars:req:garage.setup.keys, version 0}
+    {id ars:req:garage.setup.node-key, version 0}
+    {id ars:req:garage.setup.single, version 0}
     {id ars:req:host.config, version 1}
     {id ars:req:host.config.capacity, version 0}
     {id ars:req:host.config.uid-accounts, version 0}
@@ -246,6 +253,7 @@ rule_versions (
     {id ars:sem:runtime.slots.retry, version 0}
     {id ars:sem:security.agent.listener-lifetime, version 0}
     {id ars:sem:security.transit.approle-lease, version 0}
+    {id ars:syn:garage.setup.file, version 0}
     {id ars:syn:host.config.guest-path, version 0}
     {id ars:syn:host.config.pool-table, version 3}
     {id ars:syn:images.layers.paths, version 0}
@@ -329,6 +337,7 @@ derived_priorities (
     {id egress-reach.stack-units, priority 0, derived_at 2026-12-17T10:33:41.208873307Z}
     {id garage.layout, priority 1, derived_at 2026-12-19T10:29:10.910677494Z}
     {id garage.replacement, priority 1, derived_at 2026-12-19T10:29:10.910677494Z}
+    {id garage.setup, priority 0, derived_at 2026-12-19T14:05:03.22096775Z}
     {id garage.stack, priority 0, derived_at 2026-12-19T10:29:10.910677494Z}
     {id guest-init.acceptance, priority 4, derived_at 2026-12-10T17:31:39.240272659Z}
     {id guest-init.binary, priority 1, derived_at 2026-12-10T16:45:04.082126956Z}
@@ -891,6 +900,34 @@ impl_evidence (
         {impl_name main, rule ars:req:stack.network.reach}
     ), rule_versions_seen (
         {id ars:req:stack.network.reach, version 0}
+    )}
+    {id garage.setup, covered_rules (
+        ars:def:garage.setup
+        ars:req:garage.setup.cluster
+        ars:req:garage.setup.file
+        ars:req:garage.setup.image
+        ars:req:garage.setup.keys
+        ars:req:garage.setup.node-key
+        ars:req:garage.setup.single
+        ars:syn:garage.setup.file
+    ), covered_claims (
+        {impl_name main, rule ars:def:garage.setup}
+        {impl_name main, rule ars:req:garage.setup.cluster}
+        {impl_name main, rule ars:req:garage.setup.file}
+        {impl_name main, rule ars:req:garage.setup.image}
+        {impl_name main, rule ars:req:garage.setup.keys}
+        {impl_name main, rule ars:req:garage.setup.node-key}
+        {impl_name main, rule ars:req:garage.setup.single}
+        {impl_name main, rule ars:syn:garage.setup.file}
+    ), rule_versions_seen (
+        {id ars:def:garage.setup, version 0}
+        {id ars:req:garage.setup.cluster, version 0}
+        {id ars:req:garage.setup.file, version 0}
+        {id ars:req:garage.setup.image, version 0}
+        {id ars:req:garage.setup.keys, version 0}
+        {id ars:req:garage.setup.node-key, version 0}
+        {id ars:req:garage.setup.single, version 0}
+        {id ars:syn:garage.setup.file, version 0}
     )}
     {id guest-init.binary, covered_rules (
         ars:req:runtime.boot.init-scope

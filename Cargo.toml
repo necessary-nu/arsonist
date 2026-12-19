@@ -76,6 +76,8 @@ unused_variables = "deny"
 
 [workspace]
 members = ["crates/arrowslit", "crates/arsonist-boot", "crates/arsonist-client", "crates/arsonist-init", "crates/bao-ssh-agent", "crates/crabapple"]
+# garage-setup is a workspace of its own (crates/garage-setup/Cargo.toml).
+exclude = ["crates/garage-setup"]
 
 # iroh and noq from the necessary-nu forks, branch `necessary/mesh`, pinned
 # by revision (plan/decisions/mesh-data-plane.md): iroh 1.6 with the changes

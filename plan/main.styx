@@ -5248,6 +5248,14 @@ children (
                         kind @status
                         text "Todo → Doing (nplan start)"
                     }
+
+                    {
+                        at 2026-12-19T13:47:40.912070793Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "First measurement against Garage, from cicada's garage_cluster root proof on arsonist 9cb6f39 (passed, 490.2 s). Times run from the event to cp-1's Garage admin API (GetClusterHealth, polled about every second) first reporting the state:\n- store-3's eth0 set down in its netns (host lost to the mesh): degraded, 2 of 3 up, after 8.2 s. On 70479d4, before the reset, it had taken about 60–70 s while Garage waited out its own pings.\n- store-3's link back up (after cp-1's garage stack restarted while it was cut): healthy, 3 up, after 23.7 s.\n- store-2's units stopped as a shutdown stops them (host still on the mesh): degraded on the first poll (0.0 s).\n- store-2's units started again: healthy after 29.8 s, VM boot included.\nReads and writes with both keys gave the expected 200/403 in every phase. The harness now sets Environment=ARSONIST_HOST_NETNS on arsonist-publish.service rather than replacing ExecStartPost, so af9eae7's wire ran as shipped."
+                        after_done true
+                    }
                 )
             }
 
@@ -5881,12 +5889,34 @@ children (
             {
                 id garage.stack
                 title "Lift cicada's Garage stacks and setup into arsonist's repository, with keys and buckets as configuration"
+                deps (garage.setup)
                 log (
                     {
                         at 2026-12-19T10:28:56.419950424Z
                         author "brendan@necessary.nu"
                         kind @note
                         text "Starting point, in cicada today:\n- bundle/garage.stack.toml and bundle/garage-cluster.stack.toml, with their prod configs;\n- `cicada garage node-key` and `cicada garage setup`, in crates/cicada-cli/src/garage/;\n- the garage-setup and backup-key jobs, which run the cicada-server image;\n- the garage_cluster and backup_key proofs in crates/cicada-stack-acceptance.\n\nChanges:\n- The keys and buckets to create become configuration. Today cicada hard-codes the control plane's key and bucket, and the backups' key and bucket.\n- The admin API stays inside the stack: only the setup job holds the admin token, and clients get S3 keys.\n- The setup job needs an image of its own rather than cicada-server's.\n\nConstraints cicada already found:\n- Nodes set rpc_public_addr_subnet = \"0.0.0.0/32\", so peers call a node back at the source address of its connections, its address on the network `garage`. That is undocumented Garage behaviour as of v2.6.0.\n- Each node links to all three names, its own included (network.self-link).\n- Only the first-listed node writes the layout, the keys and the buckets."
+                    }
+
+                    {
+                        at 2026-12-19T13:24:17.845871426Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "Brendan chose the shape (2026-12-19):\n- The setup program is a new crate in arsonist's workspace with its own binary, never linked into the arsonist binary.\n- A CI workflow like kernel.yml builds its image and pushes it from main; the stack files pin it by digest.\n- Keys and buckets are read from plain files only: the nodes file gains keys (an id file and a secret file each) and buckets (which keys get read, write or owner). No FoundationDB blob-credentials format; cicada keeps its blob credentials and these files in step.\n- Both stacks ship: the single node and the three-node cluster, driven by one setup program."
+                    }
+
+                    {
+                        at 2026-12-19T13:24:22.481815241Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-19T13:29:27.826308164Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Todo (nplan unclaim)"
                     }
                 )
             }
@@ -5915,6 +5945,46 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "From cicada's Garage trial. A node's Garage ID is the public half of its key file, so replacing a host needs no layout change: copy the old node's key to the new host (stacks.off-host-secrets), repoint the node's name and the host configuration (networks.shared-host-config), bring the stack up, and Garage copies the data back from the other two nodes. Prove it in an acceptance run that loses a host and replaces it."
+                    }
+                )
+            }
+
+            {
+                id garage.setup
+                title "Build the Garage setup program and publish its image from CI"
+                kind @feat
+                implements {
+                    main (
+                        [spec:ars:def:garage.setup]
+                        [spec:ars:syn:garage.setup.file]
+                        [spec:ars:req:garage.setup.file]
+                        [spec:ars:req:garage.setup.node-key]
+                        [spec:ars:req:garage.setup.cluster]
+                        [spec:ars:req:garage.setup.single]
+                        [spec:ars:req:garage.setup.keys]
+                        [spec:ars:req:garage.setup.image]
+                    )
+                }
+                log (
+                    {
+                        at 2026-12-19T13:29:46.539981396Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Split out of garage.stack: every unit's image must name a sha256 digest (stack.images), and the setup image's digest exists only once CI has pushed it from main. So the setup program and its image workflow land first, here; garage.stack then ships the stack files pinning the pushed digest.\n\nShape:\n- crates/garage-setup is a workspace of its own, excluded from arsonist's: its own Cargo.lock and a small dependency set; the image builds from that directory alone; Windows and macOS CI are unaffected. It gets its own nplan platform checks and CI job.\n- Subcommands: `node-key FILE` and `setup`.\n- One setup file, the same on every host, holds `[[node]]` (cluster only; the first one leads), `[keys.<name>]` with `id_file` and `secret_file` (relative paths resolve against the setup file's directory), and `[buckets.<name>]` mapping key names to rights (read, write, owner).\n- For every bucket the file names, each listed key holds exactly its listed rights and no other key holds any. A key the file names may not create buckets (the setup takes that right away), and is refused, before any write, when Garage holds it with another secret or when it holds a right on a bucket the file does not name.\n- Single node: Garage runs `server --single-node`. The setup file then lists no `[[node]]`, and the setup waits for a layout of this node alone and a quorum, then makes the keys and buckets.\n- Proof: unit tests against a fake Garage, ported from cicada, and a docker test of the binary against real dxflrs/garage:v2.6.0 containers, checking S3 rights with curl --aws-sigv4."
+                    }
+
+                    {
+                        at 2026-12-19T13:29:50.776727566Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-19T14:04:57.126168258Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Delivery record.\n- Unit tests: 12 pass against the fake Garage (setup file, key files, node keys, keys and buckets, cluster lead and followers, refusals, single node). 14 mutations, each removing one check (other keys' rights, foreign secret, create-bucket right, extra rights, rights elsewhere, followers writing keys, single node taking a cluster layout, foreign layout, foreign staged change, redial, readable secret, one key ID twice, readable node key, foreign public half), were all caught.\n- scripts/garage-docker-test.sh against dxflrs/garage:v2.6.0 (pinned digest): 34 passed, 0 failed, nothing left behind.\n  - The image runs as 65532:65532 and holds /garage-setup alone; the release build is a 1.7 MB static-pie with no interpreter.\n  - Garage reports each node ID as node-key printed it.\n  - Three nodes' setups were started together, last node first. garage-1 applied layout 1 and made the keys and buckets; garage-2 and garage-3 joined and wrote nothing; a rerun changed nothing.\n  - Over S3 (curl --aws-sigv4): each key reads and writes its own bucket and gets 403 on the other's.\n  - UpdateKey with {\"deny\": {\"createBucket\": true}} takes the right away, as Garage then reports. A stranger's read on a named bucket is revoked. A key held with another secret is refused, and neither secret is printed.\n  - A single node under `server --single-node` lays itself out with no --default-bucket; its setup dials nobody, makes the keys and buckets, and a rerun changes nothing. A setup file without [[node]] is refused on a cluster node.\n- nplan check passes on both platforms (arsonist's and garage-setup's).\n- Not yet run: the image workflow, which first runs on this push; the release binaries, at the next tag."
                     }
                 )
             }

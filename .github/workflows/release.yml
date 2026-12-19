@@ -23,12 +23,17 @@ jobs:
       - run: cargo build --workspace --release --locked --target x86_64-unknown-linux-musl
         env:
           ARSONIST_INIT: ${{ github.workspace }}/dist/arsonist-init-x86_64-linux
+      # garage-setup is a workspace of its own; hosts run its node-key
+      # ([spec:ars:req:garage.setup.image]).
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl
+        working-directory: crates/garage-setup
       - run: |
           for bin in arsonist bao-ssh-agent; do
             cp "target/x86_64-unknown-linux-musl/release/$bin" "dist/$bin-x86_64-linux"
           done
+          cp crates/garage-setup/target/x86_64-unknown-linux-musl/release/garage-setup dist/garage-setup-x86_64-linux
           cd dist
-          for bin in arsonist arsonist-init bao-ssh-agent; do
+          for bin in arsonist arsonist-init bao-ssh-agent garage-setup; do
             sha256sum "$bin-x86_64-linux" > "$bin-x86_64-linux.sha256"
           done
       - uses: actions/upload-artifact@v7
@@ -45,10 +50,18 @@ jobs:
       - run: cargo build --release --locked --target aarch64-unknown-linux-musl -p arsonist-init
         env:
           RUSTFLAGS: -C linker=rust-lld -C linker-flavor=ld.lld
+      - run: cargo build --release --locked --target aarch64-unknown-linux-musl
+        working-directory: crates/garage-setup
+        env:
+          RUSTFLAGS: -C linker=rust-lld -C linker-flavor=ld.lld
       - run: |
           mkdir -p dist
           cp target/aarch64-unknown-linux-musl/release/arsonist-init dist/arsonist-init-aarch64-linux
-          (cd dist && shasum -a 256 arsonist-init-aarch64-linux > arsonist-init-aarch64-linux.sha256)
+          cp crates/garage-setup/target/aarch64-unknown-linux-musl/release/garage-setup dist/garage-setup-aarch64-linux
+          cd dist
+          for bin in arsonist-init garage-setup; do
+            shasum -a 256 "$bin-aarch64-linux" > "$bin-aarch64-linux.sha256"
+          done
       - run: cargo build --workspace --release --locked
         env:
           ARSONIST_INIT: ${{ github.workspace }}/dist/arsonist-init-aarch64-linux

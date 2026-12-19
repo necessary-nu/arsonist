@@ -253,6 +253,21 @@ elements (
         depends_on ([arch:ars:linux-runtime])
     }
     {
+        id [arch:ars:garage]
+        name "Garage setup and stacks"
+        kind @service
+        lifecycle @provisional
+        exposes (crates/garage-setup/ .github/workflows/garage-setup.yml)
+        owns (
+            [spec:ars:def:garage.setup]
+            [spec:ars:req:garage.setup.cluster]
+            [spec:ars:req:garage.setup.keys]
+            [spec:ars:req:garage.setup.image]
+        )
+        depends_on ([arch:ars:stacks] [arch:ars:mesh])
+        decisions ([dec:ars:garage])
+    }
+    {
         id [arch:ars:guest-init]
         name "Linux guest init"
         kind @service

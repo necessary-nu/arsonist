@@ -30,6 +30,26 @@ platforms (
             }
         }
     }
+    // garage-setup is a workspace of its own, which arsonist's excludes.
+    {
+        platform "garage-setup"
+        files (
+            crates/garage-setup/Cargo.toml crates/garage-setup/Cargo.lock
+            crates/garage-setup/src/**/*.rs
+        )
+        checks {
+            format {
+                cmd "cd crates/garage-setup && cargo fmt --check"
+                fix "cd crates/garage-setup && cargo fmt"
+            }
+            lint {
+                cmd "cd crates/garage-setup && cargo clippy --locked --all-targets -- -D warnings"
+            }
+            test {
+                cmd "cd crates/garage-setup && cargo test --locked"
+            }
+        }
+    }
 )
 
 annotations {

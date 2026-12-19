@@ -1,0 +1,57 @@
+name: Garage setup
+
+# garage-setup is a workspace of its own (crates/garage-setup), so arsonist's
+# CI does not reach it. Every change to it is checked here, and on main its
+# image is pushed for the Garage stacks to pin by digest
+# ([spec:ars:req:garage.setup.image]).
+on:
+  push:
+    branches: [main]
+    paths: ["crates/garage-setup/**", ".github/workflows/garage-setup.yml"]
+  pull_request:
+    paths: ["crates/garage-setup/**", ".github/workflows/garage-setup.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: crates/garage-setup
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  image:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: crates/garage-setup
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/necessary-nu/arsonist-garage-setup:latest
+            ghcr.io/necessary-nu/arsonist-garage-setup:${{ github.sha }}
+      # The digest the stack files pin.
+      - run: echo "ghcr.io/necessary-nu/arsonist-garage-setup@${{ steps.push.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
