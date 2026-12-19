@@ -326,7 +326,10 @@ impl RouterState {
                 let outcome = (|| {
                     let guest_ip = address.guest_ip;
                     let uplink = match rules.network {
-                        NetworkMode::Egress => uplink,
+                        NetworkMode::Egress => uplink.map(|mut uplink| {
+                            uplink.set_reach(rules.reach.clone());
+                            uplink
+                        }),
                         NetworkMode::None => None,
                     };
                     let (mut link, worker) = Link::new(address, uplink, dns, None)?;
@@ -1230,6 +1233,7 @@ mod tests {
                     }],
                 }],
                 members: vec![],
+                reach: vec![],
             };
             let rules_b = UnitRules {
                 name: "s:b".into(),
@@ -1240,6 +1244,7 @@ mod tests {
                 tls: vec![],
                 links: vec![],
                 members: vec![],
+                reach: vec![],
             };
             let rules_c = UnitRules {
                 name: "s:c".into(),
@@ -1250,6 +1255,7 @@ mod tests {
                 tls: vec![],
                 links: vec![],
                 members: vec![],
+                reach: vec![],
             };
 
             let nic_a = router
@@ -1723,6 +1729,7 @@ mod tests {
                 }],
                 links: vec![],
                 members: vec![],
+                reach: vec![],
             };
             let rules_web = UnitRules {
                 name: "s:web".into(),
@@ -1737,6 +1744,7 @@ mod tests {
                 }],
                 links: vec![],
                 members: vec![],
+                reach: vec![],
             };
 
             let nic_api = router

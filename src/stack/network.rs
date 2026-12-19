@@ -54,6 +54,10 @@ pub struct UnitRules {
     pub links: Vec<LinkRules>,
     /// Its memberships of the host's networks.
     pub members: Vec<MemberRules>,
+    /// The private networks it may reach beyond public ones: its grant's
+    /// `reach` when it uses `egress`, and none otherwise.
+    // [spec:ars:req:stack.network.reach]
+    pub reach: Vec<Ipv4Cidr>,
 }
 
 /// The ports one unit may open on a linked service.
@@ -186,6 +190,10 @@ pub fn unit_rules(
                     .collect(),
                 links: link_rules(stacks, assignments, stack, name)?,
                 members: member_rules(config, &local, remote, stack, name),
+                reach: match (unit.network, stacks.grants.get(&stack.name)) {
+                    (NetworkMode::Egress, Some(grant)) => grant.reach.clone(),
+                    _ => vec![],
+                },
             });
         }
     }
@@ -353,8 +361,10 @@ fn published_forward_rules(
 /// Units in `egress` mode out of the uplink, to public unicast destinations
 /// only: the special and private sets the slot table keeps builders from,
 /// this table's own subnet, and the uplink's directly connected networks
-/// are dropped first.
+/// are dropped first. Between the two, a unit's `reach` leaves by whatever
+/// device the host routes it by, but a tap or the mesh's.
 // [spec:ars:req:stack.network.modes+2]
+// [spec:ars:req:stack.network.reach]
 fn egress_rules(
     subnet: Subnet,
     uplink: &str,
@@ -363,8 +373,24 @@ fn egress_rules(
 ) -> String {
     let denied = DeniedDestinations::new(subnet, uplink_networks);
     let mut rules = format!(
-        "    iifname \"{TAP_PREFIX}*\" ip daddr {{ {} }} drop\n    iifname \"{TAP_PREFIX}*\" ip daddr {{ {} }} drop\n",
-        denied.special, denied.private
+        "    iifname \"{TAP_PREFIX}*\" ip daddr {{ {} }} drop\n",
+        denied.special
+    );
+    let inward = one_or_set(&quoted(
+        [format!("{TAP_PREFIX}*"), format!("{}*", net::TAP_PREFIX)]
+            .into_iter()
+            .chain(MESH_DEVICES.map(String::from)),
+    ));
+    for unit in egress(units).filter(|u| !u.reach.is_empty()) {
+        rules += &format!(
+            "    iifname \"{}\" ip daddr {} oifname != {inward} ct state new accept\n",
+            unit.tap,
+            reach_set(&unit.reach)
+        );
+    }
+    rules += &format!(
+        "    iifname \"{TAP_PREFIX}*\" ip daddr {{ {} }} drop\n",
+        denied.private
     );
     let taps = quoted(egress(units).map(|u| u.tap.as_str()));
     if !taps.is_empty() {
@@ -416,19 +442,38 @@ fn forward_rules(
     )
 }
 
-/// Masquerades units in `egress` mode out of the uplink; nothing else from
-/// a unit leaves through it as a new connection, and replies to clients of
-/// published ports keep the client's address.
+/// Masquerades units in `egress` mode out of the uplink, and to their
+/// `reach` out of whatever device it leaves by; nothing else from a unit
+/// leaves as a new connection, and replies to clients of published ports
+/// keep the client's address.
 // [spec:ars:req:stack.network.modes+2]
+// [spec:ars:req:stack.network.reach]
 fn masquerade_rules(uplink: &str, units: &[UnitRules]) -> String {
     let guests: Vec<String> = egress(units).map(|u| u.guest.to_string()).collect();
     if guests.is_empty() {
         return String::new();
     }
-    format!(
+    let mut rules = format!(
         "    oifname \"{uplink}\" ip saddr {} masquerade\n",
         one_or_set(&guests)
-    )
+    );
+    for unit in egress(units).filter(|u| !u.reach.is_empty()) {
+        rules += &format!(
+            "    ip saddr {} ip daddr {} masquerade\n",
+            unit.guest,
+            reach_set(&unit.reach)
+        );
+    }
+    rules
+}
+
+/// `reach` as one nft set element or a set of them, none covering another.
+fn reach_set(reach: &[Ipv4Cidr]) -> String {
+    let cidrs: Vec<String> = net::disjoint(reach.to_vec())
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    one_or_set(&cidrs)
 }
 
 /// The stack table for `units`, replacing any earlier one in the same
@@ -641,6 +686,7 @@ mod tests {
 
     use super::*;
     use crate::stack::testing::{DIGEST, Rng, chain, cicada};
+    use anyhow::ensure;
 
     /// A stacks host with no mesh or networks.
     fn plain_host() -> Config {
@@ -1176,5 +1222,115 @@ mod tests {
             guarded_devices(links),
             ["arsvc0", "arsvc12", "arsmesh0", "arswg0"]
         );
+    }
+
+    // [spec:ars:req:stack.network.reach/test]
+    #[test]
+    fn reach_leaves_by_any_route_for_egress_units() -> Result<()> {
+        struct Reached {
+            reach: Vec<(String, Vec<String>)>,
+            forward: Vec<String>,
+            postrouting: Vec<String>,
+        }
+        fn rules() -> Reached {
+            let text = format!(
+                r#"[stacks]
+kernel = "kernel@{DIGEST}"
+[stacks.grants.m]
+vcpus = 2
+memory = "1G"
+egress = true
+reach = ["100.88.89.55", "100.64.0.0/10", "192.168.1.0/24"]
+[stacks.grants.n]
+vcpus = 2
+memory = "1G"
+egress = true
+"#
+            );
+            let config = Config::parse(&text, Path::new("c.toml"), 16).expect("a host");
+            let m = parse(&format!(
+                "name = \"m\"\n[services.a]\nimage = \"x@{DIGEST}\"\nnetwork = \"egress\"\n[services.b]\nimage = \"x@{DIGEST}\"\n"
+            ));
+            let stacks = [m, one_service("n", "network = \"egress\"")];
+            let mut assignments = Assignments::default();
+            for stack in &stacks {
+                assignments
+                    .register(stack, host().subnet)
+                    .expect("registered");
+            }
+            let units = unit_rules(&config, &stacks, &assignments, &RemoteMembers::new())
+                .expect("the units' rules");
+            let rules = ruleset(&units);
+            let lines = |name| chain(&rules, name).into_iter().map(String::from).collect();
+            Reached {
+                reach: units
+                    .iter()
+                    .map(|u| {
+                        (
+                            u.name.clone(),
+                            u.reach.iter().map(ToString::to_string).collect(),
+                        )
+                    })
+                    .collect(),
+                forward: lines("forward"),
+                postrouting: lines("postrouting"),
+            }
+        }
+        fn check(
+            Reached {
+                reach,
+                forward,
+                postrouting,
+            }: Reached,
+        ) -> Result<()> {
+            let granted: Vec<String> = ["100.88.89.55/32", "100.64.0.0/10", "192.168.1.0/24"]
+                .map(String::from)
+                .to_vec();
+            ensure!(
+                reach
+                    == [
+                        ("m:a".to_string(), granted),
+                        ("m:b".to_string(), vec![]),
+                        ("n:a".to_string(), vec![])
+                    ],
+                "only an egress unit of a stack whose grant reaches: {reach:?}"
+            );
+            let drops = r#"iifname "arsvc*" ip daddr {"#;
+            let special = forward
+                .iter()
+                .position(|r| r.starts_with(drops))
+                .ok_or_else(|| anyhow::anyhow!("no special drop in {forward:?}"))?;
+            let order =
+                |at: usize, rule: &str| forward.get(at).is_some_and(|r| r.starts_with(rule));
+            ensure!(
+                order(
+                    special + 1,
+                    r#"iifname "arsvc0" ip daddr { 100.64.0.0/10, 192.168.1.0/24 } oifname != { "arsvc*", "arsonist*", "arsmesh0", "arswg0" } ct state new accept"#
+                ) && order(special + 2, drops)
+                    && order(
+                        special + 3,
+                        r#"iifname { "arsvc0", "arsvc2" } oifname "vmbr0" ct state new accept"#
+                    ),
+                "between the special and private drops, then the uplink: {forward:?}"
+            );
+            ensure!(
+                forward
+                    .iter()
+                    .filter(|r| r.contains("oifname != {"))
+                    .count()
+                    == 1,
+                "{forward:?}"
+            );
+            ensure!(
+                postrouting
+                    == [
+                        r#"oifname "vmbr0" ip saddr { 172.31.0.2, 172.31.0.10 } masquerade"#,
+                        r#"ip saddr 172.31.0.2 ip daddr { 100.64.0.0/10, 192.168.1.0/24 } masquerade"#,
+                    ],
+                "{postrouting:?}"
+            );
+            Ok(())
+        }
+        check(rules())
     }
 }

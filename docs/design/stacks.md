@@ -62,7 +62,12 @@ after resolving symbolic links, at `stack up` and again at every boot),
 whether any unit may use `egress`, and totals for vCPUs, memory and volume
 sizes. `stack up` refuses a stack without a grant or beyond it. The grant
 also gives the server names a stack's services answer to on ports they
-publish by server name ([Publishing by server name](#publishing-by-server-name)).
+publish by server name ([Publishing by server name](#publishing-by-server-name)),
+and the private networks its `egress` units may reach besides public ones
+(`reach`, for example `["100.88.89.55"]` for a secrets store on a tailnet).
+The host configuration refuses a `reach` without `egress = true`, and one
+that overlaps a destination no guest may reach, `network.subnet`,
+`stacks.subnet` or a network's subnet.
 
 A host with a `[stacks]` table needs no pools. Stacks need the Firecracker
 backend. The kernel is pinned like unit images, so a stack's kernel changes
@@ -177,6 +182,8 @@ chain forward {               # type filter hook forward priority filter
     ip daddr 172.31.0.10 tcp dport { 80, 8433 } ct status dnat accept
   ...
   iifname "arsvc*" ip daddr { <special>, 172.31.0.0/24 } drop
+  iifname "arsvc2" ip daddr <reach> oifname != { "arsvc*", "arsonist*",
+    "arsmesh0", "arswg0" } ct state new accept           # server: its reach
   iifname "arsvc*" ip daddr { <private>, <uplink networks> } drop
   iifname "arsvc2" oifname "vmbr0" ct state new accept   # server: egress
   iifname "arsvc*" drop
@@ -188,6 +195,7 @@ chain input {
 }
 chain postrouting {
   oifname "vmbr0" ip saddr 172.31.0.10 masquerade   # egress units only
+  ip saddr 172.31.0.10 ip daddr <reach> masquerade   # out of any device
 }
 ```
 
@@ -237,7 +245,13 @@ so an `arsvc` tap never exists without the rules that confine it.
 
 Egress units reach public unicast IPv4 only: the stack table drops their
 traffic to private, special-purpose and directly connected uplink networks,
-as the slot rules do for builders, and unit taps have IPv6 disabled.
+as the slot rules do for builders, and unit taps have IPv6 disabled. The
+one exception is their grant's `reach`, accepted between the special drop
+and the private one. It may leave by any device but a tap or the mesh's,
+since a tailnet's addresses route out of `tailscale0` (Tailscale's table
+52), not the uplink, and the postrouting chain masquerades it there. The
+host's own addresses on that device, its tailnet address included, reach
+the input chain instead, which takes nothing new from a unit's tap.
 
 Published ports are IPv4 only. The host itself reaches units at their guest
 addresses; DNAT does not apply to traffic the host originates.

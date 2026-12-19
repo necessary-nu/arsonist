@@ -331,9 +331,19 @@ impl DeniedDestinations {
     }
 }
 
+/// The destination no guest may reach in any mode that `cidr` overlaps,
+/// if any.
+// [spec:ars:req:stack.network.reach]
+pub(crate) fn special_overlap(cidr: &Ipv4Cidr) -> Option<Ipv4Cidr> {
+    SPECIAL_DESTINATIONS
+        .iter()
+        .copied()
+        .find(|special| special.overlaps(cidr))
+}
+
 /// `cidrs` less every entry another one covers: nft releases differ on
 /// whether they merge overlapping intervals in one set or reject them.
-fn disjoint(mut cidrs: Vec<Ipv4Cidr>) -> Vec<Ipv4Cidr> {
+pub(crate) fn disjoint(mut cidrs: Vec<Ipv4Cidr>) -> Vec<Ipv4Cidr> {
     cidrs.sort_by_key(Ipv4Cidr::prefix);
     let mut kept: Vec<Ipv4Cidr> = Vec::with_capacity(cidrs.len());
     for cidr in cidrs {

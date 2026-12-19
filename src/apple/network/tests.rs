@@ -226,6 +226,7 @@ fn resolver_selection_uses_the_egress_policy() {
         current: Addresses::default(),
         allowlist: None,
         allowed_dns: BTreeSet::new(),
+        reach: vec![],
     };
     uplink.current.host.insert("192.168.1.2".parse().unwrap());
     uplink
@@ -276,6 +277,7 @@ fn allowlist_restricts_uplink_egress_and_permits_dns() {
         current: Addresses::default(),
         allowlist: None,
         allowed_dns: BTreeSet::new(),
+        reach: vec![],
     };
     uplink.current.host.insert("192.168.1.2".parse().unwrap());
     uplink.set_allowlist(
@@ -314,6 +316,7 @@ fn apple_egress_matches_linux_destination_isolation() -> Result<(), String> {
             current: Addresses::default(),
             allowlist: None,
             allowed_dns: BTreeSet::new(),
+            reach: vec![],
         };
         uplink.current.host.insert("10.20.0.2".parse().unwrap());
         uplink
@@ -419,6 +422,78 @@ fn apple_egress_matches_linux_destination_isolation() -> Result<(), String> {
         }
         if netmask_cidr.as_deref() != Some("144.76.103.128/26") || !bad_netmask_none {
             return Err(format!("unexpected netmask parsing: {netmask_cidr:?}"));
+        }
+        Ok(())
+    }
+    check(produce())
+}
+
+// [spec:ars:req:stack.network.reach/test]
+#[test]
+fn reach_takes_egress_units_past_the_private_drop() -> Result<(), String> {
+    struct Reached {
+        named: bool,
+        unnamed: bool,
+        host_in_reach: bool,
+        slot: bool,
+        public: bool,
+        without_reach: bool,
+    }
+    fn produce() -> Reached {
+        let uplink = |reach: Vec<Ipv4Cidr>| {
+            let mut uplink = Uplink {
+                name: "en0".into(),
+                index: 1,
+                subnet: "172.30.0.0/16".parse().unwrap(),
+                current: Addresses::default(),
+                allowlist: None,
+                allowed_dns: BTreeSet::new(),
+                reach: vec![],
+            };
+            uplink.current.host.insert("100.64.0.1".parse().unwrap());
+            uplink.set_reach(reach);
+            uplink
+        };
+        let tailnet = uplink(vec![
+            "100.88.89.55/32".parse().unwrap(),
+            "100.64.0.0/16".parse().unwrap(),
+        ]);
+        let allows = |uplink: &Uplink, to: &str| uplink.allows(to.parse().unwrap());
+        Reached {
+            named: allows(&tailnet, "100.88.89.55:8200"),
+            unnamed: allows(&tailnet, "100.88.89.56:8200"),
+            host_in_reach: allows(&tailnet, "100.64.0.1:8200"),
+            slot: allows(&tailnet, "172.30.0.2:22"),
+            public: allows(&tailnet, "1.1.1.1:443"),
+            without_reach: allows(&uplink(vec![]), "100.88.89.55:8200"),
+        }
+    }
+    fn check(
+        Reached {
+            named,
+            unnamed,
+            host_in_reach,
+            slot,
+            public,
+            without_reach,
+        }: Reached,
+    ) -> Result<(), String> {
+        let expected = [
+            ("a destination in reach", named, true),
+            ("a tailnet address outside reach", unnamed, false),
+            ("the host's own address inside reach", host_in_reach, false),
+            ("a slot", slot, false),
+            ("a public destination", public, true),
+            (
+                "a reach destination with no reach set",
+                without_reach,
+                false,
+            ),
+        ];
+        for (what, allowed, wanted) in expected {
+            if allowed != wanted {
+                return Err(format!("{what}: allowed {allowed}, wanted {wanted}"));
+            }
         }
         Ok(())
     }

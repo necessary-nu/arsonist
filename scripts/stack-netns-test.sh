@@ -28,6 +28,10 @@
 #                arsvc5    172.31.0.21/30 -> the publish proxy 172.31.0.22,
 #                          in a namespace of its own, as `stack publish
 #                          wire` joins it
+#                ts0       100.64.0.1/32, standing in for tailscale0: the
+#                          tailnet 100.64.0.0/10 routed by table 52, as
+#                          Tailscale routes it
+#   tailnet ns   eth0 100.88.89.55 (in t's reach) and 100.88.89.56 (not)
 #
 # web and api also serve TLS on 9443, published by server name: web as
 # 443/tls (web.example.com, and the default for 443), api as 443/tls and
@@ -96,6 +100,7 @@ newns db
 newns api
 newns web
 newns rogue
+newns tailnet
 
 ip link set lo up
 ip link add vmbr0 type veth peer name eth0 netns "$inet"
@@ -127,6 +132,17 @@ veth arsvc1 "$api" 172.31.0.5/30 172.31.0.6/30 172.31.0.5
 veth arsvc2 "$web" 172.31.0.9/30 172.31.0.10/30 172.31.0.9
 veth arsvc4 "$rogue" 172.31.0.17/30 172.31.0.18/30 172.31.0.17
 
+ip link add ts0 type veth peer name eth0 netns "$tailnet"
+ip addr add 100.64.0.1/32 dev ts0
+ip link set ts0 up
+ip rule add pref 5270 lookup 52
+ip route add 100.64.0.0/10 dev ts0 table 52
+in_ns "$tailnet" ip link set lo up
+in_ns "$tailnet" ip addr add 100.88.89.55/32 dev eth0
+in_ns "$tailnet" ip addr add 100.88.89.56/32 dev eth0
+in_ns "$tailnet" ip link set eth0 up
+in_ns "$tailnet" ip route add 100.64.0.1 dev eth0
+
 # Arsonist disables IPv6 on the host side of its taps; these keep it, to
 # show that the stack's ip6 table drops IPv6 on its own.
 ip -6 addr add fd00::1/64 dev arsvc0 nodad
@@ -151,6 +167,7 @@ publish = ["80/tcp", "8443/tcp", "4433/udp", "8080/tcp", "9090/udp", "443/tls", 
 server_names = { web = ["web.example.com"], api = ["api.example.com", "*.api.example.com"] }
 tls_default = { 443 = "web" }
 egress = true
+reach = ["100.88.89.55", "100.64.0.0/16"]
 vcpus = 8
 memory = "8G"
 EOF
@@ -203,6 +220,7 @@ serve "$slot" slot tcp:22
 serve "$db" db tcp:4500 tcp:4501 udp:4500 tcp6:4500
 serve "$api" api tcp:80 tcp:443 udp:4433 tcp6:80
 serve "$web" web tcp:8080
+serve "$tailnet" tailnet tcp:7777 udp:100.88.89.55:7777
 
 # A CA, and a certificate from it for each of web and api.
 pki=$work/pki
@@ -259,7 +277,7 @@ stop_proxy() {
     for _ in $(seq 50); do ip link show arsvc5 >/dev/null 2>&1 || break; sleep 0.1; done
 }
 start_proxy
-for name in inet host slot db api web api-tls web-tls; do
+for name in inet host slot db api web tailnet api-tls web-tls; do
     for _ in $(seq 50); do
         grep -q listening "$work/$name.log" 2>/dev/null && break
         sleep 0.1
@@ -369,6 +387,18 @@ for dest in 10.9.9.9 169.254.9.9 192.0.0.9 11.0.0.2; do
     reach "$host" "control: host -> $dest:7777" 11.0.0.1 tcp "$dest" 7777
     blocked "$api" "api (egress) -> $dest:7777" tcp "$dest" 7777
 done
+
+echo "== reach"
+reach "$api" "api (egress) -> tailnet 100.88.89.55:7777/tcp, in reach, out of ts0, masqueraded" \
+    100.64.0.1 tcp 100.88.89.55 7777
+reach "$api" "api (egress) -> tailnet 100.88.89.55:7777/udp, in reach, out of ts0, masqueraded" \
+    100.64.0.1 udp 100.88.89.55 7777
+reach "$host" "control: host -> tailnet 100.88.89.56:7777" 100.64.0.1 tcp 100.88.89.56 7777
+blocked "$api" "api (egress) -> tailnet 100.88.89.56:7777, not in reach" tcp 100.88.89.56 7777
+blocked "$db" "db (none) -> tailnet 100.88.89.55:7777, reach is for egress units" tcp 100.88.89.55 7777
+blocked "$web" "web (none) -> tailnet 100.88.89.55:7777, reach is for egress units" tcp 100.88.89.55 7777
+blocked "$api" "api (egress) -> the host's own tailnet address 100.64.0.1:7000, in reach" \
+    tcp 100.64.0.1 7000
 
 echo "== spoofed sources"
 # spoof on|off PID ADDRESS...: addresses to send from, present only while

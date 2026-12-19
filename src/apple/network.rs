@@ -18,6 +18,7 @@ pub struct Uplink {
     current: Addresses,
     allowlist: Option<Vec<Ipv4Cidr>>,
     allowed_dns: BTreeSet<Ipv4Addr>,
+    reach: Vec<Ipv4Cidr>,
 }
 
 #[derive(Default)]
@@ -51,6 +52,7 @@ impl Uplink {
             current: Addresses::default(),
             allowlist: None,
             allowed_dns: BTreeSet::new(),
+            reach: vec![],
         };
         uplink.refresh()?;
         Ok(uplink)
@@ -67,14 +69,25 @@ impl Uplink {
         self.allowed_dns = dns.iter().copied().collect();
     }
 
+    /// Private networks beyond public ones that an egress stack unit's
+    /// grant lets it reach.
+    // [spec:ars:req:stack.network.reach]
+    pub fn set_reach(&mut self, cidrs: Vec<Ipv4Cidr>) {
+        self.reach = cidrs;
+    }
+
     // [spec:ars:req:macos-linux.link.destination-isolation]
+    // [spec:ars:req:stack.network.reach]
     fn allows_with(&self, addresses: &Addresses, destination: SocketAddrV4) -> bool {
         if destination.port() == 0 {
             return false;
         }
         let ip = *destination.ip();
         match &self.allowlist {
-            None => addresses.permits(self.subnet, ip, false),
+            None => {
+                let reached = self.reach.iter().any(|c| c.contains(ip));
+                addresses.permits(self.subnet, ip, reached)
+            }
             Some(cidrs) => {
                 addresses.permits(self.subnet, ip, true)
                     && ((destination.port() == 53 && self.allowed_dns.contains(&ip))

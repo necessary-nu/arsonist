@@ -60,4 +60,17 @@ Arsonist inspects only the TLS `ClientHello` and forwards the raw stream untermi
 
 On Linux, `arsonist-publish.service` reloads seamlessly during `arsonist install` or `stack up`: the new binary inherits listening sockets while the old process drains in-flight connections. On macOS, the embedded `StackRouter` handles TCP, UDP, and TLS SNI passthrough directly inside the stack supervisor.
 
+## Reaching a tailnet or LAN from egress units
+
+An `egress` unit reaches public addresses only. To let a stack's egress units also reach private or special-purpose networks, such as a secrets store on a tailnet, the host grant names them in `reach`, as CIDRs or single addresses:
+
+```toml
+# /etc/arsonist/config.toml
+[stacks.grants.cicada]
+egress = true
+reach = ["100.88.89.55", "192.168.1.0/24"]
+```
+
+Connections to them leave by whichever interface the host routes them by, such as `tailscale0`, and are masqueraded there; on macOS the stack router opens them from the host. The host's own addresses, other units and slots stay unreachable, and so do loopback, link-local, multicast and broadcast addresses, which `reach` may not name. `reach` takes addresses, not host names: a name that resolves to a tailnet address works once its address is granted.
+
 See [`docs/design/stacks.md`](../design/stacks.md), [`docs/design/stack-networks.md`](../design/stack-networks.md), and [`docs/spec/stacks.md`](../spec/stacks.md) for full details.

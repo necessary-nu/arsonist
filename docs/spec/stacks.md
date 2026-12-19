@@ -101,8 +101,9 @@ publishes and the links other units declare. The
 > routes its destination by, masqueraded there, and MUST NOT let it reach
 > the host's own addresses, a unit or a slot. The host configuration MUST
 > be refused when a grant sets `reach` without `egress`, or names a `reach`
-> network that overlaps loopback, link-local, multicast or broadcast
-> addresses, `network.subnet`, `stacks.subnet` or a network's subnet.
+> network that overlaps a destination no guest may reach in any mode, such
+> as loopback, link-local, multicast and broadcast addresses, or overlaps
+> `network.subnet`, `stacks.subnet` or a network's subnet.
 
 > [spec:ars:req:stack.network.publish+1]
 > A service's `publish` entries have the form `[HOSTPORT:]PORT/PROTO`, with

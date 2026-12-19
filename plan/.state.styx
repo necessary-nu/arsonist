@@ -514,7 +514,6 @@ assertions (
     {id crabapple.simplify, kind @complete, author "brendan@necessary.nu", at 2026-12-04T22:50:17.324921Z}
     {id crabapple.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-01T17:03:01.158018Z}
     {id crabapple.worker, kind @blocked, reason "The actual Buildkite agent passes native registration/job/drain/restart cases (db02455), and the real VM has verified bootstrap, files, caches and egress. Completing live Buildkite-dispatched VM acceptance needs a dedicated test queue and agent-token file; these were requested and are not yet supplied. Keep the worker rule uncovered.", author "brendan@necessary.nu", at 2026-12-03T01:07:35.933653Z}
-    {id egress-reach.stack-units, kind @doing, author "brendan@necessary.nu", at 2026-12-17T11:32:27.465867923Z}
     {id guest-init.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-10T17:54:00.334085623Z}
     {id guest-init.protocol, kind @complete, author "brendan@necessary.nu", at 2026-12-10T16:54:46.440097827Z}
     {id guest-init.release, kind @complete, author "brendan@necessary.nu", at 2026-12-10T17:28:14.437261734Z}
@@ -874,6 +873,13 @@ impl_evidence (
         {impl_name main, rule ars:req:sandbox.daemon.socket-group}
     ), rule_versions_seen (
         {id ars:req:sandbox.daemon.socket-group, version 0}
+    )}
+    {id egress-reach.stack-units, covered_rules (
+        ars:req:stack.network.reach
+    ), covered_claims (
+        {impl_name main, rule ars:req:stack.network.reach}
+    ), rule_versions_seen (
+        {id ars:req:stack.network.reach, version 0}
     )}
     {id guest-init.binary, covered_rules (
         ars:req:runtime.boot.init-scope

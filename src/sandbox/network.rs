@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Deserializer};
 
 use crate::cmd::Cmd;
 use crate::net::ALLOWED_MARK;
@@ -60,6 +61,10 @@ impl Ipv4Cidr {
     pub fn covers(&self, other: &Ipv4Cidr) -> bool {
         self.prefix <= other.prefix && self.contains(Ipv4Addr::from(other.network))
     }
+
+    pub fn overlaps(&self, other: &Ipv4Cidr) -> bool {
+        self.covers(other) || other.covers(self)
+    }
 }
 
 impl FromStr for Ipv4Cidr {
@@ -90,6 +95,14 @@ impl FromStr for Ipv4Cidr {
             mask,
             prefix,
         })
+    }
+}
+
+impl<'de> Deserialize<'de> for Ipv4Cidr {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        text.parse()
+            .map_err(|e: anyhow::Error| serde::de::Error::custom(format!("{e:#}")))
     }
 }
 

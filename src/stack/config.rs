@@ -13,7 +13,8 @@ use super::port::{HostPort, PublishProto};
 use super::server_name::ServerName;
 use crate::backend::Backend;
 use crate::config::{MAX_POOL_NAME, NetworkDefinition, Size, valid_pool_name};
-use crate::net::Subnet;
+use crate::net::{self, Subnet};
+use crate::sandbox::network::Ipv4Cidr;
 
 /// Long-lived service VMs from stack files.
 // [spec:ars:req:stack.host+1]
@@ -67,6 +68,11 @@ pub struct StackGrant {
     pub paths: Vec<PathBuf>,
     #[serde(default)]
     pub egress: bool,
+    /// Private or special-purpose networks, such as tailnet addresses,
+    /// that its `egress` units may also open connections to.
+    // [spec:ars:req:stack.network.reach]
+    #[serde(default)]
+    pub reach: Vec<Ipv4Cidr>,
     pub vcpus: u32,
     pub memory: Size,
     /// Unset: no volumes.
@@ -79,6 +85,25 @@ pub struct StackGrant {
 }
 
 impl StackGrant {
+    /// Refuses a `reach` that no unit may use, or that names a destination
+    /// no guest may reach or address space the host gives out itself.
+    // [spec:ars:req:stack.network.reach]
+    fn check_reach(&self, stack: &str, given_out: &[(String, Ipv4Cidr)]) -> Result<()> {
+        let field = format!("stacks.grants.{stack}.reach");
+        if !self.reach.is_empty() && !self.egress {
+            bail!("{field}: only egress units reach further, and the grant has no egress = true");
+        }
+        for cidr in &self.reach {
+            if let Some(special) = net::special_overlap(cidr) {
+                bail!("{field}: {cidr} overlaps {special}, which no guest may reach");
+            }
+            if let Some((other, subnet)) = given_out.iter().find(|(_, s)| s.overlaps(cidr)) {
+                bail!("{field}: {cidr} overlaps {other} {subnet}");
+            }
+        }
+        Ok(())
+    }
+
     /// `tls_default` with its keys read as ports.
     // [spec:ars:req:stack.network.tls.names]
     pub fn tls_defaults(&self) -> Result<Vec<(u16, &str)>> {
@@ -174,8 +199,34 @@ impl Stacks {
             if let Some(net) = grant.networks.iter().find(|n| !networks.contains_key(*n)) {
                 bail!("stacks.grants.{name}.networks: the host has no [networks.{net}]");
             }
+            grant.check_reach(name, &self.given_out(network, networks))?;
         }
         self.validate_server_names()
+    }
+
+    /// The address space the host gives out itself, by its field.
+    fn given_out(
+        &self,
+        network: Subnet,
+        networks: &IndexMap<String, NetworkDefinition>,
+    ) -> Vec<(String, Ipv4Cidr)> {
+        [
+            ("network.subnet".to_string(), network),
+            ("stacks.subnet".to_string(), self.subnet),
+        ]
+        .into_iter()
+        .chain(
+            networks
+                .iter()
+                .map(|(name, net)| (format!("networks.{name}.subnet"), net.subnet)),
+        )
+        .map(|(field, subnet)| {
+            (
+                field,
+                subnet.to_string().parse().expect("a subnet is a CIDR"),
+            )
+        })
+        .collect()
     }
 
     /// Each server name belongs to one service on the whole host, and each
@@ -226,6 +277,7 @@ mod tests {
 
     use super::*;
     use crate::config::Config;
+    use anyhow::ensure;
 
     fn parse(text: &str) -> Result<Config> {
         Config::parse(text, Path::new("c.toml"), 16)
@@ -496,5 +548,110 @@ volumes = "400G"
                 assert!(format!("{e:#}").contains("overlaps the slots"), "{e:#}");
             }
         }
+    }
+
+    // [spec:ars:req:stack.network.reach/test]
+    #[test]
+    fn reach_needs_egress_and_avoids_host_address_space() -> Result<()> {
+        struct Reach {
+            granted: Vec<String>,
+            refused: Vec<(String, String)>,
+        }
+        fn grant(fields: &str) -> Result<Config> {
+            parse(&format!(
+                r#"[mesh]
+name = "arson-1"
+[mesh.hosts]
+arson-2 = "{}"
+[networks.fdb]
+subnet = "10.77.0.0/24"
+transport = "direct"
+hosts = {{ arson-1 = "10.77.0.0/28", arson-2 = "10.77.0.16/28" }}
+[stacks]
+kernel = "ghcr.io/a/k@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+[stacks.grants.a]
+vcpus = 2
+memory = "1G"
+{fields}
+"#,
+                "b2".repeat(32)
+            ))
+        }
+        fn reach() -> Reach {
+            let tailnet =
+                "egress = true\nreach = [\"100.88.89.55\", \"100.64.0.0/10\", \"192.168.1.0/24\"]";
+            let config = grant(tailnet).expect("a grant that reaches a tailnet and a LAN");
+            let stacks = config.stacks.expect("a [stacks] table");
+            let granted = stacks.grants["a"]
+                .reach
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            let reach = "stacks.grants.a.reach";
+            let refusals = [
+                (
+                    "reach = [\"100.88.89.55\"]",
+                    format!("{reach}: only egress units reach further"),
+                ),
+                (
+                    "egress = true\nreach = [\"127.0.0.1\"]",
+                    format!("{reach}: 127.0.0.1/32 overlaps 127.0.0.0/8"),
+                ),
+                (
+                    "egress = true\nreach = [\"0.0.0.0/0\"]",
+                    format!("{reach}: 0.0.0.0/0 overlaps 0.0.0.0/8"),
+                ),
+                (
+                    "egress = true\nreach = [\"169.254.0.0/16\"]",
+                    format!("{reach}: 169.254.0.0/16 overlaps 169.254.0.0/16"),
+                ),
+                (
+                    "egress = true\nreach = [\"224.0.0.251\"]",
+                    format!("{reach}: 224.0.0.251/32 overlaps 224.0.0.0/4"),
+                ),
+                (
+                    "egress = true\nreach = [\"255.255.255.255\"]",
+                    format!("{reach}: 255.255.255.255/32 overlaps 240.0.0.0/4"),
+                ),
+                (
+                    "egress = true\nreach = [\"172.30.0.0/15\"]",
+                    format!("{reach}: 172.30.0.0/15 overlaps network.subnet 172.30.0.0/16"),
+                ),
+                (
+                    "egress = true\nreach = [\"172.31.0.128/25\"]",
+                    format!("{reach}: 172.31.0.128/25 overlaps stacks.subnet 172.31.0.0/24"),
+                ),
+                (
+                    "egress = true\nreach = [\"10.0.0.0/8\"]",
+                    format!("{reach}: 10.0.0.0/8 overlaps networks.fdb.subnet 10.77.0.0/24"),
+                ),
+                (
+                    "egress = true\nreach = [\"100.64.0.0/33\"]",
+                    "CIDR prefix must be 0..=32 in \"100.64.0.0/33\"".to_string(),
+                ),
+            ];
+            let refused = refusals
+                .into_iter()
+                .map(|(fields, expected)| {
+                    let refusal = grant(fields).err().map(|e| format!("{e:#}"));
+                    (
+                        expected,
+                        refusal.unwrap_or_else(|| format!("{fields} was accepted")),
+                    )
+                })
+                .collect();
+            Reach { granted, refused }
+        }
+        fn check(Reach { granted, refused }: Reach) -> Result<()> {
+            ensure!(
+                granted == ["100.88.89.55/32", "100.64.0.0/10", "192.168.1.0/24"],
+                "{granted:?}"
+            );
+            for (expected, refusal) in refused {
+                ensure!(refusal.contains(&expected), "{expected}: {refusal}");
+            }
+            Ok(())
+        }
+        check(reach())
     }
 }
