@@ -5477,6 +5477,13 @@ children (
                         kind @note
                         text "Seen once on CI 2026-12-19 (run 50427593265, commit 7abd353, test-macos), passing on the runs either side (35b1575, 29080d7, 70479d4). apple::linux::tests::apple_linux_runtime_args_staging_and_vsock_channels failed with UnexpectedEof on both ends of the SSH agent channel (port 1022): the mock agent's read_exact of 5 bytes (src/apple/linux.rs:1492) and the guest's read_exact of the reply (1577). So relay_vsock_to_unix connected to the agent socket and closed both directions without passing \"agent\" through. Nothing in the relay revokes early, and the agent step starts only after stdio is done. Suspects, unconfirmed without a Mac: how macOS stream sockets deliver SCM_RIGHTS over the control descriptor (two sends read in one recvmsg, or a truncated control buffer closing the second descriptor), or the relay's io::copy returning early on the received descriptor. Needs a Mac to reproduce, for example by looping the test."
                     }
+
+                    {
+                        at 2026-12-19T02:52:17.504355811Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Second failure, CI run 50431877086 (commit 454e152, a plan-only change): same test, now at the bridge step (port 1024). The TCP bridge server's read_exact of 6 bytes got EOF (src/apple/linux.rs:1501), and so did the guest's read_exact of the reply (1591); the agent step passed that time. So 2 of the last 6 runs failed, at different steps. Ruled out: the relay revokes only on join or drop, which the test reaches only after the bridge step; the crate has no raw closes; recv_vsock_event takes exactly the 4-byte message with its descriptor; the test's scratch directory is unique to it. What fits both is the relayed guest-side descriptor going dead after the handoff, so its copy ends, the relay shuts the upstream for writing, the upstream sees EOF, and the guest sees EOF in turn. Hypotheses for a Mac to test: XNU discarding an in-flight SCM_RIGHTS descriptor once the sender has closed its own copy (the test, like Crabapple by design, drops it right after sendmsg), or interference from the parallel tests' sockets. Try looping the test alone (cargo test -p arsonist --lib apple_linux_runtime -- --test-threads=1) against the full suite, and keeping child_agent open until the reply arrives. If dropping right after sendmsg is the cause, production Crabapple has the same exposure."
+                    }
                 )
             }
         )
