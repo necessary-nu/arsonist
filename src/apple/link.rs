@@ -291,7 +291,7 @@ impl Link {
     }
 
     /// Dial the guest's framed stdio port and return the host's stream end.
-    // [spec:ars:req:sandbox.stdio]
+    // [spec:ars:req:sandbox.stdio+1]
     pub fn dial_stdio(&mut self) -> Result<UnixStream> {
         let (ours, theirs) = UnixStream::pair()?;
         theirs.set_nonblocking(true)?;
@@ -300,7 +300,7 @@ impl Link {
     }
 
     /// Dial the guest's bridge port to carry one client to a host endpoint.
-    // [spec:ars:req:sandbox.bridges]
+    // [spec:ars:req:sandbox.bridges+1]
     pub fn dial_bridge(&mut self, target: &HostEndpoint) -> Result<()> {
         let upstream = match target {
             HostEndpoint::Unix { path } => {

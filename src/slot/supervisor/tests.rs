@@ -409,7 +409,7 @@ fn upgrades_wait_for_completion_and_disposal() {
     );
 }
 
-// [spec:ars:req:crabapple.host.platform/test]
+// [spec:ars:req:crabapple.host.platform+1/test]
 #[test]
 fn reload_cannot_change_a_supervisors_backend() {
     let (mut control, mut runtime) = fixture([Prepare::Ready, Prepare::Ready]);

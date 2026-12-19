@@ -212,7 +212,7 @@ mod tests {
 
     const PT_LOAD: u32 = 1;
 
-    // [spec:ars:req:runtime.boot.static-init+1/test]
+    // [spec:ars:req:runtime.boot.static-init+2/test]
     #[cfg(target_os = "linux")]
     #[test]
     fn the_test_binary_itself_is_read() {
@@ -225,7 +225,7 @@ mod tests {
         );
     }
 
-    // [spec:ars:req:runtime.boot.static-init+1/test]
+    // [spec:ars:req:runtime.boot.static-init+2/test]
     #[test]
     fn interpreter_headers_require_a_dynamic_loader() {
         let mut elf = test_elf(PT_LOAD, None);
@@ -241,14 +241,14 @@ mod tests {
         assert!(err.contains("dynamically linked"), "{err}");
     }
 
-    // [spec:ars:req:runtime.boot.static-init+1/test]
+    // [spec:ars:req:runtime.boot.static-init+2/test]
     #[test]
     fn non_elf_is_refused() {
         assert!(needs_interpreter(b"#!/bin/sh\n").is_err());
         assert!(check_init(b"#!/bin/sh\n", default_linux_platform()).is_err());
     }
 
-    // [spec:ars:req:runtime.boot.static-init+1/test]
+    // [spec:ars:req:runtime.boot.static-init+2/test]
     #[test]
     fn inits_must_speak_this_boot_protocol() {
         let p = default_linux_platform();
@@ -267,7 +267,7 @@ mod tests {
         assert!(err.contains("names no boot protocol"), "{err}");
     }
 
-    // [spec:ars:req:runtime.boot.static-init+1/test]
+    // [spec:ars:req:runtime.boot.static-init+2/test]
     #[test]
     fn the_init_defaults_to_beside_arsonist() {
         let configured = Path::new("/opt/cicada/arsonist-init");
@@ -317,7 +317,7 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    // [spec:ars:req:runtime.boot.static-init+1/test]
+    // [spec:ars:req:runtime.boot.static-init+2/test]
     #[test]
     fn missing_and_mismatched_inits_are_named() {
         let dir = std::env::temp_dir().join(format!("arsonist-elf-{}", std::process::id()));

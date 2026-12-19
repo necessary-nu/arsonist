@@ -65,7 +65,7 @@ fn is_false(b: &bool) -> bool {
     !b
 }
 
-// [spec:ars:req:sandbox.run.secrets-at-rest]
+// [spec:ars:req:sandbox.run.secrets-at-rest+1]
 impl fmt::Debug for RunRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RunRequest")
@@ -135,7 +135,7 @@ fn default_file_mode() -> u32 {
     0o644
 }
 
-// [spec:ars:req:sandbox.run.secrets-at-rest]
+// [spec:ars:req:sandbox.run.secrets-at-rest+1]
 impl fmt::Debug for InlineFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("InlineFile")
@@ -161,7 +161,7 @@ impl InlineFile {
         match (&self.content, &self.content_base64) {
             (Some(text), None) => Ok(text.as_bytes().to_vec()),
             // The decoder's error quotes the content where it stopped.
-            // [spec:ars:req:sandbox.run.secrets-at-rest]
+            // [spec:ars:req:sandbox.run.secrets-at-rest+1]
             (None, Some(b64)) => STANDARD.decode(b64).map_err(|_| {
                 anyhow::anyhow!(
                     "file {:?}: content_base64 is not valid base64",
@@ -181,7 +181,7 @@ impl InlineFile {
 }
 
 /// A named volume mounted at `guest_path`, created at `size_mib` if new.
-// [spec:ars:req:sandbox.volumes]
+// [spec:ars:req:sandbox.volumes+1]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VolumeMount {
@@ -204,7 +204,7 @@ pub struct VolumeInfo {
 
 /// Whether `name` may name a volume: it becomes a file name on the host
 /// and a part of a request's path.
-// [spec:ars:req:sandbox.volumes]
+// [spec:ars:req:sandbox.volumes+1]
 pub fn validate_volume_name(name: &str) -> Result<()> {
     ensure!(
         !name.is_empty()
@@ -232,7 +232,7 @@ pub fn validate_run_id(id: &str) -> Result<()> {
 }
 
 /// Caller request binding a host allowlisted bridge name to a guest endpoint.
-// [spec:ars:req:sandbox.bridges]
+// [spec:ars:req:sandbox.bridges+1]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BridgeSpec {
@@ -469,7 +469,7 @@ mod tests {
         assert!(serde_json::from_str::<Tenant>("\"../x\"").is_err());
     }
 
-    // [spec:ars:req:sandbox.volumes/test]
+    // [spec:ars:req:sandbox.volumes+1/test]
     #[test]
     fn volume_names_stay_path_safe() {
         assert!(validate_volume_name("tenant_a-1").is_ok());

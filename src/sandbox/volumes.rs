@@ -39,7 +39,7 @@ pub fn volume_label(name: &str) -> String {
 }
 
 /// Exclusive lock on one named volume; releasing it unlocks the volume.
-// [spec:ars:req:sandbox.volumes]
+// [spec:ars:req:sandbox.volumes+1]
 pub struct VolumeLease {
     pub name: String,
     pub label: String,
@@ -51,7 +51,7 @@ pub struct VolumeLease {
 impl VolumeLease {
     /// Removes the image and then the lock file, returning whether the
     /// image existed.
-    // [spec:ars:req:sandbox.volumes]
+    // [spec:ars:req:sandbox.volumes+1]
     // [spec:ars:req:stack.volumes.transfer]
     pub fn delete(self) -> Result<bool> {
         let existed = match fs::remove_file(&self.path) {
@@ -105,7 +105,7 @@ impl Drop for VolumeLease {
     }
 }
 
-// [spec:ars:req:sandbox.volumes]
+// [spec:ars:req:sandbox.volumes+1]
 #[derive(Debug, Clone)]
 pub struct VolumeStore {
     root: PathBuf,
@@ -222,17 +222,6 @@ impl VolumeStore {
         })
     }
 
-    pub fn acquire(&self, name: &str, size_mib: u64) -> Result<VolumeLease> {
-        let platform = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            crate::registry::Platform::MacosArm64
-        } else if cfg!(windows) {
-            crate::registry::Platform::WindowsAmd64
-        } else {
-            crate::registry::Platform::LinuxAmd64
-        };
-        self.acquire_for(platform, name, size_mib, Path::new("/usr/sbin/mkfs.ntfs"))
-    }
-
     pub(crate) fn acquire_with(
         &self,
         name: &str,
@@ -263,7 +252,7 @@ impl VolumeStore {
 
     /// Locks a volume, whether or not its image exists, without creating
     /// it. The store's directory must exist.
-    // [spec:ars:req:sandbox.volumes]
+    // [spec:ars:req:sandbox.volumes+1]
     // [spec:ars:req:stack.volumes.transfer]
     pub fn lock(&self, name: &str) -> Result<VolumeLease> {
         validate_name(name)?;
@@ -419,7 +408,7 @@ fn is_locked(lock_path: &Path) -> bool {
 mod tests {
     use super::*;
 
-    // [spec:ars:req:sandbox.volumes/test]
+    // [spec:ars:req:sandbox.volumes+1/test]
     #[test]
     fn volume_store_validates_locks_lists_and_deletes() {
         assert!(validate_name("user_abc-123").is_ok());

@@ -792,7 +792,7 @@ fn run_firecracker(
 
     // The initramfs holds the run's environment and files: the run's UID
     // alone may read it, and it goes once Firecracker has loaded it.
-    // [spec:ars:req:sandbox.run.secrets-at-rest]
+    // [spec:ars:req:sandbox.run.secrets-at-rest+1]
     let initrd = in_jail(jail::INITRD);
     initramfs::write_private(&initrd, uid, |out| {
         initramfs::write(out, init, &guest, &file_sources)

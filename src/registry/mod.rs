@@ -267,7 +267,7 @@ impl Client {
     }
 
     /// Resolve `r` to this client's selected platform manifest.
-    // [spec:ars:req:images.registry]
+    // [spec:ars:req:images.registry+1]
     pub fn resolve(&mut self, r: &Reference) -> Result<Resolved> {
         let (bytes, digest) = self.manifest_bytes(r, r.manifest_reference())?;
         let value: serde_json::Value =

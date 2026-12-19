@@ -12,7 +12,7 @@ const TAG_STDOUT: u8 = 3;
 const TAG_STDERR: u8 = 4;
 const TAG_EXIT: u8 = 5;
 
-// [spec:ars:req:sandbox.stdio]
+// [spec:ars:req:sandbox.stdio+1]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StdioFrame {
     Stdin(Vec<u8>),
@@ -22,7 +22,7 @@ pub enum StdioFrame {
     Exit(i32),
 }
 
-// [spec:ars:req:sandbox.stdio]
+// [spec:ars:req:sandbox.stdio+1]
 pub fn write_frame(writer: &mut impl Write, frame: &StdioFrame) -> io::Result<()> {
     match frame {
         StdioFrame::Stdin(data) => write_chunked(writer, TAG_STDIN, data)?,
@@ -58,7 +58,7 @@ fn write_raw(writer: &mut impl Write, tag: u8, payload: &[u8]) -> io::Result<()>
 }
 
 /// The next frame, or None at a clean end of stream before a frame starts.
-// [spec:ars:req:sandbox.stdio]
+// [spec:ars:req:sandbox.stdio+1]
 pub fn read_frame(reader: &mut impl Read) -> io::Result<Option<StdioFrame>> {
     let mut header = [0u8; 5];
     match reader.read(&mut header[..1])? {
@@ -109,7 +109,7 @@ fn context(e: io::Error, what: &str) -> io::Error {
 mod tests {
     use super::*;
 
-    // [spec:ars:req:sandbox.stdio/test]
+    // [spec:ars:req:sandbox.stdio+1/test]
     #[test]
     fn stdio_frames_chunk_preserve_order_and_reject_invalid() {
         let mut wire = Vec::new();
@@ -151,7 +151,7 @@ mod tests {
         assert!(read_frame(&mut &bad_tag[..]).is_err());
     }
 
-    // [spec:ars:req:sandbox.stdio/test]
+    // [spec:ars:req:sandbox.stdio+1/test]
     #[test]
     fn stdio_frames_reject_bad_lengths_and_truncation() {
         let eof_with_body = [TAG_STDIN_EOF, 0, 0, 0, 1, 0];

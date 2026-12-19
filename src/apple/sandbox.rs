@@ -907,7 +907,7 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    // [spec:ars:req:sandbox.stdio/test]
+    // [spec:ars:req:sandbox.stdio+1/test]
     #[test]
     fn stdio_relay_forwards_input_output_and_exit_code() {
         let (host_end, mut guest_end) = UnixStream::pair().unwrap();

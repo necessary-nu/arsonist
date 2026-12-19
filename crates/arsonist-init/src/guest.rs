@@ -469,7 +469,7 @@ fn mount_cache(config: &GuestConfig, drives: &Drives) -> Result<()> {
     Ok(())
 }
 
-// [spec:ars:req:sandbox.volumes]
+// [spec:ars:req:sandbox.volumes+1]
 // [spec:ars:req:stack.volumes]
 fn mount_volumes(config: &GuestConfig, drives: &Drives) -> Result<Vec<PathBuf>> {
     let discard = if config.discard { "discard" } else { "" };

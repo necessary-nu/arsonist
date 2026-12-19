@@ -1080,7 +1080,7 @@ cache = "500G"
         assert!(oci_default.pool_command(&oci_default.pools["a"]).is_empty());
     }
 
-    // [spec:ars:req:crabapple.host.platform/test]
+    // [spec:ars:req:crabapple.host.platform+1/test]
     #[test]
     fn macos_pools_are_sized_for_macos() {
         assert!(parse(&format!("backend = \"unknown\"\n{MINIMAL}")).is_err());

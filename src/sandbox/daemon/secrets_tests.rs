@@ -39,7 +39,7 @@ fn ask_raw(sock: &Path, body: &str) -> String {
     answer
 }
 
-// [spec:ars:req:sandbox.run.secrets-at-rest/test]
+// [spec:ars:req:sandbox.run.secrets-at-rest+1/test]
 #[test]
 fn secrets_never_leave_the_daemon() {
     let dir = nix::unistd::mkdtemp("/tmp/arsonist-secrets-XXXXXX").unwrap();

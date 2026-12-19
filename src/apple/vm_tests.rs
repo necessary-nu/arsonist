@@ -417,9 +417,9 @@ memory = "8G"
 }
 
 // [spec:ars:req:sandbox.run/test/e2e]
-// [spec:ars:req:sandbox.stdio/test/e2e]
-// [spec:ars:req:sandbox.volumes/test/e2e]
-// [spec:ars:req:sandbox.bridges/test/e2e]
+// [spec:ars:req:sandbox.stdio+1/test/e2e]
+// [spec:ars:req:sandbox.volumes+1/test/e2e]
+// [spec:ars:req:sandbox.bridges+1/test/e2e]
 // [spec:ars:req:sandbox.network/test/e2e]
 // [spec:ars:req:sandbox.daemon/test/e2e]
 // [spec:ars:req:crabapple.snapshot/test/e2e]

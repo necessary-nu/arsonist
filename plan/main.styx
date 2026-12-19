@@ -5450,6 +5450,21 @@ children (
                     }
                 )
             }
+
+            {
+                id ci.stale-rule-sites
+                title "Re-verify the sites of the rules the macOS Linux-guest spec bumped"
+                kind @chore
+                sealed true
+                log (
+                    {
+                        at 2026-12-19T02:20:01.081285822Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 

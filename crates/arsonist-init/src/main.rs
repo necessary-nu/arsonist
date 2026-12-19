@@ -19,7 +19,7 @@ use arsonist_boot::BootNote;
 
 /// The boot protocol this init speaks, which the host reads from the file
 /// before it boots it.
-// [spec:ars:req:runtime.boot.static-init+1]
+// [spec:ars:req:runtime.boot.static-init+2]
 #[cfg(target_os = "linux")]
 #[used]
 #[unsafe(link_section = ".note.arsonist.boot")]

@@ -52,7 +52,7 @@ impl DecodeInlineFile for InlineFile {
     }
 }
 
-// [spec:ars:req:sandbox.run.secrets-at-rest]
+// [spec:ars:req:sandbox.run.secrets-at-rest+1]
 impl fmt::Debug for DecodedFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DecodedFile")
@@ -101,7 +101,7 @@ impl ValidatedRun {
     }
 }
 
-// [spec:ars:req:sandbox.run.secrets-at-rest]
+// [spec:ars:req:sandbox.run.secrets-at-rest+1]
 impl fmt::Debug for ValidatedRun {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let env: Vec<&str> = self.env.iter().map(|(k, _)| k.as_str()).collect();
@@ -450,7 +450,7 @@ memory = "2G"
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    // [spec:ars:req:sandbox.run.secrets-at-rest/test]
+    // [spec:ars:req:sandbox.run.secrets-at-rest+1/test]
     #[test]
     fn debug_leaves_out_env_and_files() {
         let cfg = sample_config();

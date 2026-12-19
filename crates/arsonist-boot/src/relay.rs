@@ -25,7 +25,7 @@ pub fn status_code(status: ExitStatus) -> i32 {
 
 /// Relay a guest child's stdin/stdout/stderr over framed stdio streams,
 /// flushing stdout and stderr before writing `StdioFrame::Exit`.
-// [spec:ars:req:sandbox.stdio]
+// [spec:ars:req:sandbox.stdio+1]
 pub fn relay_child_stdio<R, W>(
     child: &mut Child,
     mut from_host: R,
@@ -104,7 +104,7 @@ mod tests {
 
     use super::*;
 
-    // [spec:ars:req:sandbox.stdio/test]
+    // [spec:ars:req:sandbox.stdio+1/test]
     #[test]
     fn relay_child_stdio_streams_eof_output_and_exit() {
         let (mut host_side, guest_side) = UnixStream::pair().unwrap();

@@ -19,7 +19,7 @@ const S_IFCHR: u32 = 0o020000;
 /// An initramfs carries a boot's files and environment, so it is made
 /// unreadable to anyone but the boot's UID before anything is written.
 // [spec:ars:req:stack.files.at-rest]
-// [spec:ars:req:sandbox.run.secrets-at-rest]
+// [spec:ars:req:sandbox.run.secrets-at-rest+1]
 pub fn write_private(
     path: &Path,
     uid: u32,
@@ -270,7 +270,7 @@ pub fn write(
 mod tests {
     use super::*;
 
-    // [spec:ars:req:sandbox.run.secrets-at-rest/test]
+    // [spec:ars:req:sandbox.run.secrets-at-rest+1/test]
     #[test]
     fn private_initramfs_is_the_boots_alone() {
         let dir = std::env::temp_dir().join(format!("arsonist-initrd-{}", std::process::id()));

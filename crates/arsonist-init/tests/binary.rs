@@ -4,7 +4,7 @@ use std::process::Command;
 
 const INIT: &str = env!("CARGO_BIN_EXE_arsonist-init");
 
-// [spec:ars:req:runtime.boot.static-init+1/test]
+// [spec:ars:req:runtime.boot.static-init+2/test]
 #[cfg(target_os = "linux")]
 #[test]
 fn the_built_init_names_its_boot_protocol() {

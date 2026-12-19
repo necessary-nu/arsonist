@@ -172,8 +172,8 @@ fn guest_hangup_before_exit_fails_boot() {
     assert!(error.to_string().contains("hung up"));
 }
 
-// [spec:ars:req:sandbox.stdio/test]
-// [spec:ars:req:sandbox.bridges/test]
+// [spec:ars:req:sandbox.stdio+1/test]
+// [spec:ars:req:sandbox.bridges+1/test]
 #[test]
 fn boot_dials_stdio_and_rejects_unknown_bridge() {
     let address = "172.30.0.0/16"

@@ -524,7 +524,7 @@ fn prepare_boot(
 }
 
 /// First stop drains the current job; a second stop terminates its VM.
-// [spec:ars:req:crabapple.host.platform]
+// [spec:ars:req:crabapple.host.platform+1]
 #[cfg(unix)]
 pub fn run(config_path: &Path, slot_name: &str) -> Result<supervisor::Exit> {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

@@ -225,8 +225,8 @@ fn the_host_dials_guest_control_and_agent() {
     fs_cleanup(&dir);
 }
 
-// [spec:ars:req:sandbox.stdio/test]
-// [spec:ars:req:sandbox.bridges/test]
+// [spec:ars:req:sandbox.stdio+1/test]
+// [spec:ars:req:sandbox.bridges+1/test]
 #[test]
 fn the_host_dials_guest_stdio_and_bridge() {
     let address = address();

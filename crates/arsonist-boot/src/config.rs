@@ -123,7 +123,7 @@ pub struct HostsEntry {
 }
 
 /// Guest listener exposed inside the VM for one scoped host-service bridge.
-// [spec:ars:req:sandbox.bridges]
+// [spec:ars:req:sandbox.bridges+1]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GuestEndpoint {
@@ -259,7 +259,7 @@ mod tests {
         }
     }
 
-    // [spec:ars:req:sandbox.bridges/test]
+    // [spec:ars:req:sandbox.bridges+1/test]
     #[test]
     fn guest_endpoints_are_tagged_by_kind() {
         let unix = GuestEndpoint::Unix {

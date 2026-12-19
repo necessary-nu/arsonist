@@ -38,7 +38,7 @@ fn parse_cidr(text: &str) -> Option<(Ipv4Addr, u8)> {
 /// `ip -4 -o addr show`: one line per address, such as
 /// `2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0\ ...`, or
 /// `inet 10.8.0.2 peer 10.8.0.1/32` on a point-to-point link.
-// [spec:ars:req:stack.host]
+// [spec:ars:req:stack.host+1]
 pub fn parse_addresses(text: &str) -> Vec<HostAddress> {
     let mut found = vec![];
     for line in text.lines() {
@@ -82,7 +82,7 @@ const ROUTE_TYPES: &[&str] = &[
 /// it is unicast, such as `local 10.0.0.5 dev eth0 table local ...` or
 /// `172.30.0.0/30 dev arsonist0 proto kernel ...`. Indented lines are the
 /// next hops of the route above them.
-// [spec:ars:req:stack.host]
+// [spec:ars:req:stack.host+1]
 pub fn parse_routes(text: &str) -> Vec<HostRoute> {
     let mut found = vec![];
     for line in text.lines() {
@@ -115,7 +115,7 @@ pub(crate) fn is_stack_tap(dev: &str) -> bool {
 /// What the host has on devices other than its own that shares addresses
 /// with `subnet`. Default routes cover every address and so are no sign
 /// that anything else uses the subnet.
-// [spec:ars:req:stack.host]
+// [spec:ars:req:stack.host+1]
 fn conflicts_outside(
     subnet: Subnet,
     addresses: &[HostAddress],
@@ -136,7 +136,7 @@ fn conflicts_outside(
 
 /// What the host has, outside stack taps, that shares addresses with
 /// `subnet`.
-// [spec:ars:req:stack.host]
+// [spec:ars:req:stack.host+1]
 pub fn conflicts(subnet: Subnet, addresses: &[HostAddress], routes: &[HostRoute]) -> Vec<String> {
     conflicts_outside(subnet, addresses, routes, is_stack_tap)
 }
@@ -206,7 +206,7 @@ pub fn check_networks_unused(subnets: &[(String, Subnet)]) -> Result<()> {
 
 /// Refuses a stacks subnet that overlaps an IPv4 address or route the host
 /// has outside stack taps.
-// [spec:ars:req:stack.host]
+// [spec:ars:req:stack.host+1]
 pub fn check_subnet_unused(subnet: Subnet) -> Result<()> {
     let (addresses, routes) = host_addresses_and_routes()?;
     let found = conflicts(subnet, &addresses, &routes);
@@ -259,7 +259,7 @@ garbage line here
         text.parse().unwrap()
     }
 
-    // [spec:ars:req:stack.host/test]
+    // [spec:ars:req:stack.host+1/test]
     #[test]
     fn host_addresses_and_routes_are_read_from_ip() {
         let addresses = parse_addresses(ADDRESSES);
@@ -308,7 +308,7 @@ garbage line here
         );
     }
 
-    // [spec:ars:req:stack.host/test]
+    // [spec:ars:req:stack.host+1/test]
     #[test]
     fn subnet_in_use_outside_stack_taps_is_refused() {
         let addresses = parse_addresses(ADDRESSES);
@@ -412,7 +412,7 @@ garbage line here
         assert!(check_networks_unused(&[]).is_ok());
     }
 
-    // [spec:ars:req:stack.host/test]
+    // [spec:ars:req:stack.host+1/test]
     #[test]
     fn overlap_agrees_with_counting_shared_addresses() {
         let mut rng = Rng::new(31);

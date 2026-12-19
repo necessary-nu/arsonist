@@ -39,7 +39,7 @@ pub use arsonist_boot::{
 };
 
 /// Host target allowed by `[sandbox.bridges]` in config.
-// [spec:ars:req:sandbox.bridges]
+// [spec:ars:req:sandbox.bridges+1]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostEndpoint {
@@ -56,7 +56,7 @@ pub struct ResolvedBridge {
     pub host: HostEndpoint,
 }
 
-// [spec:ars:req:sandbox.bridges]
+// [spec:ars:req:sandbox.bridges+1]
 pub fn validate_host_endpoint(name: &str, endpoint: &HostEndpoint) -> Result<()> {
     ensure!(
         !name.is_empty()
@@ -84,7 +84,7 @@ pub fn validate_host_endpoint(name: &str, endpoint: &HostEndpoint) -> Result<()>
     Ok(())
 }
 
-// [spec:ars:req:sandbox.bridges]
+// [spec:ars:req:sandbox.bridges+1]
 pub fn resolve_bridges(
     requested: &[BridgeSpec],
     allowlist: &IndexMap<String, HostEndpoint>,
@@ -131,7 +131,7 @@ pub fn resolve_bridges(
 /// Active host-side listeners for scoped Unix-socket bridge relays (e.g.
 /// Firecracker vsock listeners `v.sock_<port>`). Dropping revokes all bridges
 /// and shuts down active streams.
-// [spec:ars:req:sandbox.bridges]
+// [spec:ars:req:sandbox.bridges+1]
 #[cfg(unix)]
 pub struct HostBridgeSet {
     revoked: Arc<AtomicBool>,
@@ -273,7 +273,7 @@ fn relay_unix_to_host(
 
 /// Bind one guest-side bridge listener (Unix socket mode 0666 or `127.0.0.1:port`)
 /// and invoke `on_client` for each accepted client in a background thread.
-// [spec:ars:req:sandbox.bridges]
+// [spec:ars:req:sandbox.bridges+1]
 #[cfg(unix)]
 pub fn serve_guest_endpoint(
     endpoint: &GuestEndpoint,
@@ -364,7 +364,7 @@ mod tests {
 
     use super::*;
 
-    // [spec:ars:req:sandbox.bridges/test]
+    // [spec:ars:req:sandbox.bridges+1/test]
     #[test]
     fn bridges_enforce_allowlist_and_revoke_on_drop() {
         let dir = std::env::temp_dir().join(format!("arsonist-bridge-{}", std::process::id()));

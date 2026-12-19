@@ -19,7 +19,7 @@ const PT_NOTE: u32 = 4;
 /// #[unsafe(link_section = ".note.arsonist.boot")]
 /// static BOOT_NOTE: BootNote = BootNote::CURRENT;
 /// ```
-// [spec:ars:req:runtime.boot.static-init+1]
+// [spec:ars:req:runtime.boot.static-init+2]
 #[repr(C, align(4))]
 pub struct BootNote {
     namesz: u32,
@@ -47,7 +47,7 @@ impl BootNote {
 
 /// The boot protocol version a 64-bit little-endian ELF file's
 /// [`BootNote`] names, or None when it has none.
-// [spec:ars:req:runtime.boot.static-init+1]
+// [spec:ars:req:runtime.boot.static-init+2]
 pub fn boot_protocol_of(elf: &[u8]) -> Option<u32> {
     if elf.get(..6)? != b"\x7fELF\x02\x01" {
         return None;
@@ -140,7 +140,7 @@ mod tests {
         note
     }
 
-    // [spec:ars:req:runtime.boot.static-init+1/test]
+    // [spec:ars:req:runtime.boot.static-init+2/test]
     #[test]
     fn the_current_note_names_this_version() {
         static NOTE: BootNote = BootNote::CURRENT;
@@ -150,7 +150,7 @@ mod tests {
         assert_eq!(boot_protocol_of(&elf), Some(BOOT_PROTOCOL_VERSION));
     }
 
-    // [spec:ars:req:runtime.boot.static-init+1/test]
+    // [spec:ars:req:runtime.boot.static-init+2/test]
     #[test]
     fn other_notes_are_skipped() {
         let other = BootNote {
@@ -171,7 +171,7 @@ mod tests {
         assert_eq!(boot_protocol_of(&elf_with_notes(&wrong_type, 4)), None);
     }
 
-    // [spec:ars:req:runtime.boot.static-init+1/test]
+    // [spec:ars:req:runtime.boot.static-init+2/test]
     #[test]
     fn files_without_the_note_name_no_version() {
         assert_eq!(

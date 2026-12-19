@@ -124,7 +124,7 @@ fn carry_to_vsock(client: OwnedFd, port: u32) -> Result<()> {
 /// Listen at each bridge's guest endpoint, a mode-0666 Unix socket or
 /// `127.0.0.1:port`, and carry its clients to vsock port
 /// `BRIDGE_VSOCK_BASE + index`.
-// [spec:ars:req:sandbox.bridges]
+// [spec:ars:req:sandbox.bridges+1]
 pub(super) fn start_vsock_bridges(bridges: &[GuestEndpoint]) -> Result<()> {
     for (index, endpoint) in bridges.iter().enumerate() {
         let port = BRIDGE_VSOCK_BASE + index as u32;

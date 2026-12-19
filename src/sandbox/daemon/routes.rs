@@ -410,7 +410,7 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// What is wrong with a run request's JSON, without the values serde
 /// quotes for a value of the wrong type, which could be a secret.
-// [spec:ars:req:sandbox.run.secrets-at-rest]
+// [spec:ars:req:sandbox.run.secrets-at-rest+1]
 fn json_error(err: &serde_json::Error) -> String {
     let message = err.to_string();
     let names_only = ["unknown field", "missing field", "duplicate field"];
@@ -473,7 +473,7 @@ impl<W: Write> Frames<W> {
 }
 
 // [spec:ars:req:sandbox.daemon]
-// [spec:ars:req:sandbox.stdio]
+// [spec:ars:req:sandbox.stdio+1]
 fn framed_run<B, R, W>(
     reader: R,
     writer: W,

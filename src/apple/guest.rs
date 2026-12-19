@@ -282,7 +282,7 @@ fn mount_cache(cache: &Cache) -> Result<()> {
     Ok(())
 }
 
-// [spec:ars:req:sandbox.volumes]
+// [spec:ars:req:sandbox.volumes+1]
 fn mount_volumes(volumes: &[GuestVolume]) -> Result<()> {
     for vol in volumes {
         let volume = Path::new("/Volumes").join(&vol.label);
@@ -348,7 +348,7 @@ fn bridge_ssh_agent(
     Ok(socket)
 }
 
-// [spec:ars:req:sandbox.bridges]
+// [spec:ars:req:sandbox.bridges+1]
 fn start_bridges(
     address: Ipv4Addr,
     gateway: Ipv4Addr,
