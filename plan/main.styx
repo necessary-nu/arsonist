@@ -5165,6 +5165,14 @@ children (
                         kind @status
                         text "Todo → Doing (nplan start)"
                     }
+
+                    {
+                        at 2026-12-19T04:27:14.976920746Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Confirmed in practice by cicada's root garage_cluster proof on arsonist 70479d4 (2026-12-19): one garage-cluster stack file on three simulated hosts, each linking to garage-1, garage-2 and garage-3 and so to itself. All three registered and booted, and every pair connected over the mesh, including a node that was only ever dialled, before and after a restart."
+                        after_done true
+                    }
                 )
             }
         )
