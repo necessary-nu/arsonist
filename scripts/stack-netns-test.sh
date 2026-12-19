@@ -247,9 +247,11 @@ running() {
     s=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f1) && [ -n "$s" ] && [ "$s" != Z ]
 }
 # The publish proxy, in a network namespace of its own, joined to this
-# one as arsonist-publish.service's ExecStartPost joins it. As root of
-# this user namespace it would hold every capability, so the securebits
-# make root count for nothing, as the service's dynamic user does not.
+# one as arsonist-publish.service's ExecStartPost joins it: `stack publish
+# wire` starts in the proxy's namespace, as systemd starts it, and moves to
+# PID 1's, which is this script's. As root of this user namespace the
+# proxy would hold every capability, so the securebits make root count for
+# nothing, as the service's dynamic user does not.
 mkdir -p "$work/bin"
 proxy_bin=$work/bin/arsonist
 cp "$bin" "$proxy_bin"
@@ -264,7 +266,8 @@ start_proxy() {
         "$proxy_bin" stack publish run --routes "$work/state/stacks/publish" >>"$work/proxy.log" 2>&1 &
     proxy=$!
     while [ "$(readlink "/proc/$proxy/ns/net")" = "$(readlink /proc/self/ns/net)" ]; do sleep 0.01; done
-    arsonist stack publish wire "$proxy" 2>&1 | tee "$work/wire.log"
+    nsenter --net="/proc/$proxy/ns/net" -- "$bin" --config "$work/config.toml" \
+        stack publish wire "$proxy" 2>&1 | tee "$work/wire.log"
     for _ in $(seq 50); do
         tail -n +$((from + 1)) "$work/proxy.log" | grep -q "listening on port 10443" && break
         sleep 0.1
@@ -445,6 +448,19 @@ tls() {
 }
 ca=(--ca "$pki/ca.pem")
 echo "== publish by server name"
+if grep -q "publish: the proxy (pid $proxy) is at 172.31.0.22 behind arsvc5" "$work/wire.log"; then
+    result ok "stack publish wire, started in the proxy's namespace, wires it from the host's"
+else
+    result fail "wire from the proxy's namespace" "$(cat "$work/wire.log")"
+fi
+if out=$(nsenter --net="/proc/$proxy/ns/net" -- env ARSONIST_HOST_NETNS="/proc/$proxy/ns/net" \
+    "$bin" --config "$work/config.toml" stack publish wire "$proxy" 2>&1); then
+    result fail "wire with the proxy's namespace as the host's" "$out"
+elif [[ "$out" == *"is the publish proxy's own network namespace, not the host's"* ]]; then
+    result ok "stack publish wire refuses the proxy's own namespace as the host's"
+else
+    result fail "the refusal of the proxy's namespace" "$out"
+fi
 tls "$client" "internet -> host:443 web.example.com -> web, client address and port kept" \
     '^web saw 12\.0\.2\.2:40001 sni=web\.example\.com alpn=- cn=web\.example\.com$' \
     11.0.0.1 443 --sni web.example.com "${ca[@]}" --sport 40001

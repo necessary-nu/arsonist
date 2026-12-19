@@ -184,13 +184,13 @@ WantedBy=multi-user.target
 
 /// The unit that runs the publish proxy, `arsonist stack publish run`:
 /// after the stack firewall, which it requires, in a network namespace of
-/// its own that `stack publish wire`, run as root on the host's network,
-/// joins to the host. The proxy runs as a user of its own, with
-/// capabilities only in its namespace: opening connections from its
-/// clients' addresses takes CAP_NET_RAW, and tls ports below 1024
-/// CAP_NET_BIND_SERVICE. It reads nothing but its routes. A reload hands
-/// its listening sockets to a new process from the same path, in the same
-/// namespace and sandbox, which systemd then knows as the main process.
+/// its own that `stack publish wire`, run as root, joins to the host. The
+/// proxy runs as a user of its own, with capabilities only in its
+/// namespace: opening connections from its clients' addresses takes
+/// CAP_NET_RAW, and tls ports below 1024 CAP_NET_BIND_SERVICE. It reads
+/// nothing but its routes. A reload hands its listening sockets to a new
+/// process from the same path, in the same namespace and sandbox, which
+/// systemd then knows as the main process.
 // [spec:ars:req:stack.network.tls]
 // [spec:ars:req:stack.network.tls.reload]
 pub fn render_publish_unit(exe: &Path, config: &Path, routes: &Path) -> (&'static str, String) {
@@ -211,8 +211,10 @@ Type=notify
 # ended; the process the proxy starts reports to the proxy alone.
 NotifyAccess=exec
 ExecStart={run} stack publish run --routes {PUBLISH_ROUTES}
-# As root on the host's network, outside this sandbox: the veth from the
-# host to the proxy's namespace, and the routes that bring it its answers.
+# As root, outside this sandbox but in the proxy's network namespace,
+# which `+` leaves in place: the command moves to the host's, PID 1's,
+# then makes the veth from the host to the proxy's namespace and the
+# routes that bring it its answers.
 ExecStartPost=+{run} stack publish wire $MAINPID
 # The proxy starts the binary at ExecStart's path beside itself, hands it
 # its listening sockets, and finishes the connections it carries: a reload

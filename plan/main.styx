@@ -3910,6 +3910,35 @@ children (
                     }
                 )
             }
+
+            {
+                id stacks.tls-wire-host-netns
+                title "Wire the publish proxy from the host's network, not the proxy's own"
+                kind @fix
+                sealed true
+                log (
+                    {
+                        at 2026-12-19T10:02:45.749848369Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Reported by cicada at 70479d4 from the n-cicada trial host (Debian 13, systemd 257.13): arsonist-publish.service never starts, so no tls publish works outside the proofs. ExecStartPost=+... stack publish wire $MAINPID exits 1 with \"the stack firewall is not loaded\", while both arsonist_stacks tables exist, and systemd restarts the unit until \"Start request repeated too quickly\". The `+` lifts User=, capabilities, seccomp and filesystem namespacing, but not PrivateNetwork=, so wire runs in the proxy's own empty namespace. A transient unit proved it: the post step saw a different net namespace from PID 1's, with no tables. The proofs missed it because scripts/tls-publish-acceptance.sh and cicada's harness (confine_publish) both replace that ExecStartPost with an nsenter into the simulated host's namespace, so the shipped line never ran. ExecReload only signals the proxy and notifies systemd over its socket path, so the namespace doesn't matter to it; the root runs exercised it as shipped. Fix: wire enters the host's network namespace itself, /proc/1/ns/net unless ARSONIST_HOST_NETNS names another, and refuses when that is the proxy's own. The harnesses then point the variable at the simulated host and run the shipped line."
+                    }
+
+                    {
+                        at 2026-12-19T10:02:54.262915323Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-19T10:09:48.45420256Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 

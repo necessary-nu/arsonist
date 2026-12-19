@@ -41,10 +41,10 @@
 # enables and disables with --runtime. Drop-ins in /run/systemd/system give
 # arsonist-stack-network.service and arsonist-stack@.service
 # NetworkNamespacePath=/run/netns/arsacc-h1, refusing to start anywhere
-# else, and replace arsonist-publish.service's ExecStartPost, which runs as
-# root on the host's network, with the same command run in arsacc-h1. The
-# proxy itself runs in the network namespace systemd makes for it, as on a
-# real host. Images are pulled from the host's namespace, then `stack up`
+# else, and give arsonist-publish.service ARSONIST_HOST_NETNS, so that its
+# ExecStartPost, run as shipped, joins the proxy to arsacc-h1 rather than
+# to PID 1's network. The proxy itself runs in the network namespace
+# systemd makes for it, as on a real host. Images are pulled from the host's namespace, then `stack up`
 # in arsacc-h1 finds them converted.
 #
 # State, configuration, binaries, certificates and logs live under ACC_ROOT
@@ -379,11 +379,10 @@ EOF
     cat >"$unitdir/$PUBLISH.d/$dropin" <<EOF
 # Written by scripts/tls-publish-acceptance.sh, which removes it: the
 # command that joins the proxy to the host joins it to arsacc-h1 rather
-# than the host, and the proxy finds its binary under /var/tmp, which its
-# PrivateTmp= would hide.
+# than PID 1's network, and the proxy finds its binary under /var/tmp,
+# which its PrivateTmp= would hide.
 [Service]
-ExecStartPost=
-ExecStartPost=+/usr/bin/nsenter --net=/run/netns/arsacc-h1 -- $bin --config $config stack publish wire \$MAINPID
+Environment=ARSONIST_HOST_NETNS=/run/netns/arsacc-h1
 BindReadOnlyPaths=$ACC_ROOT/bin
 EOF
     systemctl daemon-reload

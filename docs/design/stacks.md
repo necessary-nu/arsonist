@@ -418,9 +418,13 @@ SystemCallFilter=~@privileged
 ```
 
 systemd makes the namespace (`PrivateNetwork=`), and `stack publish wire`,
-which the `+` runs as root on the host's network, outside the sandbox, makes
-the veth into it and the routes, under the stacks lock and only while the
-stack table is loaded, as a unit's tap is made. The proxy runs as a user of
+which the `+` runs as root outside the sandbox, makes the veth into it and
+the routes, under the stacks lock and only while the stack table is loaded,
+as a unit's tap is made. The `+` lifts the service's user, capabilities and
+file system sandbox but not its network namespace, so `wire` starts in the
+proxy's namespace and first moves to the host's: PID 1's, unless
+`ARSONIST_HOST_NETNS` names another, as the root acceptance harness does.
+It refuses when that is the proxy's own. The proxy runs as a user of
 its own with two capabilities, both of which act only in its namespace:
 CAP_NET_RAW for IP_TRANSPARENT and CAP_NET_BIND_SERVICE for ports below
 1024. It reads nothing but its routes, bound read-only into its namespace,

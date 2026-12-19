@@ -126,8 +126,14 @@ pub enum StackPublishCommand {
     },
     /// Join the proxy, running as process PID in a network namespace of
     /// its own, to the host: arsonist-publish.service runs this as root
-    /// once the proxy has started.
-    Wire { pid: u32 },
+    /// once the proxy has started, in the proxy's namespace, which it
+    /// leaves for the host's first.
+    Wire {
+        pid: u32,
+        /// The host's network namespace.
+        #[arg(long, env = "ARSONIST_HOST_NETNS", default_value = "/proc/1/ns/net")]
+        host_net: PathBuf,
+    },
     /// Tell systemd the proxy, running as process PID, is reloading, and
     /// ask it to hand its listening sockets to a new process started from
     /// its own path, then finish the connections it carries:
@@ -269,8 +275,8 @@ pub fn run(config_path: &Path, command: StackCommand) -> Result<ExitCode> {
             super::proxy::run(&dir)
         }
         #[cfg(target_os = "linux")]
-        StackCommand::Publish(StackPublishCommand::Wire { pid }) => {
-            super::proxy_wire::wire(&Config::load(config_path)?, pid)
+        StackCommand::Publish(StackPublishCommand::Wire { pid, host_net }) => {
+            super::proxy_wire::wire(&Config::load(config_path)?, pid, &host_net)
         }
         // [spec:ars:req:stack.network.tls.reload]
         #[cfg(target_os = "linux")]

@@ -1,8 +1,14 @@
 //! `arsonist stack publish wire PID`, which arsonist-publish.service runs
-//! as root on the host's network once the proxy has started in a network
-//! namespace of its own: the veth between the two, with the host's side
-//! named and addressed like a unit's tap in the proxy's block, and the
-//! routes that bring the units' answers to the proxy.
+//! as root once the proxy has started in a network namespace of its own:
+//! the veth between the two, with the host's side named and addressed like
+//! a unit's tap in the proxy's block, and the routes that bring the units'
+//! answers to the proxy.
+//!
+//! systemd starts the command in the proxy's namespace, since the `+` on
+//! its ExecStartPost lifts the service's user, capabilities and file
+//! system sandbox but not `PrivateNetwork=`, so the wiring moves to the
+//! host's namespace before anything else: PID 1's, unless
+//! `ARSONIST_HOST_NETNS` names another.
 //!
 //! The proxy opens its connections to units from its clients' addresses,
 //! which route back out of the uplink or another tap rather than its veth,
@@ -13,6 +19,7 @@
 
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -72,6 +79,38 @@ fn in_netns<T: Send>(ns: &Path, f: impl FnOnce() -> Result<T> + Send) -> Result<
             .join()
             .map_err(|_| anyhow::anyhow!("the thread in {} panicked", ns.display()))?
     })
+}
+
+/// Moves the calling thread to the host's network namespace, at `host`,
+/// unless it is there already, and refuses when that is the proxy's
+/// namespace, at `proxy`. `wire` calls it on the main thread before it
+/// starts any other, so the commands it runs after are on the host's
+/// network.
+fn enter_host_network(host: &Path, proxy: &Path) -> Result<()> {
+    let file = File::open(host).with_context(|| format!("opening {}", host.display()))?;
+    let id = |meta: fs::Metadata| (meta.dev(), meta.ino());
+    let host_id = id(file.metadata()?);
+    let namespace = |path: &Path| {
+        fs::metadata(path)
+            .map(id)
+            .with_context(|| format!("reading {}", path.display()))
+    };
+    if host_id == namespace(proxy)? {
+        bail!(
+            "{} is the publish proxy's own network namespace, not the host's",
+            host.display()
+        );
+    }
+    if host_id == namespace(Path::new("/proc/thread-self/ns/net"))? {
+        return Ok(());
+    }
+    // SAFETY: setns on this thread alone, with a descriptor that stays
+    // open for the call.
+    if unsafe { libc::setns(file.as_raw_fd(), libc::CLONE_NEWNET) } != 0 {
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("entering {}", host.display()));
+    }
+    Ok(())
 }
 
 /// The proxy's side: its address, a default route through the host's side
@@ -183,13 +222,15 @@ pub fn remove_rule() -> Result<()> {
     Ok(())
 }
 
-/// Joins the proxy, process `pid`, to the host, in the proxy's block, under
-/// the stacks lock and only while the stack firewall is loaded, as a unit's
-/// tap is made.
+/// Joins the proxy, process `pid`, to the host, whose network namespace is
+/// at `host_net`, in the proxy's block, under the stacks lock and only
+/// while the stack firewall is loaded, as a unit's tap is made.
 // [spec:ars:req:stack.network.tls]
 // [spec:ars:req:stack.network.tls.reverse-path]
-pub fn wire(config: &Config, pid: u32) -> Result<()> {
+pub fn wire(config: &Config, pid: u32, host_net: &Path) -> Result<()> {
     crate::backend::Backend::Firecracker.check_host()?;
+    let proxy_net = format!("/proc/{pid}/ns/net");
+    enter_host_network(host_net, Path::new(&proxy_net))?;
     let stacks = config.stacks()?;
     let lock = StacksLock::acquire(&config.state_dir)?;
     if !network::table_present()? {
@@ -200,9 +241,7 @@ pub fn wire(config: &Config, pid: u32) -> Result<()> {
     };
     let link = unit_address(stacks, block)?.link;
     host_side(&link, pid)?;
-    in_netns(Path::new(&format!("/proc/{pid}/ns/net")), || {
-        proxy_side(&link)
-    })?;
+    in_netns(Path::new(&proxy_net), || proxy_side(&link))?;
     crate::info!(
         "publish: the proxy (pid {pid}) is at {} behind {}",
         link.guest_ip,
@@ -220,6 +259,53 @@ mod tests {
 
     use super::*;
     use crate::stack::testing::temp_dir;
+
+    #[test]
+    fn wire_refuses_the_proxys_namespace_as_the_hosts() -> Result<()> {
+        struct Entered {
+            refused: String,
+            stayed: bool,
+            net: String,
+        }
+        fn enter() -> Entered {
+            let own = Path::new("/proc/thread-self/ns/net");
+            let refused =
+                enter_host_network(own, own).map_or_else(|e| format!("{e:#}"), |()| String::new());
+            // Another namespace's file stands in for the proxy's, which an
+            // unprivileged test cannot make.
+            let stayed = enter_host_network(own, Path::new("/proc/thread-self/ns/uts")).is_ok();
+            let net =
+                fs::read_link(own).map_or_else(|e| e.to_string(), |l| l.display().to_string());
+            Entered {
+                refused,
+                stayed,
+                net,
+            }
+        }
+        fn check(
+            Entered {
+                refused,
+                stayed,
+                net,
+            }: Entered,
+        ) -> Result<()> {
+            ensure!(
+                refused
+                    == "/proc/thread-self/ns/net is the publish proxy's own network namespace, \
+                        not the host's",
+                "{refused}"
+            );
+            ensure!(stayed, "already on the host's network");
+            let before = fs::read_link("/proc/self/ns/net")?;
+            ensure!(
+                net == before.display().to_string(),
+                "{net} after, {} before",
+                before.display()
+            );
+            Ok(())
+        }
+        check(std::thread::spawn(enter).join().expect("the thread"))
+    }
 
     // [spec:ars:req:stack.network.tls.reverse-path/test]
     #[test]
