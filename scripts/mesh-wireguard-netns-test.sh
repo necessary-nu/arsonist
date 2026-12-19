@@ -558,7 +558,15 @@ moved_back() {
 check soon "unblocked, the pair moves back into WireGuard" 45 moved_back
 
 # [spec:ars:req:network.wireguard/test]
+# [spec:ars:req:network.failure.reset/test]
 echo "== the path goes away"
+# A TCP connection from uA to uB's sink, opened over WireGuard and held
+# idle across the loss of hB. nsenter runs the probe in its own process,
+# so $! is the probe's, for the signal below.
+nsenter --target "$uA" --net --mount -- python3 -I "$probe" hold 10.77.0.18 5201 --timeout 3 \
+    >"$work/held.log" 2>&1 &
+held=$!
+wait_until 10 grep -q held "$work/held.log"
 in_ns "$hA" ip link set eth0 down
 down=$SECONDS
 check soon "hA leaves WireGuard as its connection to hB times out" 10 not_wireguard 1
@@ -571,6 +579,10 @@ check soon "the iroh connection goes too, within 16 s of the link" $((down + 16 
     sh -c "! grep -q '\"state\": \"connected\"' '$work/h1/state/mesh/status.json'"
 check expect "then a new connection to uB fails at once" "^(unreachable [0-9.]+ from 10.77.0.16 code 1|error EHOSTUNREACH .*)$" \
     send 1 tcp 10.77.0.18 4500 --tag gone
+kill -USR1 "$held"
+wait "$held" || true
+check expect "and the connection opened over WireGuard is reset at its next send" \
+    "^reset [0-9]{1,3}\.[0-9]+$" tail -n1 "$work/held.log"
 in_ns "$hA" ip link set eth0 up
 check soon "the path back, the pair returns to WireGuard" 60 link_is 1 wireguard
 check expect "and carries uA -> uB" "^u2 saw 10.77.0.2$" send 1 tcp 10.77.0.18 4500 --tag back

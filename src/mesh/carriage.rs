@@ -43,9 +43,17 @@ impl Carriage {
         };
         let mtu = u16::try_from(mtu).unwrap_or(u16::MAX);
         if let Some(icmp) = packet::unreachable(orig, src, code, mtu) {
-            let mut frame = vec![0u8; VNET_HDR_LEN];
-            frame.extend_from_slice(&icmp);
-            let _ = tun.write(&frame);
+            write_answer(tun, &icmp);
+        }
+    }
+
+    /// Answers `orig`, a packet for `dst` on `network` whose owning host
+    /// has no usable path, with its [`refusal`].
+    // [spec:ars:req:network.failure]
+    // [spec:ars:req:network.failure.reset]
+    fn refuse(&self, tun: &Tun, orig: &[u8], network: usize, dst: Ipv4Addr) {
+        if let Some(answer) = refusal(orig, self.table.icmp_source(network, dst)) {
+            write_answer(tun, &answer);
         }
     }
 
@@ -103,6 +111,24 @@ impl Carriage {
         tally.received.fetch_add(admitted, Relaxed);
         tally.add(Reason::DeviceWrite, failed);
     }
+}
+
+/// The answer to `orig`, a packet whose owning host has no usable path: a
+/// TCP segment of a connection gets a reset, which ends the connection
+/// where ICMP would leave it retrying, and anything else ICMP host
+/// unreachable from `icmp_source`. `None` where neither may answer.
+// [spec:ars:req:network.failure]
+// [spec:ars:req:network.failure.reset]
+fn refusal(orig: &[u8], icmp_source: Option<Ipv4Addr>) -> Option<Vec<u8>> {
+    packet::reset(orig).or_else(|| packet::unreachable(orig, icmp_source?, HOST_UNREACHABLE, 0))
+}
+
+/// Writes `answer`, a packet the host makes for a member, into the device,
+/// behind a virtio header that asks nothing of it.
+fn write_answer(tun: &Tun, answer: &[u8]) {
+    let mut frame = vec![0u8; VNET_HDR_LEN];
+    frame.extend_from_slice(answer);
+    let _ = tun.write(&frame);
 }
 
 /// The sending thread's state.
@@ -201,7 +227,7 @@ impl Outbound<'_> {
         let max = match usable(path, max, carries, transport) {
             Ok(max) => max,
             Err(reason) => {
-                c.answer(&self.tun, pkt, network, dst, HOST_UNREACHABLE, 0);
+                c.refuse(&self.tun, pkt, network, dst);
                 return tally.add(reason, 1);
             }
         };
@@ -225,5 +251,82 @@ impl Outbound<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use anyhow::{Result, ensure};
+
+    use super::refusal;
+    use crate::mesh::packet::PROTO_TCP;
+    use crate::mesh::packet::testing::{DST, tcp_packet, udp_packet};
+
+    /// What answered a packet: its protocol, its source and, for ICMP, its
+    /// type and code, or for TCP its flags.
+    type Answer = Option<(u8, Ipv4Addr, u8, u8)>;
+
+    // [spec:ars:req:network.failure.reset/test]
+    #[test]
+    fn refusals_reset_connections_and_icmp_the_rest() -> Result<()> {
+        struct Refusals {
+            data: Answer,
+            data_without_source: Answer,
+            syn: Answer,
+            udp: Answer,
+            udp_without_source: Answer,
+        }
+        const BLOCK: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 16);
+        fn refuse() -> Refusals {
+            let answered = |p: Vec<u8>, source| {
+                refusal(&p, source).map(|a| {
+                    let (proto, from) = (a[9], Ipv4Addr::new(a[12], a[13], a[14], a[15]));
+                    let (kind, code) = if proto == PROTO_TCP {
+                        (a[33], 0)
+                    } else {
+                        (a[20], a[21])
+                    };
+                    (proto, from, kind, code)
+                })
+            };
+            let data = || tcp_packet(100, 1000, 0x18, false);
+            Refusals {
+                data: answered(data(), Some(BLOCK)),
+                data_without_source: answered(data(), None),
+                syn: answered(tcp_packet(0, 1000, 0x02, false), Some(BLOCK)),
+                udp: answered(udp_packet(100, true), Some(BLOCK)),
+                udp_without_source: answered(udp_packet(100, true), None),
+            }
+        }
+        fn check(
+            Refusals {
+                data,
+                data_without_source,
+                syn,
+                udp,
+                udp_without_source,
+            }: Refusals,
+        ) -> Result<()> {
+            // A reset comes from the member the segment was for, whatever
+            // the block's address; ICMP host unreachable (3, 1) from the
+            // block's.
+            let reset = Some((PROTO_TCP, DST, 0x04, 0));
+            ensure!(data == reset, "a data segment: {data:?}");
+            ensure!(
+                data_without_source == reset,
+                "without a source: {data_without_source:?}"
+            );
+            let icmp = Some((1, BLOCK, 3, 1));
+            ensure!(syn == icmp, "a SYN: {syn:?}");
+            ensure!(udp == icmp, "UDP: {udp:?}");
+            ensure!(
+                udp_without_source.is_none(),
+                "UDP without a source: {udp_without_source:?}"
+            );
+            Ok(())
+        }
+        check(refuse())
     }
 }

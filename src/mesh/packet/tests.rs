@@ -21,6 +21,81 @@ fn host_unreachable_answers_from_the_given_source() {
     assert_eq!(usize::from(be16(&icmp, 2)), icmp.len());
 }
 
+/// A reset's addresses, ports, sequence and acknowledgment numbers and
+/// flags, if it is a valid 40-byte one.
+type Reset = ((Ipv4Addr, Ipv4Addr), (u16, u16), (u32, u32), u8);
+
+fn read_reset(p: &[u8]) -> Option<Reset> {
+    let fields = |i| u32::from_be_bytes([p[i], p[i + 1], p[i + 2], p[i + 3]]);
+    (p.len() == 40 && valid(p) && p[9] == PROTO_TCP && p[32] == 5 << 4).then(|| {
+        let addrs = addresses(p).expect("an IPv4 header");
+        (
+            addrs,
+            (be16(p, 20), be16(p, 22)),
+            (fields(24), fields(28)),
+            p[33],
+        )
+    })
+}
+
+// [spec:ars:req:network.failure.reset/test]
+#[test]
+fn resets_answer_a_connections_segments_not_syns() -> anyhow::Result<()> {
+    struct Answers {
+        data: Option<Reset>,
+        fin_alone: Option<Reset>,
+        syn_ack: Option<Reset>,
+        none: Vec<(&'static str, bool)>,
+    }
+    fn answer() -> Answers {
+        let reset_of = |p: Vec<u8>| reset(&p).and_then(|r| read_reset(&r));
+        let mut later = tcp_packet(100, 1000, 0x18, false);
+        put16(&mut later, 6, 0x0010);
+        let none = [
+            ("a SYN", tcp_packet(0, 1000, 0x02, false)),
+            ("a reset", tcp_packet(0, 1000, 0x04, false)),
+            ("a reset with ACK", tcp_packet(0, 1000, 0x14, false)),
+            ("UDP", udp_packet(100, true)),
+            ("a later fragment", later),
+            (
+                "a cut-off header",
+                tcp_packet(0, 1000, 0x10, false)[..30].to_vec(),
+            ),
+        ]
+        .into_iter()
+        .map(|(what, p)| (what, reset(&p).is_none()))
+        .collect();
+        Answers {
+            data: reset_of(tcp_packet(100, 1000, 0x18, true)),
+            fin_alone: reset_of(tcp_packet(10, 1000, 0x01, false)),
+            syn_ack: reset_of(tcp_packet(0, 1000, 0x12, false)),
+            none,
+        }
+    }
+    fn check(
+        Answers {
+            data,
+            fin_alone,
+            syn_ack,
+            none,
+        }: Answers,
+    ) -> anyhow::Result<()> {
+        // The segment's own ends swapped, its acknowledgment as the
+        // sequence number, RST alone.
+        let answered = ((DST, SRC), (5201, 40000), (77, 0), 0x04);
+        anyhow::ensure!(data == Some(answered), "a data segment: {data:?}");
+        anyhow::ensure!(syn_ack == Some(answered), "a SYN-ACK: {syn_ack:?}");
+        // Without ACK: sequence 0, acknowledging the 10 bytes and the FIN.
+        let unacked = ((DST, SRC), (5201, 40000), (0, 1011), 0x14);
+        anyhow::ensure!(fin_alone == Some(unacked), "a FIN alone: {fin_alone:?}");
+        for (what, unanswered) in none {
+            anyhow::ensure!(unanswered, "{what} got a reset");
+        }
+        Ok(())
+    }
+    check(answer())
+}
+
 // [spec:ars:req:network.mtu/test]
 #[test]
 fn fragmentation_needed_carries_the_current_size() {

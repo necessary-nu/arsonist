@@ -25,6 +25,14 @@
         error NAME MS                  the socket failed, MS milliseconds in
         silent                         nothing within the timeout
 
+  mesh-netns-probe.py hold HOST PORT [--timeout S]
+      Opens a TCP connection to HOST:PORT, a sink, sends a message, and
+      prints "held" once HOST has acknowledged it. On SIGUSR1 it sends
+      another and prints the first of, MS milliseconds after the signal:
+        reset MS                       the connection was reset
+        error NAME MS                  it failed otherwise
+        silent                         nothing within the timeout
+
   mesh-netns-probe.py dns ADDRESS NAME=IP...
       A DNS server on ADDRESS, port 53, over UDP: it answers an A query
       for each NAME with IP, gives a known NAME no other record, and
@@ -51,6 +59,7 @@
 import argparse
 import errno
 import select
+import signal
 import socket
 import struct
 import sys
@@ -159,6 +168,39 @@ def serve(name, specs):
     log(f"{name} listening")
     while True:
         time.sleep(3600)
+
+
+def unacked(sock):
+    """struct tcp_info's tcpi_unacked for SOCK: segments sent and not yet
+    acknowledged."""
+    return struct.unpack_from("I", sock.getsockopt(socket.IPPROTO_TCP, TCP_INFO, 104), 24)[0]
+
+
+def hold(args):
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1})
+    sock = socket.create_connection((args.host, args.port), timeout=2)
+    sock.sendall(b"hold ")
+    deadline = time.monotonic() + 2
+    while unacked(sock) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    log("held")
+    signal.sigwait({signal.SIGUSR1})
+    start = time.monotonic()
+    ms = lambda: f"{(time.monotonic() - start) * 1000:.2f}"
+    sock.setblocking(False)
+    sock.send(b"more ")
+    # A sink never answers, so the socket turns readable only when the
+    # connection ends.
+    if not select.select([sock], [], [], args.timeout)[0]:
+        log("silent")
+        return
+    try:
+        data = sock.recv(1)
+        log(f"error {'closed' if not data else 'data'} {ms()}")
+    except ConnectionResetError:
+        log(f"reset {ms()}")
+    except OSError as e:
+        log(f"error {errno.errorcode.get(e.errno, e.errno)} {ms()}")
 
 
 def about_flow(packet, host, port, proto):
@@ -395,6 +437,13 @@ def main():
         parser.add_argument("--size", type=int, default=1000)
         parser.add_argument("--label", default="")
         return stream(parser.parse_args())
+    if len(sys.argv) > 1 and sys.argv[1] == "hold":
+        parser = argparse.ArgumentParser()
+        parser.add_argument("command", choices=["hold"])
+        parser.add_argument("host")
+        parser.add_argument("port", type=int)
+        parser.add_argument("--timeout", type=float, default=5)
+        return hold(parser.parse_args())
     if len(sys.argv) > 1 and sys.argv[1] == "bulk":
         parser = argparse.ArgumentParser()
         parser.add_argument("command", choices=["bulk"])

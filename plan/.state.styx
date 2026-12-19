@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-19T10:29:10.910677494Z
+last_sync_at 2026-12-19T10:59:54.427039089Z
 
 rule_versions (
     {id ars:def:host.config.slot-identity, version 0}
@@ -129,6 +129,7 @@ rule_versions (
     {id ars:req:network.datagrams, version 0}
     {id ars:req:network.directory, version 0}
     {id ars:req:network.failure, version 0}
+    {id ars:req:network.failure.reset, version 0}
     {id ars:req:network.grant, version 0}
     {id ars:req:network.guest, version 1}
     {id ars:req:network.isolation, version 0}
@@ -1268,6 +1269,13 @@ impl_evidence (
         {impl_name main, rule ars:req:network.guest}
     ), rule_versions_seen (
         {id ars:req:network.guest, version 1}
+    )}
+    {id networks.lost-host-reset, covered_rules (
+        ars:req:network.failure.reset
+    ), covered_claims (
+        {impl_name main, rule ars:req:network.failure.reset}
+    ), rule_versions_seen (
+        {id ars:req:network.failure.reset, version 0}
     )}
     {id networks.mesh, covered_rules (
         ars:req:mesh.key

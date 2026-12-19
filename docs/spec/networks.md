@@ -169,6 +169,18 @@ and why.
 > sending host MUST answer at once with ICMP host unreachable and MUST NOT
 > queue the packet.
 
+A TCP stack takes ICMP host unreachable as a soft error on a connection
+already open, and keeps sending until its own timeout, minutes later. A
+reset ends the connection at once, so a member's next send to a host the
+mesh has lost fails, and the member can retry elsewhere.
+
+> [spec:ars:req:network.failure.reset]
+> Where network.failure applies to a TCP segment that is neither a reset
+> nor a SYN without ACK, the sending host MUST answer it at once with a
+> TCP reset in place of ICMP host unreachable: from the segment's
+> destination address and port to its source's, made as RFC 9293 makes a
+> reset for a segment that reaches no connection.
+
 ## Operations
 
 > [spec:ars:req:mesh.status]

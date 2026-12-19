@@ -1,6 +1,6 @@
 //! IPv4 packets as the mesh handles them: the addresses it routes and
-//! checks them by, the ICMP errors it answers members with, and the
-//! fragmentation of packets that allow it.
+//! checks them by, the ICMP errors and TCP resets it answers members with,
+//! and the fragmentation of packets that allow it.
 
 use std::net::Ipv4Addr;
 
@@ -15,6 +15,11 @@ pub const PROTO_UDP: u8 = 17;
 const ICMP_UNREACHABLE: u8 = 3;
 pub const HOST_UNREACHABLE: u8 = 1;
 pub const FRAGMENTATION_NEEDED: u8 = 4;
+
+const TCP_FIN: u8 = 0x01;
+const TCP_SYN: u8 = 0x02;
+const TCP_RST: u8 = 0x04;
+const TCP_ACK: u8 = 0x10;
 
 const FLAG_DF: u16 = 0x4000;
 const FLAG_MF: u16 = 0x2000;
@@ -99,6 +104,54 @@ pub fn unreachable(orig: &[u8], src: Ipv4Addr, code: u8, mtu: u16) -> Option<Vec
     p[28..].copy_from_slice(quote);
     let c = !fold(sum(&p[20..], 0));
     put16(&mut p, 22, c);
+    Some(p)
+}
+
+/// A TCP reset answering `orig`, a segment whose destination's host has no
+/// usable path, made as RFC 9293 (3.10.7.1) makes one for a segment that
+/// reaches no connection: from the segment's destination address and port
+/// to its source's, with the sequence number the segment acknowledged, or,
+/// for one that acknowledged nothing, acknowledging all it occupied.
+/// `None` where ICMP answers instead: for anything but a TCP segment
+/// [`unreachable`] may answer, for a SYN that opens a connection, which
+/// ICMP host unreachable already fails at once, and for a reset, which
+/// nothing answers.
+// [spec:ars:req:network.failure.reset]
+pub fn reset(orig: &[u8]) -> Option<Vec<u8>> {
+    let ihl = usize::from(orig.first()? & 0x0f) * 4;
+    if addresses(orig).is_none() || orig[9] != PROTO_TCP || orig.len() < ihl + 20 {
+        return None;
+    }
+    let tcp = &orig[ihl..];
+    let (doff, flags) = (usize::from(tcp[12] >> 4) * 4, tcp[13]);
+    let opens = flags & (TCP_SYN | TCP_ACK) == TCP_SYN;
+    if !answerable(orig, ihl) || doff < 20 || tcp.len() < doff || flags & TCP_RST != 0 || opens {
+        return None;
+    }
+    let mut p = vec![0u8; 40];
+    p[0] = 0x45;
+    put16(&mut p, 2, 40);
+    put16(&mut p, 6, FLAG_DF);
+    p[8] = 64;
+    p[9] = PROTO_TCP;
+    p[12..16].copy_from_slice(&orig[16..20]);
+    p[16..20].copy_from_slice(&orig[12..16]);
+    ip_checksum(&mut p, 20);
+    p[20..22].copy_from_slice(&tcp[2..4]);
+    p[22..24].copy_from_slice(&tcp[0..2]);
+    p[32] = 5 << 4;
+    if flags & TCP_ACK != 0 {
+        p[24..28].copy_from_slice(&tcp[8..12]);
+        p[33] = TCP_RST;
+    } else {
+        let seq = u32::from_be_bytes([tcp[4], tcp[5], tcp[6], tcp[7]]);
+        let occupied = (tcp.len() - doff) as u32 + u32::from(flags & TCP_FIN != 0);
+        p[28..32].copy_from_slice(&seq.wrapping_add(occupied).to_be_bytes());
+        p[33] = TCP_RST | TCP_ACK;
+    }
+    let pseudo = sum(&p[12..20], 0) + u64::from(PROTO_TCP) + 20;
+    let c = !fold(sum(&p[20..], pseudo));
+    put16(&mut p, 36, c);
     Some(p)
 }
 

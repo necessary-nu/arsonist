@@ -696,13 +696,21 @@ The MTU follows each path instead of being fixed at a floor:
 
 When a packet's owning host has no usable path (down, unreachable, or only
 reachable through a relay on a `direct` network), the sending host answers
-the unit at once with ICMP host unreachable. Units see:
+the unit at once: a TCP segment of a connection with a reset from the
+remote member's address and port, and anything else with ICMP host
+unreachable. Units see:
 
 - New TCP connections fail fast with EHOSTUNREACH; FoundationDB and Garage
   clients then try their other coordinators or nodes.
-- Established TCP connections stall: Linux treats unreachables as soft
-  errors, so they retry until their own timeouts and recover if the peer
-  returns first.
+- Established TCP connections end with ECONNRESET at their next send, or
+  their next retransmission of what they sent before the host was found
+  lost, so a client retries elsewhere at once. Linux would take ICMP host
+  unreachable as a soft error there and keep retrying until its own
+  timeout, minutes later: Garage, whose RPC connections sit idle between
+  pings, stalled reads for 60-70 s on a silently lost node. The cost is
+  that a connection outliving an outage longer than the mesh's idle
+  timeout (6 s) ends, where it could have resumed had the host returned
+  before TCP gave up.
 - Connected UDP sockets get EHOSTUNREACH.
 - Nothing is queued across an outage; datagrams in flight are lost, as on
   any IP network.

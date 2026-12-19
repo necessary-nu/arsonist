@@ -813,13 +813,41 @@ check soon "h2 is back" 20 connected 1 arson-2
 check expect "h2 back: u1 -> u2 again" "^u2 saw 10.77.0.2$" send 1 udp 10.77.0.18 4500 --tag after
 check expect "nothing sent during the outage was queued and delivered" "^0$" \
     sh -c "grep -c 'tag outage' '$work/u2.log' || true"
+# [spec:ars:req:network.failure.reset/test]
+# Two TCP connections from u1 to a sink on u2, held across h2's loss: one
+# sends while h2 is gone and h1 does not know it yet, the other once h1
+# does. ICMP host unreachable would leave both retrying for minutes.
+# Started with nsenter, which runs the probe in its own process, so that
+# $! is the probe's, as the signals and kill below need.
+nsenter --target "${units[2]}" --net --mount -- python3 -I "$probe" serve u2 sink:5201 \
+    >"$work/u2-sink.log" 2>&1 &
+sink=$!
+wait_until 10 grep -q listening "$work/u2-sink.log"
+hold() {
+    nsenter --target "${units[1]}" --net --mount -- python3 -I "$probe" hold 10.77.0.18 5201 \
+        --timeout "$2" >"$work/$1.log" 2>&1 &
+}
+hold in-flight 30
+in_flight=$!
+hold idle 3
+idle=$!
+wait_until 10 grep -q held "$work/in-flight.log"
+wait_until 10 grep -q held "$work/idle.log"
 stop_mesh 2 KILL
 killed_at=$SECONDS
+kill -USR1 "$in_flight"
 check expect "h2 killed: until h1 notices, packets go unanswered" "^silent$" \
     send 1 udp 10.77.0.18 4500 --timeout 1
 check soon "h1 noticed h2 was gone" 15 lost 1 arson-2
 say INFO "h1 noticed h2 was gone after about $((SECONDS - killed_at)) s (the idle timeout is 6 s)"
 check expect "then answers at once" "^unreachable [0-9.]+ from 10.77.0.16 code 1$" send 1 udp 10.77.0.18 4500
+kill -USR1 "$idle"
+wait "$idle" "$in_flight" || true
+check expect "a TCP connection to u2 held idle: its next send is reset at once" \
+    "^reset [0-9]{1,3}\.[0-9]+$" tail -n1 "$work/idle.log"
+check expect "one that sent before h1 noticed: reset at its next retransmission after" \
+    "^reset [0-9]+\.[0-9]+$" tail -n1 "$work/in-flight.log"
+kill "$sink"
 start_mesh 2
 check soon "h2 is back" 20 connected 1 arson-2
 # 10.77.0.200 is in fdb, in no host's block. The stack firewall drops a

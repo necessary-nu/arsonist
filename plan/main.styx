@@ -5231,12 +5231,22 @@ children (
                 id networks.lost-host-reset
                 title "Reset TCP connections to a lost host's members at once, rather than answering with ICMP"
                 kind @feat
+                implements {
+                    main ([spec:ars:req:network.failure.reset])
+                }
                 log (
                     {
                         at 2026-12-19T10:28:36.804500097Z
                         author "brendan@necessary.nu"
                         kind @note
                         text "From cicada's garage_cluster proof (open limit 3): with one zone cut off silently, some Garage reads stall for 60-70 s. Garage gives up on a peer only after several failed pings about 15 s apart, and the stalled traffic is Garage-to-Garage RPC on connections already open. Today the mesh declares a host lost when its QUIC connection idles out (6 s, keep-alives every 1 s, src/mesh/transport.rs), and network.failure then answers each packet for the host's members with ICMP host unreachable (src/mesh/carriage.rs, Carriage::answer). Linux treats that as a soft error on an established connection and retransmits until TCP times out. Ask: answer a guest's TCP packets toward a lost host's members with a TCP reset, so Garage drops the connection at once, retries on another node and marks the peer down. Spec: a sibling rule beside network.failure rather than a bump, so done nodes stay done. To check: whether packets on the kernel WireGuard path (network.wireguard) reach the carriage once the host is lost; the reset has to come from the destination member's address and port, which the stack firewall must accept from the mesh device; the \"lost\" threshold must stay above the mesh's brief cuts (the 1.1 s cicada measured is the switch from WireGuard back to iroh, not loss). A hung process on a healthy host is not this node's: that needs continuous readiness, under networks.balanced-names."
+                    }
+
+                    {
+                        at 2026-12-19T10:37:26.216571855Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
                     }
                 )
             }
