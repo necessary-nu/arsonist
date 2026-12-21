@@ -6123,6 +6123,13 @@ children (
                         kind @note
                         text "The single node is proved. On 2026-12-21, cicada's garage-out.proofs booted stacks/garage/garage.stack.toml unchanged at arsonist 7b36356, as root on n-gitfabrik-dev, as the store for its own stacks. All three proofs passed:\n- roles, one host (615 s, about 367 s of it the build): `stack up garage --wait` took 3.8 s. On its first run garage:setup imported the backups and cicada keys, created the buckets cicada and cicada-fdb-backup, and granted read, write and owner on cicada, and read and write on cicada-fdb-backup. After `stack restart garage` it changed nothing. There were 4 PUTs to /cicada/ and 17 to /cicada-fdb-backup/, over s3. The server reached s3:3900 but not 3901 or 3903, and a builder reached no member.\n- split, three simulated hosts with the store on store-1 (367 s): PUTs came from cp-1's and db-1's blocks of s3, and builds passed across stack restarts, host reboots and a cross-host restore.\n- relay (176 s).\nminsc's lowest available memory was 9.0 GiB. The host needed only [networks.s3].\nThe three-node cluster stack, garage-cluster.stack.toml, is not yet proved. cicada dropped its garage_cluster and backup_key root proofs under garage-out, so the cluster is arsonist's to prove now. It needs a root run of three simulated hosts, which waits on Brendan's go-ahead."
                     }
+
+                    {
+                        at 2026-12-21T15:00:27.132409278Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Brendan approved the cluster proof on 2026-12-21. cicada's garage-out.trial redeploys the trial's three Garage hosts (n-cicada, n-garage, cicada-garage) on arsonist 7b36356, running stacks/garage/garage-cluster.stack.toml unchanged with one shared setup file, and moves cicada's stacks onto s3. Three real hosts at a named commit prove more than a simulation, so that run will be the cluster's proof, expected later on 2026-12-21. If it falls through, the fallback is cicada's former zones harness (cicada 3e81a89: harness/zones.rs and proofs/garage_cluster.rs), adapted in a separate clone to arsonist's cluster stack and run as root with cicada's slot."
+                    }
                 )
             }
 
