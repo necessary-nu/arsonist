@@ -5629,6 +5629,7 @@ children (
                 id ci.macos-vsock-relay-flake
                 title "Stop the Apple Linux runtime's SSH agent relay test closing before it relays"
                 kind @fix
+                sealed true
                 log (
                     {
                         at 2026-12-19T02:28:36.914970444Z
@@ -5670,6 +5671,13 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "Found and fixed on mac-host (macOS 27.2, arm64). Run alone, the test failed 13 of 300 times on main, always at the bridge step, so the cause is not other tests running in parallel. With each relay copy logged, the failing runs had received the bridge's descriptor as fd 3, the number the test had just freed by closing its copy, and its first read returned Ok(0). Passing runs received it as fd 8, while the test's copy was still open. A minimal program on mac-host measured the race. The sender closes its copy right after sendmsg while the receiver is just reaching recvmsg: 53 of 20000 sockets arrived dead. With the receiver already blocked in recvmsg there were 0 of 20000, and 0 of 20000 when the sender held its copy. So macOS can deliver a dead socket when its last sending reference closes in flight. Fix: the test now keeps each child descriptor (stdio, agent, bridge) until the relay has answered on that channel. On mac-host it then failed 0 of 1000 times alone and 0 of 5 full-suite runs. Production Crabapple closes its copy the same way after sendmsg, as macos-linux.executor.vsock-fd requires, and is filed separately as macos-linux.vsock-handoff-race."
+                    }
+
+                    {
+                        at 2026-12-21T14:58:48.652924388Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }
