@@ -259,6 +259,9 @@ pub(crate) struct VsockRelayConfig {
 // [spec:ars:req:sandbox.bridges+1]
 pub(crate) struct VsockRelay {
     ctrl_tx: UnixStream,
+    /// Held for each message to Crabapple, which the relay's thread and its
+    /// owner both send on the control socket.
+    ctrl_sends: Arc<Mutex<()>>,
     started: Arc<AtomicBool>,
     revoked: Arc<AtomicBool>,
     stdio_done: Arc<AtomicBool>,
@@ -278,7 +281,9 @@ impl VsockRelay {
         let stdio_done = Arc::new(AtomicBool::new(!has_stdio));
         let exit_code = Arc::new(Mutex::new(None::<i32>));
         let active_fds: Arc<Mutex<Vec<File>>> = Arc::new(Mutex::new(Vec::new()));
+        let ctrl_sends = Arc::new(Mutex::new(()));
 
+        let ctrl_sends_bg = ctrl_sends.clone();
         let started_bg = started.clone();
         let revoked_bg = revoked.clone();
         let stdio_done_bg = stdio_done.clone();
@@ -294,15 +299,26 @@ impl VsockRelay {
             loop {
                 match crabapple::recv_vsock_event(ctrl_rx.as_raw_fd()) {
                     Ok(crabapple::VsockEvent::Started) => {
-                        started_bg.store(true, Ordering::Release);
                         if let Some(path) = initrd_path.take()
                             && let Err(e) = fs::remove_file(&path)
                             && e.kind() != io::ErrorKind::NotFound
                         {
                             warn!("removing private initramfs {}: {e}", path.display());
                         }
+                        // Set after the unlink: whoever sees the VM started
+                        // may count on its private initramfs being gone.
+                        started_bg.store(true, Ordering::Release);
                     }
                     Ok(crabapple::VsockEvent::Connection { port, fd }) => {
+                        // [spec:ars:req:macos-linux.executor.vsock-fd+1]
+                        // Crabapple holds its copy of the descriptor until this.
+                        let sent = {
+                            let _send = ctrl_sends_bg.lock().unwrap_or_else(|e| e.into_inner());
+                            crabapple::send_vsock_ack(ctrl_rx.as_raw_fd(), port)
+                        };
+                        if let Err(e) = sent {
+                            warn!("acknowledging the vsock descriptor for port {port}: {e}");
+                        }
                         if revoked_bg.load(Ordering::Acquire) {
                             drop(fd);
                             continue;
@@ -357,6 +373,7 @@ impl VsockRelay {
 
         Ok(Self {
             ctrl_tx: vsock_ctrl,
+            ctrl_sends,
             started,
             revoked,
             stdio_done,
@@ -379,6 +396,7 @@ impl VsockRelay {
     }
 
     pub(crate) fn send_drain(&self) -> io::Result<()> {
+        let _send = self.ctrl_sends.lock().unwrap_or_else(|e| e.into_inner());
         crabapple::send_connect_request(self.ctrl_tx.as_raw_fd(), DRAIN_VSOCK_PORT)
     }
 
@@ -630,6 +648,7 @@ pub(crate) fn stage_linux_boot(
         volumes: volumes.to_vec(),
         mac_address,
         vsock_ports,
+        acknowledge_vsock: true,
     };
     linux_cfg.validate()?;
 
@@ -918,6 +937,7 @@ pub(crate) fn run_sandbox(
         volumes: vm_volumes,
         mac_address: nic_addr.as_ref().map(|a| a.guest_mac.clone()),
         vsock_ports,
+        acknowledge_vsock: true,
     };
     linux_cfg.validate()?;
     let config_path = dir.join(crabapple::CONFIG_FILE);
@@ -1412,7 +1432,9 @@ mod tests {
             stdio_exit: Option<i32>,
             ssh_agent_reply: Vec<u8>,
             bridge_reply: Vec<u8>,
-            drain_port_requested: Option<u32>,
+            /// Each message Crabapple got from the relay: an acknowledgement
+            /// for each descriptor, in order, then the drain request.
+            host_messages: Vec<crabapple::HostMessage>,
             vsock_ports_full: Vec<u32>,
             staged_no_net_mac: Option<String>,
             staged_initrd_mode: u32,
@@ -1479,6 +1501,7 @@ mod tests {
                 volumes: vec![],
                 mac_address: None,
                 vsock_ports: collect_vsock_ports(false, 0, false),
+                acknowledge_vsock: true,
             };
             linux_cfg.validate().unwrap();
             let staged_no_net_mac = linux_cfg.mac_address.clone();
@@ -1597,8 +1620,14 @@ mod tests {
 
             // Graceful drain request -> port 1020.
             relay.send_drain().unwrap();
-            let drain_port_requested =
-                crabapple::try_recv_connect_request(child_ctrl.as_raw_fd()).unwrap();
+            let mut host_messages = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while host_messages.len() < 4 && Instant::now() < deadline {
+                match crabapple::try_recv_host_message(child_ctrl.as_raw_fd()).unwrap() {
+                    Some(message) => host_messages.push(message),
+                    None => thread::sleep(Duration::from_millis(5)),
+                }
+            }
 
             let stdio_exit = relay.exit_code();
             drop(child_ctrl);
@@ -1621,7 +1650,7 @@ mod tests {
                 stdio_exit,
                 ssh_agent_reply: ssh_agent_reply.to_vec(),
                 bridge_reply: bridge_reply.to_vec(),
-                drain_port_requested,
+                host_messages,
                 vsock_ports_full,
                 staged_no_net_mac,
                 staged_initrd_mode,
@@ -1638,7 +1667,7 @@ mod tests {
                 stdio_exit,
                 ssh_agent_reply,
                 bridge_reply,
-                drain_port_requested,
+                host_messages,
                 vsock_ports_full,
                 staged_no_net_mac,
                 staged_initrd_mode,
@@ -1678,8 +1707,17 @@ mod tests {
             if ssh_agent_reply != b"agent" || bridge_reply != b"bridge" {
                 return Err("ssh agent or bridge vsock relay failed".into());
             }
-            if drain_port_requested != Some(DRAIN_VSOCK_PORT) {
-                return Err(format!("unexpected drain port: {drain_port_requested:?}"));
+            use crabapple::HostMessage::{Connect, Received};
+            let expected = [
+                Received(STDIO_VSOCK_PORT),
+                Received(SSH_AGENT_PORT),
+                Received(BRIDGE_VSOCK_BASE),
+                Connect(DRAIN_VSOCK_PORT),
+            ];
+            if host_messages != expected {
+                return Err(format!(
+                    "unexpected messages to Crabapple: {host_messages:?}"
+                ));
             }
             if vsock_ports_full != vec![1023, 1021, 1022, 1024, 1025] {
                 return Err(format!("unexpected vsock ports: {vsock_ports_full:?}"));

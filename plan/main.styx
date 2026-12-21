@@ -5966,6 +5966,20 @@ children (
                         kind @note
                         text "Found by ci.macos-vsock-relay-flake on 2026-12-21. Under macos-linux.executor.vsock-fd, Crabapple releases each VZVirtioSocketConnection right after sendmsg (crates/crabapple/src/linux.rs, should_accept and start_host_connect), which closes its copy of the descriptor while it is still in flight. On macOS 27.2 (mac-host) a socket handed over SCM_RIGHTS arrives dead, reading EOF at once, about 1 time in 400 when the receiver reaches recvmsg as the sender closes. It never did when the receiver was already blocked in recvmsg. Arsonist's relay thread is usually blocked there, but not while it handles the previous event, for example connections arriving back to back at boot. A dead stdio, agent or bridge connection would then end as soon as the guest opens it. The fix needs Brendan's decision, because the rule requires the immediate release so that Arsonist's close gives the guest prompt EOF. Options: (a) Crabapple keeps a dup of each descriptor and closes it about a second after sendmsg on its run loop, which pumps every 10 ms, so EOF can arrive up to a second late; (b) Arsonist acknowledges each received descriptor on the control socket and Crabapple closes on the ack, which changes the protocol, so an old Crabapple must not read an ack as a connect request; (c) leave it as is. (a) needs only a rule bump and no protocol change."
                     }
+
+                    {
+                        at 2026-12-21T15:15:56.224574699Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "Brendan chose option (b) on 2026-12-21: Arsonist acknowledges each descriptor it receives on the control socket, and Crabapple holds the connection until then. Design: host-to-Crabapple messages stay 4-byte LE words. A connect request is a port below 2^31, and an acknowledgement is 0x8000_0000 | the received descriptor's port, sent by the VsockRelay as soon as recvmsg returns, before anything else handles it. Crabapple keeps sent connections in a FIFO and releases the oldest on each acknowledgement. LinuxConfig gains `acknowledge_vsock`, which Arsonist sets. A Crabapple without the field refuses the config (deny_unknown_fields), so a stale Crabapple.app fails at boot with an unknown-field error rather than misreading acknowledgements as connect requests. A new Crabapple under an old Arsonist sees the field absent and releases immediately, as before."
+                    }
+
+                    {
+                        at 2026-12-21T15:15:56.452749195Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
                 )
             }
         )

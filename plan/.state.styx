@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-21T14:57:03.288976455Z
+last_sync_at 2026-12-21T15:27:50.786833887Z
 
 rule_versions (
     {id ars:def:garage.setup, version 0}
@@ -112,7 +112,7 @@ rule_versions (
     {id ars:req:images.versions.retention, version 0}
     {id ars:req:images.versions.rootfs, version 2}
     {id ars:req:macos-linux.executor.linux-config, version 0}
-    {id ars:req:macos-linux.executor.vsock-fd, version 0}
+    {id ars:req:macos-linux.executor.vsock-fd, version 1}
     {id ars:req:macos-linux.guest-init.aarch64-bundle, version 0}
     {id ars:req:macos-linux.guest-init.poweroff, version 0}
     {id ars:req:macos-linux.guest-init.vsock-drain, version 0}
@@ -615,6 +615,7 @@ assertions (
     {id ci.stale-rule-sites, kind @complete, author "brendan@necessary.nu", at 2026-12-19T02:20:01.081285822Z}
     {id stacks.tls-wire-host-netns, kind @complete, author "brendan@necessary.nu", at 2026-12-19T10:09:48.45420256Z}
     {id ci.macos-vsock-relay-flake, kind @complete, author "brendan@necessary.nu", at 2026-12-21T14:58:48.652924388Z}
+    {id macos-linux.vsock-handoff-race, kind @doing, author "brendan@necessary.nu", at 2026-12-21T15:15:56.452749195Z}
 )
 
 impl_evidence (
@@ -1189,7 +1190,7 @@ impl_evidence (
         {impl_name main, rule ars:req:macos-linux.executor.vsock-fd}
     ), rule_versions_seen (
         {id ars:req:macos-linux.executor.linux-config, version 0}
-        {id ars:req:macos-linux.executor.vsock-fd, version 0}
+        {id ars:req:macos-linux.executor.vsock-fd, version 1}
     )}
     {id macos-linux.guest-init, covered_rules (
         ars:req:macos-linux.guest-init.aarch64-bundle

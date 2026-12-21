@@ -87,6 +87,12 @@ pub struct LinuxConfig {
     /// Guest-initiated vsock ports to accept and forward over [`VSOCK_FD`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vsock_ports: Vec<u32>,
+    /// Arsonist acknowledges each descriptor passed over [`VSOCK_FD`], and
+    /// Crabapple holds its connection until then. A Crabapple that predates
+    /// the field refuses the configuration rather than reading the
+    /// acknowledgements as connect requests.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub acknowledge_vsock: bool,
 }
 
 pub fn machine_id_path(state_path: &Path) -> PathBuf {
@@ -135,6 +141,8 @@ impl LinuxConfig {
         let mut seen = std::collections::HashSet::with_capacity(self.vsock_ports.len());
         for &port in &self.vsock_ports {
             anyhow::ensure!(port != 0, "vsock port 0 is reserved");
+            // The top bit marks an acknowledgement on the control socket.
+            anyhow::ensure!(port < 0x8000_0000, "vsock port {port} is out of range");
             anyhow::ensure!(seen.insert(port), "duplicate vsock port {port}");
         }
         Ok(())
@@ -149,7 +157,7 @@ mod vsock_ipc {
     };
 
     /// Events sent by Crabapple to Arsonist over [`super::VSOCK_FD`].
-    // [spec:ars:req:macos-linux.executor.vsock-fd]
+    // [spec:ars:req:macos-linux.executor.vsock-fd+1]
     #[derive(Debug)]
     pub enum VsockEvent {
         /// Emitted once `VZVirtualMachine::startWithCompletionHandler:` succeeds
@@ -162,6 +170,22 @@ mod vsock_ipc {
         Closed,
     }
 
+    /// Set in a word Arsonist sends over [`super::VSOCK_FD`] when it
+    /// acknowledges the descriptor for the port in the other bits, and clear
+    /// in a connect request.
+    const ACKNOWLEDGED: u32 = 0x8000_0000;
+
+    /// What Arsonist sends Crabapple over [`super::VSOCK_FD`].
+    // [spec:ars:req:macos-linux.executor.vsock-fd+1]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum HostMessage {
+        /// Connect to this guest port and hand the connection over.
+        Connect(u32),
+        /// The descriptor for this port, the oldest not yet acknowledged,
+        /// has arrived.
+        Received(u32),
+    }
+
     #[repr(C)]
     union CmsgBuf {
         _align: libc::cmsghdr,
@@ -169,7 +193,7 @@ mod vsock_ipc {
     }
 
     /// Notify Arsonist that the Linux VM has started.
-    // [spec:ars:req:macos-linux.executor.vsock-fd]
+    // [spec:ars:req:macos-linux.executor.vsock-fd+1]
     pub fn send_vsock_started(sock: RawFd) -> io::Result<()> {
         let mut payload = 0u32.to_le_bytes();
         let mut iov = libc::iovec {
@@ -197,7 +221,7 @@ mod vsock_ipc {
 
     /// Hand a vsock connection's descriptor and port to Arsonist over `sock`
     /// using `SCM_RIGHTS`.
-    // [spec:ars:req:macos-linux.executor.vsock-fd]
+    // [spec:ars:req:macos-linux.executor.vsock-fd+1]
     pub fn send_vsock_fd(sock: RawFd, port: u32, fd: RawFd) -> io::Result<()> {
         if port == 0 {
             return Err(io::Error::new(
@@ -247,7 +271,7 @@ mod vsock_ipc {
     }
 
     /// Receive the next [`VsockEvent`] from Crabapple on `sock`.
-    // [spec:ars:req:macos-linux.executor.vsock-fd]
+    // [spec:ars:req:macos-linux.executor.vsock-fd+1]
     pub fn recv_vsock_event(sock: RawFd) -> io::Result<VsockEvent> {
         let mut payload = [0u8; 4];
         let mut iov = libc::iovec {
@@ -312,15 +336,26 @@ mod vsock_ipc {
     }
 
     /// Ask Crabapple to initiate a host-to-guest `connectToPort:` on `port`.
-    // [spec:ars:req:macos-linux.executor.vsock-fd]
+    // [spec:ars:req:macos-linux.executor.vsock-fd+1]
     pub fn send_connect_request(sock: RawFd, port: u32) -> io::Result<()> {
-        if port == 0 {
+        if port == 0 || port & ACKNOWLEDGED != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "vsock port 0 is reserved",
+                format!("vsock port {port} cannot be requested"),
             ));
         }
-        let buf = port.to_le_bytes();
+        send_host_word(sock, port)
+    }
+
+    /// Acknowledge to Crabapple, from Arsonist, the descriptor just received
+    /// for `port`.
+    // [spec:ars:req:macos-linux.executor.vsock-fd+1]
+    pub fn send_vsock_ack(sock: RawFd, port: u32) -> io::Result<()> {
+        send_host_word(sock, port | ACKNOWLEDGED)
+    }
+
+    fn send_host_word(sock: RawFd, word: u32) -> io::Result<()> {
+        let buf = word.to_le_bytes();
         // SAFETY: sending 4-byte stack buffer on connected Unix socket.
         let n = unsafe { libc::send(sock, buf.as_ptr().cast(), buf.len(), 0) };
         if n < 0 {
@@ -329,15 +364,15 @@ mod vsock_ipc {
         if n as usize != buf.len() {
             return Err(io::Error::new(
                 io::ErrorKind::WriteZero,
-                "short vsock connect request",
+                "short message to Crabapple",
             ));
         }
         Ok(())
     }
 
-    /// Non-blocking poll in Crabapple for a host-to-guest connect request.
-    // [spec:ars:req:macos-linux.executor.vsock-fd]
-    pub fn try_recv_connect_request(sock: RawFd) -> io::Result<Option<u32>> {
+    /// Non-blocking poll in Crabapple for Arsonist's next message.
+    // [spec:ars:req:macos-linux.executor.vsock-fd+1]
+    pub fn try_recv_host_message(sock: RawFd) -> io::Result<Option<HostMessage>> {
         let mut buf = [0u8; 4];
         // SAFETY: non-blocking 4-byte recv into stack buffer.
         let n = unsafe { libc::recv(sock, buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT) };
@@ -360,21 +395,26 @@ mod vsock_ipc {
                 format!("short vsock connect request ({n} bytes)"),
             ));
         }
-        let port = u32::from_le_bytes(buf);
+        let word = u32::from_le_bytes(buf);
+        let port = word & !ACKNOWLEDGED;
         if port == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "invalid vsock connect port 0",
+                "invalid vsock port 0",
             ));
         }
-        Ok(Some(port))
+        Ok(Some(if word & ACKNOWLEDGED != 0 {
+            HostMessage::Received(port)
+        } else {
+            HostMessage::Connect(port)
+        }))
     }
 }
 
 #[cfg(unix)]
 pub use vsock_ipc::{
-    VsockEvent, recv_vsock_event, send_connect_request, send_vsock_fd, send_vsock_started,
-    try_recv_connect_request,
+    HostMessage, VsockEvent, recv_vsock_event, send_connect_request, send_vsock_ack, send_vsock_fd,
+    send_vsock_started, try_recv_host_message,
 };
 
 #[cfg(test)]
@@ -508,6 +548,7 @@ mod tests {
             missing_hvc0_rejected: bool,
             pci_off_rejected: bool,
             zero_port_rejected: bool,
+            high_port_rejected: bool,
             dup_port_rejected: bool,
             unknown_field_rejected: bool,
             fd_numbers: (i32, i32, i32),
@@ -525,6 +566,7 @@ mod tests {
                 volumes: vec![PathBuf::from("/tmp/vol0.ext4")],
                 mac_address: Some("06:00:ac:1e:00:02".into()),
                 vsock_ports: vec![1021, 1022, 1023],
+                acknowledge_vsock: true,
             };
             let cfg = Config::Linux(base.clone());
             let json = serde_json::to_string(&cfg).unwrap();
@@ -548,6 +590,9 @@ mod tests {
             let mut zero_port = base.clone();
             zero_port.vsock_ports = vec![0, 1023];
 
+            let mut high_port = base.clone();
+            high_port.vsock_ports = vec![1023, 0x8000_0400];
+
             let mut dup_port = base.clone();
             dup_port.vsock_ports = vec![1023, 1023];
 
@@ -561,6 +606,7 @@ mod tests {
                 missing_hvc0_rejected: no_hvc0.validate().is_err(),
                 pci_off_rejected: pci_off.validate().is_err(),
                 zero_port_rejected: zero_port.validate().is_err(),
+                high_port_rejected: high_port.validate().is_err(),
                 dup_port_rejected: dup_port.validate().is_err(),
                 unknown_field_rejected: serde_json::from_str::<Config>(
                     r#"{"guest":"linux","extra":1}"#,
@@ -580,6 +626,7 @@ mod tests {
                 missing_hvc0_rejected,
                 pci_off_rejected,
                 zero_port_rejected,
+                high_port_rejected,
                 dup_port_rejected,
                 unknown_field_rejected,
                 fd_numbers,
@@ -596,6 +643,7 @@ mod tests {
                 || !missing_hvc0_rejected
                 || !pci_off_rejected
                 || !zero_port_rejected
+                || !high_port_rejected
                 || !dup_port_rejected
                 || !unknown_field_rejected
             {
@@ -610,7 +658,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    // [spec:ars:req:macos-linux.executor.vsock-fd/test]
+    // [spec:ars:req:macos-linux.executor.vsock-fd+1/test]
     #[test]
     fn vsock_ipc_passes_start_fds_and_connect_requests() -> Result<(), String> {
         use std::{
@@ -628,7 +676,9 @@ mod tests {
             reply_payload: Vec<u8>,
             peer_saw_eof: bool,
             empty_poll_none: bool,
-            connect_port: Option<u32>,
+            /// A connect request, an acknowledgement, and whether a port
+            /// carrying the acknowledgement bit could be requested.
+            host_messages: (Option<HostMessage>, Option<HostMessage>, bool),
             saw_closed: bool,
         }
         fn produce() -> Observed {
@@ -665,11 +715,13 @@ mod tests {
             let mut eof_buf = [0u8; 1];
             let peer_saw_eof = guest_stream.read(&mut eof_buf).unwrap() == 0;
 
-            let empty_poll_none = try_recv_connect_request(child.as_raw_fd())
-                .unwrap()
-                .is_none();
+            let empty_poll_none = try_recv_host_message(child.as_raw_fd()).unwrap().is_none();
             send_connect_request(parent.as_raw_fd(), 1020).unwrap();
-            let connect_port = try_recv_connect_request(child.as_raw_fd()).unwrap();
+            let connect = try_recv_host_message(child.as_raw_fd()).unwrap();
+            send_vsock_ack(parent.as_raw_fd(), 1023).unwrap();
+            let ack = try_recv_host_message(child.as_raw_fd()).unwrap();
+            let high_requested = send_connect_request(parent.as_raw_fd(), 0x8000_0400).is_ok();
+            let host_messages = (connect, ack, high_requested);
 
             drop(child);
             let saw_closed = matches!(
@@ -684,7 +736,7 @@ mod tests {
                 reply_payload: reply_payload.to_vec(),
                 peer_saw_eof,
                 empty_poll_none,
-                connect_port,
+                host_messages,
                 saw_closed,
             }
         }
@@ -696,7 +748,7 @@ mod tests {
                 reply_payload,
                 peer_saw_eof,
                 empty_poll_none,
-                connect_port,
+                host_messages,
                 saw_closed,
             }: Observed,
         ) -> Result<(), String> {
@@ -711,8 +763,15 @@ mod tests {
             if !peer_saw_eof {
                 return Err("closing parent fd did not deliver immediate EOF to peer".into());
             }
-            if !empty_poll_none || connect_port != Some(1020) {
-                return Err(format!("unexpected connect request poll: {connect_port:?}"));
+            let expected = (
+                Some(HostMessage::Connect(1020)),
+                Some(HostMessage::Received(1023)),
+                false,
+            );
+            if !empty_poll_none || host_messages != expected {
+                return Err(format!(
+                    "unexpected messages from the host: {host_messages:?}"
+                ));
             }
             if !saw_closed {
                 return Err("did not observe Closed after child exited".into());

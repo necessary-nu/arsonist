@@ -101,16 +101,21 @@ decision and empirical probe evidence.
 > `VZVirtioNetworkDeviceConfiguration` on inherited descriptor 3 when
 > networking is enabled.
 
-> [spec:ars:req:macos-linux.executor.vsock-fd]
+> [spec:ars:req:macos-linux.executor.vsock-fd+1]
 > Crabapple MUST retain its two-entitlement App Sandbox
 > (`com.apple.security.app-sandbox` and `com.apple.security.virtualization`
 > only) and MUST NOT read or parse guest vsock payload bytes. For each
 > guest-initiated connection accepted by `VZVirtioSocketListener` on a
 > configured port, and each host-requested `connectToPort:`, Crabapple MUST
 > pass the connection's file descriptor and port to Arsonist over inherited
-> descriptor 4 via `SCM_RIGHTS` and release the `VZVirtioSocketConnection`
-> immediately after `sendmsg` so that closing the descriptor in Arsonist
-> delivers immediate EOF to the guest.
+> descriptor 4 via `SCM_RIGHTS`. When the configuration asks for
+> acknowledgements, Arsonist MUST acknowledge each descriptor it receives
+> there as soon as it has received it, and Crabapple MUST hold the
+> `VZVirtioSocketConnection` until its acknowledgement and release it then.
+> A descriptor thus never closes in flight, which on macOS can deliver a
+> socket that reads EOF at once, and closing it in Arsonist delivers EOF to
+> the guest. Without that request, Crabapple MUST release each connection
+> immediately after `sendmsg`.
 
 ## Apple link egress hardening
 

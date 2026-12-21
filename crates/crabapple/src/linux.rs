@@ -1,13 +1,19 @@
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use block2::RcBlock;
 use crabapple::{
-    CONSOLE_FD, LinuxConfig, NETWORK_FD, VSOCK_FD, send_vsock_fd, send_vsock_started,
-    try_recv_connect_request,
+    CONSOLE_FD, HostMessage, LinuxConfig, NETWORK_FD, VSOCK_FD, send_vsock_fd, send_vsock_started,
+    try_recv_host_message,
 };
 use objc2::{
-    AnyThread, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::ProtocolObject,
+    AnyThread, MainThreadOnly, Message, define_class, msg_send, rc::Retained,
+    runtime::ProtocolObject,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSError, NSFileHandle, NSObject, NSObjectProtocol, NSString,
@@ -23,7 +29,7 @@ define_class!(
 
     unsafe impl NSObjectProtocol for VsockListenerDelegate {}
 
-    // [spec:ars:req:macos-linux.executor.vsock-fd]
+    // [spec:ars:req:macos-linux.executor.vsock-fd+1]
     unsafe impl VZVirtioSocketListenerDelegate for VsockListenerDelegate {
         #[unsafe(method(listener:shouldAcceptNewConnection:fromSocketDevice:))]
         fn should_accept(
@@ -33,12 +39,13 @@ define_class!(
             _socket_device: &VZVirtioSocketDevice,
         ) -> bool {
             // SAFETY: Virtualization invokes this delegate on the main thread
-            // with a valid connection; we forward its fd via SCM_RIGHTS and
-            // intentionally do not retain `connection` so closing the parent
-            // fd delivers immediate EOF to the guest.
+            // with a valid connection; we forward its fd via SCM_RIGHTS.
             let (port, fd) = unsafe { (connection.destinationPort(), connection.fileDescriptor()) };
             match send_vsock_fd(VSOCK_FD, port, fd) {
-                Ok(()) => true,
+                Ok(()) => {
+                    hold(port, connection);
+                    true
+                }
                 Err(err) => {
                     eprintln!("crabapple: vsock handoff on port {port} failed: {err}");
                     false
@@ -55,11 +62,47 @@ impl VsockListenerDelegate {
     }
 }
 
+/// Whether Arsonist acknowledges each descriptor it is handed.
+static ACKNOWLEDGED_BY_ARSONIST: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// The connections handed to Arsonist that it has not acknowledged yet,
+    /// oldest first. Releasing one closes this process's copy of its
+    /// descriptor, which macOS can turn into a dead socket while the
+    /// descriptor is still in flight, so each waits for its acknowledgement.
+    static UNACKNOWLEDGED: RefCell<VecDeque<(u32, Retained<VZVirtioSocketConnection>)>> =
+        const { RefCell::new(VecDeque::new()) };
+}
+
+/// Keeps `connection`, just handed to Arsonist, until Arsonist acknowledges
+/// it, when it does. Otherwise the caller's release of it closes the
+/// descriptor at once.
+// [spec:ars:req:macos-linux.executor.vsock-fd+1]
+fn hold(port: u32, connection: &VZVirtioSocketConnection) {
+    if ACKNOWLEDGED_BY_ARSONIST.load(Ordering::Relaxed) {
+        UNACKNOWLEDGED.with_borrow_mut(|held| held.push_back((port, connection.retain())));
+    }
+}
+
+/// Releases the oldest connection Arsonist has not acknowledged, which it
+/// just acknowledged for `port`.
+// [spec:ars:req:macos-linux.executor.vsock-fd+1]
+fn release(port: u32) {
+    match UNACKNOWLEDGED.with_borrow_mut(VecDeque::pop_front) {
+        Some((held, _)) if held == port => {}
+        Some((held, _)) => {
+            eprintln!("crabapple: Arsonist acknowledged port {port} for a connection on {held}");
+        }
+        None => eprintln!("crabapple: Arsonist acknowledged port {port} with nothing held"),
+    }
+}
+
 // [spec:ars:req:macos-linux.executor.linux-config]
-// [spec:ars:req:macos-linux.executor.vsock-fd]
+// [spec:ars:req:macos-linux.executor.vsock-fd+1]
 pub fn run(config: &LinuxConfig) -> Result<()> {
     config.validate()?;
     install_stop_signals();
+    ACKNOWLEDGED_BY_ARSONIST.store(config.acknowledge_vsock, Ordering::Relaxed);
 
     let mtm = MainThreadMarker::new().context("crabapple must run on the main thread")?;
     let vm = linux_machine(config)?;
@@ -90,8 +133,9 @@ pub fn run(config: &LinuxConfig) -> Result<()> {
         let mut ctrl_open = true;
         loop {
             while ctrl_open {
-                match try_recv_connect_request(VSOCK_FD) {
-                    Ok(Some(port)) => start_host_connect(socket_device, port),
+                match try_recv_host_message(VSOCK_FD) {
+                    Ok(Some(HostMessage::Connect(port))) => start_host_connect(socket_device, port),
+                    Ok(Some(HostMessage::Received(port))) => release(port),
                     Ok(None) => break,
                     Err(_) => ctrl_open = false,
                 }
@@ -126,11 +170,14 @@ unsafe fn start_host_connect(socket_device: &VZVirtioSocketDevice, port: u32) {
             if conn.is_null() {
                 return;
             }
-            // SAFETY: framework owns `conn` for the duration of the callback;
-            // we do not retain it so Arsonist owns the sole live fd reference.
-            let fd = unsafe { (*conn).fileDescriptor() };
-            if let Err(err) = send_vsock_fd(VSOCK_FD, port, fd) {
-                eprintln!("crabapple: vsock connect handoff on port {port} failed: {err}");
+            // SAFETY: framework owns `conn` for the duration of the callback.
+            let conn = unsafe { &*conn };
+            let fd = unsafe { conn.fileDescriptor() };
+            match send_vsock_fd(VSOCK_FD, port, fd) {
+                Ok(()) => hold(port, conn),
+                Err(err) => {
+                    eprintln!("crabapple: vsock connect handoff on port {port} failed: {err}")
+                }
             }
         },
     );

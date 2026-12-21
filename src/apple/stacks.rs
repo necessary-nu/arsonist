@@ -664,6 +664,7 @@ impl MacosStackSupervisor {
             volumes: vm_volumes,
             mac_address: Some(addr.link.guest_mac.clone()),
             vsock_ports,
+            acknowledge_vsock: true,
         };
         linux_cfg.validate()?;
         let config_path = boot_dir.join(crabapple::CONFIG_FILE);
