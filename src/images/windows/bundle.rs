@@ -324,7 +324,7 @@ fn unpack_container_layers(
     unpack_container_layers_with(blobs, names, directory, false)
 }
 
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct WinEntryMeta {
     pub(super) raw_sd: Option<Vec<u8>>,
     pub(super) sddl: Option<String>,
@@ -539,7 +539,7 @@ pub(super) fn parse_win_pax_meta<R: io::Read>(
 /// fails the layer, since the entry would be a different kind of node; the
 /// rest stays best-effort.
 #[cfg(windows)]
-fn apply_win_entry_meta(target: &Path, meta: &WinEntryMeta) -> Result<()> {
+pub(super) fn apply_win_entry_meta(target: &Path, meta: &WinEntryMeta) -> Result<()> {
     if !meta.eas.is_empty() {
         let _ = arrowslit::layer::apply_extended_attributes(target, &meta.eas);
     }
@@ -559,7 +559,7 @@ fn apply_win_entry_meta(target: &Path, meta: &WinEntryMeta) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-fn apply_win_entry_meta(_target: &Path, _meta: &WinEntryMeta) -> Result<()> {
+pub(super) fn apply_win_entry_meta(_target: &Path, _meta: &WinEntryMeta) -> Result<()> {
     Ok(())
 }
 

@@ -116,9 +116,19 @@ fn build_container_document(cfg: &Config) -> Result<Value> {
     });
 
     if !storage.process_isolated {
+        // [spec:ars:req:arrowslit.images.child-utility-vm]
+        // A layer that changes the utility VM holds a whole one, so the
+        // topmost layer that has one is the one to boot, as Docker picks it.
         let uvm_image_path = storage
             .utility_vm_path
             .clone()
+            .or_else(|| {
+                storage
+                    .layers
+                    .iter()
+                    .map(|layer| layer.join("UtilityVM"))
+                    .find(|uvm| uvm.is_dir())
+            })
             .or_else(|| storage.layers.last().map(|base| base.join("UtilityVM")))
             .context("cannot determine UtilityVM ImagePath for windows-container")?;
 
@@ -512,6 +522,88 @@ mod tests {
         assert_eq!(proc_doc["SystemType"], "Container");
         assert_eq!(proc_doc["HvPartition"], false);
         assert!(proc_doc.get("HvRuntime").is_none());
+    }
+
+    /// A container boots the utility VM of its topmost layer that has one,
+    /// and its base layer's path when none has.
+    // [spec:ars:req:arrowslit.images.child-utility-vm/test]
+    #[test]
+    fn the_topmost_layers_utility_vm_boots() -> Result<(), String> {
+        struct Booted {
+            /// What boots over a top layer without one, an update layer
+            /// with one and a base with one, and the update's.
+            updated: (PathBuf, PathBuf),
+            /// What boots over two layers without one, and the base's path.
+            missing: (PathBuf, PathBuf),
+        }
+        fn boot() -> Booted {
+            let root = std::env::temp_dir().join(format!("arrowslit-uvm-{}", std::process::id()));
+            let layer = |name: &str, uvm: bool| {
+                let path = root.join(name);
+                let made = if uvm {
+                    path.join("UtilityVM")
+                } else {
+                    path.clone()
+                };
+                std::fs::create_dir_all(made).unwrap();
+                path
+            };
+            let updated = vec![
+                layer("top", false),
+                layer("update", true),
+                layer("base", true),
+            ];
+            let missing = vec![root.join("a"), root.join("b")];
+            let image_path = |layers: Vec<PathBuf>| {
+                let cfg = Config {
+                    mode: Mode::WindowsContainer,
+                    vm_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".into(),
+                    cpus: 2,
+                    memory_mib: 1024,
+                    hns_endpoint_id: None,
+                    hns_network_id: None,
+                    container: Some(ContainerStorage {
+                        layers,
+                        sandbox_folder: root.join("sandbox"),
+                        utility_vm_path: None,
+                        host_os_build: None,
+                        image_os_build: None,
+                        clone_template_id: None,
+                        process_isolated: false,
+                        create_sandbox: false,
+                    }),
+                    hyperv: None,
+                    cache_vhdx: None,
+                    volume_vhdxs: vec![],
+                    save_state: None,
+                    restore_state: None,
+                    hot_attach_vhdxs: vec![],
+                    container_process: None,
+                    files: 0,
+                };
+                let doc = build_compute_system_document(&cfg).unwrap();
+                PathBuf::from(doc["HvRuntime"]["ImagePath"].as_str().unwrap())
+            };
+            let booted = Booted {
+                updated: (image_path(updated.clone()), updated[1].join("UtilityVM")),
+                missing: (image_path(missing.clone()), missing[1].join("UtilityVM")),
+            };
+            std::fs::remove_dir_all(&root).unwrap();
+            booted
+        }
+        fn the_topmost_boots(Booted { updated, missing }: Booted) -> Result<(), String> {
+            for (what, (booted, expected)) in [("an update", updated), ("none", missing)] {
+                if booted != expected {
+                    return Err(format!(
+                        "with {what}, {} boots, not {}",
+                        booted.display(),
+                        expected.display()
+                    ));
+                }
+            }
+            Ok(())
+        }
+        the_topmost_boots(boot())
     }
 
     #[test]

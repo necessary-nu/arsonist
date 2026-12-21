@@ -7,15 +7,16 @@
 //! Win32 attributes (`u32`) and then its Win32 backup stream, and the hive
 //! deltas under `Hives\` are plain files. Import expands the layer over its
 //! parents, whose entries it leaves in the layer as placeholders, so the
-//! layer's whiteouts delete those placeholders afterwards and its hard links
-//! are made afterwards between the imported files.
+//! layer's whiteouts delete those placeholders afterwards. Its hard links
+//! are made afterwards too, each to a file of the layer or, when the layer
+//! does not hold the source, to the parent layer's file at that path, as
+//! hcsshim makes them. What a layer changes of the utility VM goes into the
+//! layer itself instead ([`super::uvm`]).
 
 use std::io::{self, Read, Write};
-use std::path::Path;
-#[cfg(windows)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use arrowslit::layer::{
     BACKUP_DATA, BACKUP_EA_DATA, BACKUP_REPARSE_DATA, BACKUP_SECURITY_DATA, backup_stream_header,
     encode_backup_stream, encode_ea_buffer, encode_link_reparse,
@@ -23,6 +24,7 @@ use arrowslit::layer::{
 use arrowslit::staging::{self, EntryKind, StagingTree};
 
 use super::bundle::{WinEntryMeta, parse_win_pax_meta, utf8_name};
+use super::uvm::{self, UtilityVm};
 use crate::layers;
 
 const FILES: &str = "Files";
@@ -36,8 +38,20 @@ const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 pub(super) struct Pending {
     /// Entries of its parents that the layer's whiteouts delete.
     pub(super) whiteouts: Vec<Vec<String>>,
-    /// Hard links, each with the regular file of this layer it names.
-    pub(super) links: Vec<(Vec<String>, Vec<String>)>,
+    /// Hard links, each with the regular file it names.
+    pub(super) links: Vec<(Vec<String>, LinkSource)>,
+    /// The utility VM's directory entries, whose metadata goes on last so
+    /// that no directory's DACL stands in the way of a link below it.
+    pub(super) uvm_dirs: Vec<(Vec<String>, WinEntryMeta)>,
+}
+
+/// The regular file a child layer's hard link names.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum LinkSource {
+    /// A file of the layer itself, where it is once imported.
+    Layer(Vec<String>),
+    /// The file at this path in the parent layer at this folder.
+    Parent(PathBuf, Vec<String>),
 }
 
 /// Imports the archive [`super::bundle::staged_blob`] left in `layers_root`
@@ -49,42 +63,96 @@ pub(super) fn import(layers_root: &Path, name: &str, parents: &[PathBuf]) -> Res
     let transport = layers_root.join(format!(".{name}.import"));
     let _ = std::fs::remove_dir_all(&transport);
     std::fs::create_dir(&transport)?;
-    let pending = stage(&blob, &transport)?;
+    let layer = layers_root.join(name);
+    let pending = stage(&blob, &transport, &layer, parents)?;
     arrowslit::layer::import_child_layer(layers_root, name, &transport, parents)?;
-    pending.apply(&layers_root.join(name))?;
+    pending.apply(&layer)?;
+    let utility_vm = layer.join(uvm::UTILITY_VM);
+    if utility_vm.is_dir() {
+        arrowslit::layer::process_utility_image(&utility_vm)?;
+    }
     std::fs::remove_dir_all(&transport)?;
     std::fs::remove_file(&blob)?;
     Ok(())
 }
 
 /// Writes the child layer archive `blob` into the empty directory `dir` in
-/// `ImportLayer`'s transport layout. Every entry is admitted to a
-/// [`StagingTree`] first and every write goes through the `staging` helpers,
-/// as for a base layer.
+/// `ImportLayer`'s transport layout, and what it changes of the utility VM
+/// into `layer`, the folder `ImportLayer` will make the layer in over
+/// `parents` (top first). Every entry is admitted to a [`StagingTree`] first
+/// and every write goes through the `staging` helpers, as for a base layer.
 // [spec:ars:req:arrowslit.images.extraction-confinement]
-pub(super) fn stage(blob: &Path, dir: &Path) -> Result<Pending> {
+// [spec:ars:req:arrowslit.images.child-utility-vm]
+pub(super) fn stage(blob: &Path, dir: &Path, layer: &Path, parents: &[PathBuf]) -> Result<Pending> {
     #[cfg(windows)]
-    let dir = &PathBuf::from(arrowslit::layer::extended_length_path(dir));
+    let extended = |path: &Path| PathBuf::from(arrowslit::layer::extended_length_path(path));
+    #[cfg(windows)]
+    let (dir, layer) = (&extended(dir), &extended(layer));
+    #[cfg(windows)]
+    let parents_extended: Vec<_> = parents.iter().map(|p| extended(p)).collect();
+    #[cfg(windows)]
+    let parents = &parents_extended[..];
     let mut stager = Stager {
         dir,
         tree: StagingTree::default(),
         pending: Pending::default(),
         links: Vec::new(),
+        uvm: UtilityVm::new(layer, parents),
     };
     let mut archive = tar::Archive::new(layers::open_layer(blob)?);
     for entry in archive.entries()? {
         stager.entry(&mut entry?)?;
     }
     for (link, source) in stager.links {
-        let file = stager.tree.hard_link_source(&source)?;
+        let source = link_source(&stager.tree, layer, parents, &source)?;
+        stager.pending.links.push((link, source));
+    }
+    stager.pending.uvm_dirs = stager.uvm.finish();
+    Ok(stager.pending)
+}
+
+/// Resolves a hard link's `source`: a file this archive holds, at the end
+/// of its chain, or else the file at that path in the topmost parent layer
+/// that has one there or, below `UtilityVM\Files`, in the layer's own
+/// utility VM. A source in `Files` or `UtilityVM\Files` serves a link in
+/// either.
+// [spec:ars:req:arrowslit.images.hard-link-chains]
+// [spec:ars:req:arrowslit.images.cross-layer-links]
+fn link_source(
+    tree: &StagingTree,
+    layer: &Path,
+    parents: &[PathBuf],
+    source: &str,
+) -> Result<LinkSource> {
+    let in_files = |file: &[String]| {
+        (file.len() > 1 && file[0].eq_ignore_ascii_case(FILES)) || uvm::below_files(file)
+    };
+    if tree.holds(source)? {
+        let file = tree.hard_link_source(source)?;
         ensure!(
-            file.first()
-                .is_some_and(|top| top.eq_ignore_ascii_case(FILES)),
+            in_files(&file),
             "child layer hard link source {source:?} is not under {FILES}"
         );
-        stager.pending.links.push((link, file));
+        return Ok(LinkSource::Layer(file));
     }
-    Ok(stager.pending)
+    let file = staging::entry_components(source)?;
+    ensure!(
+        in_files(&file),
+        "child layer hard link source {source:?} is not under {FILES}"
+    );
+    if uvm::below_files(&file) {
+        staging::existing_file(layer, &file).with_context(|| {
+            format!("child layer hard link source {source:?} is not in the layer's utility VM")
+        })?;
+        return Ok(LinkSource::Layer(file));
+    }
+    parents
+        .iter()
+        .find(|parent| staging::existing_file(parent, &file).is_ok())
+        .map(|parent| LinkSource::Parent(parent.clone(), file))
+        .with_context(|| {
+            format!("child layer hard link source {source:?} is in neither this layer nor a parent")
+        })
 }
 
 struct Stager<'a> {
@@ -92,6 +160,7 @@ struct Stager<'a> {
     tree: StagingTree,
     pending: Pending,
     links: Vec<(Vec<String>, String)>,
+    uvm: UtilityVm<'a>,
 }
 
 impl Stager<'_> {
@@ -102,7 +171,12 @@ impl Stager<'_> {
         let Some((last, parents)) = components.split_last() else {
             return Ok(());
         };
-        self.check_place(&name, &components)?;
+        let in_uvm = components[0].eq_ignore_ascii_case(uvm::UTILITY_VM);
+        if in_uvm {
+            uvm::check_place(&name, &components)?;
+        } else {
+            self.check_place(&name, &components)?;
+        }
         if let Some(deleted) = last.strip_prefix(WHITEOUT_PREFIX) {
             return self.whiteout(&name, parents, deleted);
         }
@@ -121,6 +195,14 @@ impl Stager<'_> {
         let Some(components) = self.tree.admit(&name, kind, meta.reparse.is_some())? else {
             return Ok(());
         };
+        if in_uvm {
+            self.uvm
+                .entry(&name, kind, &components, meta, entry, &link)?;
+            if let EntryKind::HardLink(source) = kind {
+                self.links.push((components, source.to_owned()));
+            }
+            return Ok(());
+        }
         if components[0].eq_ignore_ascii_case(HIVES) && components.len() > 1 {
             ensure!(
                 components.len() == 2 && kind == EntryKind::File,
@@ -155,9 +237,6 @@ impl Stager<'_> {
     /// the directory holding it.
     fn check_place(&self, name: &str, components: &[String]) -> Result<()> {
         let top = &components[0];
-        if top.eq_ignore_ascii_case("UtilityVM") {
-            bail!("child layer entry {name:?} changes the utility VM, which is not imported");
-        }
         ensure!(
             top.eq_ignore_ascii_case(FILES) || top.eq_ignore_ascii_case(HIVES),
             "child layer entry {name:?} lies outside {FILES} and {HIVES}"
@@ -178,11 +257,14 @@ impl Stager<'_> {
     }
 
     fn whiteout(&mut self, name: &str, parents: &[String], deleted: &str) -> Result<()> {
-        ensure!(
+        let top = |want: &str| {
             parents
                 .first()
-                .is_some_and(|top| top.eq_ignore_ascii_case(FILES))
-                && !deleted.starts_with(WHITEOUT_PREFIX),
+                .is_some_and(|top| top.eq_ignore_ascii_case(want))
+        };
+        let in_uvm = top(uvm::UTILITY_VM);
+        ensure!(
+            (in_uvm || top(FILES)) && !deleted.starts_with(WHITEOUT_PREFIX),
             "child layer whiteout {name:?} names nothing a {FILES} entry can delete"
         );
         let mut path = parents.to_vec();
@@ -191,7 +273,11 @@ impl Stager<'_> {
             .tree
             .admit(&path.join("/"), EntryKind::Whiteout, false)?
         {
-            self.pending.whiteouts.push(path);
+            if in_uvm {
+                self.uvm.whiteout(name, &path)?;
+            } else {
+                self.pending.whiteouts.push(path);
+            }
         }
         Ok(())
     }
@@ -284,7 +370,7 @@ fn metadata_streams(meta: &WinEntryMeta, reparse: Option<&[u8]>) -> Result<Vec<u
         #[cfg(windows)]
         (None, Some(sddl)) => Some(arrowslit::layer::sddl_to_security_descriptor(sddl)?),
         #[cfg(not(windows))]
-        (None, Some(_)) => bail!("an SDDL security descriptor needs Windows to convert"),
+        (None, Some(_)) => anyhow::bail!("an SDDL security descriptor needs Windows to convert"),
         (None, None) => None,
     };
     if let Some(descriptor) = descriptor {
@@ -303,18 +389,29 @@ fn metadata_streams(meta: &WinEntryMeta, reparse: Option<&[u8]>) -> Result<Vec<u
 #[cfg(windows)]
 impl Pending {
     /// Deletes what the whiteouts name and makes the hard links, in the layer
-    /// `ImportLayer` made at `layer_dir`.
+    /// `ImportLayer` made at `layer_dir`, then gives the utility VM's
+    /// directories their metadata.
     fn apply(&self, layer_dir: &Path) -> Result<()> {
         let layer_dir = PathBuf::from(arrowslit::layer::extended_length_path(layer_dir));
         for path in &self.whiteouts {
             remove_placeholder(&layer_dir, path)?;
         }
-        for (link, file) in &self.links {
-            let existing = staging::existing_file(&layer_dir, file)?;
-            let target = remove_placeholder(&layer_dir, link)?;
+        for (link, source) in &self.links {
+            let existing = match source {
+                LinkSource::Layer(file) => staging::existing_file(&layer_dir, file)?,
+                LinkSource::Parent(parent, file) => staging::existing_file(parent, file)?,
+            };
+            let target = if uvm::below_files(link) {
+                let (name, parents) = link.split_last().context("empty layer path")?;
+                let path = staging::existing_dirs(&layer_dir, parents)?.join(name);
+                uvm::remove(&path)?;
+                path
+            } else {
+                remove_placeholder(&layer_dir, link)?
+            };
             arrowslit::layer::create_hardlink(&target, &existing)?;
         }
-        Ok(())
+        uvm::apply_dir_metadata(&layer_dir, &self.uvm_dirs)
     }
 }
 
@@ -360,6 +457,7 @@ mod tests {
         dir
     }
 
+    #[derive(Clone, Copy)]
     enum Entry<'a> {
         Dir(&'a str),
         File(&'a str, &'a [u8]),
@@ -419,11 +517,326 @@ mod tests {
     }
 
     fn stage_layer(entries: &[Entry<'_>]) -> (PathBuf, Result<Pending>) {
+        stage_over(entries, &[])
+    }
+
+    /// Stages `entries` as the layer `layer` over a parent whose utility
+    /// VM holds `parent_uvm` (path and contents), when it has one, and
+    /// whose `Files` then holds `base.dll`.
+    fn stage_over(
+        entries: &[Entry<'_>],
+        parent_uvm: &[(&str, &[u8])],
+    ) -> (PathBuf, Result<Pending>) {
         let root = scratch();
+        let mut parents = Vec::new();
+        if !parent_uvm.is_empty() {
+            let files = root.join("parent/UtilityVM/Files");
+            for (path, contents) in parent_uvm {
+                let path = files.join(path);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, contents).unwrap();
+            }
+            fs::create_dir_all(root.join("parent/Files")).unwrap();
+            fs::write(root.join("parent/Files/base.dll"), b"base").unwrap();
+            parents.push(root.join("parent"));
+        }
         let blob = root.join("layer.tar");
         write_layer(&blob, entries);
-        let staged = stage(&blob, &root.join("import"));
+        let staged = stage(&blob, &root.join("import"), &root.join("layer"), &parents);
         (root, staged)
+    }
+
+    const PARENT_UVM: [(&str, &[u8]); 5] = [
+        ("kept.dll", b"old"),
+        ("sub/changed.dll", b"old"),
+        ("sub/gone.dll", b"old"),
+        ("gonedir/x.dll", b"old"),
+        ("EFI/Microsoft/Boot/BCD", b"bcd"),
+    ];
+
+    /// Each of a layer's hard links as the file it names: `layer:` and its
+    /// path once imported, or `parent:` and its path in the parent.
+    fn links(pending: &Pending) -> Vec<(String, String)> {
+        let path = |components: &[String]| components.join("/");
+        pending
+            .links
+            .iter()
+            .map(|(link, source)| {
+                let source = match source {
+                    LinkSource::Layer(file) => format!("layer:{}", path(file)),
+                    LinkSource::Parent(parent, file) => {
+                        assert!(parent.ends_with("parent"), "{}", parent.display());
+                        format!("parent:{}", path(file))
+                    }
+                };
+                (path(link), source)
+            })
+            .collect()
+    }
+
+    type Files = Vec<(String, Vec<u8>)>;
+
+    /// The regular files below `dir`, by path, with their contents.
+    fn read_files(dir: &Path) -> Files {
+        let mut files = Vec::new();
+        let mut pending = vec![PathBuf::new()];
+        while let Some(rel) = pending.pop() {
+            for entry in fs::read_dir(dir.join(&rel)).unwrap() {
+                let rel = rel.join(entry.unwrap().file_name());
+                if dir.join(&rel).is_dir() {
+                    pending.push(rel);
+                } else {
+                    let name = rel.to_string_lossy().replace('\\', "/");
+                    files.push((name, fs::read(dir.join(&rel)).unwrap()));
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    fn owned(files: &[(&str, &[u8])]) -> Files {
+        let mut files: Files = files
+            .iter()
+            .map(|(path, contents)| (path.to_string(), contents.to_vec()))
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// A layer that changes the utility VM holds its parent's, linked but
+    /// for the boot configuration, with its own entries and whiteouts
+    /// applied over it, and the parent's files are left as they were. Its
+    /// hard links name its own files, its utility VM's, or its parent's,
+    /// across `Files` and `UtilityVM\\Files` alike.
+    // [spec:ars:req:arrowslit.images.child-utility-vm/test]
+    // [spec:ars:req:arrowslit.images.cross-layer-links/test]
+    #[test]
+    fn utility_vm_changes_get_a_whole_utility_vm() -> Result<(), String> {
+        struct Staged {
+            parent: Files,
+            layer: Files,
+            links: Vec<(String, String)>,
+            uvm_dirs: Vec<String>,
+            /// Whether `Files` went to the transport copy and the utility
+            /// VM did not.
+            transport: (bool, bool),
+            /// The layer's utility VM once each of the parent's is changed.
+            layer_after_parent_writes: Files,
+        }
+        fn stage_update() -> Staged {
+            use Entry::{Dir, File, HardLink};
+            let (root, staged) = stage_over(
+                &[
+                    Dir("Files/"),
+                    File("Files/a.dll", b"payload"),
+                    HardLink("Files/b.dll", "Files/base.dll"),
+                    HardLink("Files/c.dll", "UtilityVM/Files/kept.dll"),
+                    Dir("UtilityVM/"),
+                    Dir("UtilityVM/Files/"),
+                    Dir("UtilityVM/Files/sub/"),
+                    File("UtilityVM/Files/sub/changed.dll", b"new"),
+                    File("UtilityVM/Files/sub/.wh.gone.dll", b""),
+                    File("UtilityVM/Files/.wh.gonedir", b""),
+                    Dir("UtilityVM/Files/added/"),
+                    HardLink(
+                        "UtilityVM/Files/added/again.dll",
+                        "UtilityVM/Files/added/new.dll",
+                    ),
+                    File("UtilityVM/Files/added/new.dll", b"added"),
+                    HardLink("UtilityVM/Files/added/kept.dll", "UtilityVM/Files/kept.dll"),
+                    HardLink("UtilityVM/Files/added/a.dll", "Files/a.dll"),
+                    HardLink("UtilityVM/Files/added/base.dll", "Files/base.dll"),
+                ],
+                &PARENT_UVM,
+            );
+            let pending = staged.unwrap();
+            let (parent, layer) = (
+                root.join("parent/UtilityVM/Files"),
+                root.join("layer/UtilityVM/Files"),
+            );
+            let staged = Staged {
+                parent: read_files(&parent),
+                layer: read_files(&layer),
+                links: links(&pending),
+                uvm_dirs: pending.uvm_dirs.iter().map(|(c, _)| c.join("/")).collect(),
+                transport: (
+                    root.join("import/Files/a.dll").is_file(),
+                    root.join("import/UtilityVM").exists(),
+                ),
+                layer_after_parent_writes: {
+                    for (path, contents) in PARENT_UVM {
+                        if parent.join(path).exists() {
+                            fs::write(parent.join(path), [contents, b"+"].concat()).unwrap();
+                        }
+                    }
+                    read_files(&layer)
+                },
+            };
+            fs::remove_dir_all(root).unwrap();
+            staged
+        }
+        fn clone_holds_the_update(
+            Staged {
+                parent,
+                layer,
+                links,
+                uvm_dirs,
+                transport,
+                layer_after_parent_writes,
+            }: Staged,
+        ) -> Result<(), String> {
+            let expect = |what: &str, ok: bool| ok.then_some(()).ok_or(what.to_string());
+            expect("the parent is unchanged", parent == owned(&PARENT_UVM))?;
+            let cloned = owned(&[
+                ("EFI/Microsoft/Boot/BCD", b"bcd"),
+                ("added/new.dll", b"added"),
+                ("kept.dll", b"old"),
+                ("sub/changed.dll", b"new"),
+            ]);
+            expect(
+                &format!("the layer's utility VM is {layer:?}"),
+                layer == cloned,
+            )?;
+            let pair = |link: &str, source: &str| (link.to_string(), source.to_string());
+            let expected = [
+                pair("Files/b.dll", "parent:Files/base.dll"),
+                pair("Files/c.dll", "layer:UtilityVM/Files/kept.dll"),
+                pair(
+                    "UtilityVM/Files/added/again.dll",
+                    "layer:UtilityVM/Files/added/new.dll",
+                ),
+                pair(
+                    "UtilityVM/Files/added/kept.dll",
+                    "layer:UtilityVM/Files/kept.dll",
+                ),
+                pair("UtilityVM/Files/added/a.dll", "layer:Files/a.dll"),
+                pair("UtilityVM/Files/added/base.dll", "parent:Files/base.dll"),
+            ];
+            expect(&format!("the links are {links:?}"), links == expected)?;
+            expect(
+                &format!("the utility VM's directories are {uvm_dirs:?}"),
+                uvm_dirs == ["UtilityVM/Files/sub", "UtilityVM/Files/added"],
+            )?;
+            expect(
+                "only Files goes to the transport copy",
+                transport == (true, false),
+            )?;
+            // A write to the parent's file shows only where the clone links it.
+            let shared = owned(&[
+                ("EFI/Microsoft/Boot/BCD", b"bcd"),
+                ("added/new.dll", b"added"),
+                ("kept.dll", b"old+"),
+                ("sub/changed.dll", b"new"),
+            ]);
+            expect(
+                &format!("after the parent's writes the layer holds {layer_after_parent_writes:?}"),
+                layer_after_parent_writes == shared,
+            )
+        }
+        clone_holds_the_update(stage_update())
+    }
+
+    // [spec:ars:req:arrowslit.images.child-utility-vm/test]
+    // [spec:ars:req:arrowslit.images.cross-layer-links/test]
+    #[test]
+    fn misplaced_utility_vm_changes_are_refused() -> Result<(), String> {
+        /// Each case's reason, its error, and whether its parent's
+        /// utility VM kept its file.
+        struct Refusals {
+            cases: Vec<(&'static str, String, bool)>,
+        }
+        fn stage_misplaced() -> Refusals {
+            use Entry::{Dir, File, HardLink};
+            let uvm = || vec![Dir("UtilityVM/"), Dir("UtilityVM/Files/")];
+            let cases: Vec<(&str, bool, Vec<Entry<'_>>)> = vec![
+                ("which no parent layer has", false, uvm()),
+                (
+                    "outside UtilityVM\\Files",
+                    true,
+                    vec![
+                        Dir("UtilityVM/"),
+                        File("UtilityVM/SystemTemplate.vhdx", b""),
+                    ],
+                ),
+                (
+                    "is not a directory",
+                    true,
+                    vec![Dir("UtilityVM/"), File("UtilityVM/Files", b"")],
+                ),
+                (
+                    "deletes nothing",
+                    true,
+                    [uvm(), vec![File("UtilityVM/Files/.wh.absent.dll", b"")]].concat(),
+                ),
+                (
+                    "precedes its directory",
+                    true,
+                    [uvm(), vec![File("UtilityVM/Files/new/a.dll", b"")]].concat(),
+                ),
+                (
+                    "in neither this layer nor a parent",
+                    true,
+                    vec![Dir("Files/"), HardLink("Files/b.dll", "Files/absent.dll")],
+                ),
+                (
+                    "in neither this layer nor a parent",
+                    false,
+                    vec![Dir("Files/"), HardLink("Files/b.dll", "Files/base.dll")],
+                ),
+                (
+                    "is not in the layer's utility VM",
+                    true,
+                    [
+                        uvm(),
+                        vec![HardLink(
+                            "UtilityVM/Files/a.dll",
+                            "UtilityVM/Files/absent.dll",
+                        )],
+                    ]
+                    .concat(),
+                ),
+                (
+                    "is not in the layer's utility VM",
+                    true,
+                    vec![
+                        Dir("Files/"),
+                        HardLink("Files/k.dll", "UtilityVM/Files/kept.dll"),
+                    ],
+                ),
+                (
+                    "is not under Files",
+                    true,
+                    vec![Dir("Files/"), HardLink("Files/h.dll", "Hives/Sam_Delta")],
+                ),
+            ];
+            let refusals = cases
+                .into_iter()
+                .map(|(reason, parent, entries)| {
+                    let parent_uvm: &[(&str, &[u8])] = if parent { &PARENT_UVM } else { &[] };
+                    let (root, staged) = stage_over(&entries, parent_uvm);
+                    let error = staged.err().map_or(String::new(), |e| format!("{e:#}"));
+                    let kept = !parent
+                        || fs::read(root.join("parent/UtilityVM/Files/kept.dll"))
+                            .is_ok_and(|kept| kept == b"old");
+                    fs::remove_dir_all(root).unwrap();
+                    (reason, error, kept)
+                })
+                .collect();
+            Refusals { cases: refusals }
+        }
+        fn each_is_refused(Refusals { cases }: Refusals) -> Result<(), String> {
+            for (reason, error, kept) in cases {
+                if !error.contains(reason) {
+                    return Err(format!("{reason}: {error:?}"));
+                }
+                if !kept {
+                    return Err(format!("{reason}: the parent's utility VM changed"));
+                }
+            }
+            Ok(())
+        }
+        each_is_refused(stage_misplaced())
     }
 
     #[test]
@@ -491,10 +904,16 @@ mod tests {
 
         assert_eq!(pending.whiteouts, [components("Files/sub/gone.dll")]);
         assert_eq!(
-            pending.links,
+            links(&pending),
             [
-                (components("Files/sub/c.dll"), components("Files/sub/a.dll")),
-                (components("Files/sub/b.dll"), components("Files/sub/a.dll")),
+                (
+                    "Files/sub/c.dll".to_string(),
+                    "layer:Files/sub/a.dll".to_string()
+                ),
+                (
+                    "Files/sub/b.dll".to_string(),
+                    "layer:Files/sub/a.dll".to_string()
+                ),
             ]
         );
         fs::remove_dir_all(root).unwrap();
@@ -509,7 +928,7 @@ mod tests {
                 "outside Files and Hives",
                 vec![File("layerchain.json", b"[]")],
             ),
-            ("utility VM", vec![Dir("UtilityVM/")]),
+            ("which no parent layer has", vec![Dir("UtilityVM/")]),
             ("not a directory", vec![File("Files", b"")]),
             (
                 "precedes its directory",

@@ -55,6 +55,25 @@ how.
 > the end of the chain, and MUST refuse a chain that loops or that ends
 > anywhere other than a regular file of the same layer.
 
+> [spec:ars:req:arrowslit.images.child-utility-vm]
+> Container layer conversion MUST accept a child layer that changes the
+> utility VM through entries under `UtilityVM\Files`, as Server Core's
+> update layers do, and MUST refuse any other entry under `UtilityVM`. Such
+> a layer MUST get a whole utility VM of its own: the utility VM of the
+> topmost parent layer that has one, with the layer's own entries and
+> whiteouts applied over it, finalized as a utility VM image. Conversion
+> MUST NOT change a parent layer's files in doing so. A Hyper-V-isolated
+> container MUST boot the utility VM of the topmost layer that has one.
+
+> [spec:ars:req:arrowslit.images.cross-layer-links]
+> As an exception to arrowslit.images.hard-link-chains, a hard link of a
+> child layer MAY name a source the layer does not hold, as Server Core's
+> update layers do. Conversion MUST then link it to the regular file at
+> that path in the topmost parent layer that has one there, or, below
+> `UtilityVM\Files`, in the layer's own utility VM, and MUST refuse it
+> when there is none. A child layer's hard link MAY also join its `Files`
+> and its `UtilityVM\Files`, in either direction.
+
 > [spec:ars:req:arrowslit.images.windows-paths]
 > On Windows, every path a converted container image gives HCS, including
 > the deepest file of a layer's utility VM, MUST stay within 260

@@ -2829,6 +2829,37 @@ children (
                     }
                 )
             }
+
+            {
+                id arrowslit.child-utility-vm
+                title "Import child layers that change the utility VM, as Server Core's update layer does"
+                kind @fix
+                implements {
+                    rust ([spec:ars:req:arrowslit.images.child-utility-vm] [spec:ars:req:arrowslit.images.cross-layer-links])
+                }
+                log (
+                    {
+                        at 2026-12-21T13:08:35.923241145Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "Reported by cicada on 2026-12-21. Every current mcr.microsoft.com/windows/servercore:ltsc2022 image is refused: \"child layer entry \\\"UtilityVM\\\" changes the utility VM, which is not imported\" (src/images/windows/child.rs check_place). Layer 1, \"Install update 10.0.20348.4405\", carries UtilityVM (494 entries) beside Files and Hives. This blocks jaheira-win11's cicada-builder-windows image, and with it cicada's Windows queue. Brendan approved the fix on 2026-12-21 (\"sure\"), as an exception to Windows work being set aside, choosing option (a): import the child's utility VM as hcsshim's legacy layer writer does. Its parent's UtilityVM\\Files is cloned into the layer, with every regular file hard-linked except the BCD files, which are copied. The layer's entries replace what they land on, its whiteouts delete, and ProcessUtilityImage finalizes the layer's UtilityVM after ImportLayer. Hyper-V containers boot the topmost layer's utility VM, as moby's local_windows.go picks it. Option (b), skipping the update, would boot the 4294 utility VM under a 4405 container."
+                    }
+
+                    {
+                        at 2026-12-21T13:08:40.365955024Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-21T13:48:32.582128244Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Proved on jaheira-win11 (Windows 11 26200, elevated) with main 2b8d73d plus this change. A separate state_dir, S:\\arsonist-uvm, left cicada's install untouched. Clippy -D warnings was clean natively, and cargo test images::windows passed 11 tests, the clone and refusal tests among them. `arsonist images pull mcr.microsoft.com/windows/servercore:ltsc2022` (sha256:0b20e2a6…, 2 layers, 2099 MiB) converted in 624 s. The update layer's UtilityVM holds 1908 files: 1773 come from the base, with its own changes over them. Its ntoskrnl.exe and ntdll.dll are 10.0.20348.6016, while the base's stay 4294. ProcessUtilityImage made its SystemTemplate.vhdx and SystemTemplateBase.vhdx. `arsonist run --direct --network none` ran cmd in a Hyper-V container in 21 s (\"Microsoft Windows [Version 10.0.20348.6019]\", exit 0). The Hyper-V-Compute operational log shows HvRuntime.ImagePath set to the update layer's UtilityVM (layers\\59f6f4f0…\\UtilityVM). The first pull also found the update layer's hard links to its parent's files, and those between Files and UtilityVM\\Files, which hcsshim makes after ImportLayer. This node now covers them under arrowslit.images.cross-layer-links. The cicada-builder-windows image itself (61 layers) is cicada's to rerun on jaheira once it upgrades."
+                    }
+                )
+            }
         )
     }
 

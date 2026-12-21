@@ -48,7 +48,7 @@ Both Windows backends share one host foundation:
 
 | Aspect | `windows-container` | `windows-hyperv` |
 | --- | --- | --- |
-| **HCS schema & type** | HCS v1 `Container` (`HvPartition: true`, `HvRuntime.ImagePath: <base>\UtilityVM`) | HCS Schema v2 `VirtualMachine` (Gen 2 UEFI) |
+| **HCS schema & type** | HCS v1 `Container` (`HvPartition: true`, `HvRuntime.ImagePath`: the topmost layer's `UtilityVM`) | HCS Schema v2 `VirtualMachine` (Gen 2 UEFI) |
 | **OCI image payload** | Standard `windows/amd64` OCI container layers (`nanoserver`, `servercore`, `windows`) | `windows/amd64` OCI image containing `/disk.vhdx` and `/windows.json` |
 | **Per-boot CoW state** | Fresh `vmcompute.dll` `CreateSandboxLayer` (`sandbox.vhdx`) over finalized immutable OCI layers | Differencing VHDX (`VirtDisk.dll`) with immutable base `disk.vhdx` as parent |
 | **Interactive GUI / Win 11** | No (headless container UVM) | Yes (full Windows OS, interactive desktop/UI session capable) |
@@ -84,8 +84,25 @@ Import expands the layer over its parents, leaving their entries as
 placeholders; the layer's `.wh.` whiteouts then delete those placeholders and
 its hard links are made between the imported files. Every directory above a
 child layer entry must appear in the archive before it, since import makes
-only the directories it is told about, and a child layer that changes the
-utility VM is refused. Each boot creates an isolated `sandbox.vhdx` via
+only the directories it is told about. HCS boots a Hyper-V container's
+utility VM from one folder, so a child layer that changes the utility VM,
+as Server Core's update layers do, gets a whole one, as hcsshim's legacy
+writer makes it (`src/images/windows/uvm.rs`). Before the layer's first
+utility VM entry, the `UtilityVM\Files` of the topmost parent that has a
+utility VM is cloned into the layer's own folder. Each regular file is
+hard-linked except the BCD files `ProcessUtilityImage` rewrites, which are
+copied. The layer's entries then replace what they land on, and its
+whiteouts delete from the clone, so nothing is written through a link
+into a parent. `ImportLayer` leaves that folder alone, and
+`ProcessUtilityImage` finalizes it afterwards. A container boots the
+utility VM of its topmost layer that has one.
+
+A child layer's hard links are made after `ImportLayer`, and update layers
+use two kinds that a base layer never holds. A link may name a file the
+layer does not hold, which is then the file at that path in the topmost
+parent that has a regular file there. A link may also join the layer's
+`Files` and its `UtilityVM\Files`, so the container and the utility VM
+share one updated file. Each boot creates an isolated `sandbox.vhdx` via
 `CreateSandboxLayer`, and both per-boot sandboxes and pruned images are cleaned
 up with `DestroyLayer`.
 

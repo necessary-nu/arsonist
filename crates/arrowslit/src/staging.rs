@@ -102,6 +102,12 @@ impl StagingTree {
         Ok(Some(components))
     }
 
+    /// Whether the archive has described `name`, itself or as a directory
+    /// above another entry.
+    pub fn holds(&self, name: &str) -> Result<bool> {
+        Ok(self.nodes.contains_key(&fold(&entry_components(name)?)))
+    }
+
     /// Resolves a hard link's source to the plain regular file this archive
     /// placed itself at the end of its chain: the source may be another hard
     /// link of the archive, wherever the archive puts it.

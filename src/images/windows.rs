@@ -8,6 +8,8 @@ mod bundle;
 #[cfg(any(windows, test))]
 mod child;
 mod names;
+#[cfg(any(windows, test))]
+mod uvm;
 
 pub use bundle::{
     BootClone, DISK_FILE, DISK_QCOW2_FILE, KVM_OVERLAY_FILE, LAYERCHAIN_FILE, OVMF_VARS_FILE,

@@ -182,6 +182,7 @@ mod win {
     const WRITE_OWNER: u32 = 0x0008_0000;
     const ACCESS_SYSTEM_SECURITY: u32 = 0x0100_0000;
     const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00A8;
     const SDDL_REVISION_1: u32 = 1;
     const DRIVER_FLAVOUR_FILTER: i32 = 1;
 
@@ -517,6 +518,50 @@ mod win {
         Ok(())
     }
 
+    pub fn read_reparse_point(path: &Path) -> Result<Vec<u8>> {
+        let path_w = wide(&extended_length_path(path));
+        let handle = unsafe {
+            CreateFileW(
+                path_w.as_ptr(),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            bail!(
+                "CreateFileW({}, reparse) failed: {}",
+                path.display(),
+                io::Error::last_os_error()
+            );
+        }
+        // MAXIMUM_REPARSE_DATA_BUFFER_SIZE.
+        let mut data = vec![0u8; 16 * 1024];
+        let mut returned: u32 = 0;
+        let ok = unsafe {
+            DeviceIoControl(
+                handle,
+                FSCTL_GET_REPARSE_POINT,
+                ptr::null(),
+                0,
+                data.as_mut_ptr() as *mut c_void,
+                data.len() as u32,
+                &mut returned,
+                ptr::null_mut(),
+            )
+        };
+        let err = (ok == 0).then(io::Error::last_os_error);
+        unsafe { CloseHandle(handle) };
+        if let Some(err) = err {
+            bail!("FSCTL_GET_REPARSE_POINT({}) failed: {err}", path.display());
+        }
+        data.truncate(returned as usize);
+        Ok(data)
+    }
+
     pub fn apply_reparse_point(path: &Path, data: &[u8]) -> Result<()> {
         if data.is_empty() {
             return Ok(());
@@ -684,15 +729,23 @@ mod win {
         }
         let uvm_dir = layer_dir.join("UtilityVM");
         if uvm_dir.is_dir() {
-            let uvm_w = wide_path(&uvm_dir);
-            let hr = unsafe { (api.process_utility)(uvm_w.as_ptr()) };
-            if hr < 0 {
-                bail!(
-                    "ProcessUtilityImage({}) failed (HRESULT 0x{:08x})",
-                    uvm_dir.display(),
-                    hr as u32
-                );
-            }
+            process_utility_image(&uvm_dir)?;
+        }
+        Ok(())
+    }
+
+    /// Finalize the utility VM image at `uvm_dir` (`SystemTemplate*.vhdx`
+    /// from its `Files`) via `vmcompute.dll`.
+    pub fn process_utility_image(uvm_dir: &Path) -> Result<()> {
+        let api = VmComputeStorage::load()?;
+        let uvm_w = wide_path(uvm_dir);
+        let hr = unsafe { (api.process_utility)(uvm_w.as_ptr()) };
+        if hr < 0 {
+            bail!(
+                "ProcessUtilityImage({}) failed (HRESULT 0x{:08x})",
+                uvm_dir.display(),
+                hr as u32
+            );
         }
         Ok(())
     }
@@ -906,7 +959,7 @@ pub use win::{
     LayerMount, apply_extended_attributes, apply_file_attributes, apply_raw_security_descriptor,
     apply_reparse_point, create_hardlink, create_sandbox_layer, create_symlink, delete_entry,
     destroy_layer, enable_backup_restore_privileges, import_child_layer, mount_layers,
-    process_base_layer, sddl_to_security_descriptor,
+    process_base_layer, process_utility_image, read_reparse_point, sddl_to_security_descriptor,
 };
 
 #[cfg(test)]

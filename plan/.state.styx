@@ -34,8 +34,10 @@ rule_versions (
     {id ars:req:arrowslit.host.compatibility, version 0}
     {id ars:req:arrowslit.host.platform, version 0}
     {id ars:req:arrowslit.host.service, version 0}
+    {id ars:req:arrowslit.images.child-utility-vm, version 0}
     {id ars:req:arrowslit.images.clone, version 0}
     {id ars:req:arrowslit.images.container, version 0}
+    {id ars:req:arrowslit.images.cross-layer-links, version 0}
     {id ars:req:arrowslit.images.extraction-confinement, version 0}
     {id ars:req:arrowslit.images.hard-link-chains, version 0}
     {id ars:req:arrowslit.images.vm, version 0}
@@ -270,6 +272,7 @@ derived_priorities (
     {id arrowslit.acceptance, priority 7, derived_at 2026-12-08T13:59:30.744221206Z}
     {id arrowslit.agent-pipe-acl, priority 2, derived_at 2026-12-12T13:50:32.077616747Z}
     {id arrowslit.child-layer-import, priority 1, derived_at 2026-12-10T12:19:14.416842343Z}
+    {id arrowslit.child-utility-vm, priority 0, derived_at 2026-12-21T13:53:04.164002592Z}
     {id arrowslit.confinement-wording, priority 2, derived_at 2026-12-12T15:08:29.741347517Z}
     {id arrowslit.container-files, priority 0, derived_at 2026-12-10T19:04:07.500799635Z}
     {id arrowslit.container-live, priority 12, derived_at 2026-12-08T18:15:46.804096833Z}
@@ -613,6 +616,10 @@ assertions (
 )
 
 impl_evidence (
+    {id arrowslit.child-utility-vm, rule_versions_seen (
+        {id ars:req:arrowslit.images.child-utility-vm, version 0}
+        {id ars:req:arrowslit.images.cross-layer-links, version 0}
+    )}
     {id arrowslit.confinement-wording, covered_rules (
         ars:req:arrowslit.confinement.identity
     ), covered_claims (
