@@ -2866,6 +2866,14 @@ children (
                         text "Cleanup on jaheira found something that predates this fix. After a Hyper-V container boots, HCS keeps a \"Hyper-V Container Template\" compute system for the utility VM it booted from. It is a running vmwp.exe that holds the UtilityVM files open, so until it stops DestroyLayer and Remove-Item both fail on that layer with access denied (0x80070005). After `hcsdiag kill` on my own template (3D581EA6…, which began at the same second as my test boot), DestroyLayer took the update layer at once. A base layer's utility VM was held the same way before this fix. This bears on any prune of a generation that has booted while its template is still alive. I have not filed it as a node, since Windows work is set aside apart from this fix. Cicada's own template on jaheira (04D04636…, from 2026-12-19) was left alone."
                         after_done true
                     }
+
+                    {
+                        at 2026-12-21T22:30:28.561072497Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "The image that raised this converts. cicada reported on 2026-12-21 that all 61 layers of cicada-builder-windows were imported on jaheira-win11 under b1ed5b1, none refused, and that the provisioner serves the image and `cicada fleet verify --os linux,windows` passes. Download plus conversion took about 78 minutes, in one attempt that outlived the provisioner's own 1-hour deadline. Windows Defender's real-time scanning used about one full core throughout while vmcompute was near idle, so it may account for much of the time; that was not measured without it. An exclusion for the layer store is Brendan's decision."
+                        after_done true
+                    }
                 )
             }
         )
@@ -6151,6 +6159,20 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "Brendan approved the cluster proof on 2026-12-21. cicada's garage-out.trial redeploys the trial's three Garage hosts (n-cicada, n-garage, cicada-garage) on arsonist 7b36356, running stacks/garage/garage-cluster.stack.toml unchanged with one shared setup file, and moves cicada's stacks onto s3. Three real hosts at a named commit prove more than a simulation, so that run will be the cluster's proof, expected later on 2026-12-21. If it falls through, the fallback is cicada's former zones harness (cicada 3e81a89: harness/zones.rs and proofs/garage_cluster.rs), adapted in a separate clone to arsonist's cluster stack and run as root with cicada's slot."
+                    }
+
+                    {
+                        at 2026-12-21T22:21:44.653547478Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-21T22:21:44.830920126Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Correction to the plan for the cluster's proof. cicada's garage-out.trial keeps the trial's node keys, layout and data, so it will show the shipped cluster stack booting on three real hosts and setup accepting an existing layout, but not a first layout made on arsonist. The trial's data is not to be wiped for this. The first layout is proved instead by the simulated three-host run Brendan approved on 2026-12-21: cicada's former zones harness and garage_cluster proof (cicada 3e81a89), adapted in a separate clone to stacks/garage/garage-cluster.stack.toml and garage-setup, run as root once cicada gives the slot. Found while checking the trial's cutover: changing a live cluster's [networks.garage] in any way, its names included, changes the digest and stops RPC between changed and unchanged hosts, so a running cluster should add [networks.s3] and leave `garage` alone."
                     }
                 )
             }
