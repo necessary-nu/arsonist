@@ -5334,6 +5334,20 @@ children (
                     }
                 )
             }
+
+            {
+                id networks.stopped-member-reset
+                title "Why do peers take a minute and a half to notice a member stopped on a live host?"
+                kind @fix
+                log (
+                    {
+                        at 2026-12-21T22:36:32.186355667Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Seen by cicada on the trial's real Garage cluster on 2026-12-21, arsonist 7b36356. `arsonist stack stop garage` on cicada-garage, with the host and arsonist-mesh.service still running and the member still registered, was reported by Garage on n-cicada (GetClusterHealth, polled about every 6 s) only 91 s after the stop had returned. An earlier stop of the same node still read 3 of 3 after about 26 s. In the simulated cluster proof the same day a host whose link was cut read as down after 10.3 s, and one whose units and mesh were stopped at the first poll. network.failure.reset covers a host the mesh has lost, not a member that is down on a host the mesh still reaches. Not known: nobody captured packets or read Garage's logs, so whether peers got ICMP host unreachable, nothing at all, or a clean close is a guess, as is that Garage's own ping timeout set the 91 s. First step: capture on both hosts during a `stack stop` of a member with an open connection. If segments to it go unanswered or get only ICMP, the owning host could answer them with a reset, as network.failure.reset has the sending host do. That needs a spec rule and Brendan's decision. Clients were not affected in the trial: writes went on with two of three nodes."
+                    }
+                )
+            }
         )
     }
 
@@ -6139,6 +6153,7 @@ children (
                 title "Boot the shipped Garage stacks under arsonist as root, single node and three-host cluster"
                 kind @test
                 deps (garage.stack garage.s3-network)
+                sealed true
                 log (
                     {
                         at 2026-12-19T14:17:01.883557555Z
@@ -6173,6 +6188,20 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "Correction to the plan for the cluster's proof. cicada's garage-out.trial keeps the trial's node keys, layout and data, so it will show the shipped cluster stack booting on three real hosts and setup accepting an existing layout, but not a first layout made on arsonist. The trial's data is not to be wiped for this. The first layout is proved instead by the simulated three-host run Brendan approved on 2026-12-21: cicada's former zones harness and garage_cluster proof (cicada 3e81a89), adapted in a separate clone to stacks/garage/garage-cluster.stack.toml and garage-setup, run as root once cicada gives the slot. Found while checking the trial's cutover: changing a live cluster's [networks.garage] in any way, its names included, changes the digest and stops RPC between changed and unchanged hosts, so a running cluster should add [networks.s3] and leave `garage` alone."
+                    }
+
+                    {
+                        at 2026-12-21T22:36:13.971281696Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "The cluster is proved, by two runs of stacks/garage/garage-cluster.stack.toml at arsonist 7b36356 on 2026-12-21.\nSimulated, as root on n-gitfabrik-dev: three hosts (cp-1, store-2, store-3) joined by the mesh, passed in 426 s and left nothing behind. cp-1 ran the shipped file; one systemd runs all three, so the other two ran copies that differ only in the stack's name. Images were pulled without a registry login.\n- From empty volumes, garage-1's setup reached both others, applied layout version 1, imported both keys, created both buckets and granted their rights. garage-2 and garage-3 found \"layout version 1 is the setup file's\" and left the keys to garage-1.\n- store-3's node, only ever dialled, saw both others at their addresses on `garage` before its own setup ran, and again after a restart.\n- S3 through `s3`: PUT and GET with each key 200, and each key on the other's bucket 403.\n- store-3's link cut: degraded after 10.3 s, reads and writes went on, also after cp-1's stack restarted while degraded, whose setup changed nothing. Healthy 20.5 s after the link returned.\n- store-2's units and mesh stopped: degraded at the first poll, reads and writes went on, healthy 2.1 s after the start.\nHarness: cicada b78d5ab with zones.rs and garage_cluster.rs restored from 3e81a89 and adapted. The patch is /var/tmp/arsonist-cluster-proof/cluster-proof.patch on n-gitfabrik-dev and is committed nowhere.\nReal, reported by cicada (garage-out.trial): n-cicada, n-garage and cicada-garage moved one host at a time from cicada's stack to the shipped file, keeping node keys, layout version 1 and data. Garage was down 6 to 7 s on the first two, and n-cicada's three stacks about 20 s. Every setup reported 3 of 3 healthy and changed nothing. With garage-3 stopped, Garage reported it down after 91 s, and a cicada build and FoundationDB's backup went on through S3. Three of three within 20 s of starting it again."
+                    }
+
+                    {
+                        at 2026-12-21T22:36:14.112315957Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }

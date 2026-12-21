@@ -143,3 +143,23 @@ its connections, which arsonist makes its address on the network. That is
 Garage's behaviour as of v2.6.0 rather than a documented setting. The
 cluster stack binds the host's node key at `metadata_dir/node_key`, so a
 node keeps its ID if its metadata volume is lost.
+
+### Moving a running cluster onto these stacks
+
+A cluster that already runs under a stack named `garage`, with the same
+unit and volume names, node keys, replication factor and Garage version,
+moves over one host at a time and keeps its layout and data. Wait for
+three nodes up between hosts, so that two always agree.
+
+- Leave the running `[networks.garage]` as it is on every host. Its digest
+  covers its subnet, transport, hosts and names, so changing any of them
+  on one host stops Garage's RPC between it and the others
+  ([spec:ars:req:network.agreement+1]). Names the stack does not use do no
+  harm. Change it later on all hosts together, if at all.
+- Add `[networks.s3]` beside it, on a subnet of its own.
+- Give the setup file the running layout's node IDs, zones and capacities.
+  Setup refuses a layout that differs, and changes nothing.
+- Look at which keys hold rights on the buckets the setup file names. Setup
+  takes them from every key the file does not list.
+- End long-lived S3 sessions that use another name for the store, such as
+  a continuous backup, before the last host moves.

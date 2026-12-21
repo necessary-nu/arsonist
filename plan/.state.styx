@@ -405,6 +405,7 @@ derived_priorities (
     {id networks.self-link, priority 0, derived_at 2026-12-19T01:48:11.994347269Z}
     {id networks.shared-host-config, priority 0, derived_at 2026-12-19T10:29:10.910677494Z}
     {id networks.spec, priority 0, derived_at 2026-12-10T16:45:04.082126956Z}
+    {id networks.stopped-member-reset, priority 0, derived_at 2026-12-21T22:36:34.881307454Z}
     {id networks.switch-fast-routes, priority 12, derived_at 2026-12-16T18:03:11.857437418Z}
     {id networks.switch-reverse-path, priority 8, derived_at 2026-12-12T06:51:18.482718009Z}
     {id networks.test-temp-dirs, priority 12, derived_at 2026-12-12T13:00:14.549221814Z}
@@ -616,7 +617,7 @@ assertions (
     {id stacks.tls-wire-host-netns, kind @complete, author "brendan@necessary.nu", at 2026-12-19T10:09:48.45420256Z}
     {id ci.macos-vsock-relay-flake, kind @complete, author "brendan@necessary.nu", at 2026-12-21T14:58:48.652924388Z}
     {id macos-linux.vsock-handoff-race, kind @complete, author "brendan@necessary.nu", at 2026-12-21T15:29:12.023122354Z}
-    {id garage.stack-boot, kind @doing, author "brendan@necessary.nu", at 2026-12-21T22:21:44.653547478Z}
+    {id garage.stack-boot, kind @complete, author "brendan@necessary.nu", at 2026-12-21T22:36:14.112315957Z}
 )
 
 impl_evidence (
