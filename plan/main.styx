@@ -2835,7 +2835,7 @@ children (
                 title "Import child layers that change the utility VM, as Server Core's update layer does"
                 kind @fix
                 implements {
-                    rust ([spec:ars:req:arrowslit.images.child-utility-vm] [spec:ars:req:arrowslit.images.cross-layer-links])
+                    main ([spec:ars:req:arrowslit.images.child-utility-vm] [spec:ars:req:arrowslit.images.cross-layer-links])
                 }
                 log (
                     {
@@ -6085,6 +6085,14 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "Delivered in 7b36356, which also re-delivered garage.stack under garage.stacks+1. Both stacks serve S3 (3900/tcp) only as member `garage` of the network `s3`. The single node joins no other network and binds RPC to 127.0.0.1:3901. A cluster node serves RPC (3901/tcp) only on `garage`, with links to garage-1..3. A host maps `[networks.s3] names = { s3 = \"garage.<host>\" }`. Requested by cicada for garage-out.wiring, under the neutral `s3` network and name Brendan approved on 2026-12-19. Checks: the shipped stack test catches 6 of 6 wrong layouts; the Docker test passes 34 of 34 on the shipped configs; nplan check passes. The garage.stacks claim stays with garage.stack, since one rule has one owning node, so this node holds no implements and is completed as a leaf."
+                        after_done true
+                    }
+
+                    {
+                        at 2026-12-21T13:54:04.923500282Z
+                        author "brendan@necessary.nu"
+                        kind @errata
+                        text "The delivery note above gives the wrong reason for this node showing garage.stacks uncovered. One rule may have several owning nodes. The node claimed the rule under the impl `rust`, but this project's coverage is recorded under `main`, as garage.stack's claim is. The node holds no implements and is done from 7b36356, which is still right for the work. Only the stated reason was wrong."
                         after_done true
                     }
                 )
