@@ -5959,6 +5959,7 @@ children (
                 title "Keep Crabapple's copy of a vsock descriptor until Arsonist has received it"
                 kind @fix
                 deps (ci.macos-vsock-relay-flake)
+                sealed true
                 log (
                     {
                         at 2026-12-21T14:56:31.368070478Z
@@ -5979,6 +5980,13 @@ children (
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-21T15:29:12.023122354Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }
@@ -6173,6 +6181,14 @@ children (
                         author "brendan@necessary.nu"
                         kind @errata
                         text "The delivery note above gives the wrong reason for this node showing garage.stacks uncovered. One rule may have several owning nodes. The node claimed the rule under the impl `rust`, but this project's coverage is recorded under `main`, as garage.stack's claim is. The node holds no implements and is done from 7b36356, which is still right for the work. Only the stated reason was wrong."
+                        after_done true
+                    }
+
+                    {
+                        at 2026-12-21T15:29:21.014274783Z
+                        author "brendan@necessary.nu"
+                        kind @errata
+                        text "The errata above is itself wrong, and the original delivery note was right. nplan's inv.impl-unique allows a rule one owning node per impl: claiming macos-linux.executor.vsock-fd under `main` for a second node was refused on 2026-12-21. Claiming garage.stacks under `rust` was only accepted because no other node held it under that impl, and coverage is recorded under `main`, so the claim could never be covered. Either way garage.stacks belongs to garage.stack alone, and this node rightly holds no implements."
                         after_done true
                     }
                 )

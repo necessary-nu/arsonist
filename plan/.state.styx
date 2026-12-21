@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-21T15:27:50.786833887Z
+last_sync_at 2026-12-21T15:29:12.177893115Z
 
 rule_versions (
     {id ars:def:garage.setup, version 0}
@@ -615,7 +615,7 @@ assertions (
     {id ci.stale-rule-sites, kind @complete, author "brendan@necessary.nu", at 2026-12-19T02:20:01.081285822Z}
     {id stacks.tls-wire-host-netns, kind @complete, author "brendan@necessary.nu", at 2026-12-19T10:09:48.45420256Z}
     {id ci.macos-vsock-relay-flake, kind @complete, author "brendan@necessary.nu", at 2026-12-21T14:58:48.652924388Z}
-    {id macos-linux.vsock-handoff-race, kind @doing, author "brendan@necessary.nu", at 2026-12-21T15:15:56.452749195Z}
+    {id macos-linux.vsock-handoff-race, kind @complete, author "brendan@necessary.nu", at 2026-12-21T15:29:12.023122354Z}
 )
 
 impl_evidence (
