@@ -5604,6 +5604,13 @@ children (
                         kind @note
                         text "Second failure, CI run 50431877086 (commit 454e152, a plan-only change): same test, now at the bridge step (port 1024). The TCP bridge server's read_exact of 6 bytes got EOF (src/apple/linux.rs:1501), and so did the guest's read_exact of the reply (1591); the agent step passed that time. So 2 of the last 6 runs failed, at different steps. Ruled out: the relay revokes only on join or drop, which the test reaches only after the bridge step; the crate has no raw closes; recv_vsock_event takes exactly the 4-byte message with its descriptor; the test's scratch directory is unique to it. What fits both is the relayed guest-side descriptor going dead after the handoff, so its copy ends, the relay shuts the upstream for writing, the upstream sees EOF, and the guest sees EOF in turn. Hypotheses for a Mac to test: XNU discarding an in-flight SCM_RIGHTS descriptor once the sender has closed its own copy (the test, like Crabapple by design, drops it right after sendmsg), or interference from the parallel tests' sockets. Try looping the test alone (cargo test -p arsonist --lib apple_linux_runtime -- --test-threads=1) against the full suite, and keeping child_agent open until the reply arrives. If dropping right after sendmsg is the cause, production Crabapple has the same exposure."
                     }
+
+                    {
+                        at 2026-12-21T12:46:44.429752303Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Third failure, CI run 50802565805 (commit 7b36356, a change to the Garage stack files and their test only): it failed at the bridge step again, the same lines as the second failure. The TCP bridge server's read_exact of 6 bytes got EOF (src/apple/linux.rs:1501), and so did the guest's read_exact of the reply (1591). 415 other tests passed. The failed job was rerun."
+                    }
                 )
             }
         )
