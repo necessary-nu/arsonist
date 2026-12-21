@@ -36,7 +36,7 @@ consequences {
         "crates/garage-setup is a workspace of its own with its own CI and nplan checks. CI pushes its image to ghcr.io/necessary-nu/arsonist-garage-setup from main, and releases carry its static binary for hosts' node-key."
         "One setup file, the same on every host, states the cluster's nodes, the keys and the buckets with each key's rights. On the buckets it names it is the whole truth: other keys lose their rights there."
         "Only the setup job and Garage hold the admin token, and no network carries the admin port."
-        "Once the Garage stacks ship, cicada drops its own Garage stacks and setup and reaches S3 under a neutral name."
+        "Once the Garage stacks ship, cicada drops its own Garage stacks and setup and reaches S3 under a neutral name: the name `s3` on the network `s3`, which Brendan approved for cicada on 2026-12-19. Both stacks serve S3 there alone, so another S3 store's stack can take Garage's place without its clients changing, and a cluster's RPC alone stays on the network `garage`."
     )
     deferred (
         "Changing a running cluster's layout (garage.layout)."

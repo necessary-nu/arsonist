@@ -50,7 +50,7 @@ hex() { od -An -tx1 -N"$1" /dev/urandom | tr -d ' \n'; }
 # == the image
 # [spec:ars:def:garage.setup/test]
 # [spec:ars:req:garage.setup.image/test]
-# [spec:ars:req:garage.stacks/test]
+# [spec:ars:req:garage.stacks+1/test]
 docker build -q -t "$IMAGE" "$root/crates/garage-setup" >/dev/null
 check "the image runs as 65532:65532" \
 	test "$(docker image inspect -f '{{.Config.User}}' "$IMAGE")" = 65532:65532
@@ -241,8 +241,8 @@ fi
 # [spec:ars:req:garage.setup.single/test]
 make_node_dir "$work/single" "$(hex 32)" garage.toml
 { write_keys "$work/single"; } >"$work/single/setup/setup.toml"
-# Named garage, as the network's names table names a single node, which
-# its configuration advertises.
+# Named garage, as its member on the network s3 is. Its configuration
+# keeps RPC on loopback, so nothing here depends on the name.
 start_garage garage "$work/single" --single-node
 sip=$(ip_of "$NET-garage")
 wait_admin "$sip" "$(cat "$work/single/admin-token")" || fail "the single node's admin API answers"

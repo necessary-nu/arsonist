@@ -15,8 +15,9 @@ struct Facts {
     units: Vec<(String, UnitKind)>,
     images: Vec<String>,
     garage_command: Vec<String>,
-    /// The member name, the ports it serves and its links.
-    member: Option<(String, Vec<String>, Links)>,
+    /// Garage's networks, by name: its member name on each, the ports it
+    /// serves there and its links.
+    members: Vec<(String, String, Vec<String>, Links)>,
     publishes: usize,
     ready_tcp: Option<u16>,
     setup_command: Vec<String>,
@@ -29,6 +30,7 @@ struct Facts {
     node_key_guest: Option<String>,
     replication: Option<i64>,
     consistency: Option<String>,
+    rpc_bind_addr: Option<String>,
     rpc_public_addr: Option<String>,
     rpc_public_addr_subnet: Option<String>,
 }
@@ -53,14 +55,20 @@ fn facts(file: &str) -> Result<Facts, String> {
         .and_then(|text| text.parse().map_err(|e: toml::de::Error| e.to_string()))?;
     let text = |key: &str| config.get(key).and_then(|v| v.as_str()).map(String::from);
     let ports = |ports: &[super::port::PortProto]| ports.iter().map(|p| p.to_string()).collect();
-    let member = garage.networks.get("garage").map(|m| {
-        let links = m
-            .links
-            .iter()
-            .map(|(target, p)| (target.to_string(), ports(p)))
-            .collect();
-        (m.member("object-store").to_string(), ports(&m.serve), links)
-    });
+    let mut members: Vec<_> = garage
+        .networks
+        .iter()
+        .map(|(network, m)| {
+            let links = m
+                .links
+                .iter()
+                .map(|(target, p)| (target.to_string(), ports(p)))
+                .collect();
+            let member = m.member("object-store").to_string();
+            (network.clone(), member, ports(&m.serve), links)
+        })
+        .collect();
+    members.sort();
     let token_holders = stack
         .units()
         .flat_map(|(name, _, unit)| {
@@ -83,7 +91,7 @@ fn facts(file: &str) -> Result<Facts, String> {
             .collect(),
         images: stack.units().map(|(_, _, u)| u.image.clone()).collect(),
         garage_command: garage.command.clone().unwrap_or_default(),
-        member,
+        members,
         publishes: stack.units().map(|(_, _, u)| u.publish().len()).sum(),
         ready_tcp: garage.ready.as_ref().and_then(|r| r.tcp),
         setup_command: setup.command.clone().unwrap_or_default(),
@@ -105,6 +113,7 @@ fn facts(file: &str) -> Result<Facts, String> {
             .get("replication_factor")
             .and_then(|v| v.as_integer()),
         consistency: text("consistency_mode"),
+        rpc_bind_addr: text("rpc_bind_addr"),
         rpc_public_addr: text("rpc_public_addr"),
         rpc_public_addr_subnet: text("rpc_public_addr_subnet"),
     })
@@ -115,14 +124,15 @@ fn holds(holds: bool, what: impl std::fmt::Display) -> Result<(), String> {
     if holds { Ok(()) } else { Err(what.to_string()) }
 }
 
-/// Both stacks run Garage as `object-store` on the network `garage` with no
-/// published port, and `setup` after it with a link to its admin port
-/// alone; only those two hold the admin token, and no network serves the
-/// admin port. The single node lays itself out with replication factor 1;
-/// a cluster node runs with factor 3 in consistent mode, advertises no RPC
-/// address, links to the three nodes' names and keeps a host secret as its
-/// node key.
-// [spec:ars:req:garage.stacks/test]
+/// Both stacks run Garage as `object-store` with no published port, serving
+/// S3 on the network `s3` alone, and `setup` after it with a link to its
+/// admin port alone; only those two hold the admin token, and no network
+/// serves the admin port. The single node lays itself out with replication
+/// factor 1, joins no other network and keeps its RPC on loopback; a
+/// cluster node runs with factor 3 in consistent mode, serves RPC on the
+/// network `garage` alone, advertises no RPC address, links to the three
+/// nodes' names and keeps a host secret as its node key.
+// [spec:ars:req:garage.stacks+1/test]
 #[test]
 fn the_shipped_garage_stacks_keep_admin_to_setup() -> Result<(), String> {
     struct Shipped {
@@ -142,7 +152,7 @@ fn the_shipped_garage_stacks_keep_admin_to_setup() -> Result<(), String> {
                 units,
                 images,
                 garage_command,
-                member,
+                members,
                 publishes,
                 ready_tcp,
                 setup_command,
@@ -154,6 +164,7 @@ fn the_shipped_garage_stacks_keep_admin_to_setup() -> Result<(), String> {
                 node_key_guest,
                 replication,
                 consistency,
+                rpc_bind_addr,
                 rpc_public_addr,
                 rpc_public_addr_subnet,
             } = facts;
@@ -179,17 +190,20 @@ fn the_shipped_garage_stacks_keep_admin_to_setup() -> Result<(), String> {
                 garage_command == server,
                 format!("{label}: {garage_command:?}"),
             )?;
-            let serve = vec!["3900/tcp".to_string(), "3901/tcp".to_string()];
-            let links: Links = if alone {
-                Vec::new()
-            } else {
-                (1..=3)
-                    .map(|n| (format!("garage-{n}"), vec!["3901/tcp".to_string()]))
-                    .collect()
+            let member = |network: &str, port: &str, links: Links| {
+                let serve = vec![port.to_string()];
+                (network.to_string(), "garage".to_string(), serve, links)
             };
+            let mut expected = vec![member("s3", "3900/tcp", Vec::new())];
+            if !alone {
+                let peers = (1..=3)
+                    .map(|n| (format!("garage-{n}"), vec!["3901/tcp".to_string()]))
+                    .collect();
+                expected.insert(0, member("garage", "3901/tcp", peers));
+            }
             holds(
-                member == Some(("garage".to_string(), serve, links)),
-                format!("{label}: membership {member:?}"),
+                members == expected,
+                format!("{label}: memberships {members:?}"),
             )?;
             holds(
                 publishes == 0 && ready_tcp == Some(3900),
@@ -221,7 +235,11 @@ fn the_shipped_garage_stacks_keep_admin_to_setup() -> Result<(), String> {
                 ),
             )?;
             let laid_out = if alone {
-                node_key_guest.is_none() && replication == Some(1) && consistency.is_none()
+                node_key_guest.is_none()
+                    && replication == Some(1)
+                    && consistency.is_none()
+                    && rpc_bind_addr.as_deref() == Some("127.0.0.1:3901")
+                    && rpc_public_addr.as_deref() == Some("127.0.0.1:3901")
             } else {
                 node_key_guest.as_deref() == Some("/var/lib/garage/meta/node_key")
                     && replication == Some(3)
@@ -233,7 +251,8 @@ fn the_shipped_garage_stacks_keep_admin_to_setup() -> Result<(), String> {
                 laid_out,
                 format!(
                     "{label}: node key {node_key_guest:?}, factor {replication:?}, {consistency:?}, \
-                     advertises {rpc_public_addr:?} / {rpc_public_addr_subnet:?}"
+                     binds {rpc_bind_addr:?}, advertises {rpc_public_addr:?} / \
+                     {rpc_public_addr_subnet:?}"
                 ),
             )?;
         }

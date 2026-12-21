@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-19T14:17:25.387233448Z
+last_sync_at 2026-12-21T12:39:07.999811808Z
 
 rule_versions (
     {id ars:def:garage.setup, version 0}
@@ -77,7 +77,7 @@ rule_versions (
     {id ars:req:garage.setup.keys, version 0}
     {id ars:req:garage.setup.node-key, version 0}
     {id ars:req:garage.setup.single, version 0}
-    {id ars:req:garage.stacks, version 0}
+    {id ars:req:garage.stacks, version 1}
     {id ars:req:host.config, version 1}
     {id ars:req:host.config.capacity, version 0}
     {id ars:req:host.config.uid-accounts, version 0}
@@ -338,6 +338,7 @@ derived_priorities (
     {id egress-reach.stack-units, priority 0, derived_at 2026-12-17T10:33:41.208873307Z}
     {id garage.layout, priority 1, derived_at 2026-12-19T10:29:10.910677494Z}
     {id garage.replacement, priority 1, derived_at 2026-12-19T10:29:10.910677494Z}
+    {id garage.s3-network, priority 2, derived_at 2026-12-21T12:39:07.999811808Z}
     {id garage.setup, priority 0, derived_at 2026-12-19T14:05:03.22096775Z}
     {id garage.stack, priority 0, derived_at 2026-12-19T10:29:10.910677494Z}
     {id garage.stack-boot, priority 2, derived_at 2026-12-19T14:17:25.387233448Z}
@@ -903,6 +904,7 @@ impl_evidence (
     ), rule_versions_seen (
         {id ars:req:stack.network.reach, version 0}
     )}
+    {id garage.s3-network}
     {id garage.setup, covered_rules (
         ars:def:garage.setup
         ars:req:garage.setup.cluster
@@ -936,7 +938,7 @@ impl_evidence (
     ), covered_claims (
         {impl_name main, rule ars:req:garage.stacks}
     ), rule_versions_seen (
-        {id ars:req:garage.stacks, version 0}
+        {id ars:req:garage.stacks, version 1}
     )}
     {id guest-init.binary, covered_rules (
         ars:req:runtime.boot.init-scope

@@ -1,15 +1,15 @@
 # Garage, an S3 object store, as a single node in an arsonist stack
-# ([spec:ars:req:garage.stacks], [dec:ars:garage]): Garage, booted from an
+# ([spec:ars:req:garage.stacks+1], [dec:ars:garage]): Garage, booted from an
 # image pinned by digest, and setup, a job that makes the keys and buckets
 # the setup file names. Garage publishes no port: it is member `garage` of
-# the network `garage`, serving its S3 API on 3900/tcp to the members that
-# link to it, on this host or another, and its RPC on 3901/tcp, which no
-# member links to while it runs alone. Its admin API, on 3903/tcp, is on no
-# network: only setup reaches it, over a link of this stack.
+# the network `s3`, serving its S3 API on 3900/tcp to the members that link
+# to it, on this host or another. Its RPC, on 3901/tcp, stays inside its VM,
+# since a single node has no peers, and its admin API, on 3903/tcp, is on
+# no network: only setup reaches it, over a link of this stack.
 #
-# Clients name Garage `garage`, the name the host configuration's
-# `[networks.garage] names` maps to its member `garage.<host>`, and so does
-# garage.toml, so no file names the host it runs on. Its unit is
+# Clients name the store `s3`, the name the host configuration's
+# `[networks.s3] names` maps to Garage's member `garage.<host>`, so no file
+# names the host it runs on, nor that the store is Garage. Its unit is
 # `object-store`, as a unit of a stack on the network may not be named like
 # one of the network's names.
 #
@@ -28,11 +28,11 @@
 #   sudo arsonist stack up -f /etc/garage/garage.stack.toml --wait
 #
 # The host grants exactly what this file asks for in
-# /etc/arsonist/config.toml, beside the `[networks.garage]` whose `names`
-# map `garage` to its member:
+# /etc/arsonist/config.toml, beside the `[networks.s3]` whose `names` map
+# `s3` to Garage's member:
 #
 #   [stacks.grants.garage]
-#   networks = ["garage"]
+#   networks = ["s3"]
 #   paths = ["/etc/garage"]
 #   vcpus = 3
 #   memory = "2304M"
@@ -57,7 +57,7 @@ volumes = [
   { name = "garage-meta", guest = "/var/lib/garage/meta", size = "4G" },
   { name = "garage-data", guest = "/var/lib/garage/data", size = "100G" },
 ]
-networks.garage = { name = "garage", serve = ["3900/tcp", "3901/tcp"] }
+networks.s3 = { name = "garage", serve = ["3900/tcp"] }
 ready = { tcp = 3900 }
 
 # Makes, at every boot, the keys and buckets the setup file names, with

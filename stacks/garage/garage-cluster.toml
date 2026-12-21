@@ -1,5 +1,5 @@
 # Garage's configuration for a cluster's stack, garage-cluster.stack.toml
-# ([spec:ars:req:garage.stacks]), the same file on every node: three nodes
+# ([spec:ars:req:garage.stacks+1]), the same file on every node: three nodes
 # in three zones, each object kept in all three, so that reads and writes,
 # which each need two of the three, go on with any one zone down. Garage
 # has no way to change a running cluster's replication factor, so a

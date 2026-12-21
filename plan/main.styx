@@ -6018,13 +6018,31 @@ children (
                 id garage.stack-boot
                 title "Boot the shipped Garage stacks under arsonist as root, single node and three-host cluster"
                 kind @test
-                deps (garage.stack)
+                deps (garage.stack garage.s3-network)
                 log (
                     {
                         at 2026-12-19T14:17:01.883557555Z
                         author "brendan@necessary.nu"
                         kind @note
                         text "What garage.stack's own checks do not cover: Firecracker booting stacks/garage's files unchanged under arsonist, with the setup job reaching object-store over its link, and the cluster across three hosts on the network `garage`. cicada's root proofs already do exactly this for its own copies (garage_cluster on three simulated hosts, backup_key on one). Once cicada's garage-out points them at stacks/garage, a passing run of both on a named arsonist commit is this proof: record it here with the run's numbers and complete the node. Root runs need Brendan's go-ahead and a slot coordinated with cicada."
+                    }
+                )
+            }
+
+            {
+                id garage.s3-network
+                title "Serve the shipped Garage stacks' S3 on the store-neutral network s3"
+                kind @feat
+                implements {
+                    rust ([spec:ars:req:garage.stacks])
+                }
+                deps (garage.stack)
+                log (
+                    {
+                        at 2026-12-21T12:34:51.479572845Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
                     }
                 )
             }

@@ -1,11 +1,11 @@
 # Garage's configuration for the single-node stack, garage.stack.toml
-# ([spec:ars:req:garage.stacks]). Garage lays the node out itself
+# ([spec:ars:req:garage.stacks+1]). Garage lays the node out itself
 # (`server --single-node`), and the stack's setup job makes the keys and
 # buckets.
 #
-# Garage resolves rpc_public_addr when it starts: `garage`, the network
-# `garage`'s name for this node's member, which its VM maps to its network
-# address. No peer ever calls it.
+# A single node has no peers, so its RPC binds to loopback alone and
+# advertises that address: no network carries 3901/tcp, and the stack
+# joins no network but `s3`.
 #
 # The RPC secret and the admin token are files the stack delivers, mode
 # 0400; Garage refuses to start on group- or world-readable ones. The admin
@@ -15,8 +15,8 @@ metadata_dir = "/var/lib/garage/meta"
 data_dir = "/var/lib/garage/data"
 db_engine = "sqlite"
 replication_factor = 1
-rpc_bind_addr = "[::]:3901"
-rpc_public_addr = "garage:3901"
+rpc_bind_addr = "127.0.0.1:3901"
+rpc_public_addr = "127.0.0.1:3901"
 rpc_secret_file = "/run/secrets/garage-rpc-secret"
 
 [s3_api]

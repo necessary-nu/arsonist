@@ -116,19 +116,26 @@ directory such as `/etc/garage`, and puts its own beside them:
 ```
 
 The host grants the stack that one directory. In both stacks Garage is
-the service `object-store`, member `garage` of the network `garage`,
-serving S3 on 3900/tcp and RPC on 3901/tcp, with nothing published. The
-job `setup` runs from the setup image once Garage serves S3. It receives
+the service `object-store`, with nothing published, and member `garage` of
+the network `s3`, serving S3 on 3900/tcp alone. Clients join `s3` and name
+the store `s3`, which the host's `[networks.s3] names` maps to Garage's
+member. Neither the name nor the network says the store is Garage, so
+another S3 store's stack can take its place on `s3` and its clients change
+nothing. The job `setup` runs from the setup image once Garage serves S3. It receives
 the admin token and the `garage-setup` directory as UID 65532, and reaches
 Garage's admin port over a link inside the stack, since no network serves
 that port. The directory's entries keep their host modes, so a key's
 secret file stays private to the job.
 
 A single node runs `garage server --single-node` with replication
-factor 1 and advertises `garage:3901`, the network's name for it. A
-cluster node runs with replication factor 3 in consistent mode and links
-to 3901/tcp of `garage-1`, `garage-2` and `garage-3`, one of which is
-itself ([spec:ars:req:network.self-link]). It advertises no RPC address.
+factor 1. It has no peers, so its RPC binds to loopback and it joins no
+network but `s3`. A cluster node runs with replication factor 3 in
+consistent mode. It is also member `garage` of the network `garage`,
+serving RPC on 3901/tcp, and links to 3901/tcp of `garage-1`, `garage-2`
+and `garage-3`, one of which is itself
+([spec:ars:req:network.self-link]). Until arsonist spreads one name over
+several members (`networks.balanced-names`), `s3` names one of the three
+nodes. It advertises no RPC address.
 Garage's autodetection would advertise the VM's stack address, which no
 other host reaches, so `rpc_public_addr_subnet` names a subnet no
 interface carries. Peers then call the node back at the source address of

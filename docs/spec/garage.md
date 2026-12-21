@@ -137,21 +137,24 @@ has no way to change a running cluster's replication factor. Either file
 is complete as it ships and names nothing of a deployment. A deployment
 copies it unchanged beside its own secrets and setup file.
 
-> [spec:ars:req:garage.stacks]
+> [spec:ars:req:garage.stacks+1]
 > `stacks/garage` MUST ship `garage.stack.toml`, a single node, and
 > `garage-cluster.stack.toml`, one node of a cluster of three in three
 > zones, each with Garage's configuration for it. Every unit's image MUST
 > be pinned by digest. In each stack:
-> - Garage is the service `object-store`: member `garage` of the network
->   `garage`, serving 3900/tcp and 3901/tcp, with no published port;
+> - Garage is the service `object-store`, with no published port: member
+>   `garage` of the network `s3`, serving 3900/tcp alone there, and no
+>   other network serves 3900/tcp;
 > - the job `setup` runs `garage-setup setup` once `object-store` is ready,
 >   links to `object-store`'s 3903/tcp alone, and joins no network;
 > - `object-store` and `setup` alone receive the admin token, and no
 >   network serves 3903/tcp.
 >
 > The single node MUST run `garage server --single-node` with
-> replication factor 1. A cluster node MUST run with replication factor 3
-> in consistent mode, MUST advertise no RPC address, MUST link to 3901/tcp
-> of `garage-1`, `garage-2` and `garage-3` on the network `garage`, and
+> replication factor 1, MUST join no network but `s3`, and MUST bind its
+> RPC to loopback. A cluster node MUST run with replication factor 3 in
+> consistent mode, MUST advertise no RPC address, MUST be member `garage`
+> of the network `garage` serving 3901/tcp alone there, MUST link to
+> 3901/tcp of `garage-1`, `garage-2` and `garage-3` on that network, and
 > MUST have a host secret bound as its node key at Garage's
 > `metadata_dir/node_key`.
