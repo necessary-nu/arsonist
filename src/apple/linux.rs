@@ -1535,7 +1535,11 @@ mod tests {
             }
             let initrd_unlinked_on_start = !fake_initrd.exists();
 
-            // Stdio channel (port 1023).
+            // Stdio channel (port 1023). Each channel keeps the sender's copy
+            // of its descriptor until the relay has answered on it: macOS can
+            // hand the receiver a dead socket, one that reads EOF at once,
+            // when the sender closes its copy while the descriptor is in
+            // flight and the receiver is just reaching recvmsg.
             let (mut guest_stdio, child_stdio) = UnixStream::pair().unwrap();
             crabapple::send_vsock_fd(
                 child_ctrl.as_raw_fd(),
@@ -1543,7 +1547,6 @@ mod tests {
                 child_stdio.as_raw_fd(),
             )
             .unwrap();
-            drop(child_stdio);
             stdin_tx.send(StdinInput::Data(b"hello".to_vec())).unwrap();
             stdin_tx.send(StdinInput::Eof).unwrap();
             let stdin_frame = read_frame(&mut guest_stdio).unwrap().unwrap();
@@ -1562,6 +1565,7 @@ mod tests {
             while !relay.stdio_done() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(5));
             }
+            drop(child_stdio);
 
             // SSH agent channel (port 1022).
             let (mut guest_agent, child_agent) = UnixStream::pair().unwrap();
@@ -1571,10 +1575,10 @@ mod tests {
                 child_agent.as_raw_fd(),
             )
             .unwrap();
-            drop(child_agent);
             guest_agent.write_all(b"agent").unwrap();
             let mut ssh_agent_reply = [0u8; 5];
             guest_agent.read_exact(&mut ssh_agent_reply).unwrap();
+            drop(child_agent);
             drop(guest_agent);
 
             // Bridge channel (port 1024).
@@ -1585,10 +1589,10 @@ mod tests {
                 child_bridge.as_raw_fd(),
             )
             .unwrap();
-            drop(child_bridge);
             guest_bridge.write_all(b"bridge").unwrap();
             let mut bridge_reply = [0u8; 6];
             guest_bridge.read_exact(&mut bridge_reply).unwrap();
+            drop(child_bridge);
             drop(guest_bridge);
 
             // Graceful drain request -> port 1020.

@@ -5657,6 +5657,20 @@ children (
                         kind @note
                         text "Fourth failure, CI run 50815665883 (commit b1ed5b1, a Windows importer change that doesn't touch the Apple code). It failed at the bridge step again, on the same lines (src/apple/linux.rs:1501 and 1591), with 417 other tests passing. The failed job was rerun. That makes 4 failures in about 10 runs since 2026-12-19."
                     }
+
+                    {
+                        at 2026-12-21T14:53:15.251176159Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-21T14:56:16.500048315Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Found and fixed on mac-host (macOS 27.2, arm64). Run alone, the test failed 13 of 300 times on main, always at the bridge step, so the cause is not other tests running in parallel. With each relay copy logged, the failing runs had received the bridge's descriptor as fd 3, the number the test had just freed by closing its copy, and its first read returned Ok(0). Passing runs received it as fd 8, while the test's copy was still open. A minimal program on mac-host measured the race. The sender closes its copy right after sendmsg while the receiver is just reaching recvmsg: 53 of 20000 sockets arrived dead. With the receiver already blocked in recvmsg there were 0 of 20000, and 0 of 20000 when the sender held its copy. So macOS can deliver a dead socket when its last sending reference closes in flight. Fix: the test now keeps each child descriptor (stdio, agent, bridge) until the relay has answered on that channel. On mac-host it then failed 0 of 1000 times alone and 0 of 5 full-suite runs. Production Crabapple closes its copy the same way after sendmsg, as macos-linux.executor.vsock-fd requires, and is filed separately as macos-linux.vsock-handoff-race."
+                    }
                 )
             }
         )
@@ -5930,6 +5944,21 @@ children (
                     main ([spec:ars:req:macos-linux.stacks.supervisor])
                 }
                 deps (macos-linux.runtime macos-linux.stack-router)
+            }
+
+            {
+                id macos-linux.vsock-handoff-race
+                title "Keep Crabapple's copy of a vsock descriptor until Arsonist has received it"
+                kind @fix
+                deps (ci.macos-vsock-relay-flake)
+                log (
+                    {
+                        at 2026-12-21T14:56:31.368070478Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Found by ci.macos-vsock-relay-flake on 2026-12-21. Under macos-linux.executor.vsock-fd, Crabapple releases each VZVirtioSocketConnection right after sendmsg (crates/crabapple/src/linux.rs, should_accept and start_host_connect), which closes its copy of the descriptor while it is still in flight. On macOS 27.2 (mac-host) a socket handed over SCM_RIGHTS arrives dead, reading EOF at once, about 1 time in 400 when the receiver reaches recvmsg as the sender closes. It never did when the receiver was already blocked in recvmsg. Arsonist's relay thread is usually blocked there, but not while it handles the previous event, for example connections arriving back to back at boot. A dead stdio, agent or bridge connection would then end as soon as the guest opens it. The fix needs Brendan's decision, because the rule requires the immediate release so that Arsonist's close gives the guest prompt EOF. Options: (a) Crabapple keeps a dup of each descriptor and closes it about a second after sendmsg on its run loop, which pumps every 10 ms, so EOF can arrive up to a second late; (b) Arsonist acknowledges each received descriptor on the control socket and Crabapple closes on the ack, which changes the protocol, so an old Crabapple must not read an ack as a connect request; (c) leave it as is. (a) needs only a rule bump and no protocol change."
+                    }
+                )
             }
         )
     }

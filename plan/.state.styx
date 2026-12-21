@@ -375,6 +375,7 @@ derived_priorities (
     {id macos-linux.spec, priority 1, derived_at 2026-12-18T22:23:38.378001Z}
     {id macos-linux.stack-router, priority 3, derived_at 2026-12-18T22:23:38.378001Z}
     {id macos-linux.stacks, priority 5, derived_at 2026-12-18T22:23:38.378001Z}
+    {id macos-linux.vsock-handoff-race, priority 1, derived_at 2026-12-21T14:56:58.106989705Z}
     {id macos-linux.vsock-probe, priority 0, derived_at 2026-12-18T22:23:38.378001Z}
     {id networks.acceptance, priority 6, derived_at 2026-12-10T16:45:04.082126956Z}
     {id networks.balanced-names, priority 1, derived_at 2026-12-19T10:29:10.910677494Z}
@@ -613,6 +614,7 @@ assertions (
     {id ci.macos-linux-builds, kind @complete, author "brendan@necessary.nu", at 2026-12-19T01:13:46.495781345Z}
     {id ci.stale-rule-sites, kind @complete, author "brendan@necessary.nu", at 2026-12-19T02:20:01.081285822Z}
     {id stacks.tls-wire-host-netns, kind @complete, author "brendan@necessary.nu", at 2026-12-19T10:09:48.45420256Z}
+    {id ci.macos-vsock-relay-flake, kind @doing, author "brendan@necessary.nu", at 2026-12-21T14:53:15.251176159Z}
 )
 
 impl_evidence (
