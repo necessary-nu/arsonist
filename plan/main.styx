@@ -5395,6 +5395,7 @@ children (
                 title "Refuse a connection to a balanced name with no live member by a TCP reset, not a rate-limited ICMP error"
                 kind @fix
                 deps (networks.balanced-names)
+                sealed true
                 log (
                     {
                         at 2026-12-22T08:36:30.492561074Z
@@ -5408,6 +5409,13 @@ children (
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-22T08:43:43.456584638Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }
