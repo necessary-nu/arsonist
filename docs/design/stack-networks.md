@@ -309,10 +309,10 @@ writes it, whole, whenever that changes:
 - in prerouting, a new connection to the address goes to a live member on
   this host if there is one, and otherwise to one of the other live ones
   at random. conntrack keeps the connection there afterwards;
-- in forward, before the stack table's rules, a packet still addressed to
-  the balanced name found no live member and is answered with ICMP host
-  unreachable, and a segment of a connection to a member that has gone is
-  answered with a reset.
+- in forward, before the stack table's rules, a new connection still
+  addressed to the balanced name found no live member and is refused with a
+  reset, and a segment of a connection to a member that has gone is answered
+  with one too.
 
 It is a table of its own because of the stacks lock. A booting unit holds
 that lock from its last checks until its tap is up, and the prune that ends
@@ -324,11 +324,17 @@ The balance table needs no lock, because it has one writer.
 The client's address is not changed, so the member sees who connected, and
 its host checks `serve` as for any other link.
 
-The kernel sends one address at most about five ICMP errors at once and
-then one a second. While no member is live, a client that opens several
-connections at once, or retries without a pause, therefore gets no answer
-to most of them, and they end by its own connect timeout: on the trial
-below, where nine retried at once, 11 of 13 waited out the client's 3 s.
+While no member is live, a client's connect fails at once with
+ECONNREFUSED. The first version answered with ICMP host unreachable, which
+the kernel sends one address at most about five times at once and then once
+a second. A client that opened several connections at once, or retried
+without a pause, got no answer to most of them: on the trial below, where
+nine retried at once, 11 of 13 waited out the client's 3 s. Resets have no
+such limit.
+
+Only new connections are refused. conntrack leaves a segment that falls
+outside its connection's window as it came, addressed to the name, and a
+reset that answered it would end a connection to a live member.
 
 ### Who is live
 
@@ -403,7 +409,7 @@ others at once.
 `scripts/mesh-balance-netns-test.py` runs three real meshes with the real
 stack firewall in network namespaces, on Linux 6.12, with a garage on each
 and a client on the first. It stands in for the supervisors, and holds
-every host's stacks lock throughout. Six runs passed all 30 checks:
+every host's stacks lock throughout. Six runs passed all 33 checks:
 
 | What happens | Until the client's new connections follow | Until its open ones are reset |
 |---|---|---|
@@ -411,14 +417,17 @@ every host's stacks lock throughout. Six runs passed all 30 checks:
 | Its VM ends | | 0.10 to 0.20 s |
 | A member on another host fails its check | 0.08 to 0.20 s | not reset |
 | A member's host vanishes, from when the mesh loses it | under 0.1 s | 0.98 to 1.1 s |
-| The client's own mesh stops | host unreachable at once | 0.98 to 1.1 s |
+| The client's own mesh stops | refused at once | 0.98 to 1.1 s |
 
 The mesh takes 6 to 7 s to lose a host that vanishes without a word. The
-client whose connections were reset was only waiting to receive.
+client whose connections were reset was only waiting to receive. With no
+live member, 50 connections opened at once were all refused within 10 ms,
+where 42 to 45 of them had hung when the answer was ICMP.
 
-cicada's trial then ran it on 2026-12-22: Garage in VMs on three hosts, 27
-to 47 ms apart over a tailnet, carried by iroh. A client VM opened ten
-connections a second and held eight that only waited to receive:
+cicada's trial ran the first version, 5a64848, on 2026-12-22: Garage in VMs
+on three hosts, 27 to 47 ms apart over a tailnet, carried by iroh. A client
+VM opened ten connections a second and held eight that only waited to
+receive:
 
 | What happened | Outcome |
 |---|---|
@@ -426,8 +435,8 @@ connections a second and held eight that only waited to receive:
 | The client's host cut off from one other host | the mesh lost it after 6.2 s; new connections were answered within 0.2 s of that, and the open ones reset after 1.0 s; those to the third host went on |
 | The client's host cut off from both, its own Garage stopped | the open ones reset 1.0 s after the mesh lost their host; new ones answered again 1.7 s after the cut ended |
 
-Not tried: pairs that kernel WireGuard carries, and a member that fails its
-check in a VM.
+Not tried: pairs that kernel WireGuard carries, a member that fails its
+check in a VM, and refusing a VM's connection with a reset.
 
 ### Moving a deployment to it
 

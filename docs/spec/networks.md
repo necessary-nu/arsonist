@@ -148,14 +148,15 @@ network.self-link are about names that map to one member. The
 > refuse any other. It MUST let the unit open those ports at the name's
 > address alone, not at the address of a member the name lists.
 
-> [spec:ars:req:network.balanced.choice]
+> [spec:ars:req:network.balanced.choice+1]
 > The host MUST send each new connection a unit opens to a balanced name's
 > address, on a port its link allows, to one live member the name lists,
 > from the unit's own network address, and keep it on that member. It MUST
 > prefer live members on the same host to those on others, choose at random
 > among several, and never choose the unit itself. When there is no member
-> to choose, it MUST answer with ICMP host unreachable, at once but for the
-> kernel's limit on how often it sends one address ICMP errors.
+> to choose, it MUST refuse the connection at once with a TCP reset, however
+> many the unit opens at a time. Refusing new connections MUST NOT end one
+> that is already open.
 
 > [spec:ars:def:network.balanced.live-member]
 > A member is live on a host while all of these hold:

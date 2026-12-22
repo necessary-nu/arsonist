@@ -21,6 +21,7 @@ nft, as an ordinary user.
 
 import argparse
 import collections
+import concurrent.futures
 import ctypes
 import errno
 import fcntl
@@ -29,6 +30,7 @@ import os
 import pathlib
 import re
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -253,6 +255,54 @@ def dial(ns, address, port=PORT, timeout=3.0):
     return within(ns, connect)
 
 
+def refused(ns, address, count=1):
+    """Whether COUNT connections opened at once were all refused at once,
+    and what became of them."""
+    with concurrent.futures.ThreadPoolExecutor(count) as pool:
+        dialled = list(pool.map(lambda _: dial(ns, address), range(count)))
+    for sock, _, _ in dialled:
+        if sock:
+            sock.close()
+    outcomes = collections.Counter(outcome for _, outcome, _ in dialled)
+    if outcomes != {"ECONNREFUSED": count}:
+        return False, dict(outcomes)
+    slowest = max(took for _, _, took in dialled)
+    return slowest < 0.5, f"{slowest:.3f} s"
+
+
+def checksum(data):
+    total = sum(struct.unpack(f"!{len(data) // 2}H", data))
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return ~total & 0xFFFF
+
+
+def send_outside_window(ns, sock):
+    """One segment of SOCK's connection far outside its window, from its own
+    end. conntrack calls it invalid and leaves it addressed to the name. A
+    reset that answered it would fit the connection and end it."""
+    repair, repair_queue, queue_seq = 19, 20, 21
+    sock.setsockopt(socket.IPPROTO_TCP, repair, 1)
+    ends = []
+    for queue in (2, 1):  # What it sends next, and what it expects next.
+        sock.setsockopt(socket.IPPROTO_TCP, repair_queue, queue)
+        ends.append(sock.getsockopt(socket.IPPROTO_TCP, queue_seq) & 0xFFFFFFFF)
+    sock.setsockopt(socket.IPPROTO_TCP, repair, -1)
+    (source, sport), (name, dport) = sock.getsockname(), sock.getpeername()
+    addresses = socket.inet_aton(source) + socket.inet_aton(name)
+    far = (ends[0] + (1 << 30)) & 0xFFFFFFFF
+    tcp = struct.pack("!HHIIBBHHH", sport, dport, far, ends[1], 5 << 4, 0x10, 1024, 0, 0)
+    pseudo = addresses + struct.pack("!HH", socket.IPPROTO_TCP, len(tcp))
+    tcp = tcp[:16] + struct.pack("!H", checksum(pseudo + tcp)) + tcp[18:]
+    ip = struct.pack("!BBHHHBBH", 0x45, 0, 20 + len(tcp), 0, 0, 64, socket.IPPROTO_TCP, 0)
+
+    def send():
+        with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW) as raw:
+            raw.sendto(ip + addresses + tcp, (name, 0))
+
+    within(ns, send)
+
+
 def spread(ns, address, count):
     """Which garages COUNT new connections reached."""
     reached = collections.Counter()
@@ -368,8 +418,8 @@ def test(work, binary, mtu):
     s3 = one.name()
     rule = "network.balanced.address"
     check(rule, "each host gives s3 an address of its own block", [h.name() for h in hosts.values()] == ["10.78.0.14", "10.78.0.30", "10.78.0.46"])
-    sock, error, took = dial("client1", s3)
-    check("network.balanced.choice", "host unreachable at once with no mesh yet", error == "EHOSTUNREACH" and took < 0.5, f"{error} {took:.3f} s")
+    check("network.balanced.choice", "a connection is refused at once with no mesh yet", *refused("client1", s3))
+    check("network.balanced.choice", "and so are fifty at once", *refused("client1", s3, 50))
 
     for host in hosts.values():
         host.start()
@@ -386,12 +436,12 @@ def test(work, binary, mtu):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     rule = "network.balanced.live"
-    sock, error, took = dial("client1", s3)
-    check(rule, "no member is live before one says so", error == "EHOSTUNREACH" and took < 0.5, f"{error} {took:.3f} s")
+    check(rule, "no member is live before one says so", *refused("client1", s3))
+    check("network.balanced.choice", "fifty at once are refused at once", *refused("client1", s3, 50))
     for n in (2, 3):
         garages[n].boot("starting")
     time.sleep(0.5)
-    check(rule, "nor while its unit is starting", dial("client1", s3)[1] == "EHOSTUNREACH")
+    check(rule, "nor while its unit is starting", *refused("client1", s3))
     garages[2].write("live")
     took = changes("client1", s3, {2})
     check("network.balanced.failover", "a member of another host becomes live", took < LIMIT, f"{took} s")
@@ -413,10 +463,13 @@ def test(work, binary, mtu):
     rule = "network.balanced.link"
     for what, address, port in (("another port of the name", s3, 3901), ("a member's own address", GARAGE[2], PORT)):
         _, error, took = dial("client1", address, port, timeout=1)
-        check(rule, f"{what} stays closed", error in ("TimeoutError", "EHOSTUNREACH"), error)
+        check(rule, f"{what} stays closed", error == "TimeoutError", error)
 
     # A planned stop of the member on this host.
     busy, idle = hold("client1", s3, 1), hold("client1", s3, 1)
+    send_outside_window("client1", busy)
+    time.sleep(0.2)
+    check("network.balanced.choice", "a segment outside its window ends no connection", echoes(busy) is True, echoes(busy))
     garages[1].write("stopping")
     took = changes("client1", s3, {2, 3})
     check("network.balanced.live", "a stopping member gets no new connection", took < 1.0, f"{took} s, and its supervisor waits 1 s")
@@ -485,8 +538,7 @@ def test(work, binary, mtu):
     check("network.balanced.lost", "a client is reset when its own mesh stops", outcome == "ECONNRESET" and took < LIMIT, f"{outcome} {took} s")
     code = one.mesh.wait(10)
     check("network.balanced.failover", "the mesh ends in order", code == 0, f"exit {code} after {time.monotonic() - since:.2f} s")
-    sock, error, took = dial("client1", s3)
-    check("network.balanced.choice", "then no member is left", error == "EHOSTUNREACH" and took < 0.5, f"{error} {took:.3f} s")
+    check("network.balanced.choice", "then no member is left", *refused("client1", s3))
     for lock in locks:
         lock.close()
     if results["FAIL"]:

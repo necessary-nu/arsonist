@@ -247,7 +247,7 @@ fn a_lost_host_has_a_second_of_grace() -> Result<()> {
     check(follow())
 }
 
-// [spec:ars:req:network.balanced.choice/test]
+// [spec:ars:req:network.balanced.choice+1/test]
 // [spec:ars:req:network.balanced.lost/test]
 #[test]
 fn the_table_sends_connections_to_live_members() -> Result<()> {
@@ -282,8 +282,7 @@ fn the_table_sends_connections_to_live_members() -> Result<()> {
             no_names,
         }: Tables,
     ) -> Result<()> {
-        let answer =
-            r#"iifname "arsvc*" ip daddr { 10.77.0.14 } reject with icmp type host-unreachable"#;
+        let answer = r#"iifname "arsvc*" ip daddr { 10.77.0.14 } meta l4proto tcp ct state new reject with tcp reset"#;
         let choose = chain(&all_live, "choose");
         ensure!(
             choose
@@ -309,7 +308,7 @@ fn the_table_sends_connections_to_live_members() -> Result<()> {
                 .iter()
                 .all(|rule| rule.ends_with("dnat to 10.77.0.17"))
         );
-        // Left for the chain `gone` to answer.
+        // Left for the chain `gone` to refuse.
         let choose = chain(&none, "choose");
         ensure!(choose.iter().all(|rule| rule.ends_with("tcp accept")));
         ensure!(chain(&none, "gone")[1] == answer, "{none}");

@@ -284,10 +284,10 @@ fn blocks(networks: &[NetworkRules]) -> Vec<String> {
         .collect()
 }
 
-/// Answers what a unit sends to a balanced name that no member was chosen
-/// for. The mesh's own table does so first while the mesh runs; without the
-/// mesh this one does.
-// [spec:ars:req:network.balanced.choice]
+/// Refuses a connection to a balanced name that no member was chosen for.
+/// The mesh's own table does so first while the mesh runs; without the mesh
+/// this one does.
+// [spec:ars:req:network.balanced.choice+1]
 fn no_member_rule(networks: &[NetworkRules]) -> String {
     let names: Vec<String> = networks
         .iter()
@@ -297,7 +297,7 @@ fn no_member_rule(networks: &[NetworkRules]) -> String {
         return String::new();
     }
     format!(
-        "    iifname \"{TAP_PREFIX}*\" ip daddr {} reject with icmp type host-unreachable\n",
+        "    iifname \"{TAP_PREFIX}*\" ip daddr {} meta l4proto tcp ct state new reject with tcp reset\n",
         one_or_set(&names)
     )
 }
@@ -1053,7 +1053,7 @@ mod tests {
     }
 
     // [spec:ars:req:network.balanced.link/test]
-    // [spec:ars:req:network.balanced.choice/test]
+    // [spec:ars:req:network.balanced.choice+1/test]
     #[test]
     fn balanced_links_open_only_the_names_address() -> Result<()> {
         struct Rules {
@@ -1123,7 +1123,7 @@ mod tests {
             ensure!(
                 answers
                     == [
-                        r#"iifname "arsvc*" ip daddr 10.77.0.14 reject with icmp type host-unreachable"#
+                        r#"iifname "arsvc*" ip daddr 10.77.0.14 meta l4proto tcp ct state new reject with tcp reset"#
                     ],
                 "{answers:#?}"
             );

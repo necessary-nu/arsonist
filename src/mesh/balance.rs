@@ -83,7 +83,7 @@ impl Balance {
     }
 
     /// What the table needs of each name that has an address here.
-    // [spec:ars:req:network.balanced.choice]
+    // [spec:ars:req:network.balanced.choice+1]
     // [spec:ars:req:network.balanced.lost]
     fn rules(
         &self,
