@@ -478,6 +478,7 @@ derived_priorities (
     {id stacks.network, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.network-paths, priority 3, derived_at 2026-12-10T17:59:41.233598976Z}
     {id stacks.off-host-secrets, priority 0, derived_at 2026-12-19T10:29:10.910677494Z}
+    {id stacks.prune-lock-wait, priority 0, derived_at 2026-12-22T00:10:17.354013216Z}
     {id stacks.ready-attempt, priority 5, derived_at 2026-12-10T11:14:10.359806027Z}
     {id stacks.spec, priority 0, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.store-name, priority 3, derived_at 2026-12-10T09:55:02.043264712Z}

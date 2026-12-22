@@ -4008,6 +4008,20 @@ children (
                     }
                 )
             }
+
+            {
+                id stacks.prune-lock-wait
+                title "Stop a prune from holding the stacks lock while it waits for an image conversion"
+                kind @fix
+                log (
+                    {
+                        at 2026-12-22T00:10:06.131741392Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Found on 2026-12-22 by reading the code while designing networks.balanced-names; not reproduced. pull_stack (src/stack/images.rs) holds the StoreLock for its whole download and conversion of every missing image. prune_store, which ends `stack up` and `stack down`, is called with the StacksLock held and then waits for the StoreLock. So a `stack down`, or a `stack up` with nothing to convert, that runs while another pull converts holds the stacks lock until that pull is done, which can take minutes. Meanwhile no unit can boot, a service restarting after a failure included, since wait_to_boot takes the stacks lock, and the mesh cannot hand a changed directory to the firewall. Both locks are flocks waited for without a limit. First step: reproduce it with a slow conversion. Likely fixes: take the StoreLock before the StacksLock in a prune, or skip the prune when the store is busy, since the next one removes the same generations."
+                    }
+                )
+            }
         )
     }
 
