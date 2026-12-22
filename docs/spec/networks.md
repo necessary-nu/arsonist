@@ -120,6 +120,77 @@ and why.
 > Traffic between members on one host MUST be routed between their taps
 > and MUST NOT pass through the mesh.
 
+## Balanced names
+
+These rules are proposed in
+[balanced-names](../../plan/decisions/balanced-names.md) and not yet
+decided. A balanced name stands for several members. Each host picks among
+them for its own units, so no host balances for another. network.aliases
+and network.self-link are about names that map to one member.
+
+> [spec:ars:syn:network.balanced]
+> A network's `names` table MAY map a name to a list of one or more
+> member names, each on a host the network lists and none twice. Such a
+> name is a balanced name. It MUST follow the syntax network.aliases gives
+> a name and MUST NOT equal the name of a unit in any stack that joins the
+> network. The order of the list has no meaning, and the network's digest
+> MUST NOT depend on it.
+
+> [spec:ars:req:network.balanced.address]
+> A host MUST give each balanced name its units link to an address inside
+> its own block that no member holds, MUST keep it for as long as the
+> `names` table holds the name, whatever members it lists, and MUST NOT
+> let a member pin it. A unit that links to the name MUST resolve it to
+> that address, and the name resolves once any member it lists does. The
+> address MUST NOT appear in what the host sends another host.
+
+> [spec:ars:req:network.balanced.link]
+> A link to a balanced name MUST list TCP ports only, and `stack up` MUST
+> refuse any other. It MUST let the unit open those ports at the name's
+> address alone, not at the address of a member the name lists.
+
+> [spec:ars:req:network.balanced.choice]
+> The host MUST send each new connection a unit opens to a balanced name's
+> address, on a port its link allows, to one live member the name lists,
+> from the unit's own network address, and keep it on that member. It MUST
+> prefer live members on the same host to those on others, choose at random
+> among several, and never choose the unit itself. When there is no member
+> to choose, it MUST answer at once with ICMP host unreachable.
+
+> [spec:ars:def:network.balanced.live-member]
+> A member is live on a host while all of these hold:
+> - its own host is this one, or one the mesh has a usable path to;
+> - its unit is a service that has become ready, whose VM still runs and
+>   has not been asked to stop;
+> - its `ready` check, if it has one, has not failed three times in a row
+>   since it last passed.
+
+> [spec:ars:req:network.balanced.live]
+> A host MUST go on running the `ready` check of each service a balanced
+> name lists, every `interval_secs`, after the service is ready. It MUST
+> announce to its peers whether each of those members is live, only failing
+> its check, or neither, and MUST take a peer's member as not live until
+> the peer says it is. A service asked to stop MUST stop being live before
+> its guest is asked to stop.
+
+> [spec:ars:req:network.balanced.failover]
+> When a member starts or stops being live, its own host and every host
+> whose mesh has a usable path to that host MUST choose accordingly within
+> two seconds. When a host's mesh loses its path to a member's host, it
+> MUST do so within two seconds of losing it. A stack command or a booting
+> unit that holds the stacks lock MUST NOT delay either.
+
+> [spec:ars:req:network.balanced.lost]
+> When a member stops, or the mesh loses its path to the member's host, the
+> host MUST end every connection its units have to that member through a
+> balanced name with a TCP reset within the same two seconds, whether the
+> unit is sending or only waiting to receive. A member that only fails its
+> check MUST keep the connections it has.
+
+> [spec:ars:req:network.balanced.status]
+> `arsonist mesh status` MUST show each balanced name's address on this
+> host and, for each member it lists, whether it is live and, if not, why.
+
 ## Carriage between hosts
 
 > [spec:ars:req:network.carriage+1]

@@ -5324,6 +5324,19 @@ children (
                 id networks.balanced-names
                 title "Let a network name stand for several members on one address, each connection sent to a live one"
                 kind @feat
+                implements {
+                    main (
+                        [spec:ars:syn:network.balanced]
+                        [spec:ars:req:network.balanced.address]
+                        [spec:ars:req:network.balanced.link]
+                        [spec:ars:req:network.balanced.choice]
+                        [spec:ars:def:network.balanced.live-member]
+                        [spec:ars:req:network.balanced.live]
+                        [spec:ars:req:network.balanced.failover]
+                        [spec:ars:req:network.balanced.lost]
+                        [spec:ars:req:network.balanced.status]
+                    )
+                }
                 deps (networks.lost-host-reset)
                 log (
                     {
@@ -5331,6 +5344,20 @@ children (
                         author "brendan@necessary.nu"
                         kind @note
                         text "From cicada's Garage trial (open limit 1). The trial runs three zones at rf3, consistent mode, and `[networks.garage] names` maps `garage` to garage.n-cicada, so every S3 client (cicada-server, the fdb backup-agent, the fdb-backup job, fdb-restore) goes through one node. When that host is lost, an operator edits the names line on every host, restarts the mesh and restarts each client. Ask: a name that maps to several members, e.g. garage = [\"garage.n-cicada\", \"garage.n-garage\", \"garage.cicada-garage\"], with one stable virtual address on the network. Every host's stack firewall sends each new connection to that address to a live member, like kube-proxy's ClusterIP, with no balancer host to lose. It prefers the local member and crosses hosts only when it has to. When a member is lost, the connections already sent to it are dropped so they fail at once. A member is live when the mesh is connected to its host and the member is registered and ready. Readiness today (stack.ready) only gates a unit's start, so this needs a continuous readiness probe on the member's port, announced to peers (network.directory), which also catches a hung or dead process on a healthy host the mesh can't see. Needs a decision record and spec rules for Brendan's review before code. Depends on networks.lost-host-reset for dropping connections to a lost member."
+                    }
+
+                    {
+                        at 2026-12-22T00:07:44.528673043Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-22T00:09:47.033305995Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Proposal written on 2026-12-22 for Brendan's review: plan/decisions/balanced-names.md (@tentative), the rules under \"Balanced names\" in docs/spec/networks.md and the section of that name in docs/design/stack-networks.md. No code yet. The nftables mechanism was tried in unprivileged network namespaces on Linux 6.12, without a mesh, WireGuard or VMs; the design lists the results and what was not tried. Two findings shaped it. A client that is only waiting to receive is not reset by a rule that answers what it sends, which also holds for network.failure.reset today; provoking an acknowledgement resets it. A port check passes for a process stopped with SIGSTOP, so catching a hung Garage takes ready's command form; `garage status` hung against a stopped Garage v2.6.0 and passed before and after."
                     }
                 )
             }

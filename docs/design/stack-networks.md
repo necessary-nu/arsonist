@@ -246,6 +246,168 @@ shows a link that is waiting on a name.
   `state_dir/stacks/directory.json` and reloads the stack firewall
   whenever they change. A running unit's `/etc/hosts` is not updated.
 
+## Balanced names
+
+Status: proposed in
+[balanced-names](../../plan/decisions/balanced-names.md), not yet decided.
+
+A name in the `names` table stands for one member. A service that runs on
+several hosts, as Garage does, can then lose any one of them and keep
+going, while every client that uses the name depends on one. A name can
+instead list its members:
+
+```toml
+[networks.s3]
+subnet = "10.78.0.0/24"
+transport = "direct"
+hosts = { arson-1 = "10.78.0.0/28", arson-2 = "10.78.0.16/28", arson-3 = "10.78.0.32/28" }
+names = { s3 = ["garage.arson-1", "garage.arson-2", "garage.arson-3"] }
+```
+
+Stack files do not change: a client still links `s3 = ["3900/tcp"]`.
+
+### One address per host
+
+Each host gives the name an address of its own block, the highest free
+one, kept in `addresses.json` beside its members' and refused to a member
+that would pin it. A unit that links to the name finds that address in
+`/etc/hosts`:
+
+```text
+/etc/hosts on arson-1   10.78.0.14 s3
+/etc/hosts on arson-2   10.78.0.30 s3
+```
+
+The address differs from host to host and nothing needs it not to, since
+it never leaves the host: the firewall translates it before a packet is
+routed, and translates replies back. It stays the same when the list
+changes, so clients need no restart then. A list may hold one member, for
+a deployment that expects to grow.
+
+A listed member resolves its own member name to its own address, as now.
+It has the balanced name in `/etc/hosts` only if it links to it, and then
+reaches the other members and never itself: a connection sent back to the
+VM it came from does not work, as the VM drops a packet that arrives from
+its own address.
+
+### Choosing a member
+
+Two nftables tables share the work. The stack table, `arsonist_stacks`,
+says what is allowed and does not depend on who is live. A link to a
+balanced name becomes a rule that names both the address the unit opened
+and the members it may end at, so the link does not open a member's own
+address:
+
+```text
+iifname "arsvc2" ct original ip daddr 10.78.0.14
+  ip daddr { 10.78.0.1, 10.78.0.17, 10.78.0.33 } tcp dport 3900 ct state new ...
+```
+
+A second table, `arsonist_balance`, says who is chosen now. Only the mesh
+writes it, whole, whenever that changes:
+
+- in prerouting, a new connection to the address goes to a live member on
+  this host if there is one, and otherwise to one of the other live ones
+  at random. conntrack keeps the connection there afterwards;
+- in forward, before the stack table's rules, a packet still addressed to
+  the balanced name found no live member and is answered with ICMP host
+  unreachable, and a segment of a connection to a member that has gone is
+  answered with a reset.
+
+It is a table of its own because of the stacks lock. A booting unit holds
+that lock from its last checks until its tap is up, and the prune that ends
+`stack up` and `stack down` holds it while it waits for an image conversion
+in progress, which can take minutes. The mesh takes the lock today to
+reload the stack table, so a failover done that way could wait for either.
+The balance table needs no lock, because it has one writer.
+
+The client's address is not changed, so the member sees who connected, and
+its host checks `serve` as for any other link.
+
+### Who is live
+
+Only a member's own host can tell whether it works, and the host is never
+on a network, so the member's supervisor decides and the mesh passes it on:
+
+- **Checks go on.** `ready` stops today once it first passes. For a service
+  that a balanced name lists, the supervisor (`tcp`) or init (`command`)
+  goes on running it every `interval_secs`. Three failures in a row and the
+  member is not live; one pass and it is again. With the defaults, a port
+  that stops answering is found in about seven seconds.
+- **Stops are announced first.** Before it asks the guest to stop, the
+  supervisor withdraws the member and waits up to a second for the mesh to
+  tell the peers. A planned restart then costs new connections nothing as
+  long as another member is live.
+- **Exits count at once.** When the VM ends, however it ends, the member is
+  gone.
+- **Lost hosts** are the mesh's to see, as in network.failure: six seconds
+  after a peer goes silent, or at once when it says goodbye.
+
+The supervisor leaves the state in the unit's directory and the mesh
+follows it. The mesh announces it on the directory's stream, as one more
+line per member of a network that has a balanced name. Only hosts that know
+such names can agree on such a network, so no older host is sent one.
+
+A port check does not find a process that hangs with its port open: the
+kernel goes on accepting connections for it. Such a service needs the
+command form. Garage's stacks would change from `ready = { tcp = 3900 }` to
+`garage status`, which asks the running node over its RPC port, with an
+`attempt_secs` of 2.
+
+Live means that a member answers, not that a cluster behind it is healthy.
+
+### Losing a member
+
+Connections to a member that stopped, or whose host is lost, end with a
+reset from the balanced name's address. For a unit that sends, or
+retransmits, the table's own rule does it. A unit that has sent its request
+and waits for the answer sends nothing, and would wait for its own timeout.
+The mesh finds such connections in conntrack and sends the unit one segment
+that does not fit the connection. TCP answers that with an acknowledgement,
+which carries the exact sequence number a reset needs, and the table's rule
+resets it.
+
+A member that only fails its check keeps its connections. It may just be
+slow, and ending every transfer on it would move all that load to the
+others at once.
+
+### Tried so far
+
+On Linux 6.12, with network namespaces for one client, one member on its
+host and two on others, and with the rules above but no mesh, WireGuard or
+VMs:
+
+| Case | Result |
+|---|---|
+| All live | 40 of 40 connections to the member on the client's host |
+| That member not live | 107 and 93 of 200 to the two others |
+| A listed member opening the name | 12 and 28 of 40 to the two others, none to itself |
+| A member's own address, through a link to the name | dropped |
+| Rules replaced, member still live | the open connection goes on |
+| Member gone, client sends | reset at once |
+| Member gone, client waits | nothing for 5 s, when the client gave up |
+| The same, with the extra segment | 20 of 20 reset, about 50 ms after the change |
+| No member live | host unreachable at once |
+
+A process stopped with SIGSTOP accepted five of five connections and
+answered none. `garage status` against a Garage v2.6.0 stopped that way
+did not return in 5 s, and succeeded before and after.
+
+Not tried: any of it across two real hosts, over WireGuard, or with VMs,
+and `garage status` on a cluster that has no layout yet.
+
+### Moving a deployment to it
+
+1. Install this version on every host of the network. An older one refuses
+   a configuration that holds a list.
+2. Change the `names` line on every host and restart its mesh. Hosts whose
+   lines differ do not carry the network between them, so until the last is
+   done a client reaches only a member on its own host.
+3. Restart each client. Its `/etc/hosts` still gives the old member's
+   address, which its link no longer opens for new connections.
+
+After that, losing a host or a member needs no operator.
+
 ## Carriage
 
 ```text

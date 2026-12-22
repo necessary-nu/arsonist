@@ -15,6 +15,7 @@ rule_versions (
     {id ars:def:macos-linux.platform.matrix, version 0}
     {id ars:def:mesh.addresses, version 0}
     {id ars:def:mesh.name, version 0}
+    {id ars:def:network.balanced.live-member, version 0}
     {id ars:def:network.names, version 0}
     {id ars:def:runtime.boot.machine, version 0}
     {id ars:def:runtime.guest.identity, version 0}
@@ -135,6 +136,13 @@ rule_versions (
     {id ars:req:network.addressing, version 0}
     {id ars:req:network.agreement, version 1}
     {id ars:req:network.aliases, version 0}
+    {id ars:req:network.balanced.address, version 0}
+    {id ars:req:network.balanced.choice, version 0}
+    {id ars:req:network.balanced.failover, version 0}
+    {id ars:req:network.balanced.link, version 0}
+    {id ars:req:network.balanced.live, version 0}
+    {id ars:req:network.balanced.lost, version 0}
+    {id ars:req:network.balanced.status, version 0}
     {id ars:req:network.carriage, version 1}
     {id ars:req:network.datagrams, version 0}
     {id ars:req:network.directory, version 0}
@@ -261,6 +269,7 @@ rule_versions (
     {id ars:syn:host.config.pool-table, version 3}
     {id ars:syn:images.layers.paths, version 0}
     {id ars:syn:images.registry.reference, version 0}
+    {id ars:syn:network.balanced, version 0}
     {id ars:syn:network.definition, version 0}
     {id ars:syn:runtime.boot.kernel-command-line, version 0}
     {id ars:syn:runtime.boot.newc, version 0}
@@ -618,6 +627,7 @@ assertions (
     {id ci.macos-vsock-relay-flake, kind @complete, author "brendan@necessary.nu", at 2026-12-21T14:58:48.652924388Z}
     {id macos-linux.vsock-handoff-race, kind @complete, author "brendan@necessary.nu", at 2026-12-21T15:29:12.023122354Z}
     {id garage.stack-boot, kind @complete, author "brendan@necessary.nu", at 2026-12-21T22:36:14.112315957Z}
+    {id networks.balanced-names, kind @doing, author "brendan@necessary.nu", at 2026-12-22T00:07:44.528673043Z}
 )
 
 impl_evidence (
