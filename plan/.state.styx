@@ -408,6 +408,7 @@ derived_priorities (
     {id networks.mesh-config-rules, priority 4, derived_at 2026-12-11T14:04:24.521903871Z}
     {id networks.mesh-rp-filter, priority 9, derived_at 2026-12-12T07:50:22.588042762Z}
     {id networks.names, priority 5, derived_at 2026-12-12T02:22:05.64633451Z}
+    {id networks.no-member-refusal, priority 2, derived_at 2026-12-22T08:36:39.684808798Z}
     {id networks.real-harness-root-rerun, priority 0, derived_at 2026-12-17T09:27:18.503214281Z}
     {id networks.real-setup-coverage, priority 13, derived_at 2026-12-16T18:03:11.857437418Z}
     {id networks.relay-dns-failure, priority 0, derived_at 2026-12-17T09:27:18.503214281Z}

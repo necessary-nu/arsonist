@@ -5389,6 +5389,21 @@ children (
                     }
                 )
             }
+
+            {
+                id networks.no-member-refusal
+                title "Refuse a connection to a balanced name with no live member by a TCP reset, not a rate-limited ICMP error"
+                kind @fix
+                deps (networks.balanced-names)
+                log (
+                    {
+                        at 2026-12-22T08:36:30.492561074Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "Brendan approved this on 2026-12-22. On cicada's trial hosts, with no live member, 11 of 13 connections waited out the client's 3 s timeout: the kernel limits how many ICMP errors it sends one address, and nine clients retrying at once used that up (19,547 suppressed). A TCP reset has no such limit. It must answer new connections only: conntrack leaves a segment outside a connection's window untranslated, so it reaches the same rule still addressed to the name, and a reset there would end a working connection, where ICMP host unreachable did no harm."
+                    }
+                )
+            }
         )
     }
 
