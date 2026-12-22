@@ -325,9 +325,10 @@ The client's address is not changed, so the member sees who connected, and
 its host checks `serve` as for any other link.
 
 The kernel sends one address at most about five ICMP errors at once and
-then one a second. A client that retries without a pause while no member is
-live therefore sees some connections fail after a second instead, when its
-SYN is sent again.
+then one a second. While no member is live, a client that opens several
+connections at once, or retries without a pause, therefore gets no answer
+to most of them, and they end by its own connect timeout: on the trial
+below, where nine retried at once, 11 of 13 waited out the client's 3 s.
 
 ### Who is live
 
@@ -415,15 +416,29 @@ every host's stacks lock throughout. Six runs passed all 30 checks:
 The mesh takes 6 to 7 s to lose a host that vanishes without a word. The
 client whose connections were reset was only waiting to receive.
 
-Not tried: real hosts, VMs, or pairs that kernel WireGuard carries.
+cicada's trial then ran it on 2026-12-22: Garage in VMs on three hosts, 27
+to 47 ms apart over a tailnet, carried by iroh. A client VM opened ten
+connections a second and held eight that only waited to receive:
+
+| What happened | Outcome |
+|---|---|
+| Garage on the client's host stopped, then started | 956 new connections, none failed; they left it within 0.3 s, and were back within 2.2 s of the start; the open ones lasted until Garage closed them, 11 s after the stop |
+| The client's host cut off from one other host | the mesh lost it after 6.2 s; new connections were answered within 0.2 s of that, and the open ones reset after 1.0 s; those to the third host went on |
+| The client's host cut off from both, its own Garage stopped | the open ones reset 1.0 s after the mesh lost their host; new ones answered again 1.7 s after the cut ended |
+
+Not tried: pairs that kernel WireGuard carries, and a member that fails its
+check in a VM.
 
 ### Moving a deployment to it
 
 1. Install this version on every host of the network. An older one refuses
    a configuration that holds a list.
-2. Change the `names` line on every host and restart its mesh. Hosts whose
-   lines differ do not carry the network between them, so until the last is
-   done a client reaches only a member on its own host.
+2. Change the `names` line on every host and restart its mesh, one host at a
+   time. Hosts whose lines differ do not carry the network between them, so
+   until the last is done a client reaches only a member on its own host.
+   Restarting every mesh together also cuts what the members say to one
+   another on other networks: the trial's Garage was without a quorum for up
+   to 25 s after that.
 3. Restart each listed member, one host at a time, so that its supervisor
    goes on checking it. Until one has restarted no member is live.
 4. Restart each client. Its `/etc/hosts` still gives the old member's
