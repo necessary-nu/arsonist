@@ -11,8 +11,8 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use super::file::{Stack, UnitKind};
-use super::port::PortProto;
-use crate::config::{Config, MAX_POOL_NAME, NetworkDefinition, valid_pool_name};
+use super::port::{PortProto, Protocol};
+use crate::config::{Config, MAX_POOL_NAME, Named, NetworkDefinition, valid_pool_name};
 use crate::net::Subnet;
 
 /// A member's name on a network, `<member>.<host>`: the member part is
@@ -67,7 +67,7 @@ impl<'de> Deserialize<'de> for MemberName {
 
 /// A link's target as a stack file writes it: a member name, or a name
 /// from the network's `names` table, which has no dot and stands for the
-/// member the host configuration maps it to.
+/// member or members the host configuration maps it to.
 // [spec:ars:req:network.aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum LinkTarget {
@@ -75,21 +75,49 @@ pub enum LinkTarget {
     Name(String),
 }
 
-impl LinkTarget {
-    /// The member it stands for on `network`; nothing for a name the
-    /// network's `names` table does not hold.
+/// What a link's target stands for on a network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target<'a> {
+    /// One member, at its own address.
     // [spec:ars:req:network.aliases]
-    pub fn member<'a>(&'a self, network: &'a NetworkDefinition) -> Option<&'a MemberName> {
+    Member(&'a MemberName),
+    /// A balanced name, at the address this host gives it, for whichever of
+    /// `members` is live.
+    // [spec:ars:syn:network.balanced]
+    Balanced {
+        name: &'a str,
+        members: &'a [MemberName],
+    },
+}
+
+impl<'a> Target<'a> {
+    pub fn members(&self) -> &'a [MemberName] {
         match self {
-            LinkTarget::Member(member) => Some(member),
-            LinkTarget::Name(name) => network.named(name),
+            Target::Member(member) => std::slice::from_ref(*member),
+            Target::Balanced { members, .. } => members,
+        }
+    }
+}
+
+impl LinkTarget {
+    /// What it stands for on `network`; nothing for a name the network's
+    /// `names` table does not hold.
+    // [spec:ars:req:network.aliases]
+    // [spec:ars:syn:network.balanced]
+    pub fn on<'a>(&'a self, network: &'a NetworkDefinition) -> Option<Target<'a>> {
+        match self {
+            LinkTarget::Member(member) => Some(Target::Member(member)),
+            LinkTarget::Name(name) => Some(match network.named(name)? {
+                Named::Member(member) => Target::Member(member),
+                Named::Balanced(members) => Target::Balanced { name, members },
+            }),
         }
     }
 
-    /// [`LinkTarget::member`] on the host's network `network`.
+    /// [`LinkTarget::on`] the host's network `network`.
     // [spec:ars:req:network.aliases]
-    pub fn member_on<'a>(&'a self, config: &'a Config, network: &str) -> Option<&'a MemberName> {
-        self.member(config.networks.get(network)?)
+    pub fn on_host<'a>(&'a self, config: &'a Config, network: &str) -> Option<Target<'a>> {
+        self.on(config.networks.get(network)?)
     }
 }
 
@@ -217,13 +245,15 @@ impl Stack {
 /// Refuses a stack whose units join a network the host has no
 /// `[networks.<name>]` for, one that does not list the host itself, or one
 /// that `[stacks.grants.<stack>] networks` does not list; that link to a
-/// name the network's `names` table does not hold, or to a member on a host
-/// the network does not list; or that has a unit named as one of the
-/// network's names. A link to the member itself passes: the rules give it
-/// nothing, and one stack file then serves every host the names list.
+/// name the network's `names` table does not hold, to a member on a host
+/// the network does not list, or to a balanced name by anything but TCP; or
+/// that has a unit named as one of the network's names. A link to the
+/// member itself passes: the rules give it nothing, and one stack file then
+/// serves every host the names list.
 // [spec:ars:req:network.grant]
 // [spec:ars:req:network.aliases]
 // [spec:ars:req:network.self-link]
+// [spec:ars:req:network.balanced.link]
 pub fn check_network_grant(stack: &Stack, config: &Config) -> Result<()> {
     let Some(first) = stack.memberships().next() else {
         return Ok(());
@@ -250,14 +280,22 @@ pub fn check_network_grant(stack: &Stack, config: &Config) -> Result<()> {
             );
         }
         check_unit_names(stack, network, definition)?;
-        for target in joined.membership.links.keys() {
-            let member = target.member(definition).with_context(|| {
+        for (target, ports) in &joined.membership.links {
+            let stands_for = target.on(definition).with_context(|| {
                 format!("{field}.links.{target}: [networks.{network}] names has no {target}")
             })?;
-            if definition.block(&member.host).is_none() {
+            for member in stands_for.members() {
+                if definition.block(&member.host).is_none() {
+                    bail!(
+                        "{field}.links.{target}: network {network} does not list host {}",
+                        member.host
+                    );
+                }
+            }
+            let balanced = matches!(stands_for, Target::Balanced { .. });
+            if let Some(port) = ports.iter().find(|p| balanced && p.proto != Protocol::Tcp) {
                 bail!(
-                    "{field}.links.{target}: network {network} does not list host {}",
-                    member.host
+                    "{field}.links.{target}: {port}: {target} stands for several members, which only TCP connections can be spread over"
                 );
             }
         }
@@ -270,11 +308,12 @@ pub fn check_network_grant(stack: &Stack, config: &Config) -> Result<()> {
 /// its units' `/etc/hosts`, so the network's name would not reach the
 /// member it maps to.
 // [spec:ars:req:network.aliases]
+// [spec:ars:syn:network.balanced]
 fn check_unit_names(stack: &Stack, network: &str, definition: &NetworkDefinition) -> Result<()> {
     for (unit, kind, _) in stack.units() {
-        if let Some(member) = definition.named(unit) {
+        if let Some(named) = definition.named(unit) {
             bail!(
-                "{}.{unit}: stack {} joins network {network}, whose names table maps {unit} to {member}; rename the unit, or the name on every host of the network",
+                "{}.{unit}: stack {} joins network {network}, whose names table maps {unit} to {named}; rename the unit, or the name on every host of the network",
                 kind.table(),
                 stack.name
             );
@@ -327,6 +366,8 @@ pub fn joined_subnets(stack: &Stack, config: &Config) -> Vec<(String, Subnet)> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    use anyhow::ensure;
 
     use super::*;
     use crate::stack::testing::{DIGEST, Rng, network_host};
@@ -451,19 +492,19 @@ mod tests {
         let host = named_host("fdb = \"fdb.arson-1\"");
         let members: Vec<Option<String>> = targets
             .iter()
-            .map(|t| t.member_on(&host, "fdb").map(|m| m.to_string()))
+            .map(|t| t.on_host(&host, "fdb").map(|t| t.members()[0].to_string()))
             .collect();
         assert_eq!(
             members,
             [Some("fdb.arson-1".into()), Some("fdb-3.arson-3".into())]
         );
         assert_eq!(
-            targets[0].member_on(&host, "spare"),
+            targets[0].on_host(&host, "spare"),
             None,
             "names are per network"
         );
-        assert_eq!(targets[0].member_on(&host, "nowhere"), None);
-        assert_eq!(LinkTarget::Name("db".into()).member_on(&host, "fdb"), None);
+        assert_eq!(targets[0].on_host(&host, "nowhere"), None);
+        assert_eq!(LinkTarget::Name("db".into()).on_host(&host, "fdb"), None);
     }
 
     // [spec:ars:req:network.aliases/test]
@@ -509,6 +550,56 @@ mod tests {
             link("a", "db"),
             "services.a.networks.fdb.links.db: [networks.fdb] names has no db"
         );
+    }
+
+    // [spec:ars:req:network.balanced.link/test]
+    // [spec:ars:syn:network.balanced/test]
+    #[test]
+    fn balanced_links_are_tcp_and_name_no_unit() -> Result<()> {
+        struct Answers {
+            tcp: Vec<String>,
+            udp: String,
+            unit: String,
+        }
+        fn ask() -> Answers {
+            let ask = || -> Result<Answers> {
+                let host = named_host("store = [\"store.arson-1\", \"store.arson-3\"]");
+                let refusal = |units: &str| -> Result<String> {
+                    match check_network_grant(&stack("cicada", units)?, &host) {
+                        Ok(()) => bail!("accepted: {units}"),
+                        Err(e) => Ok(format!("{e:#}")),
+                    }
+                };
+                let client = |ports: &str| {
+                    format!(
+                        "[services.a]\nIMAGE\nnetworks.fdb = {{ links = {{ store = [{ports}] }} }}\n"
+                    )
+                };
+                let tcp = stack("cicada", &client("\"80/tcp\", \"81/tcp\""))?;
+                check_network_grant(&tcp, &host)?;
+                let target = LinkTarget::Name("store".into());
+                let target = target.on_host(&host, "fdb").context("no store")?;
+                Ok(Answers {
+                    tcp: target.members().iter().map(|m| m.to_string()).collect(),
+                    udp: refusal(&client("\"80/tcp\", \"80/udp\""))?,
+                    unit: refusal(&(client("\"80/tcp\"") + "[jobs.store]\nIMAGE\n"))?,
+                })
+            };
+            ask().expect("the set-up")
+        }
+        fn check(Answers { tcp, udp, unit }: Answers) -> Result<()> {
+            ensure!(tcp == ["store.arson-1", "store.arson-3"], "{tcp:?}");
+            ensure!(
+                udp == "services.a.networks.fdb.links.store: 80/udp: store stands for several members, which only TCP connections can be spread over",
+                "{udp}"
+            );
+            ensure!(
+                unit.contains("whose names table maps store to store.arson-1, store.arson-3;"),
+                "{unit}"
+            );
+            Ok(())
+        }
+        check(ask())
     }
 
     // [spec:ars:def:network.names/test]

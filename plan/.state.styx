@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-21T15:29:12.177893115Z
+last_sync_at 2026-12-22T01:37:16.719638676Z
 
 rule_versions (
     {id ars:def:garage.setup, version 0}
@@ -348,6 +348,7 @@ derived_priorities (
     {id egress-reach.resolver, priority 1, derived_at 2026-12-17T10:33:41.208873307Z}
     {id egress-reach.slots, priority 0, derived_at 2026-12-17T10:33:41.208873307Z}
     {id egress-reach.stack-units, priority 0, derived_at 2026-12-17T10:33:41.208873307Z}
+    {id garage.hang-check, priority 2, derived_at 2026-12-22T01:37:16.719638676Z}
     {id garage.layout, priority 1, derived_at 2026-12-19T10:29:10.910677494Z}
     {id garage.replacement, priority 1, derived_at 2026-12-19T10:29:10.910677494Z}
     {id garage.s3-network, priority 2, derived_at 2026-12-21T12:39:07.999811808Z}
@@ -566,7 +567,6 @@ assertions (
     {id macos-linux.vsock-handoff-race, kind @complete, author "brendan@necessary.nu", at 2026-12-21T15:29:12.023122354Z}
     {id macos-linux.vsock-probe, kind @complete, author "brendan@necessary.nu", at 2026-12-18T22:23:38.191447Z}
     {id networks.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-12T03:28:55.773882834Z}
-    {id networks.balanced-names, kind @doing, author "brendan@necessary.nu", at 2026-12-22T00:07:44.528673043Z}
     {id networks.benchmark, kind @complete, author "brendan@necessary.nu", at 2026-12-10T19:17:48.132472211Z}
     {id networks.harness-load, kind @complete, author "brendan@necessary.nu", at 2026-12-12T10:43:08.705346822Z}
     {id networks.iroh-twin-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-12T11:54:57.832291384Z}
@@ -1275,6 +1275,37 @@ impl_evidence (
         {impl_name main, rule ars:req:macos-linux.stacks.supervisor}
     ), rule_versions_seen (
         {id ars:req:macos-linux.stacks.supervisor, version 0}
+    )}
+    {id networks.balanced-names, covered_rules (
+        ars:def:network.balanced.live-member
+        ars:req:network.balanced.address
+        ars:req:network.balanced.choice
+        ars:req:network.balanced.failover
+        ars:req:network.balanced.link
+        ars:req:network.balanced.live
+        ars:req:network.balanced.lost
+        ars:req:network.balanced.status
+        ars:syn:network.balanced
+    ), covered_claims (
+        {impl_name main, rule ars:def:network.balanced.live-member}
+        {impl_name main, rule ars:req:network.balanced.address}
+        {impl_name main, rule ars:req:network.balanced.choice}
+        {impl_name main, rule ars:req:network.balanced.failover}
+        {impl_name main, rule ars:req:network.balanced.link}
+        {impl_name main, rule ars:req:network.balanced.live}
+        {impl_name main, rule ars:req:network.balanced.lost}
+        {impl_name main, rule ars:req:network.balanced.status}
+        {impl_name main, rule ars:syn:network.balanced}
+    ), rule_versions_seen (
+        {id ars:def:network.balanced.live-member, version 0}
+        {id ars:req:network.balanced.address, version 0}
+        {id ars:req:network.balanced.choice, version 0}
+        {id ars:req:network.balanced.failover, version 0}
+        {id ars:req:network.balanced.link, version 0}
+        {id ars:req:network.balanced.live, version 0}
+        {id ars:req:network.balanced.lost, version 0}
+        {id ars:req:network.balanced.status, version 0}
+        {id ars:syn:network.balanced, version 0}
     )}
     {id networks.cli, covered_rules (
         ars:req:mesh.check

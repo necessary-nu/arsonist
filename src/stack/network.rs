@@ -39,6 +39,10 @@ use crate::{info, warn};
 
 /// The name of the stack table in both the `ip` and `ip6` families.
 pub const TABLE: &str = "arsonist_stacks";
+/// The `ip` table that says which member of a balanced name each new
+/// connection goes to. The mesh alone writes it, without the stacks lock.
+// [spec:ars:req:network.balanced.failover]
+pub const BALANCE_TABLE: &str = "arsonist_balance";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitRules {
@@ -189,7 +193,7 @@ pub fn unit_rules(
                     .copied()
                     .collect(),
                 links: link_rules(stacks, assignments, stack, name)?,
-                members: member_rules(config, &local, remote, stack, name),
+                members: member_rules(config, &local, remote, assignments.names(), stack, name),
                 reach: match (unit.network, stacks.grants.get(&stack.name)) {
                     (NetworkMode::Egress, Some(grant)) => grant.reach.clone(),
                     _ => vec![],
@@ -555,6 +559,23 @@ pub(super) fn check_uplink(uplink: &str) -> Result<()> {
     Ok(())
 }
 
+/// The recorded addresses, with [`Assignments::assign_names`] applied. A
+/// changed configuration reaches this when the mesh starts or by `stack
+/// network up`. A full block leaves a name without an address rather than
+/// every other unit without a firewall.
+// [spec:ars:req:network.balanced.address]
+fn assign_names(lock: &StacksLock, config: &Config, registered: &[Stack]) -> Result<Assignments> {
+    let recorded = Assignments::load(lock)?;
+    let mut assignments = recorded.clone();
+    for why in assignments.assign_names(config, registered) {
+        warn!("{why}; units that link to it do not start");
+    }
+    if assignments != recorded {
+        assignments.save(lock)?;
+    }
+    Ok(assignments)
+}
+
 /// Replaces the stack table with the rules for every registered unit, and
 /// the publish proxy's routes with theirs. `stack up` and `stack down`
 /// call it while still holding the lock they changed the registrations
@@ -572,12 +593,12 @@ pub fn apply(lock: &StacksLock, config: &Config) -> Result<()> {
     let uplink = net::uplink(config.network.uplink.as_deref())?;
     check_uplink(&uplink)?;
     let registered = registration::load_all(lock)?;
-    let assignments = Assignments::load(lock)?;
+    let assignments = assign_names(lock, config, &registered)?;
     let remote = remote_members(lock)?;
     let units = unit_rules(config, &registered, &assignments, &remote)?;
     let (routes, unreachable) = Routes::build(stacks, &units)?;
     let proxy = ProxyRules::new(stacks, &assignments, &routes)?;
-    let networks = network_rules(config);
+    let networks = network_rules(config, assignments.names());
     let mut rules = stack_ruleset(
         stacks.subnet,
         &uplink,
@@ -626,7 +647,8 @@ pub(super) fn guarded_devices(links: &str) -> Vec<String> {
         .collect()
 }
 
-/// `stack network down`: removes the stack table. Without it a unit's tap
+/// `stack network down`: removes the stack table, and the one the mesh
+/// left for balanced names. Without it a unit's tap
 /// would reach the host, other units and the uplink unchecked, and the
 /// mesh's devices would forward whatever another host sent, so it refuses
 /// while any unit's tap or either of the mesh's devices exists.
@@ -644,9 +666,9 @@ pub fn down(config: &Config) -> Result<()> {
             devices.join(", ")
         );
     }
-    for family in ["ip", "ip6"] {
+    for (family, table) in [("ip", TABLE), ("ip6", TABLE), ("ip", BALANCE_TABLE)] {
         Cmd::new("nft")
-            .args(["delete", "table", family, TABLE])
+            .args(["delete", "table", family, table])
             .ok_codes(&[1])
             .run()?;
     }

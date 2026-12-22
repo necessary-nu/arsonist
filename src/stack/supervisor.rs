@@ -10,6 +10,7 @@
 mod after;
 mod boot;
 mod links;
+mod live;
 pub(super) mod notify;
 mod output;
 mod procs;
@@ -29,6 +30,7 @@ pub use record::{RUNNING_FILE, RunningRecord, definition_hash, unit_dir};
 
 use self::after::Blocker;
 use self::boot::{Boot, JailSpec, build_jail, ensure_linked};
+use self::live::Following;
 use self::ready::{Check, Readiness, ReadyEvent};
 use self::record::UnitLock;
 use self::stop::{StopAction, StopController};
@@ -312,6 +314,8 @@ struct Prepared {
     guest: std::net::Ipv4Addr,
     ready_port: Option<UnixListener>,
     jailer_args: Vec<String>,
+    /// A balanced name lists the unit.
+    listed: bool,
 }
 
 /// The unit's files and environment for this boot, and init's config,
@@ -351,6 +355,7 @@ fn unit_guest(
         resolvers: &resolvers,
         host: &slot::host_name(),
         networks: &networks,
+        keep_checking: live::listed(config, stack, &pinned.unit_name),
     };
     Ok((guest_config(config, &boot)?, files))
 }
@@ -459,6 +464,7 @@ fn prepare(config: &Config, mut pinned: Pinned, init: &[u8]) -> Result<Prepared>
         &pinned.unit_name,
         &addr.link.tap,
     )?;
+    let listed = live::listed(config, &pinned.stack, &pinned.unit_name);
     let Pinned {
         lock,
         run_lock,
@@ -485,26 +491,29 @@ fn prepare(config: &Config, mut pinned: Pinned, init: &[u8]) -> Result<Prepared>
         guest: addr.link.guest_ip,
         ready_port,
         jailer_args,
+        listed,
     })
 }
 
-/// Starts whatever tells the host a service is ready.
+/// Starts whatever tells the host a service is ready, and, if a balanced
+/// name lists it, whether it goes on passing its check.
 // [spec:ars:req:stack.ready]
-fn start_readiness(prepared: &mut Prepared, readiness: &Readiness) -> Receiver<()> {
+// [spec:ars:req:network.balanced.live]
+fn start_readiness(prepared: &mut Prepared, readiness: &Readiness) -> Receiver<bool> {
     let (tx, rx) = mpsc::channel();
     let done = prepared.boot.done.clone();
     let interval = prepared.unit.ready.as_ref().map_or(2, |r| r.interval_secs);
     match readiness.check() {
         Some(Check::Tcp(port)) => {
             let guest = SocketAddrV4::new(prepared.guest, port);
-            let probe = ready::probe_tcp(guest, Duration::from_secs(interval), done, tx);
+            let interval = Duration::from_secs(interval);
+            let probe = ready::probe_tcp(guest, interval, prepared.listed, done, tx);
             prepared.boot.keep(probe);
         }
         Some(Check::Command) => {
             if let Some(listener) = prepared.ready_port.take() {
-                prepared
-                    .boot
-                    .keep(ready::listen_for_report(listener, done, tx));
+                let reports = ready::listen_for_reports(listener, prepared.listed, done, tx);
+                prepared.boot.keep(reports);
             }
         }
         Some(Check::Started) | None => {}
@@ -516,7 +525,10 @@ fn start_readiness(prepared: &mut Prepared, readiness: &Readiness) -> Receiver<(
 struct Watch {
     readiness: Readiness,
     stop: StopController,
-    reports: Receiver<()>,
+    /// Whether each attempt of the ready check passed.
+    results: Receiver<bool>,
+    /// Set for a service that a balanced name lists.
+    following: Option<Following>,
     running: bool,
     not_ready: bool,
 }
@@ -538,13 +550,27 @@ impl Watch {
     }
 
     // [spec:ars:req:stack.ready]
+    // [spec:ars:req:network.balanced.live]
     fn check_ready(&mut self, name: &str, now: Instant) {
-        while self.reports.try_recv().is_ok() {
-            self.readiness.reported();
+        while let Ok(passed) = self.results.try_recv() {
+            if passed {
+                self.readiness.reported();
+            }
+            if let Some(following) = &mut self.following {
+                following.checked(passed, now);
+            }
+        }
+        if let Some(following) = &mut self.following {
+            following.tick(now);
         }
         match self.readiness.poll(now) {
             ReadyEvent::Ready => match notify::notify_ready() {
-                Ok(_) => info!("{name}: ready"),
+                Ok(_) => {
+                    info!("{name}: ready");
+                    if let Some(following) = &mut self.following {
+                        following.became_ready(now);
+                    }
+                }
                 Err(e) => {
                     error!("{name}: {e:#}; stopping it as a failed start");
                     self.not_ready = true;
@@ -557,6 +583,24 @@ impl Watch {
                 self.stop.fail_start(now);
             }
             ReadyEvent::None => {}
+        }
+    }
+
+    /// A stop signal. A listed member is withdrawn from the balanced names
+    /// before its guest hears of it.
+    // [spec:ars:req:stack.lifecycle]
+    // [spec:ars:req:network.balanced.live]
+    fn signal(&mut self, name: &str, now: Instant) {
+        if self.stop.stopping() {
+            warn!("{name}: second stop signal");
+        } else {
+            info!("{name}: stopping");
+        }
+        self.stop.signal(now);
+        if let Some(following) = &mut self.following
+            && following.stop()
+        {
+            self.stop.withdraw_first(now);
         }
     }
 
@@ -583,7 +627,15 @@ impl Watch {
 fn supervise(prepared: &mut Prepared, signals: &Signals, jailer: &Path) -> Result<Outcome> {
     let booted = Instant::now();
     let readiness = Readiness::new(prepared.kind, prepared.unit.ready.as_ref(), booted);
-    let reports = start_readiness(prepared, &readiness);
+    let results = start_readiness(prepared, &readiness);
+    let following = prepared.listed.then(|| {
+        Following::new(
+            prepared.boot.name.clone(),
+            prepared.run_lock.live_path(),
+            prepared.unit.ready.as_ref(),
+            booted,
+        )
+    });
     let timeout = prepared
         .unit
         .stop_timeout_secs
@@ -591,7 +643,8 @@ fn supervise(prepared: &mut Prepared, signals: &Signals, jailer: &Path) -> Resul
     let mut watch = Watch {
         readiness,
         stop: StopController::new(Duration::from_secs(timeout)),
-        reports,
+        results,
+        following,
         running: false,
         not_ready: false,
     };
@@ -615,14 +668,12 @@ fn supervise(prepared: &mut Prepared, signals: &Signals, jailer: &Path) -> Resul
         watch.check_ready(&boot.name, now);
         watch.step_stop(boot, now);
         if let Some(ControlEvent::Stop) = signals.wait_control(Some(TICK))? {
-            if watch.stop.stopping() {
-                warn!("{}: second stop signal", boot.name);
-            } else {
-                info!("{}: stopping", boot.name);
-            }
-            watch.stop.signal(Instant::now());
+            watch.signal(&boot.name, Instant::now());
         }
     };
+    if let Some(following) = watch.following.take() {
+        following.gone();
+    }
     info!("{}: Firecracker exited {status}", boot.name);
     Ok(Outcome {
         reported: None,

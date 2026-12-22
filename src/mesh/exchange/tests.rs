@@ -2,6 +2,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::time::Duration;
 
+use anyhow::ensure;
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 
@@ -11,6 +12,7 @@ use crate::mesh::announce::{Entry, MAX_MESSAGE};
 use crate::mesh::directory::{Saved, remote_members};
 use crate::mesh::endpoint::{self, ALPN, Membership, Options};
 use crate::mesh::transport;
+use crate::stack::live::MemberState;
 use crate::stack::testing::DIGEST;
 
 fn hex(bytes: &[u8]) -> String {
@@ -44,6 +46,7 @@ struct Host {
     endpoint: Endpoint,
     directory: Arc<Directory>,
     local: watch::Sender<Option<Arc<Announcement>>>,
+    states: watch::Sender<Arc<States>>,
     exchange: Exchange,
 }
 
@@ -62,15 +65,18 @@ async fn host(name: &str, key: &SecretKey, other: &str, other_key: &SecretKey) -
     .unwrap();
     let directory = Arc::new(Directory::new(table.clone(), Saved::new()));
     let (local, announced) = watch::channel(None);
+    let (states, told) = watch::channel(Arc::new(States::new()));
     let exchange = Exchange {
         table,
         directory: directory.clone(),
         local: announced,
+        states: told,
     };
     Host {
         endpoint,
         directory,
         local,
+        states,
         exchange,
     }
 }
@@ -187,7 +193,7 @@ async fn forged_and_oversized_announcements_are_refused() {
         ("fdb", "outside.arson-1", "10.77.0.20"),
         ("spare", "spare.arson-1", "10.79.0.2"),
     ]);
-    let (message, _) = announce::encode(&forged);
+    let (message, _) = announce::encode(&forged, &States::new());
     announce::write_message(&mut stream, &message)
         .await
         .unwrap();
@@ -258,4 +264,64 @@ async fn a_stream_of_another_kind_is_stopped() {
     assert!(b.directory.snapshot().is_empty());
     rogue.endpoint.close().await;
     b.endpoint.close().await;
+}
+
+// [spec:ars:req:network.balanced.live/test]
+#[tokio::test]
+async fn a_peer_hears_how_members_are() -> Result<()> {
+    struct Heard {
+        with_members: Vec<String>,
+        after_a_change: Vec<String>,
+    }
+    fn lines(directory: &Directory) -> Vec<String> {
+        directory.states()[0]
+            .iter()
+            .flat_map(|(n, m)| m.iter().map(move |(k, s)| format!("{n} {k} {s}")))
+            .collect()
+    }
+    fn say(host: &Host, state: MemberState) -> Result<()> {
+        let mut states = States::new();
+        for network in ["fdb", "spare"] {
+            let members = states.entry(network.into()).or_default();
+            members.insert("fdb.arson-1".parse()?, state);
+        }
+        host.states.send_replace(Arc::new(states));
+        Ok(())
+    }
+    async fn hear() -> Heard {
+        let hear = async {
+            let (one, two) = pair().await;
+            say(&one, MemberState::Live)?;
+            let (out, incoming) = connect(&one, &two).await;
+            attach_fdb(&one, &out);
+            attach_fdb(&two, &incoming);
+            let member = announced(&[("fdb", "fdb.arson-1", "10.77.0.1")]);
+            one.local.send_replace(Some(Arc::new(member)));
+            eventually("the first states", || !lines(&two.directory).is_empty()).await;
+            let with_members = lines(&two.directory);
+            say(&one, MemberState::Stopping)?;
+            eventually("the change", || lines(&two.directory) != with_members).await;
+            Ok(Heard {
+                after_a_change: lines(&two.directory),
+                with_members,
+            })
+        };
+        let hear: Result<Heard> = hear.await;
+        hear.expect("the set-up")
+    }
+    fn check(
+        Heard {
+            with_members,
+            after_a_change,
+        }: Heard,
+    ) -> Result<()> {
+        // The connection carries fdb alone, so it hears nothing of spare.
+        ensure!(with_members == ["fdb fdb.arson-1 live"], "{with_members:?}");
+        ensure!(
+            after_a_change == ["fdb fdb.arson-1 stopping"],
+            "{after_a_change:?}"
+        );
+        Ok(())
+    }
+    check(hear().await)
 }

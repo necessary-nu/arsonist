@@ -11,7 +11,7 @@ use anyhow::Result;
 use iroh::endpoint::{Connection, VarInt};
 use tokio::sync::watch;
 
-use super::announce::{self, Accepted, Announcement, Announcer};
+use super::announce::{self, Accepted, Announcement, Announcer, States};
 use super::directory::{Directory, blocks};
 use super::table::Table;
 use crate::net::Subnet;
@@ -26,6 +26,8 @@ pub struct Exchange {
     pub directory: Arc<Directory>,
     /// What this host announces, once known.
     pub local: watch::Receiver<Option<Arc<Announcement>>>,
+    /// How those that a balanced name lists are.
+    pub states: watch::Receiver<Arc<States>>,
 }
 
 /// This host's members of `networks` alone.
@@ -35,6 +37,13 @@ pub fn for_peer(announcement: &Announcement, networks: &[String]) -> Announcemen
         .filter(|(network, _)| networks.contains(network))
         .map(|(network, members)| (network.clone(), members.clone()))
         .collect()
+}
+
+/// How this host's listed members of `networks` alone are.
+fn states_for_peer(states: &States, networks: &[String]) -> States {
+    let mut states = states.clone();
+    states.retain(|network, _| networks.contains(network));
+    states
 }
 
 /// `members` in a few words, for the log.
@@ -63,10 +72,10 @@ impl Exchange {
             .filter(|(_, carried)| **carried)
             .map(|(n, _)| n.name.clone())
             .collect();
-        let local = self.local.clone();
+        let (local, states) = (self.local.clone(), self.states.clone());
         let (out, name) = (conn.clone(), host.clone());
         tokio::spawn(async move {
-            if let Err(e) = announce_to(&out, &networks, local).await
+            if let Err(e) = announce_to(&out, &networks, local, states).await
                 && out.close_reason().is_none()
             {
                 warn!("mesh: announcing this host's members to {name}: {e:#}");
@@ -90,22 +99,29 @@ impl Exchange {
     }
 }
 
-/// Sends this host's members of `networks` whenever they change, the
-/// first time as soon as they are known.
+/// Sends this host's members of `networks`, and how the listed ones are,
+/// whenever either changes, the first time as soon as the members are
+/// known.
 // [spec:ars:req:network.directory]
+// [spec:ars:req:network.balanced.live]
 async fn announce_to(
     conn: &Connection,
     networks: &[String],
     mut local: watch::Receiver<Option<Arc<Announcement>>>,
+    mut states: watch::Receiver<Arc<States>>,
 ) -> Result<()> {
     let mut stream = conn.open_uni().await?;
     let mut sent = None;
     loop {
         let current = local.borrow_and_update().clone();
+        let known = states.borrow_and_update().clone();
         if let Some(current) = current {
-            let ours = for_peer(&current, networks);
+            let ours = (
+                for_peer(&current, networks),
+                states_for_peer(&known, networks),
+            );
             if sent.as_ref() != Some(&ours) {
-                let (message, omitted) = announce::encode(&ours);
+                let (message, omitted) = announce::encode(&ours.0, &ours.1);
                 if omitted > 0 {
                     warn!("mesh: {omitted} of this host's members do not fit one announcement");
                 }
@@ -115,6 +131,7 @@ async fn announce_to(
         }
         tokio::select! {
             changed = local.changed() => if changed.is_err() { return Ok(()) },
+            changed = states.changed() => if changed.is_err() { return Ok(()) },
             _ = conn.closed() => return Ok(()),
         }
     }
@@ -158,6 +175,8 @@ impl Incoming {
                 self.report(&accepted);
                 last_refused = accepted.refused.clone();
             }
+            self.directory
+                .heard(self.peer, self.connection, accepted.states);
             let summary = summary(&accepted.members);
             if self
                 .directory

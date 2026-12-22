@@ -1,6 +1,8 @@
 //! When a service is ready: once its VM runs, once the host can connect to
 //! its `ready.tcp` port, or once init reports that its `ready.command`
 //! exited zero. A job never reports readiness: systemd waits for its exit.
+//! The check of a service that a balanced name lists goes on after that,
+//! each attempt's result with it.
 
 use std::io::Read;
 use std::net::{SocketAddr, SocketAddrV4, TcpStream};
@@ -11,7 +13,7 @@ use std::sync::mpsc::Sender;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::protocol::READY_MESSAGE;
+use crate::protocol::{FAILED_MESSAGE, READY_MESSAGE};
 use crate::stack::{Ready, ReadyCheck, UnitKind};
 
 /// The wait for a service without `ready` to start, as for one with it.
@@ -114,51 +116,69 @@ pub(super) fn accept_until(listener: &UnixListener, done: &AtomicBool) -> Option
     None
 }
 
-/// Whether a connection on the ready port carries init's report. The guest
-/// is not trusted to write anything else, or anything at all.
+/// Whether the attempt that init reports on the connection passed, if it
+/// carries such a report. The guest is not trusted to write anything else,
+/// or anything at all.
 // [spec:ars:req:stack.ready]
-fn carries_report(mut stream: UnixStream) -> bool {
-    if stream.set_read_timeout(Some(CONNECT_TIMEOUT)).is_err() {
-        return false;
+// [spec:ars:req:network.balanced.live]
+fn carried_report(mut stream: UnixStream) -> Option<bool> {
+    stream.set_read_timeout(Some(CONNECT_TIMEOUT)).ok()?;
+    let longest = READY_MESSAGE.len().max(FAILED_MESSAGE.len());
+    let mut got = Vec::with_capacity(longest + 1);
+    let mut limited = (&mut stream).take(longest as u64 + 1);
+    limited.read_to_end(&mut got).ok()?;
+    match got.as_slice() {
+        READY_MESSAGE => Some(true),
+        FAILED_MESSAGE => Some(false),
+        _ => None,
     }
-    let mut got = Vec::with_capacity(READY_MESSAGE.len() + 1);
-    let mut limited = (&mut stream).take(READY_MESSAGE.len() as u64 + 1);
-    limited.read_to_end(&mut got).is_ok() && got == READY_MESSAGE
 }
 
-/// Listens on the jail's ready port for init's report, sending on `ready`
-/// once it arrives.
+/// Listens on the jail's ready port for init's reports, sending on
+/// `results` whether each attempt passed, until the first that did, or
+/// with `keep_checking` until `done`.
 // [spec:ars:req:stack.ready]
-pub(super) fn listen_for_report(
+// [spec:ars:req:network.balanced.live]
+pub(super) fn listen_for_reports(
     listener: UnixListener,
+    keep_checking: bool,
     done: Arc<AtomicBool>,
-    ready: Sender<()>,
+    results: Sender<bool>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         while let Some(stream) = accept_until(&listener, &done) {
-            if carries_report(stream) {
-                let _ = ready.send(());
+            let Some(passed) = carried_report(stream) else {
+                continue;
+            };
+            let _ = results.send(passed);
+            if passed && !keep_checking {
                 return;
             }
         }
     })
 }
 
-/// Connects to the guest's port every `interval` until it accepts. The
-/// host reaches a unit's guest address directly: the stack firewall lets
-/// the replies back in as an established connection.
+/// Connects to the guest's port every `interval` until it accepts, or
+/// with `keep_checking` until `done`, sending on `results` whether each
+/// attempt was accepted. The host reaches a unit's guest address directly:
+/// the stack firewall lets the replies back in as an established
+/// connection.
 // [spec:ars:req:stack.ready]
+// [spec:ars:req:network.balanced.live]
 pub(super) fn probe_tcp(
     guest: SocketAddrV4,
     interval: Duration,
+    keep_checking: bool,
     done: Arc<AtomicBool>,
-    ready: Sender<()>,
+    results: Sender<bool>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         while !done.load(Ordering::Acquire) {
             let started = Instant::now();
-            if TcpStream::connect_timeout(&SocketAddr::V4(guest), CONNECT_TIMEOUT).is_ok() {
-                let _ = ready.send(());
+            let accepted =
+                TcpStream::connect_timeout(&SocketAddr::V4(guest), CONNECT_TIMEOUT).is_ok();
+            let _ = results.send(accepted);
+            if accepted && !keep_checking {
                 return;
             }
             while !done.load(Ordering::Acquire) && started.elapsed() < interval {
@@ -173,6 +193,8 @@ mod tests {
     use std::io::Write;
     use std::net::{Ipv4Addr, TcpListener};
     use std::sync::mpsc;
+
+    use anyhow::{Result, ensure};
 
     use super::*;
     use crate::stack::testing::temp_dir;
@@ -251,7 +273,7 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
         let done = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
-        let thread = listen_for_report(listener, done.clone(), tx);
+        let thread = listen_for_reports(listener, false, done.clone(), tx);
         for wrong in [&b""[..], b"ready", b"ready\nmore", b"READY=1\n"] {
             UnixStream::connect(&path)
                 .unwrap()
@@ -264,15 +286,66 @@ mod tests {
             .unwrap()
             .write_all(READY_MESSAGE)
             .unwrap();
-        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap());
         thread.join().unwrap();
 
         let quiet = UnixListener::bind(dir.join("quiet")).unwrap();
         let (tx, _rx) = mpsc::channel();
-        let thread = listen_for_report(quiet, done.clone(), tx);
+        let thread = listen_for_reports(quiet, false, done.clone(), tx);
         done.store(true, Ordering::Release);
         thread.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // [spec:ars:req:network.balanced.live/test]
+    #[test]
+    fn kept_checks_go_on_after_ready() -> Result<()> {
+        struct Results {
+            command: Vec<bool>,
+            port: Vec<bool>,
+        }
+        fn run() -> Results {
+            let run = || -> Result<Results> {
+                let dir = temp_dir("kept-checks");
+                let done = Arc::new(AtomicBool::new(false));
+                let wait = Duration::from_secs(5);
+
+                let path = dir.join("v.sock_1021");
+                let (tx, reports) = mpsc::channel();
+                let listener = UnixListener::bind(&path)?;
+                let listen = listen_for_reports(listener, true, done.clone(), tx);
+                for message in [READY_MESSAGE, FAILED_MESSAGE, b"failed", READY_MESSAGE] {
+                    UnixStream::connect(&path)?.write_all(message)?;
+                }
+                let command = (0..3).map(|_| reports.recv_timeout(wait));
+                let command = command.collect::<Result<_, _>>()?;
+
+                let service = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+                let guest = SocketAddrV4::new(Ipv4Addr::LOCALHOST, service.local_addr()?.port());
+                let (tx, attempts) = mpsc::channel();
+                let interval = Duration::from_millis(50);
+                let probe = probe_tcp(guest, interval, true, done.clone(), tx);
+                let mut port = vec![attempts.recv_timeout(wait)?, attempts.recv_timeout(wait)?];
+                drop(service);
+                while attempts.recv_timeout(wait)? {}
+                port.push(false);
+                let _again = TcpListener::bind(guest)?;
+                while !attempts.recv_timeout(wait)? {}
+                port.push(true);
+
+                done.store(true, Ordering::Release);
+                let joined = listen.join().is_ok() && probe.join().is_ok();
+                ensure!(joined, "a check panicked");
+                Ok(Results { command, port })
+            };
+            run().expect("the set-up")
+        }
+        fn check(Results { command, port }: Results) -> Result<()> {
+            ensure!(command == [true, false, true], "{command:?}");
+            ensure!(port == [true, true, false, true], "{port:?}");
+            Ok(())
+        }
+        check(run())
     }
 
     // [spec:ars:req:stack.ready/test]
@@ -286,11 +359,12 @@ mod tests {
         let guest = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
         let done = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
-        let thread = probe_tcp(guest, Duration::from_millis(100), done.clone(), tx);
+        let interval = Duration::from_millis(100);
+        let thread = probe_tcp(guest, interval, false, done.clone(), tx);
         thread::sleep(Duration::from_millis(250));
-        assert!(rx.try_recv().is_err(), "nothing listens yet");
+        assert!(rx.try_iter().all(|passed| !passed), "nothing listens yet");
         let _listener = TcpListener::bind(guest).unwrap();
-        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        while !rx.recv_timeout(Duration::from_secs(5)).unwrap() {}
         thread.join().unwrap();
     }
 }

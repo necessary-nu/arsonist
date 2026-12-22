@@ -411,6 +411,9 @@ impl Peers {
             .is_some_and(|c| Arc::ptr_eq(&c.link, &link))
         {
             *current = None;
+            // Under the lock, so that a connection installed next has not
+            // said anything yet.
+            self.exchange.directory.lost(peer);
             drop(current);
             self.carriage.links.set(peer, None);
             let mut c = self.connection(peer);

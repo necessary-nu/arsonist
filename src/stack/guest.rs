@@ -45,12 +45,17 @@ pub struct UnitBoot<'a> {
     pub host: &'a str,
     /// From [`super::member_guest::unit_networks`].
     pub networks: &'a [NetworkGuest],
+    /// Init goes on running a ready command after the unit is ready, and
+    /// reports every attempt.
+    // [spec:ars:req:network.balanced.live]
+    pub keep_checking: bool,
 }
 
 /// The unit's config for this boot. It never takes the host's `[runner]`,
 /// shared `files`, cache paths or ssh agent, which belong to slots.
 // [spec:ars:req:stack.guest]
 // [spec:ars:def:stack.identity]
+// [spec:ars:req:network.balanced.live]
 pub fn guest_config(config: &Config, boot: &UnitBoot) -> Result<GuestConfig> {
     let name = format!("{}:{}", boot.stack.name, boot.unit);
     let (_, unit) = boot
@@ -62,6 +67,16 @@ pub fn guest_config(config: &Config, boot: &UnitBoot) -> Result<GuestConfig> {
         NetworkMode::None => vec![],
         NetworkMode::Egress => boot.resolvers.to_vec(),
     };
+    let mut guest = unit_guest(
+        config.stacks()?,
+        boot.stack,
+        boot.unit,
+        boot.assignments,
+        boot.networks,
+    )?;
+    if let Some(ready) = &mut guest.ready {
+        ready.keep_running = boot.keep_checking;
+    }
     // The reference the stack pinned, which a generation in the stacks'
     // store always records; the manifest converted may have another digest.
     let pinned = |v: &Version| {
@@ -93,13 +108,7 @@ pub fn guest_config(config: &Config, boot: &UnitBoot) -> Result<GuestConfig> {
             kernel: pinned(boot.kernel),
             arsonist: env!("CARGO_PKG_VERSION").into(),
         },
-        unit: Some(unit_guest(
-            config.stacks()?,
-            boot.stack,
-            boot.unit,
-            boot.assignments,
-            boot.networks,
-        )?),
+        unit: Some(guest),
         power_off: false,
     })
 }
@@ -160,6 +169,7 @@ pub fn unit_guest(
                 command: command.to_vec(),
                 interval_secs: ready.interval_secs,
                 attempt_secs: ready.attempt_secs(),
+                keep_running: false,
             }),
             ReadyCheck::Tcp(_) => None,
         });
@@ -290,6 +300,8 @@ pub fn unit_resolvers(config: &Config, unit: &Unit) -> Result<Vec<Ipv4Addr>> {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::ensure;
+
     use std::path::{Path, PathBuf};
 
     use super::*;
@@ -389,6 +401,7 @@ mod tests {
                 resolvers: RESOLVERS,
                 host: "ci-vmhost",
                 networks: &[],
+                keep_checking: false,
             }
         }
     }
@@ -757,6 +770,43 @@ image = "x@{DIGEST}"
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    // [spec:ars:req:network.balanced.live/test]
+    #[test]
+    fn a_listed_units_command_keeps_running() -> Result<()> {
+        struct Told {
+            listed: Option<bool>,
+            unlisted: Option<bool>,
+        }
+        fn tell() -> Told {
+            let tell = || -> Result<Told> {
+                let mut host = Host::new("guest-keep-checking", "");
+                let garage = host.stack.services.get_mut("garage").context("garage")?;
+                let ready = garage.ready.as_mut().context("garage's ready")?;
+                ready.tcp = None;
+                ready.command = Some(vec!["/garage".into(), "status".into()]);
+                let kept = |keep_checking: bool| -> Result<Option<bool>> {
+                    let boot = UnitBoot {
+                        keep_checking,
+                        ..host.boot("garage", &[])
+                    };
+                    let unit = guest_config(&host.config, &boot)?.unit;
+                    Ok(unit.and_then(|unit| unit.ready).map(|r| r.keep_running))
+                };
+                Ok(Told {
+                    listed: kept(true)?,
+                    unlisted: kept(false)?,
+                })
+            };
+            tell().expect("the set-up")
+        }
+        fn check(Told { listed, unlisted }: Told) -> Result<()> {
+            ensure!(listed == Some(true), "{listed:?}");
+            ensure!(unlisted == Some(false), "{unlisted:?}");
+            Ok(())
+        }
+        check(tell())
+    }
+
     // [spec:ars:req:stack.ready/test]
     // [spec:ars:req:stack.ready.attempt/test]
     #[test]
@@ -791,6 +841,7 @@ ready = {{ tcp = 5432 }}
                 command: vec!["pg_isready".into()],
                 interval_secs: 5,
                 attempt_secs: 3,
+                keep_running: false,
             })
         );
         let default = ready("dflt").unwrap();

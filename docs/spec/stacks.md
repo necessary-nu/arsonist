@@ -310,6 +310,9 @@ publishes and the links other units declare. The
 > its VM has started. A service that is not ready within `timeout_secs`
 > (300 by default) MUST be stopped as a failed start.
 
+The check of a service that a balanced name lists goes on after that
+([spec:ars:req:network.balanced.live]).
+
 > [spec:ars:req:stack.ready.attempt]
 > Init MUST kill an attempt of a service's ready command that is still
 > running after the ready table's `attempt_secs`, 10 by default, and count

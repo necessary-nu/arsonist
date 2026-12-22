@@ -6,7 +6,8 @@
 //! must lie in its host's block of the network, as the firewall requires
 //! before it lets a link through. A name from the network's `names` table
 //! resolves as the member it maps to, and only the host's configuration
-//! maps it.
+//! maps it. A balanced name resolves to the address this host gives it, once
+//! any member it lists resolves.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -17,7 +18,7 @@ use anyhow::{Context, Result, bail};
 use super::address::{Assignments, unit_address};
 use super::file::Stack;
 use super::member_address::check_member_address;
-use super::members::{LinkTarget, MemberName};
+use super::members::{LinkTarget, MemberName, Target};
 use super::networks::RemoteMembers;
 use crate::config::Config;
 use crate::protocol::{HostsEntry, NetworkGuest};
@@ -32,6 +33,10 @@ pub enum Unresolved {
     Outside(Ipv4Addr),
     /// A name the network's `names` table does not hold.
     Unnamed,
+    /// A balanced name that lists no member that resolves.
+    NoneKnown,
+    /// A balanced name that this host has given no address.
+    NoAddress,
 }
 
 /// A link target that a unit waits for.
@@ -41,7 +46,8 @@ pub struct WaitingLink {
     /// As the stack file writes it.
     pub target: LinkTarget,
     /// The member it stands for: itself, or the one the network's `names`
-    /// table maps it to; none for a name the table does not hold.
+    /// table maps it to; none for a balanced name, or one the table does
+    /// not hold.
     pub member: Option<MemberName>,
     pub why: Unresolved,
 }
@@ -58,6 +64,10 @@ impl fmt::Display for WaitingLink {
                 write!(f, " (given {address}, outside {}'s block)", member.host)
             }
             (Unresolved::Unnamed, _) => f.write_str(" (not in its names table)"),
+            (Unresolved::NoneKnown, _) => f.write_str(" (no member it lists is known yet)"),
+            (Unresolved::NoAddress, _) => {
+                f.write_str(" (no address on this host yet; stack network up assigns one)")
+            }
             _ => Ok(()),
         }
     }
@@ -95,17 +105,19 @@ pub fn resolve(
     Ok(address)
 }
 
-/// The member a link's `target` stands for on `network` and where it is,
-/// as [`resolve`] finds it, or why it waits.
+/// What a link's `target` stands for on `network` and the address its unit
+/// opens: a member's, as [`resolve`] finds it, or the one this host gives a
+/// balanced name; or why it waits.
 // [spec:ars:req:network.guest+1]
 // [spec:ars:req:network.aliases]
+// [spec:ars:req:network.balanced.address]
 fn resolve_link<'a>(
     config: &'a Config,
     assignments: &Assignments,
     remote: &RemoteMembers,
     network: &str,
     target: &'a LinkTarget,
-) -> Result<(&'a MemberName, Ipv4Addr), Box<WaitingLink>> {
+) -> Result<(Target<'a>, Ipv4Addr), Box<WaitingLink>> {
     let wait = |member: Option<&MemberName>, why| {
         Box::new(WaitingLink {
             network: network.to_string(),
@@ -114,13 +126,23 @@ fn resolve_link<'a>(
             why,
         })
     };
-    let Some(member) = target.member_on(config, network) else {
-        return Err(wait(None, Unresolved::Unnamed));
+    let find = |member: &MemberName| resolve(config, assignments, remote, network, member);
+    let stands_for = target
+        .on_host(config, network)
+        .ok_or_else(|| wait(None, Unresolved::Unnamed))?;
+    let address = match stands_for {
+        Target::Member(member) => find(member).map_err(|why| wait(Some(member), why))?,
+        Target::Balanced { name, members } => {
+            if !members.iter().any(|member| find(member).is_ok()) {
+                return Err(wait(None, Unresolved::NoneKnown));
+            }
+            assignments
+                .names()
+                .get(network, name)
+                .ok_or_else(|| wait(None, Unresolved::NoAddress))?
+        }
     };
-    match resolve(config, assignments, remote, network, member) {
-        Ok(address) => Ok((member, address)),
-        Err(why) => Err(wait(Some(member), why)),
-    }
+    Ok((stands_for, address))
 }
 
 /// The link targets of `unit`'s memberships that do not resolve, network
@@ -162,7 +184,7 @@ pub fn describe(waiting: &[WaitingLink]) -> String {
 /// holds here, the network's subnet routed through the host's end of the
 /// unit's tap with `mtu`, and the names it resolves there, its own member
 /// name first and then its link targets, each with the network's names
-/// that map to it. A name maps to the first address given for it, so that
+/// that map to it alone, or as the balanced name it is. A name maps to the first address given for it, so that
 /// a member name on two networks keeps the first. A network's name that is
 /// also one of the stack's units is left out with a warning, since a
 /// registered stack is not checked again when the configuration changes:
@@ -171,6 +193,7 @@ pub fn describe(waiting: &[WaitingLink]) -> String {
 /// before it boots the unit.
 // [spec:ars:req:network.guest+1]
 // [spec:ars:req:network.aliases]
+// [spec:ars:req:network.balanced.address]
 pub fn unit_networks(
     config: &Config,
     assignments: &Assignments,
@@ -215,12 +238,19 @@ pub fn unit_networks(
             host: host.clone(),
         };
         let mut hosts = vec![];
-        let mut add = |address: Ipv4Addr, member: &MemberName| {
-            if !taken.insert(member.to_string()) {
-                return;
-            }
-            let mut names = vec![member.to_string()];
-            for name in definition.names_of(member) {
+        let mut add = |address: Ipv4Addr, target: Target| {
+            let mut names = vec![];
+            let aliases: Vec<&str> = match target {
+                Target::Member(member) => {
+                    if !taken.insert(member.to_string()) {
+                        return;
+                    }
+                    names.push(member.to_string());
+                    definition.names_of(member).collect()
+                }
+                Target::Balanced { name, .. } => vec![name],
+            };
+            for name in aliases {
                 if units.contains(name) {
                     warn!(
                         "{field}: network {network}'s name {name} is also a unit of stack {}, so it is left out of /etc/hosts",
@@ -230,13 +260,15 @@ pub fn unit_networks(
                     names.push(name.to_string());
                 }
             }
-            hosts.push(HostsEntry { address, names });
+            if !names.is_empty() {
+                hosts.push(HostsEntry { address, names });
+            }
         };
-        add(held.address, &own);
+        add(held.address, Target::Member(&own));
         for target in joined.membership.links.keys() {
             match resolve_link(config, assignments, remote, network, target) {
-                Ok((member, _)) if *member == own => {}
-                Ok((member, address)) => add(address, member),
+                Ok((Target::Member(member), _)) if *member == own => {}
+                Ok((target, address)) => add(address, target),
                 Err(waiting) => bail!("{field}.links: {waiting} does not resolve"),
             }
         }
@@ -256,6 +288,8 @@ pub fn unit_networks(
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    use anyhow::ensure;
 
     use super::*;
     use crate::stack::testing::{DIGEST, network_host};
@@ -456,11 +490,11 @@ mod tests {
     fn names_wait_resolve_and_reach_etc_hosts() {
         let (mut config, stacks, mut assignments) = design();
         let names = &mut config.networks["fdb"].names;
-        names.insert("db".into(), name("fdb.arson-1"));
+        names.insert("db".into(), "fdb.arson-1".parse().unwrap());
         // Also the name of the fdb stack's unit: a table that changed after
         // the stack registered, which stack up would refuse.
-        names.insert("fdb".into(), name("fdb.arson-1"));
-        names.insert("db3".into(), name("fdb-3.arson-3"));
+        names.insert("fdb".into(), "fdb.arson-1".parse().unwrap());
+        names.insert("db3".into(), "fdb-3.arson-3".parse().unwrap());
         let app = stack(
             "app",
             "[services.client]\nIMAGE\nnetworks.fdb = { links = { db3 = [\"4500/tcp\"], db = [\"4500/tcp\"], \"fdb.arson-1\" = [\"4500/tcp\"] } }\n",
@@ -570,5 +604,81 @@ mod tests {
             e.to_string(),
             "fdb:fdb has no address; stack up assigns one"
         );
+    }
+
+    // [spec:ars:req:network.balanced.address/test]
+    #[test]
+    fn a_balanced_name_resolves_once_a_member_does() -> Result<()> {
+        struct Told {
+            nothing_known: Result<Vec<HostsEntry>, String>,
+            unassigned: Result<Vec<HostsEntry>, String>,
+            address_alone: Result<Vec<HostsEntry>, String>,
+            resolved: Result<Vec<HostsEntry>, String>,
+            beside_a_unit: Result<Vec<HostsEntry>, String>,
+        }
+        fn tell() -> Told {
+            let config = network_host(
+                "[networks.fdb.names]\nstore = [\"store.arson-2\", \"fdb-3.arson-3\"]\n",
+            );
+            let client = |member: &str| {
+                format!(
+                    "[services.client]\nIMAGE\nnetworks.fdb = {{ name = \"{member}\", links = {{ store = [\"80/tcp\"] }} }}\n"
+                )
+            };
+            let app = stack("app", &client("app"));
+            // Registered before the table held the name.
+            let own = stack("own", &(client("own") + "[services.store]\nIMAGE\n"));
+            let mut assignments = Assignments::default();
+            for stack in [&app, &own] {
+                let subnet = config.stacks().expect("[stacks]").subnet;
+                assignments.register(stack, subnet).expect("a block");
+                assignments
+                    .register_members(stack, &config.network_blocks())
+                    .expect("an address");
+            }
+            let told = |assignments: &Assignments, stack: &Stack, directory: &RemoteMembers| {
+                match waiting_links(&config, assignments, directory, stack, "client").as_slice() {
+                    [] => unit_networks(&config, assignments, directory, stack, "client", 1414)
+                        .map(|mut networks| networks.remove(0).hosts)
+                        .map_err(|e| format!("{e:#}")),
+                    waiting => Err(describe(waiting)),
+                }
+            };
+            let nobody = RemoteMembers::new();
+            let known = remote(&[("fdb", "fdb-3.arson-3", [10, 77, 0, 33])]);
+            let nothing_known = told(&assignments, &app, &nobody);
+            let unassigned = told(&assignments, &app, &known);
+            assignments.assign_names(&config, &[app.clone(), own.clone()]);
+            Told {
+                nothing_known,
+                unassigned,
+                address_alone: told(&assignments, &app, &nobody),
+                resolved: told(&assignments, &app, &known),
+                beside_a_unit: told(&assignments, &own, &known),
+            }
+        }
+        fn check(
+            Told {
+                nothing_known,
+                unassigned,
+                address_alone,
+                resolved,
+                beside_a_unit,
+            }: Told,
+        ) -> Result<()> {
+            let none = "store on network fdb (no member it lists is known yet) to resolve";
+            ensure!(nothing_known == Err(none.into()), "{nothing_known:?}");
+            ensure!(address_alone == Err(none.into()), "{address_alone:?}");
+            let no_address = "store on network fdb (no address on this host yet; stack network up assigns one) to resolve";
+            ensure!(unassigned == Err(no_address.into()), "{unassigned:?}");
+            let app = entry([10, 77, 0, 1], &["app.arson-1"]);
+            let store = entry([10, 77, 0, 14], &["store"]);
+            ensure!(resolved == Ok(vec![app, store]), "{resolved:?}");
+            // The stack's own unit keeps the name.
+            let own = entry([10, 77, 0, 2], &["own.arson-1"]);
+            ensure!(beside_a_unit == Ok(vec![own]), "{beside_a_unit:?}");
+            Ok(())
+        }
+        check(tell())
     }
 }

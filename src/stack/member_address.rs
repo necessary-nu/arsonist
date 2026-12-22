@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::file::Stack;
 use super::members::Joined;
+use super::name_address::NameAddresses;
 use crate::net::Subnet;
 
 /// The first and last addresses of `block`, which no member holds, so
@@ -20,7 +21,7 @@ fn bounds(block: Subnet) -> (u32, u32) {
 
 /// The addresses a member may hold in `block`, lowest first.
 // [spec:ars:req:network.addressing]
-pub fn member_addresses(block: Subnet) -> impl Iterator<Item = Ipv4Addr> {
+pub fn member_addresses(block: Subnet) -> impl DoubleEndedIterator<Item = Ipv4Addr> {
     let (first, last) = bounds(block);
     (first + 1..last).map(Ipv4Addr::from)
 }
@@ -109,9 +110,16 @@ impl MemberAddresses {
     /// Gives each of the stack's members the address its `address` pins,
     /// else the one it already holds, else the lowest free one in this
     /// host's block of its network, from `blocks`; and frees the addresses
-    /// of members the stack does not declare. On failure, nothing changes.
+    /// of members the stack does not declare. No member gets an address a
+    /// balanced name has in `names`. On failure, nothing changes.
     // [spec:ars:req:network.addressing]
-    pub fn register(&mut self, stack: &Stack, blocks: &BTreeMap<String, Subnet>) -> Result<()> {
+    // [spec:ars:req:network.balanced.address]
+    pub fn register(
+        &mut self,
+        stack: &Stack,
+        blocks: &BTreeMap<String, Subnet>,
+        names: &NameAddresses,
+    ) -> Result<()> {
         let mut next = self.clone();
         next.release(&stack.name);
         let mut wanted = vec![];
@@ -160,14 +168,22 @@ impl MemberAddresses {
                     holder.unit
                 );
             }
+            if let Some(name) = names.holder(joined.network, pin) {
+                bail!(
+                    "{}.address: {pin} belongs to the name {name}",
+                    joined.field()
+                );
+            }
             next.place(joined, &stack.name, pin)?;
             *placed = true;
         }
         for (joined, block, _) in wanted.iter().filter(|(_, _, placed)| !placed) {
             let taken: BTreeSet<Ipv4Addr> = next
                 .network(joined.network)
-                .map(|m| m.values().map(|h| h.address).collect())
-                .unwrap_or_default();
+                .into_iter()
+                .flat_map(|m| m.values().map(|h| h.address))
+                .chain(names.on(joined.network))
+                .collect();
             let address = member_addresses(*block)
                 .find(|a| !taken.contains(a))
                 .with_context(|| {
@@ -308,10 +324,15 @@ mod tests {
                 ],
             ),
             &b,
+            &NameAddresses::default(),
         )
         .unwrap();
-        a.register(&stack("two", &[("p", &[("fdb", None, None)])]), &b)
-            .unwrap();
+        a.register(
+            &stack("two", &[("p", &[("fdb", None, None)])]),
+            &b,
+            &NameAddresses::default(),
+        )
+        .unwrap();
         assert_eq!(
             held(&a, "fdb"),
             pairs(&[
@@ -333,6 +354,7 @@ mod tests {
                 ],
             ),
             &b,
+            &NameAddresses::default(),
         )
         .unwrap();
         assert_eq!(
@@ -346,14 +368,22 @@ mod tests {
         assert_eq!(held(&a, "spare"), pairs(&[("w", "10.79.0.17 one:z")]));
 
         // A pin moves a member; dropping the pin keeps the address.
-        a.register(&stack("one", &[("z", &[("fdb", Some("y"), Some(6))])]), &b)
-            .unwrap();
+        a.register(
+            &stack("one", &[("z", &[("fdb", Some("y"), Some(6))])]),
+            &b,
+            &NameAddresses::default(),
+        )
+        .unwrap();
         assert_eq!(
             a.get("fdb", "y").unwrap().address,
             Ipv4Addr::new(10, 77, 0, 6)
         );
-        a.register(&stack("one", &[("z", &[("fdb", Some("y"), None)])]), &b)
-            .unwrap();
+        a.register(
+            &stack("one", &[("z", &[("fdb", Some("y"), None)])]),
+            &b,
+            &NameAddresses::default(),
+        )
+        .unwrap();
         assert_eq!(
             a.get("fdb", "y").unwrap().address,
             Ipv4Addr::new(10, 77, 0, 6)
@@ -366,8 +396,12 @@ mod tests {
         assert!(a.release("one"));
         assert!(!a.release("one"));
         assert_eq!(held(&a, "fdb"), pairs(&[("p", "10.77.0.3 two:p")]));
-        a.register(&stack("three", &[("q", &[("fdb", None, None)])]), &b)
-            .unwrap();
+        a.register(
+            &stack("three", &[("q", &[("fdb", None, None)])]),
+            &b,
+            &NameAddresses::default(),
+        )
+        .unwrap();
         assert_eq!(
             a.get("fdb", "q").unwrap().address,
             Ipv4Addr::new(10, 77, 0, 1)
@@ -377,8 +411,12 @@ mod tests {
         let moved = [("fdb".to_string(), "10.77.0.8/29".parse().unwrap())]
             .into_iter()
             .collect();
-        a.register(&stack("two", &[("p", &[("fdb", None, None)])]), &moved)
-            .unwrap();
+        a.register(
+            &stack("two", &[("p", &[("fdb", None, None)])]),
+            &moved,
+            &NameAddresses::default(),
+        )
+        .unwrap();
         assert_eq!(
             a.get("fdb", "p").unwrap().address,
             Ipv4Addr::new(10, 77, 0, 9)
@@ -398,6 +436,7 @@ mod tests {
                 ],
             ),
             &b,
+            &NameAddresses::default(),
         )
         .unwrap();
         let before = a.clone();
@@ -455,12 +494,19 @@ mod tests {
             ),
         ];
         for (s, expected) in cases {
-            let e = format!("{:#}", a.register(&s, &b).unwrap_err());
+            let e = format!(
+                "{:#}",
+                a.register(&s, &b, &NameAddresses::default()).unwrap_err()
+            );
             assert!(e.contains(expected), "{expected}: {e}");
             assert_eq!(a, before);
         }
         let far = stack("two", &[("p", &[("fdb", None, None)])]);
-        let e = format!("{:#}", a.register(&far, &BTreeMap::new()).unwrap_err());
+        let e = format!(
+            "{:#}",
+            a.register(&far, &BTreeMap::new(), &NameAddresses::default())
+                .unwrap_err()
+        );
         assert!(
             e.contains("services.p.networks.fdb: this host has no block in network fdb"),
             "{e}"
@@ -477,6 +523,7 @@ mod tests {
                 ],
             ),
             &b,
+            &NameAddresses::default(),
         )
         .unwrap();
         assert_eq!(
@@ -491,21 +538,31 @@ mod tests {
             .map(|u| (u.as_str(), &[("fdb", None, None)][..]))
             .collect();
         let mut full = MemberAddresses::default();
-        full.register(&stack("one", &units), &b).unwrap();
+        full.register(&stack("one", &units), &b, &NameAddresses::default())
+            .unwrap();
         let before = full.clone();
         let e = format!(
             "{:#}",
-            full.register(&stack("two", &[("p", &[("fdb", None, None)])]), &b)
-                .unwrap_err()
+            full.register(
+                &stack("two", &[("p", &[("fdb", None, None)])]),
+                &b,
+                &NameAddresses::default()
+            )
+            .unwrap_err()
         );
         assert!(
             e.contains("block 10.77.0.0/29 of network fdb has no free address left"),
             "{e}"
         );
         assert_eq!(full, before);
-        full.register(&stack("one", &units[1..]), &b).unwrap();
-        full.register(&stack("two", &[("p", &[("fdb", None, None)])]), &b)
+        full.register(&stack("one", &units[1..]), &b, &NameAddresses::default())
             .unwrap();
+        full.register(
+            &stack("two", &[("p", &[("fdb", None, None)])]),
+            &b,
+            &NameAddresses::default(),
+        )
+        .unwrap();
         assert_eq!(
             full.get("fdb", "p").unwrap().address,
             Ipv4Addr::new(10, 77, 0, 1)
@@ -549,7 +606,7 @@ mod tests {
                 units.iter().map(|(u, n)| (*u, n.as_slice())).collect();
             let s = stack(stack_name, &units);
             let before = a.clone();
-            if a.register(&s, &b).is_err() {
+            if a.register(&s, &b, &NameAddresses::default()).is_err() {
                 assert_eq!(a, before);
                 continue;
             }

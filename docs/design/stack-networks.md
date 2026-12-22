@@ -248,8 +248,8 @@ shows a link that is waiting on a name.
 
 ## Balanced names
 
-Status: proposed in
-[balanced-names](../../plan/decisions/balanced-names.md), not yet decided.
+Status: decided in
+[balanced-names](../../plan/decisions/balanced-names.md).
 
 A name in the `names` table stands for one member. A service that runs on
 several hosts, as Garage does, can then lose any one of them and keep
@@ -324,6 +324,11 @@ The balance table needs no lock, because it has one writer.
 The client's address is not changed, so the member sees who connected, and
 its host checks `serve` as for any other link.
 
+The kernel sends one address at most about five ICMP errors at once and
+then one a second. A client that retries without a pause while no member is
+live therefore sees some connections fail after a second instead, when its
+SYN is sent again.
+
 ### Who is live
 
 Only a member's own host can tell whether it works, and the host is never
@@ -334,25 +339,40 @@ on a network, so the member's supervisor decides and the mesh passes it on:
   goes on running it every `interval_secs`. Three failures in a row and the
   member is not live; one pass and it is again. With the defaults, a port
   that stops answering is found in about seven seconds.
-- **Stops are announced first.** Before it asks the guest to stop, the
-  supervisor withdraws the member and waits up to a second for the mesh to
-  tell the peers. A planned restart then costs new connections nothing as
-  long as another member is live.
+- **Stops are announced first.** The supervisor withdraws the member and
+  asks the guest to stop a second later, or after half the stop timeout if
+  that is shorter. By then the mesh has told the peers, so a planned restart
+  costs no new connection as long as another member is live. The member
+  keeps its open connections until its VM ends.
 - **Exits count at once.** When the VM ends, however it ends, the member is
   gone.
 - **Lost hosts** are the mesh's to see, as in network.failure: six seconds
   after a peer goes silent, or at once when it says goodbye.
 
-The supervisor leaves the state in the unit's directory and the mesh
-follows it. The mesh announces it on the directory's stream, as one more
-line per member of a network that has a balanced name. Only hosts that know
-such names can agree on such a network, so no older host is sent one.
+The supervisor leaves the state in `live` in the unit's directory, where it
+counts only while the unit's run lock is held, so a killed supervisor leaves
+nothing live behind. The mesh looks every 100 ms, without the stacks lock,
+and announces the state on the directory's stream as a line per listed
+member, `state NETWORK MEMBER STATE`. Only hosts that know balanced names
+can agree on a network that has one, so no older host is sent such a line.
+What a peer said is kept in memory only and forgotten when its connection
+is lost, so a member counts as live only once its host has said so again.
+
+A supervisor decides at boot whether to go on checking. A unit that runs
+when a list first names it is therefore not live until it restarts, and
+`mesh status` says so.
 
 A port check does not find a process that hangs with its port open: the
 kernel goes on accepting connections for it. Such a service needs the
-command form. Garage's stacks would change from `ready = { tcp = 3900 }` to
-`garage status`, which asks the running node over its RPC port, with an
-`attempt_secs` of 2.
+command form.
+
+The Garage stacks keep `ready = { tcp = 3900 }` for now, so a hung Garage
+stays live. `garage status` would find one, but it does not work in the
+cluster stack as shipped: it looks for the node's ID in
+`metadata_dir/node_key.pub`, which Garage writes only when it makes the key
+itself, and the stack brings its own key. With that file in place it passed
+in 0.1 s, before the cluster had a layout too, and wrote four lines to
+Garage's log each time.
 
 Live means that a member answers, not that a cluster behind it is healthy.
 
@@ -365,36 +385,37 @@ and waits for the answer sends nothing, and would wait for its own timeout.
 The mesh finds such connections in conntrack and sends the unit one segment
 that does not fit the connection. TCP answers that with an acknowledgement,
 which carries the exact sequence number a reset needs, and the table's rule
-resets it.
+resets it. This takes a raw socket, so the mesh's service has `CAP_NET_RAW`.
+
+A path that breaks for a moment should not end them. Connections to a
+member whose host cannot be reached go on for a second, in case the peer
+connects again. New ones avoid it at once. A mesh that stops in order treats
+every peer as lost, and leaves a table that knows only its own host's
+members.
 
 A member that only fails its check keeps its connections. It may just be
 slow, and ending every transfer on it would move all that load to the
 others at once.
 
-### Tried so far
+### Results
 
-On Linux 6.12, with network namespaces for one client, one member on its
-host and two on others, and with the rules above but no mesh, WireGuard or
-VMs:
+`scripts/mesh-balance-netns-test.py` runs three real meshes with the real
+stack firewall in network namespaces, on Linux 6.12, with a garage on each
+and a client on the first. It stands in for the supervisors, and holds
+every host's stacks lock throughout. Six runs passed all 30 checks:
 
-| Case | Result |
-|---|---|
-| All live | 40 of 40 connections to the member on the client's host |
-| That member not live | 107 and 93 of 200 to the two others |
-| A listed member opening the name | 12 and 28 of 40 to the two others, none to itself |
-| A member's own address, through a link to the name | dropped |
-| Rules replaced, member still live | the open connection goes on |
-| Member gone, client sends | reset at once |
-| Member gone, client waits | nothing for 5 s, when the client gave up |
-| The same, with the extra segment | 20 of 20 reset, about 50 ms after the change |
-| No member live | host unreachable at once |
+| What happens | Until the client's new connections follow | Until its open ones are reset |
+|---|---|---|
+| A member on the client's host is asked to stop | 0.02 to 0.10 s | not reset |
+| Its VM ends | | 0.10 to 0.20 s |
+| A member on another host fails its check | 0.08 to 0.20 s | not reset |
+| A member's host vanishes, from when the mesh loses it | under 0.1 s | 0.98 to 1.1 s |
+| The client's own mesh stops | host unreachable at once | 0.98 to 1.1 s |
 
-A process stopped with SIGSTOP accepted five of five connections and
-answered none. `garage status` against a Garage v2.6.0 stopped that way
-did not return in 5 s, and succeeded before and after.
+The mesh takes 6 to 7 s to lose a host that vanishes without a word. The
+client whose connections were reset was only waiting to receive.
 
-Not tried: any of it across two real hosts, over WireGuard, or with VMs,
-and `garage status` on a cluster that has no layout yet.
+Not tried: real hosts, VMs, or pairs that kernel WireGuard carries.
 
 ### Moving a deployment to it
 
@@ -403,7 +424,9 @@ and `garage status` on a cluster that has no layout yet.
 2. Change the `names` line on every host and restart its mesh. Hosts whose
    lines differ do not carry the network between them, so until the last is
    done a client reaches only a member on its own host.
-3. Restart each client. Its `/etc/hosts` still gives the old member's
+3. Restart each listed member, one host at a time, so that its supervisor
+   goes on checking it. Until one has restarted no member is live.
+4. Restart each client. Its `/etc/hosts` still gives the old member's
    address, which its link no longer opens for new connections.
 
 After that, losing a host or a member needs no operator.
@@ -940,10 +963,11 @@ removes the mesh's unit, and removes the sysctl.d file.
   the endpoint, so peers answer their units at once, and removes
   `arswg0`; `ExecStopPost=` removes one a killed run left.
 - It runs as root, sandboxed down to what opening `/dev/net/tun`, managing
-  routes and the stack firewall (`ip`, `nft`) and writing its state take:
-  `CapabilityBoundingSet=CAP_NET_ADMIN` (and `CAP_NET_BIND_SERVICE` for a
-  port below 1024), `DevicePolicy=closed` with only `/dev/net/tun`,
-  `ProtectSystem=strict` with `state_dir` writable, `ProtectHome=`,
+  routes and the stack firewall (`ip`, `nft`), ending the connections of a
+  lost member of a balanced name and writing its state take:
+  `CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW` (and
+  `CAP_NET_BIND_SERVICE` for a port below 1024), `DevicePolicy=closed` with
+  only `/dev/net/tun`, `ProtectSystem=strict` with `state_dir` writable, `ProtectHome=`,
   `PrivateTmp=`, the kernel's modules, logs, clock, hostname and control
   groups protected, no new privileges or namespaces, `AF_UNIX`,
   `AF_NETLINK`, `AF_INET` and `AF_INET6` only, `@system-service` system
@@ -984,7 +1008,17 @@ device: not IPv4, in no network, to the host's own block, from outside its
 block) are shown apart. Where the status names what carries a peer's
 packets (the iroh carriage or kernel WireGuard), it is shown too, and
 each warning about the host, such as a non-zero `all.rp_filter`, on a line
-of its own under the first. `--json` prints the file with `age_secs` and
+of its own under the first. After the peers it lists each balanced name with
+its address on this host and each member it names, live or not and why:
+
+```text
+s3 on network s3: at 10.78.0.14 here
+  garage.arson-1           not live: its ready check fails
+  garage.arson-2           live
+  garage.arson-3           not live: no path to arson-3
+```
+
+`--json` prints the file with `age_secs` and
 each peer's `directory` counts added, and passes through fields it does
 not know.
 

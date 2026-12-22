@@ -1,7 +1,6 @@
 //! Which /30 of `stacks.subnet` each unit occupies, and so its tap and UID.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::net::Ipv4Addr;
 
 use anyhow::{Context, Result, bail};
@@ -11,6 +10,8 @@ use super::StacksLock;
 use super::config::Stacks;
 use super::file::Stack;
 use super::member_address::MemberAddresses;
+use super::name_address::NameAddresses;
+use crate::config::Config;
 use crate::net::{SlotAddress, Subnet};
 
 /// Every unit's tap is this plus its block; the stack firewall matches on it.
@@ -65,6 +66,9 @@ pub struct Assignments {
     stacks: BTreeMap<String, BTreeMap<String, u32>>,
     #[serde(default, skip_serializing_if = "MemberAddresses::is_empty")]
     members: MemberAddresses,
+    // [spec:ars:req:network.balanced.address]
+    #[serde(default, skip_serializing_if = "NameAddresses::is_empty")]
+    names: NameAddresses,
     /// The publish proxy's block, from the first tls publish on.
     // [spec:ars:req:stack.network.tls]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -75,13 +79,7 @@ impl Assignments {
     /// What the state directory records; nothing if it records nothing yet.
     pub fn load(lock: &StacksLock) -> Result<Assignments> {
         let path = lock.dir().join(ADDRESSES_FILE);
-        match fs::read(&path) {
-            Ok(bytes) => {
-                serde_json::from_slice(&bytes).with_context(|| format!("{}", path.display()))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Assignments::default()),
-            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-        }
+        super::read_replaced(&path)
     }
 
     // [spec:ars:req:stack.address]
@@ -218,17 +216,28 @@ impl Assignments {
         stack: &Stack,
         blocks: &BTreeMap<String, Subnet>,
     ) -> Result<()> {
-        self.members.register(stack, blocks)
+        self.members.register(stack, blocks, &self.names)
+    }
+
+    pub fn names(&self) -> &NameAddresses {
+        &self.names
+    }
+
+    /// [`NameAddresses::assign`], clear of the members' addresses.
+    // [spec:ars:req:network.balanced.address]
+    pub fn assign_names(&mut self, config: &Config, registered: &[Stack]) -> Vec<String> {
+        self.names.assign(config, registered, &self.members)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    #[cfg(unix)]
+    use std::fs;
     use std::path::Path;
 
     use super::*;
-    use crate::config::Config;
     use crate::stack::testing::{DIGEST, Rng};
     #[cfg(unix)]
     use crate::stack::testing::{cicada, temp_dir};

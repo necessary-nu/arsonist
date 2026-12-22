@@ -9,12 +9,13 @@
 # Garage publishes no port. It is member `garage` of its host,
 # `garage.<host>`, on two networks. On `s3` it serves its S3 API on
 # 3900/tcp, and clients reach it as `s3`, which the host configuration's
-# `[networks.s3] names` maps to one of the nodes. On `garage` it serves its
-# cluster RPC on 3901/tcp, and links only to the RPC port of the three
-# names `garage-1`, `garage-2` and `garage-3`, which `[networks.garage]
-# names`, the same on every host of the network, map to the three nodes'
-# members. One of the three is the node itself: arsonist accepts a link to
-# the member itself and opens nothing for it
+# `[networks.s3] names` maps to a list of all three nodes, so that clients
+# go on when one is lost ([spec:ars:syn:network.balanced]), or to one. On
+# `garage` it serves its cluster RPC on 3901/tcp, and links only to the RPC
+# port of the three names `garage-1`, `garage-2` and `garage-3`, which
+# `[networks.garage] names`, the same on every host of the network, map to
+# the three nodes' members. One of the three is the node itself: arsonist
+# accepts a link to the member itself and opens nothing for it
 # ([spec:ars:req:network.self-link]), and the node resolves that name to
 # its own address. The admin API, on 3903/tcp, is on no network: only
 # setup reaches it, over a link of this stack.
@@ -48,7 +49,7 @@
 # Each host grants exactly what this file asks for in
 # /etc/arsonist/config.toml, beside the `[networks.garage]` whose `names`
 # map `garage-1`, `garage-2` and `garage-3` to their members, and the
-# `[networks.s3]` whose `names` map `s3` to one of them:
+# `[networks.s3]` whose `names` map `s3` to them:
 #
 #   [stacks.grants.garage]
 #   networks = ["garage", "s3"]

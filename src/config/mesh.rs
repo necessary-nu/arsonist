@@ -273,12 +273,78 @@ pub struct NetworkDefinition {
     /// Each member host's mesh name, and the block of `subnet` it assigns
     /// its members' addresses in.
     pub hosts: IndexMap<String, Subnet>,
-    /// Names with no host part, each for the member it maps to, so that a
-    /// stack file need not say which host a member runs on. Only this
-    /// table gives them, never a peer's announcement.
+    /// Names with no host part, each for the member or members it maps to,
+    /// so that a stack file need not say which host a member runs on. Only
+    /// this table gives them, never a peer's announcement.
     // [spec:ars:req:network.aliases]
+    // [spec:ars:syn:network.balanced]
     #[serde(default)]
-    pub names: IndexMap<String, MemberName>,
+    pub names: IndexMap<String, Named>,
+}
+
+/// What a network's `names` table maps a name to: one member, or, for a
+/// balanced name, a list of them.
+// [spec:ars:req:network.aliases]
+// [spec:ars:syn:network.balanced]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Named {
+    Member(MemberName),
+    Balanced(Vec<MemberName>),
+}
+
+impl Named {
+    pub fn members(&self) -> &[MemberName] {
+        match self {
+            Named::Member(member) => std::slice::from_ref(member),
+            Named::Balanced(members) => members,
+        }
+    }
+}
+
+/// A name that stands for one member; a balanced name is always a list.
+impl FromStr for Named {
+    type Err = anyhow::Error;
+
+    fn from_str(member: &str) -> Result<Named> {
+        Ok(Named::Member(member.parse()?))
+    }
+}
+
+impl fmt::Display for Named {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let names: Vec<String> = self.members().iter().map(MemberName::to_string).collect();
+        f.write_str(&names.join(", "))
+    }
+}
+
+impl<'de> Deserialize<'de> for Named {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> de::Visitor<'de> for Visitor {
+            type Value = Named;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a member name like \"fdb.arson-1\", or a list of them")
+            }
+
+            fn visit_str<E: de::Error>(self, text: &str) -> std::result::Result<Named, E> {
+                text.parse()
+                    .map_err(|e: anyhow::Error| E::custom(format!("{e:#}")))
+            }
+
+            fn visit_seq<A: de::SeqAccess<'de>>(
+                self,
+                mut list: A,
+            ) -> std::result::Result<Named, A::Error> {
+                let mut members = vec![];
+                while let Some(member) = list.next_element()? {
+                    members.push(member);
+                }
+                Ok(Named::Balanced(members))
+            }
+        }
+        d.deserialize_any(Visitor)
+    }
 }
 
 impl NetworkDefinition {
@@ -295,18 +361,33 @@ impl NetworkDefinition {
             .map(|(host, _)| host.as_str())
     }
 
-    /// The member `name` stands for, if the `names` table maps it.
+    /// What `name` stands for, if the `names` table maps it.
     // [spec:ars:req:network.aliases]
-    pub fn named(&self, name: &str) -> Option<&MemberName> {
+    pub fn named(&self, name: &str) -> Option<&Named> {
         self.names.get(name)
     }
 
-    /// The names the `names` table maps to `member`.
+    /// Each balanced name, with the members it lists.
+    // [spec:ars:syn:network.balanced]
+    pub fn balanced(&self) -> impl Iterator<Item = (&str, &[MemberName])> {
+        self.names.iter().filter_map(|(name, named)| match named {
+            Named::Balanced(members) => Some((name.as_str(), members.as_slice())),
+            Named::Member(_) => None,
+        })
+    }
+
+    /// Whether a balanced name lists `member`.
+    // [spec:ars:syn:network.balanced]
+    pub fn balances(&self, member: &MemberName) -> bool {
+        self.balanced().any(|(_, members)| members.contains(member))
+    }
+
+    /// The names the `names` table maps to `member` alone.
     // [spec:ars:req:network.aliases]
     pub fn names_of<'a>(&'a self, member: &'a MemberName) -> impl Iterator<Item = &'a str> {
         self.names
             .iter()
-            .filter(move |(_, target)| *target == member)
+            .filter(move |(_, target)| matches!(target, Named::Member(m) if m == member))
             .map(|(name, _)| name.as_str())
     }
 
@@ -314,14 +395,15 @@ impl NetworkDefinition {
     /// subnet, transport, hosts and names, the hosts and the names each
     /// sorted so that their order in the file does not matter. A network
     /// without names hashes as hosts that know no names table hash it, so
-    /// they still agree. It does not cover the network's name, which the
-    /// comparison pairs digests by.
+    /// they still agree. A balanced name's members are sorted too. It does
+    /// not cover the network's name, which the comparison pairs digests by.
     // [spec:ars:syn:network.definition]
     // [spec:ars:req:network.agreement+1]
+    // [spec:ars:syn:network.balanced]
     pub fn digest(&self) -> [u8; 32] {
         let mut hosts: Vec<(&String, &Subnet)> = self.hosts.iter().collect();
         hosts.sort_by_key(|(host, _)| *host);
-        let mut names: Vec<(&String, &MemberName)> = self.names.iter().collect();
+        let mut names: Vec<(&String, &Named)> = self.names.iter().collect();
         names.sort_by_key(|(name, _)| *name);
         let mut text = format!(
             "arsonist network 1\nsubnet {}\ntransport {}\n",
@@ -330,8 +412,16 @@ impl NetworkDefinition {
         for (host, block) in hosts {
             text += &format!("host {host} {block}\n");
         }
-        for (name, member) in names {
-            text += &format!("name {name} {member}\n");
+        for (name, named) in names {
+            match named {
+                Named::Member(member) => text += &format!("name {name} {member}\n"),
+                Named::Balanced(members) => {
+                    let mut members: Vec<String> =
+                        members.iter().map(MemberName::to_string).collect();
+                    members.sort();
+                    text += &format!("balanced {name} {}\n", members.join(" "));
+                }
+            }
         }
         Sha256::digest(text.as_bytes()).into()
     }
@@ -362,10 +452,12 @@ impl NetworkDefinition {
 
     /// Each name is a pool name, so it has no dot and never reads as a
     /// member name, is not `localhost`, and maps to a member on a host the
-    /// network lists. TOML refuses a name given twice.
+    /// network lists, or to a list of such members, none twice. TOML refuses
+    /// a name given twice.
     // [spec:ars:req:network.aliases]
+    // [spec:ars:syn:network.balanced]
     fn validate_names(&self, field: &str) -> Result<()> {
-        for (name, member) in &self.names {
+        for (name, named) in &self.names {
             let at = format!("{field}.names.{name}");
             if !valid_pool_name(name) {
                 bail!(
@@ -375,11 +467,20 @@ impl NetworkDefinition {
             if name == "localhost" {
                 bail!("{at}: localhost is every unit's own name");
             }
-            if !self.hosts.contains_key(&member.host) {
-                bail!(
-                    "{at}: {member} is on {}, which the network's hosts do not list",
-                    member.host
-                );
+            let members = named.members();
+            if members.is_empty() {
+                bail!("{at}: list at least one member");
+            }
+            for (i, member) in members.iter().enumerate() {
+                if !self.hosts.contains_key(&member.host) {
+                    bail!(
+                        "{at}: {member} is on {}, which the network's hosts do not list",
+                        member.host
+                    );
+                }
+                if members[..i].contains(member) {
+                    bail!("{at}: {member} is listed twice");
+                }
             }
         }
         Ok(())
@@ -447,6 +548,8 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    use anyhow::ensure;
 
     use super::*;
     use crate::stack::testing::{DIGEST, Rng};
@@ -820,8 +923,9 @@ mod tests {
         );
         let fdb = &parse(&network(&named)).unwrap().networks["fdb"];
         let member = |text: &str| text.parse::<MemberName>().unwrap();
-        assert_eq!(fdb.named("fdb"), Some(&member("fdb.arson-1")));
-        assert_eq!(fdb.named("fdb3"), Some(&member("fdb-3.arson-3")));
+        let one = |text: &str| Named::Member(member(text));
+        assert_eq!(fdb.named("fdb"), Some(&one("fdb.arson-1")));
+        assert_eq!(fdb.named("fdb3"), Some(&one("fdb-3.arson-3")));
         assert_eq!(fdb.named("fdb.arson-1"), None, "a member name is no name");
         assert_eq!(fdb.named("nope"), None);
         let fdb1 = member("fdb.arson-1");
@@ -874,6 +978,91 @@ mod tests {
             e.contains("x.arson-2 is on arson-2, which the network's"),
             "{e}"
         );
+    }
+
+    // [spec:ars:syn:network.balanced/test]
+    #[test]
+    fn a_name_may_list_several_members() -> Result<()> {
+        struct Parsed {
+            balanced: Vec<(String, String)>,
+            single: Vec<String>,
+            listed: bool,
+            order_matters: bool,
+            one_reads_as_a_name: bool,
+            digest: String,
+            refused: Vec<(&'static str, String)>,
+        }
+        fn read() -> Parsed {
+            let read = || -> Result<Parsed> {
+                let named = |table: &str| network(&format!("{DESIGN}\nnames = {{ {table} }}"));
+                let fdb = |table: &str| -> Result<NetworkDefinition> {
+                    Ok(parse(&named(table))?.networks["fdb"].clone())
+                };
+                let design = fdb("db = [\"fdb.arson-1\", \"fdb.arson-3\"], one = \"fdb.arson-1\"")?;
+                let turned = fdb("one = \"fdb.arson-1\", db = [\"fdb.arson-3\", \"fdb.arson-1\"]")?;
+                let member: MemberName = "fdb.arson-1".parse()?;
+                let only = fdb("db = [\"fdb.arson-1\"]")?.digest();
+                let digest = design.digest();
+                let refused = [
+                    "",
+                    "\"fdb.arson-1\", \"x.arson-2\", \"fdb.arson-1\"",
+                    "\"fdb.arson-1\", \"fdb.arson-4\"",
+                    "\"fdb.arson-1\", \"fdb\"",
+                    "\"fdb.arson-1\", [\"x.arson-2\"]",
+                ];
+                Ok(Parsed {
+                    balanced: design
+                        .balanced()
+                        .map(|(name, _)| (name.into(), design.names[name].to_string()))
+                        .collect(),
+                    single: design.names_of(&member).map(String::from).collect(),
+                    listed: design.balances(&member) && !design.balances(&"x.arson-1".parse()?),
+                    order_matters: turned.digest() != digest,
+                    one_reads_as_a_name: only == fdb("db = \"fdb.arson-1\"")?.digest(),
+                    digest: digest.iter().map(|b| format!("{b:02x}")).collect(),
+                    refused: refused
+                        .into_iter()
+                        .map(|list| (list, err(&named(&format!("db = [{list}]")))))
+                        .collect(),
+                })
+            };
+            read().expect("the set-up")
+        }
+        fn check(
+            Parsed {
+                balanced,
+                single,
+                listed,
+                order_matters,
+                one_reads_as_a_name,
+                digest,
+                refused,
+            }: Parsed,
+        ) -> Result<()> {
+            let db = ("db".to_string(), "fdb.arson-1, fdb.arson-3".to_string());
+            ensure!(balanced == [db], "{balanced:?}");
+            ensure!(single == ["one"], "{single:?}");
+            ensure!(listed);
+            ensure!(!order_matters, "the list's order changed the digest");
+            ensure!(!one_reads_as_a_name, "hosts that differ would agree");
+            // Pinned: hosts on different versions must agree on it.
+            ensure!(
+                digest == "e11cf371d7a4a3094b0dfb44db661fbd26630892ef718b4dc265f8e7483eb4d1",
+                "{digest}"
+            );
+            let expected = [
+                "networks.fdb.names.db: list at least one member",
+                "networks.fdb.names.db: fdb.arson-1 is listed twice",
+                "fdb.arson-4 is on arson-4, which the network's hosts do not list",
+                "\"fdb\" is not a member name like fdb.arson-1",
+                "names",
+            ];
+            for ((list, e), expected) in refused.iter().zip(expected) {
+                ensure!(e.contains(expected), "{list}: {e}");
+            }
+            Ok(())
+        }
+        check(read())
     }
 
     // [spec:ars:req:network.aliases/test]

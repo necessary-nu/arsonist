@@ -22,6 +22,7 @@ fn status() -> Status {
             tally: Arc::default(),
             connection: Mutex::new(Connection::default()),
         }],
+        names: Reports::default(),
     }
 }
 

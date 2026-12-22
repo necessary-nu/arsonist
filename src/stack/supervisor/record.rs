@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::registry::sha256_hex;
 pub use crate::stack::boots::unit_dir;
 use crate::stack::boots::{BOOT_ID, BootRef, RUN_LOCK};
+use crate::stack::live::{LIVE_FILE, clear};
 use crate::stack::{HeldLock, StacksLock, Unit, UnitKind, create_private_dir, write_private_file};
 
 pub const RUNNING_FILE: &str = "running.json";
@@ -133,12 +134,17 @@ impl UnitLock {
             unit: unit.to_string(),
             id: new_boot_id()?,
         };
+        clear(&dir.join(LIVE_FILE))?;
         write_private_file(&dir.join(BOOT_ID), format!("{}\n", boot.id).as_bytes())?;
         Ok(UnitLock { lock, dir, boot })
     }
 
     pub(super) fn record_path(&self) -> PathBuf {
         self.dir.join(RUNNING_FILE)
+    }
+
+    pub(super) fn live_path(&self) -> PathBuf {
+        self.dir.join(LIVE_FILE)
     }
 
     pub(super) fn boot(&self) -> &BootRef {

@@ -193,5 +193,6 @@ env = { BUILDKITE_AGENT_TAGS = "queue=linux" }
 # transport = "direct"                   # or "any", to fall back to a relay path
 # hosts = { arson-1 = "10.77.0.0/28", arson-2 = "10.77.0.16/28" }   # each host's block
 # names = { fdb = "fdb.arson-1" }        # names with no host for members; no unit of a stack on the network may share one
+#                                        # s3 = ["garage.arson-1", "garage.arson-2"]: each TCP connection goes to one that is live
 # A stack's units join only the networks its grant lists, as
 # `networks = ["fdb"]` under [stacks.grants.<stack>].

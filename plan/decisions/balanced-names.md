@@ -1,9 +1,10 @@
 ---
 id [dec:ars:balanced-names]
 epitome "A network name may stand for several members: each host gives it one address of its own, and its firewall sends each new connection to a live member, the host's own first."
-state @tentative
+state @decided
 category @existence
 author "brendan@necessary.nu"
+decided_at "2026-12-22T01:01:47Z"
 scope {
     elements ([arch:ars:mesh] [arch:ars:stacks] [arch:ars:configuration])
     rules (
@@ -37,13 +38,14 @@ consequences {
         "A name written as a list needs no operator when a member or its host is lost, and its clients keep one address however the list changes."
         "The list is part of the network's digest, so changing it refuses the network between hosts until all agree, as any change to its names does. arsonist versions before this one refuse a configuration with a list, so every host is upgraded before the first one is written."
         "A service a balanced name lists has its ready check run for as long as it runs, not only until it first passes."
-        "A check of a port does not catch a process that hangs with the port open, since the kernel still accepts connections for it. A service that should be caught then uses the command form. The Garage stacks move to it."
+        "A check of a port does not catch a process that hangs with the port open, since the kernel still accepts connections for it. A service that should be caught then uses the command form."
         "The mesh owns a second nftables table and writes it without the stacks lock, so that a stack command or a booting unit cannot hold a failover back."
         "The mesh service gains CAP_NET_RAW, which ending the connection of a client that is only waiting to receive needs."
         "Links by balanced name are TCP only."
     )
     deferred (
         "UDP."
+        "Catching a Garage that hangs. The Garage stacks keep their port check: `garage status` needs the node's public key in a file the cluster stack does not deliver (garage.hang-check)."
         "Weights, latency and keeping a client on one member."
         "Ending connections made by a member's own name when the member stops on a live host (networks.stopped-member-reset), and those of clients that are only waiting to receive when a host is lost. Both could use what this adds."
         "Changing a network's names on every host together (networks.shared-host-config)."
@@ -52,8 +54,6 @@ consequences {
 ---
 
 ## Rationale
-
-Proposed, for Brendan's review.
 
 cicada's trial runs Garage on three hosts, and any two of them keep it
 serving. Its clients still name one member, through `s3`, so the loss of
@@ -65,6 +65,6 @@ several members, and has each host choose among them for its own units. No
 host balances for another, so none is one more thing to lose.
 
 The mechanism was tried on Linux 6.12 in network namespaces, with one
-client and three members. The [design](../../docs/design/stack-networks.md)
+client and three members, and then with three meshes. The [design](../../docs/design/stack-networks.md)
 gives the results, and the [requirements](../../docs/spec/networks.md) the
 contract.

@@ -15,7 +15,7 @@ pub mod mesh;
 mod socket_group;
 mod uids;
 
-pub use mesh::{EndpointId, Mesh, NetworkDefinition, RelayUrl, Transport};
+pub use mesh::{EndpointId, Mesh, Named, NetworkDefinition, RelayUrl, Transport};
 pub use socket_group::SocketGroup;
 
 #[cfg(unix)]

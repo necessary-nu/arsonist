@@ -1,7 +1,8 @@
 //! What one host tells another of its members: every member it has
 //! registered on each network the two carry, by name, address and served
 //! ports. Each message is the whole set, so a member left out of it is
-//! gone. Messages follow one another on one stream that each host opens to
+//! gone. A host also says how each of its members that a balanced name lists
+//! is, live or not and why. Messages follow one another on one stream that each host opens to
 //! the other after their hellos, each prefixed with its length.
 //!
 //! The receiving host keeps only the entries the announcing host may make:
@@ -17,6 +18,7 @@ use iroh::endpoint::{ReadExactError, RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
 
 use crate::net::Subnet;
+use crate::stack::live::MemberState;
 use crate::stack::member_address::check_member_address;
 use crate::stack::members::MemberName;
 use crate::stack::port::PortProto;
@@ -48,10 +50,17 @@ pub type Members = BTreeMap<MemberName, Entry>;
 /// Members by network: what a host announces, or what it accepted.
 pub type Announcement = BTreeMap<String, Members>;
 
-/// `announcement` as one message, and how many of its entries the message
-/// had no room for.
+/// How each member that a balanced name lists is, by network. Unlike
+/// [`Members`] it is never kept on disk, where it would outlive what it
+/// says.
+// [spec:ars:req:network.balanced.live]
+pub type States = BTreeMap<String, BTreeMap<MemberName, MemberState>>;
+
+/// `announcement` and `states` as one message, and how many of their
+/// entries the message had no room for.
 // [spec:ars:req:network.directory]
-pub fn encode(announcement: &Announcement) -> (Vec<u8>, usize) {
+// [spec:ars:req:network.balanced.live]
+pub fn encode(announcement: &Announcement, states: &States) -> (Vec<u8>, usize) {
     let mut text = format!("{MAGIC}\n");
     let (mut entries, mut omitted) = (0, 0);
     for (network, members) in announcement.iter().filter(|(_, m)| !m.is_empty()) {
@@ -77,6 +86,17 @@ pub fn encode(announcement: &Announcement) -> (Vec<u8>, usize) {
             entries += 1;
         }
     }
+    for (network, members) in states {
+        for (name, state) in members {
+            let line = format!("state {network} {name} {state}\n");
+            if entries == MAX_ENTRIES || line.len() > MAX_MESSAGE - text.len() {
+                omitted += 1;
+                continue;
+            }
+            text += &line;
+            entries += 1;
+        }
+    }
     (text.into_bytes(), omitted)
 }
 
@@ -93,6 +113,19 @@ impl Announcer<'_> {
     // [spec:ars:req:network.directory]
     pub fn check(&self, network: &str, name: &MemberName, entry: &Entry) -> Result<(), String> {
         let host = self.host;
+        let block = self.check_name(network, name)?;
+        check_member_address(*block, entry.address).map_err(|_| {
+            format!(
+                "{name} at {} on network {network}: not a member address of {host}'s block {block}",
+                entry.address
+            )
+        })
+    }
+
+    /// The announcer's block in `network`, or why it may say nothing of
+    /// `name` there.
+    fn check_name(&self, network: &str, name: &MemberName) -> Result<&Subnet, String> {
+        let host = self.host;
         let Some(block) = self.blocks.get(network) else {
             return Err(format!(
                 "{name} on network {network}: the two hosts do not both carry it"
@@ -103,12 +136,7 @@ impl Announcer<'_> {
                 "{name} on network {network}: the name is not under {host}"
             ));
         }
-        check_member_address(*block, entry.address).map_err(|_| {
-            format!(
-                "{name} at {} on network {network}: not a member address of {host}'s block {block}",
-                entry.address
-            )
-        })
+        Ok(block)
     }
 }
 
@@ -117,6 +145,7 @@ impl Announcer<'_> {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Accepted {
     pub members: Announcement,
+    pub states: States,
     /// Why the first few were refused.
     pub refused: Vec<String>,
     /// How many entries and lines were refused in all.
@@ -150,6 +179,26 @@ impl Accepted {
         }
         members.insert(name, entry);
     }
+
+    /// Keeps the state of a member that is the announcer's to speak for.
+    // [spec:ars:req:network.balanced.live]
+    fn take_state(&mut self, from: &Announcer, network: &str, name: MemberName, is: MemberState) {
+        if let Err(why) = from.check_name(network, &name) {
+            return self.refuse(why);
+        }
+        let states = self.states.entry(network.to_string()).or_default();
+        states.insert(name, is);
+    }
+}
+
+/// A `state NETWORK NAME STATE` line's words after `state`.
+fn parse_state<'a>(
+    mut words: impl Iterator<Item = &'a str>,
+) -> Result<(&'a str, MemberName, MemberState)> {
+    let network = words.next().context("no network")?;
+    let name = words.next().context("no name")?.parse()?;
+    let state = words.next().context("no state")?.parse()?;
+    Ok((network, name, state))
 }
 
 /// A `member NAME ADDRESS PORT...` line's words after `member`.
@@ -195,7 +244,7 @@ pub fn accept(message: &[u8], from: &Announcer) -> Result<Accepted> {
                     }
                 };
             }
-            Some("member") if entries == MAX_ENTRIES => {
+            Some("member" | "state") if entries == MAX_ENTRIES => {
                 accepted.refuse(format!("line {at}: more than {MAX_ENTRIES} entries"));
             }
             Some("member") => {
@@ -208,8 +257,15 @@ pub fn accept(message: &[u8], from: &Announcer) -> Result<Accepted> {
                     (_, Err(e)) => accepted.refuse(format!("line {at}: {line:?}: {e:#}")),
                 }
             }
+            Some("state") => {
+                entries += 1;
+                match parse_state(words) {
+                    Ok((network, name, state)) => accepted.take_state(from, network, name, state),
+                    Err(e) => accepted.refuse(format!("line {at}: {line:?}: {e:#}")),
+                }
+            }
             _ => accepted.refuse(format!(
-                "line {at}: {line:?} is neither a network nor a member"
+                "line {at}: {line:?} is neither a network, a member nor a state"
             )),
         }
     }

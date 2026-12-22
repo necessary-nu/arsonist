@@ -27,8 +27,9 @@ pub use stdio::{MAX_FRAME, StdioFrame, read_frame, write_frame};
 /// or the stdio framing. An init that ignores a field the host writes
 /// misreads it too: one that ignored a unit's networks would boot the
 /// member without them. 2 added a unit's networks; 3 a member's `eth0`
-/// MTU; 4 `power_off` and `DRAIN_VSOCK_PORT` for non-Firecracker VMMs.
-pub const BOOT_PROTOCOL_VERSION: u32 = 4;
+/// MTU; 4 `power_off` and `DRAIN_VSOCK_PORT` for non-Firecracker VMMs; 5 a
+/// ready command that keeps running and [`FAILED_MESSAGE`].
+pub const BOOT_PROTOCOL_VERSION: u32 = 5;
 
 /// Where the initramfs holds the config and the shared files.
 pub const INITRAMFS_DIR: &str = "arsonist";
@@ -60,6 +61,11 @@ pub const DRAIN_ACK: &[u8] = b"ok\n";
 /// command needs no network path to the host.
 pub const READY_VSOCK_PORT: u32 = 1021;
 pub const READY_MESSAGE: &[u8] = b"ready\n";
+/// What init writes there instead for each attempt that failed, once the
+/// command has exited zero, when [`ReadyCommand::keep_running`] is set.
+/// Every attempt then gets a connection of its own.
+// [spec:ars:req:network.balanced.live]
+pub const FAILED_MESSAGE: &[u8] = b"failed\n";
 
 /// The guest's stdio, framed as [`StdioFrame`]s.
 pub const STDIO_VSOCK_PORT: u32 = 1023;

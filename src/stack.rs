@@ -14,10 +14,13 @@ pub mod grants;
 pub mod guest;
 pub mod host;
 pub mod images;
+#[cfg(target_os = "linux")]
+pub mod live;
 pub mod member_address;
 pub mod member_guest;
 pub mod members;
 pub mod mtu;
+pub mod name_address;
 pub mod network;
 pub mod networks;
 #[cfg(target_os = "linux")]
@@ -52,6 +55,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use serde::de::DeserializeOwned;
 
 pub use address::{Assignments, TAP_PREFIX, UnitAddress, unit_address};
 pub use config::{StackGrant, Stacks};
@@ -61,8 +65,9 @@ pub use host::check_subnet_unused;
 pub use images::{StoreLock, check_pinned, prune_store, pull_stack, stack_kernel, unit_image};
 pub use member_address::{HeldAddress, MemberAddresses};
 pub use members::{
-    Joined, LinkTarget, MemberName, Membership, check_member_names, check_network_grant,
+    Joined, LinkTarget, MemberName, Membership, Target, check_member_names, check_network_grant,
 };
+pub use name_address::NameAddresses;
 pub use port::{HostPort, PortProto, Protocol, Publish, PublishProto};
 pub use server_name::ServerName;
 #[cfg(unix)]
@@ -160,6 +165,18 @@ pub(crate) fn write_private_file(path: &Path, contents: &[u8]) -> Result<()> {
         fs::File::open(dir).and_then(|d| d.sync_all())?;
     }
     Ok(())
+}
+
+/// What the JSON file at `path` holds, or the default if there is none.
+/// [`write_private_file`] replaces a file whole, so this never reads half a
+/// change, with or without the lock its writers hold; without it, what it
+/// returns may be out of date at once.
+pub(crate) fn read_replaced<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("{}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
 }
 
 #[cfg(test)]

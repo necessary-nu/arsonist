@@ -8,18 +8,18 @@
 //! to a served port at the target host, both checked when the two members
 //! share this host.
 
-use std::collections::BTreeMap;
-use std::fs;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use super::StacksLock;
 use super::address::{Assignments, TAP_PREFIX};
 use super::file::Stack;
 use super::host::{MESH_DEVICE, MESH_DEVICES};
 use super::member_address::check_member_address;
-use super::members::MemberName;
+use super::members::{MemberName, Target};
+use super::name_address::NameAddresses;
 use super::network::{UnitRules, address_of, guarded_devices, one_or_set, port_matches, quoted};
 use super::port::PortProto;
 use crate::cmd::Cmd;
@@ -34,6 +34,9 @@ pub struct NetworkRules {
     pub subnet: Subnet,
     /// This host's block, if the network lists the host.
     pub block: Option<Subnet>,
+    /// The addresses this host gives the network's balanced names.
+    // [spec:ars:req:network.balanced.address]
+    pub names: Vec<Ipv4Addr>,
 }
 
 /// A unit's membership of one network.
@@ -53,6 +56,10 @@ pub struct MemberRules {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkLink {
     pub target: MemberName,
+    /// The balanced name's address that the member must have opened to be
+    /// sent to `target`. `None`: the link is to `target` itself.
+    // [spec:ars:req:network.balanced.link]
+    pub opened: Option<Ipv4Addr>,
     pub address: Ipv4Addr,
     /// The target's tap when it is a member on this host. `None`: it is on
     /// another host, reached through the mesh.
@@ -81,7 +88,7 @@ pub(super) struct LocalMember {
 pub(super) type LocalMembers = BTreeMap<(String, String), LocalMember>;
 
 /// The host's networks, whether or not they list it.
-pub fn network_rules(config: &Config) -> Vec<NetworkRules> {
+pub fn network_rules(config: &Config, names: &NameAddresses) -> Vec<NetworkRules> {
     let host = config.mesh.as_ref().map(|mesh| mesh.name.as_str());
     config
         .networks
@@ -90,6 +97,7 @@ pub fn network_rules(config: &Config) -> Vec<NetworkRules> {
             name: name.clone(),
             subnet: definition.subnet,
             block: host.and_then(|host| definition.block(host)),
+            names: names.on(name).collect(),
         })
         .collect()
 }
@@ -178,13 +186,18 @@ fn resolve(
 
 /// The memberships of `unit` that the firewall admits, with the links
 /// whose targets resolve. A link written as one of the network's names
-/// leads to the member the host's configuration maps it to.
+/// leads to the member the host's configuration maps it to; one to a
+/// balanced name, to each member it lists that resolves, but only for
+/// connections to the address `names` holds for it. No link leads to the
+/// member itself.
 // [spec:ars:req:network.access]
 // [spec:ars:req:network.aliases]
+// [spec:ars:req:network.balanced.link]
 pub(super) fn member_rules(
     config: &Config,
     local: &LocalMembers,
     remote: &RemoteMembers,
+    names: &NameAddresses,
     stack: &Stack,
     unit: &str,
 ) -> Vec<MemberRules> {
@@ -201,22 +214,32 @@ pub(super) fn member_rules(
             member: joined.member().to_string(),
             host: mesh.name.clone(),
         };
-        let links = joined
-            .membership
-            .links
-            .iter()
-            .filter_map(|(target, ports)| Some((target.member_on(config, joined.network)?, ports)))
-            .filter(|(target, _)| **target != name)
-            .filter_map(|(target, ports)| {
-                let (address, tap) = resolve(config, local, remote, joined.network, target)?;
-                Some(NetworkLink {
+        let mut links = vec![];
+        for (target, ports) in &joined.membership.links {
+            let Some(target) = target.on_host(config, joined.network) else {
+                continue;
+            };
+            let opened = match target {
+                Target::Member(_) => None,
+                Target::Balanced { name, .. } => match names.get(joined.network, name) {
+                    Some(address) => Some(address),
+                    None => continue,
+                },
+            };
+            for target in target.members().iter().filter(|target| **target != name) {
+                let Some((address, tap)) = resolve(config, local, remote, joined.network, target)
+                else {
+                    continue;
+                };
+                links.push(NetworkLink {
                     target: target.clone(),
+                    opened,
                     address,
                     tap,
                     ports: ports.clone(),
-                })
-            })
-            .collect();
+                });
+            }
+        }
         members.push(MemberRules {
             network: joined.network.to_string(),
             name,
@@ -233,11 +256,7 @@ pub(super) fn member_rules(
 // [spec:ars:req:network.access]
 pub fn remote_members(lock: &StacksLock) -> Result<RemoteMembers> {
     let path = lock.dir().join(DIRECTORY_FILE);
-    match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("{}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RemoteMembers::new()),
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-    }
+    super::read_replaced(&path)
 }
 
 /// Replaces what [`remote_members`] reads, whole. The mesh writes it from
@@ -263,6 +282,24 @@ fn blocks(networks: &[NetworkRules]) -> Vec<String> {
         .filter_map(|n| n.block)
         .map(|b| b.to_string())
         .collect()
+}
+
+/// Answers what a unit sends to a balanced name that no member was chosen
+/// for. The mesh's own table does so first while the mesh runs; without the
+/// mesh this one does.
+// [spec:ars:req:network.balanced.choice]
+fn no_member_rule(networks: &[NetworkRules]) -> String {
+    let names: Vec<String> = networks
+        .iter()
+        .flat_map(|n| n.names.iter().map(Ipv4Addr::to_string))
+        .collect();
+    if names.is_empty() {
+        return String::new();
+    }
+    format!(
+        "    iifname \"{TAP_PREFIX}*\" ip daddr {} reject with icmp type host-unreachable\n",
+        one_or_set(&names)
+    )
 }
 
 /// Drops that hold for every packet, established or not, so that they
@@ -303,6 +340,7 @@ pub(super) fn network_isolation_rules(networks: &[NetworkRules]) -> String {
     if subnets.is_empty() {
         return rules;
     }
+    rules += &no_member_rule(networks);
     let all = one_or_set(&subnets);
     for (field, direction) in [
         ("saddr", "iifname"),
@@ -355,20 +393,43 @@ pub(super) fn network_forward_rules(networks: &[NetworkRules]) -> String {
 /// port. One to a member on this host leaves by that member's tap and
 /// returns to be checked against its served ports; one to another host's
 /// member leaves by either of the mesh's devices, whose host checks those.
+/// A link to a balanced name passes only what the member opened to the
+/// name's address, and nothing opened to that address passes by a link to
+/// one of the members it lists.
 // [spec:ars:req:network.access]
 // [spec:ars:req:network.same-host]
+// [spec:ars:req:network.balanced.link]
 fn network_link_rules(units: &[UnitRules]) -> String {
     let mut rules = String::new();
     for unit in units {
         for member in &unit.members {
-            for link in &member.links {
+            let (balanced, direct): (Vec<_>, Vec<_>) =
+                member.links.iter().partition(|link| link.opened.is_some());
+            let names: BTreeSet<String> = balanced
+                .iter()
+                .filter_map(|link| Some(link.opened?.to_string()))
+                .collect();
+            let end = balanced.len();
+            for (i, link) in balanced.into_iter().chain(direct).enumerate() {
+                if i == end && !names.is_empty() {
+                    let names: Vec<String> = names.iter().cloned().collect();
+                    rules += &format!(
+                        "    iifname \"{}\" ct original ip daddr {} drop\n",
+                        unit.tap,
+                        one_or_set(&names)
+                    );
+                }
+                let opened = match link.opened {
+                    Some(address) => format!("ct original ip daddr {address} "),
+                    None => String::new(),
+                };
                 let (leaves, verdict) = match &link.tap {
                     Some(tap) => (format!("\"{tap}\""), "return"),
                     None => (mesh_devices(), "accept"),
                 };
                 for ports in port_matches(link.ports.iter().copied()) {
                     rules += &format!(
-                        "    iifname \"{}\" oifname {leaves} ip saddr {} ip daddr {} {ports} {verdict}\n",
+                        "    iifname \"{}\" oifname {leaves} ip saddr {} {opened}ip daddr {} {ports} {verdict}\n",
                         unit.tap, member.address, link.address
                     );
                 }
@@ -616,9 +677,13 @@ mod tests {
     }
 
     fn network_ruleset(config: &Config, units: &[UnitRules]) -> String {
+        balanced_ruleset(config, units, &NameAddresses::default())
+    }
+
+    fn balanced_ruleset(config: &Config, units: &[UnitRules], names: &NameAddresses) -> String {
         let uplink_networks = ["144.76.103.128/26".parse().unwrap()];
         let subnet = config.stacks().unwrap().subnet;
-        let networks = network_rules(config);
+        let networks = network_rules(config, names);
         stack_ruleset(subnet, "vmbr0", &uplink_networks, &networks, units, None)
     }
 
@@ -759,10 +824,11 @@ mod tests {
         let routes: Vec<String> = mesh_routes(&config).iter().map(|b| b.to_string()).collect();
         assert_eq!(routes, ["10.77.0.16/28", "10.77.0.32/28", "10.79.0.8/29"]);
         assert!(mesh_routes(&plain_host()).is_empty());
-        let names: Vec<(String, String, Option<String>)> = network_rules(&config)
-            .into_iter()
-            .map(|n| (n.name, n.subnet.to_string(), n.block.map(|b| b.to_string())))
-            .collect();
+        let names: Vec<(String, String, Option<String>)> =
+            network_rules(&config, &NameAddresses::default())
+                .into_iter()
+                .map(|n| (n.name, n.subnet.to_string(), n.block.map(|b| b.to_string())))
+                .collect();
         assert_eq!(
             names,
             [
@@ -984,6 +1050,87 @@ mod tests {
                     r.contains(r#"oifname { "arsmesh0", "arswg0" }"#) && r.ends_with(" accept")
                 })
         );
+    }
+
+    // [spec:ars:req:network.balanced.link/test]
+    // [spec:ars:req:network.balanced.choice/test]
+    #[test]
+    fn balanced_links_open_only_the_names_address() -> Result<()> {
+        struct Rules {
+            links: Vec<String>,
+            answers: Vec<String>,
+            unassigned: Vec<String>,
+        }
+        fn load() -> Rules {
+            let load = || -> Result<Rules> {
+                let config = network_host(
+                    "[networks.fdb.names]\ndb = [\"fdb.arson-1\", \"fdb-2.arson-2\", \"fdb-3.arson-3\"]\n",
+                );
+                // The first is itself on the list; the second also links to one
+                // of the listed members by its own name.
+                let stacks = [
+                    members_stack(
+                        "fdb",
+                        "[services.fdb]\nIMAGE\nnetworks.fdb = { serve = [\"4500/tcp\"], links = { db = [\"4500/tcp\"] } }\n",
+                    ),
+                    members_stack(
+                        "cicada",
+                        "[services.server]\nIMAGE\nnetworks.fdb = { links = { db = [\"4500/tcp\"], \"fdb-3.arson-3\" = [\"9000/tcp\"] } }\n",
+                    ),
+                ];
+                // fdb-2.arson-2 is not known here.
+                let directory = remote(&[("fdb", "fdb-3.arson-3", "10.77.0.33")]);
+                let mut assignments = register_members(&config, &stacks);
+                let links = |assignments: &Assignments| -> Result<(Vec<String>, String)> {
+                    let units = unit_rules(&config, &stacks, assignments, &directory)?;
+                    let rules = balanced_ruleset(&config, &units, assignments.names());
+                    Ok((chain_owned(&rules, "network_links"), rules))
+                };
+                let (unassigned, _) = links(&assignments)?;
+                assignments.assign_names(&config, &stacks);
+                let (links, rules) = links(&assignments)?;
+                Ok(Rules {
+                    links,
+                    answers: chain_owned(&rules, "forward")
+                        .into_iter()
+                        .filter(|rule| rule.contains("10.77.0.14"))
+                        .collect(),
+                    unassigned,
+                })
+            };
+            load().expect("the set-up")
+        }
+        fn check(
+            Rules {
+                links,
+                answers,
+                unassigned,
+            }: Rules,
+        ) -> Result<()> {
+            let direct = r#"iifname "arsvc1" oifname { "arsmesh0", "arswg0" } ip saddr 10.77.0.2 ip daddr 10.77.0.33 tcp dport 9000 accept"#;
+            ensure!(
+                links
+                    == [
+                        r#"iifname "arsvc0" oifname { "arsmesh0", "arswg0" } ip saddr 10.77.0.1 ct original ip daddr 10.77.0.14 ip daddr 10.77.0.33 tcp dport 4500 accept"#,
+                        r#"iifname "arsvc1" oifname "arsvc0" ip saddr 10.77.0.2 ct original ip daddr 10.77.0.14 ip daddr 10.77.0.1 tcp dport 4500 return"#,
+                        r#"iifname "arsvc1" oifname { "arsmesh0", "arswg0" } ip saddr 10.77.0.2 ct original ip daddr 10.77.0.14 ip daddr 10.77.0.33 tcp dport 4500 accept"#,
+                        r#"iifname "arsvc1" ct original ip daddr 10.77.0.14 drop"#,
+                        direct,
+                        "drop",
+                    ],
+                "{links:#?}"
+            );
+            ensure!(
+                answers
+                    == [
+                        r#"iifname "arsvc*" ip daddr 10.77.0.14 reject with icmp type host-unreachable"#
+                    ],
+                "{answers:#?}"
+            );
+            ensure!(unassigned == [direct, "drop"], "{unassigned:#?}");
+            Ok(())
+        }
+        check(load())
     }
 
     // [spec:ars:req:network.aliases/test]

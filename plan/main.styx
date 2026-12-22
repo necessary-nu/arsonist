@@ -6285,6 +6285,21 @@ children (
                     }
                 )
             }
+
+            {
+                id garage.hang-check
+                title "Take a Garage that hangs with its S3 port open out of the balanced name"
+                kind @feat
+                deps (networks.balanced-names)
+                log (
+                    {
+                        at 2026-12-22T01:37:01.822580661Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "A Garage that is stopped or hung keeps accepting connections on 3900/tcp, so the shipped stacks' `ready = { tcp = 3900 }` goes on passing and a balanced name goes on choosing it. The decision for networks.balanced-names first said the stacks would move to `garage status`. Tried on 2026-12-22 with Garage v2.6.0 and the shipped garage-cluster.toml in Docker: it fails before and after a layout, with \"Unable to read node key\", because Garage's CLI reads the node's ID from metadata_dir/node_key.pub, which Garage writes only when it generates the key itself, and the cluster stack binds a host's own node_key. With the 32-byte public key bound at node_key.pub it passes without a layout, in about 0.1 s, and Garage logs four lines for each run, some 170,000 a day at the default 2 s interval. Ways to go: have `garage-setup node-key` write the .pub file too and the cluster stack bind it, which every deployment then has to provide; and a longer interval_secs or a quieter log filter for it."
+                    }
+                )
+            }
         )
         log (
             {

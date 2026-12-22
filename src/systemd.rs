@@ -305,9 +305,10 @@ ExecStart={} --config {} mesh run
 ExecStopPost=-/bin/sh -c 'ip link show dev {WIREGUARD_DEVICE} >/dev/null 2>&1 && ip link delete dev {WIREGUARD_DEVICE}'
 Restart=on-failure
 RestartSec=5
-# The device, its routes and the stack firewall take CAP_NET_ADMIN, and
-# nothing else the mesh does takes a capability.
-CapabilityBoundingSet=CAP_NET_ADMIN{bind}
+# The device, its routes and the stack firewall take CAP_NET_ADMIN. A raw
+# socket, with which the mesh ends the connections of units that wait for a
+# member of a balanced name that has gone, takes CAP_NET_RAW.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW{bind}
 NoNewPrivileges=yes
 DevicePolicy=closed
 DeviceAllow=/dev/net/tun rw
@@ -596,7 +597,7 @@ mod tests {
             "After=network-online.target arsonist-network.service arsonist-stack-network.service",
             "Restart=on-failure",
             "ExecStopPost=-/bin/sh -c 'ip link show dev arswg0 >/dev/null 2>&1 && ip link delete dev arswg0'",
-            "CapabilityBoundingSet=CAP_NET_ADMIN",
+            "CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW",
             "DevicePolicy=closed",
             "DeviceAllow=/dev/net/tun rw",
             "ProtectSystem=strict",
@@ -616,7 +617,11 @@ mod tests {
         low.port = 443;
         low.key_file = "/root/mesh.key".into();
         let (_, unit) = render_mesh_unit(exe, Path::new("/etc/a.toml"), &low, Path::new("/s"));
-        assert!(unit.contains("\nCapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE\n"));
+        assert!(
+            unit.contains(
+                "\nCapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE\n"
+            )
+        );
         assert!(
             unit.contains("\nProtectHome=read-only\n"),
             "the key is under /root"

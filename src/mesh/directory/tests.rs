@@ -1,7 +1,10 @@
 use std::os::unix::fs::PermissionsExt;
 
+use anyhow::ensure;
+
 use super::*;
 use crate::mesh::announce::Entry;
+use crate::stack::live::MemberState;
 use crate::stack::testing::{network_host, temp_dir};
 
 /// arson-1, whose peers are arson-2 (0) and arson-3 (1), carrying fdb (0)
@@ -248,4 +251,71 @@ fn blocks_follow_what_the_two_carry() {
     );
     assert_eq!(names(1, &[false, true]), ["spare 10.79.0.8/29"]);
     assert!(names(1, &[false, false]).is_empty());
+}
+
+// [spec:ars:req:network.balanced.live/test]
+#[test]
+fn what_a_lost_peer_said_is_forgotten() -> Result<()> {
+    struct Known {
+        before: usize,
+        heard: usize,
+        replacing: usize,
+        from_replaced: usize,
+        lost: usize,
+        other_peer: usize,
+        saved: bool,
+    }
+    fn follow() -> Known {
+        let follow = || -> Result<Known> {
+            let directory = Directory::new(table(), Saved::new());
+            let states = |members: &[&str]| -> Result<States> {
+                let live = |m: &&str| Ok((m.parse()?, MemberState::Live));
+                let members = members.iter().map(live).collect::<Result<_>>()?;
+                Ok(States::from([("fdb".to_string(), members)]))
+            };
+            let count = |peer: usize| directory.states()[peer].values().map(|m| m.len()).sum();
+            let before = count(0);
+            let first = directory.connected(0, &[true, false]);
+            directory.heard(0, first, states(&["a.arson-2", "b.arson-2"])?);
+            let other = directory.connected(1, &[true, true]);
+            directory.heard(1, other, states(&["c.arson-3"])?);
+            let heard = count(0);
+            let second = directory.connected(0, &[true, false]);
+            let replacing = count(0);
+            directory.heard(0, second, states(&["a.arson-2"])?);
+            directory.heard(0, first, states(&["a.arson-2", "b.arson-2"])?);
+            let from_replaced = count(0);
+            directory.lost(0);
+            Ok(Known {
+                before,
+                heard,
+                replacing,
+                from_replaced,
+                lost: count(0),
+                other_peer: count(1),
+                saved: !directory.snapshot().is_empty(),
+            })
+        };
+        follow().expect("the set-up")
+    }
+    fn check(
+        Known {
+            before,
+            heard,
+            replacing,
+            from_replaced,
+            lost,
+            other_peer,
+            saved,
+        }: Known,
+    ) -> Result<()> {
+        ensure!(before == 0, "nothing is live before the peer says so");
+        ensure!(heard == 2, "{heard}");
+        ensure!(replacing == 2, "a connection in place of another forgot");
+        ensure!(from_replaced == 1, "the replaced connection was heard");
+        ensure!(lost == 0 && other_peer == 1, "{lost}, {other_peer}");
+        ensure!(!saved, "states are never kept on disk");
+        Ok(())
+    }
+    check(follow())
 }

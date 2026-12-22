@@ -507,7 +507,7 @@ nftables, so each keeps to its own:
 
 | Resource | Slots and sandbox runs | Stacks |
 |---|---|---|
-| nftables | `ip arsonist`, `arsonist_slot_*` | `ip arsonist_stacks` |
+| nftables | `ip arsonist`, `arsonist_slot_*` | `ip arsonist_stacks`, and `ip arsonist_balance`, which the mesh writes |
 | taps | `arsonist<n>` | `arsvc<n>` |
 | subnet (default) | 172.30.0.0/16 | 172.31.0.0/24 |
 | host UIDs (default) | 900000 up | 800000 up |
@@ -742,6 +742,8 @@ as failed, so a hung check cannot hold back the attempts after it. A
 service without `ready` is ready once Firecracker reports the instance
 running. A service that is not ready within `timeout_secs`, 300 seconds
 without `ready`, is stopped as a failed start, and systemd restarts it.
+The check of a service that a [balanced name](stack-networks.md#balanced-names)
+lists goes on for as long as the service runs.
 Jobs send no readiness: a oneshot is done when its process exits.
 
 ## Images

@@ -344,6 +344,7 @@ pub fn act_on(sd: &mut dyn Systemctl, stack: &Stack, units: &[String], act: Act)
 // [spec:ars:req:stack.cli.up]
 // [spec:ars:req:network.grant]
 // [spec:ars:req:network.addressing]
+// [spec:ars:req:network.balanced.address]
 fn register(config: &Config, stack: &Stack) -> Result<Option<Stack>> {
     let host = config.stacks()?;
     check_grant(stack, host)?;
@@ -365,6 +366,10 @@ fn register(config: &Config, stack: &Stack) -> Result<Option<Stack>> {
         assignments.register_publish(host.subnet)?;
     }
     assignments.register_members(stack, &config.network_blocks())?;
+    let unassigned = assignments.assign_names(config, std::slice::from_ref(stack));
+    if let Some(why) = unassigned.into_iter().next() {
+        bail!("stack {}: {why}", stack.name);
+    }
     registration::save(&lock, stack)?;
     assignments.save(&lock)?;
     if let Err(e) = network::apply(&lock, config) {

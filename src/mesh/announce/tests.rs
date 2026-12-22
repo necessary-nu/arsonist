@@ -1,3 +1,5 @@
+use anyhow::ensure;
+
 use super::*;
 
 fn name(text: &str) -> MemberName {
@@ -43,7 +45,7 @@ fn announcements_round_trip_with_their_ports() {
         .or_default()
         .insert(name("s3.arson-2"), entry("10.79.0.30", &["3901/tcp"]));
     announced.insert("empty".into(), Members::new());
-    let (message, omitted) = encode(&announced);
+    let (message, omitted) = encode(&announced, &States::new());
     assert_eq!(omitted, 0);
     let text = String::from_utf8(message).unwrap();
     assert_eq!(
@@ -56,7 +58,7 @@ fn announcements_round_trip_with_their_ports() {
     announced.remove("empty");
     assert_eq!(accepted.members, announced);
     assert_eq!(accepted.refused_count, 0);
-    let (empty, _) = encode(&Announcement::new());
+    let (empty, _) = encode(&Announcement::new(), &States::new());
     assert!(
         accept_from_arson_2(std::str::from_utf8(&empty).unwrap())
             .members
@@ -163,7 +165,7 @@ fn entries_beyond_the_bound_are_not_kept() {
             entry(&address.to_string(), &[]),
         );
     }
-    let (message, omitted) = encode(&announced);
+    let (message, omitted) = encode(&announced, &States::new());
     assert_eq!(omitted, 10, "what does not fit is left out, not sent");
     assert!(message.len() <= MAX_MESSAGE);
     assert_eq!(
@@ -187,6 +189,103 @@ fn entries_beyond_the_bound_are_not_kept() {
     wide.entry("big".into())
         .or_default()
         .insert(name("wide.arson-2"), entry("10.0.0.1", &ports));
-    let (message, omitted) = encode(&wide);
+    let (message, omitted) = encode(&wide, &States::new());
     assert_eq!((omitted, message.len()), (1, MAGIC.len() + 1));
+}
+
+// [spec:ars:req:network.balanced.live/test]
+#[test]
+fn a_host_speaks_only_for_its_own_members() -> Result<()> {
+    struct Heard {
+        sent: String,
+        states: States,
+        refused: Vec<String>,
+        round_trip: bool,
+    }
+    fn hear() -> Heard {
+        let hear = || -> Result<Heard> {
+            let mut states = States::new();
+            let fdb = states.entry("fdb".into()).or_default();
+            fdb.insert("a.arson-2".parse()?, MemberState::Live);
+            fdb.insert("b.arson-2".parse()?, MemberState::Failing);
+            let (message, _) = encode(&Announcement::new(), &states);
+            let sent = String::from_utf8(message)?;
+            let forged = [
+                "state fdb a.arson-1 live",
+                "state logs a.arson-2 live",
+                "state fdb a.arson-2 lively",
+                "state fdb a.arson-2",
+            ];
+            let accepted = accept_from_arson_2(&(sent.clone() + &forged.join("\n")));
+            Ok(Heard {
+                sent,
+                round_trip: accepted.states == states,
+                states: accepted.states,
+                refused: accepted.refused,
+            })
+        };
+        hear().expect("the set-up")
+    }
+    fn check(
+        Heard {
+            sent,
+            states,
+            refused,
+            round_trip,
+        }: Heard,
+    ) -> Result<()> {
+        ensure!(
+            sent == "arsonist-directory 1\nstate fdb a.arson-2 live\nstate fdb b.arson-2 failing\n",
+            "{sent}"
+        );
+        ensure!(round_trip, "{states:?}");
+        let whys = [
+            "a.arson-1 on network fdb: the name is not under arson-2",
+            "a.arson-2 on network logs: the two hosts do not both carry it",
+            "\"lively\" is not a member's state",
+            "no state",
+        ];
+        ensure!(refused.len() == whys.len(), "{refused:?}");
+        for (why, expected) in refused.iter().zip(whys) {
+            ensure!(why.contains(expected), "{why}");
+        }
+        Ok(())
+    }
+    check(hear())
+}
+
+// [spec:ars:req:network.balanced.live/test]
+#[test]
+fn states_share_the_bound_on_entries() -> Result<()> {
+    struct Bounded {
+        omitted: usize,
+        kept: usize,
+        excess_refused: usize,
+    }
+    fn fill() -> Bounded {
+        let state = |i: usize| (name(&format!("m{i}.arson-2")), MemberState::Live);
+        let states = (0..MAX_ENTRIES + 3).map(state).collect();
+        let states = States::from([("fdb".to_string(), states)]);
+        let (message, omitted) = encode(&Announcement::new(), &states);
+        let text = String::from_utf8(message).expect("text");
+        let accepted = accept_from_arson_2(&(text + "state fdb extra.arson-2 live\n"));
+        Bounded {
+            omitted,
+            kept: accepted.states["fdb"].len(),
+            excess_refused: accepted.refused_count,
+        }
+    }
+    fn check(
+        Bounded {
+            omitted,
+            kept,
+            excess_refused,
+        }: Bounded,
+    ) -> Result<()> {
+        ensure!(omitted == 3, "{omitted}");
+        ensure!(kept == MAX_ENTRIES, "{kept}");
+        ensure!(excess_refused == 1, "{excess_refused}");
+        Ok(())
+    }
+    check(fill())
 }

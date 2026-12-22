@@ -125,7 +125,7 @@ mod rogue {
     /// peer has read it.
     async fn announce(conn: &Connection, announcement: &Announcement) -> Result<()> {
         let mut stream = conn.open_uni().await?;
-        let (message, _) = announce::encode(announcement);
+        let (message, _) = announce::encode(announcement, &announce::States::new());
         announce::write_message(&mut stream, &message).await?;
         stream.finish()?;
         tokio::time::timeout(Duration::from_secs(5), stream.stopped()).await??;

@@ -13,6 +13,8 @@ use iroh::{Endpoint, EndpointId, RelayUrl, SecretKey, Watcher};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
+use super::announce::States;
+use super::balance::{Balance, Reports};
 use super::carriage::Carriage;
 use super::control::{self, socket_file};
 use super::directory::{self, Directory, directory_file};
@@ -20,7 +22,6 @@ use super::endpoint::{self, Membership, Options, RelayState, relay_changes};
 use super::exchange::Exchange;
 use super::hello::{LIVENESS, WireGuard};
 use super::key;
-use super::link::Links;
 use super::peers::Peers;
 use super::registered;
 use super::reverse_path::Hold;
@@ -209,7 +210,9 @@ pub fn run(config: &Config) -> Result<()> {
         ),
     }
     let directory = Arc::new(last_directory(config, &table));
+    let balance = Balance::new(config, table.clone());
     let (local, announced) = watch::channel(None);
+    let (states, told) = watch::channel(Arc::new(States::new()));
     let (host, blocks) = (table.host.clone(), config.network_blocks());
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -226,13 +229,17 @@ pub fn run(config: &Config) -> Result<()> {
             .spawn_scoped(s, || {
                 registered::follow(&config.state_dir, &host, &blocks, &local, &directory)
             })?;
+        std::thread::Builder::new()
+            .name("mesh-balance".into())
+            .spawn_scoped(s, || balance.follow(&directory, &states))?;
         let exchange = Exchange {
             table: table.clone(),
             directory: directory.clone(),
             local: announced,
+            states: told,
         };
         runtime.block_on(serve(
-            config, table, ids, relays, options, device, device_mtu, wg, exchange,
+            config, table, ids, relays, options, device, device_mtu, wg, exchange, &balance,
         ))
     })
 }
@@ -258,6 +265,7 @@ fn status(
     device_mtu: u32,
     uso: bool,
     wg: &WireGuardDevice,
+    names: Reports,
 ) -> Status {
     Status {
         host: table.host.clone(),
@@ -277,6 +285,7 @@ fn status(
                 connection: Mutex::default(),
             })
             .collect(),
+        names,
     }
 }
 
@@ -350,9 +359,11 @@ async fn serve(
     device_mtu: u32,
     wg: WireGuardDevice,
     exchange: Exchange,
+    balance: &Balance,
 ) -> Result<()> {
     let ep = endpoint::bind(options).await?;
-    let status = Arc::new(status(&table, &ep.id(), device_mtu, device.uso, &wg));
+    let names = balance.reports.clone();
+    let status = Arc::new(status(&table, &ep.id(), device_mtu, device.uso, &wg, names));
     info!(
         "mesh: {} ({}) on {:?}, {MESH_DEVICE} mtu {device_mtu}{}",
         table.host,
@@ -362,7 +373,7 @@ async fn serve(
     );
     let carriage = Arc::new(Carriage {
         table: table.clone(),
-        links: Arc::new(Links::new(ids.len())),
+        links: balance.links.clone(),
         tally: status.tally.clone(),
         peers: status.peers.iter().map(|p| p.tally.clone()).collect(),
     });

@@ -16,7 +16,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use super::announce::{Announcement, Announcer, Members};
+use super::announce::{Announcement, Announcer, Members, States};
 use super::table::Table;
 use crate::config::Config;
 use crate::net::Subnet;
@@ -178,6 +178,10 @@ struct State {
     /// into the table's peers.
     connection: Vec<u64>,
     connections: u64,
+    /// How each peer last said its listed members are, by index into the
+    /// table's peers; nothing once its connection is lost.
+    // [spec:ars:req:network.balanced.live]
+    states: Vec<States>,
     /// Changed since [`publish`] last looked.
     dirty: bool,
     stopping: bool,
@@ -201,6 +205,7 @@ impl Directory {
                 saved,
                 connection: vec![0; peers],
                 connections: 0,
+                states: vec![States::new(); peers],
                 dirty: true,
                 stopping: false,
             }),
@@ -277,12 +282,36 @@ impl Directory {
         changed
     }
 
+    /// Replaces what `peer` said of its listed members, as
+    /// [`Self::received`] replaces its members.
+    // [spec:ars:req:network.balanced.live]
+    pub fn heard(&self, peer: usize, connection: u64, states: States) {
+        let mut state = self.lock();
+        if state.connection[peer] == connection {
+            state.states[peer] = states;
+        }
+    }
+
+    /// Forgets how `peer`'s members are, its connection being lost: until
+    /// it says so again, none is live. A connection that replaces another
+    /// forgets nothing, since the peer has been there all along.
+    // [spec:ars:req:network.balanced.live]
+    pub fn lost(&self, peer: usize) {
+        self.lock().states[peer] = States::new();
+    }
+
+    /// How each peer last said its listed members are, by index into the
+    /// table's peers.
+    pub fn states(&self) -> Vec<States> {
+        self.lock().states.clone()
+    }
+
     pub fn snapshot(&self) -> Saved {
         self.lock().saved.clone()
     }
 
-    /// Ends [`publish`], once it has written out what changed, and
-    /// [`super::registered::follow`].
+    /// Ends [`publish`], once it has written out what changed,
+    /// [`super::registered::follow`] and [`super::balance::Balance::follow`].
     pub fn stop(&self) {
         self.lock().stopping = true;
         self.changed.notify_all();

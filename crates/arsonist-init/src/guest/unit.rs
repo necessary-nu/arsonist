@@ -23,8 +23,8 @@ use nix::unistd::Pid;
 
 use super::{connect_vsock, exit_status, find_on_path, run_as};
 use arsonist_boot::{
-    GuestConfig, MAX_FRAME, READY_MESSAGE, READY_VSOCK_PORT, ReadyCommand, StdioFrame, status_code,
-    write_frame,
+    FAILED_MESSAGE, GuestConfig, MAX_FRAME, READY_MESSAGE, READY_VSOCK_PORT, ReadyCommand,
+    StdioFrame, status_code, write_frame,
 };
 
 use crate::signals::{self, Signals};
@@ -92,34 +92,48 @@ impl ReadyRun {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Report {
+    Passed,
+    Failed,
+}
+
 /// When to run the ready command: one attempt at a time, each starting
-/// `interval` after the one before began, until one exits zero. An attempt
-/// still running `attempt` after it began has overrun.
+/// `interval` after the one before began, until one exits zero, or for as
+/// long as the unit runs with `keep_running`. An attempt still running
+/// `attempt` after it began has overrun.
 // [spec:ars:req:stack.ready]
 // [spec:ars:req:stack.ready.attempt]
+// [spec:ars:req:network.balanced.live]
 #[derive(Debug)]
 struct ReadyLoop {
     interval: Duration,
     attempt: Duration,
+    keep_running: bool,
     next: Instant,
     /// When the running attempt overruns; None while none runs.
     deadline: Option<Instant>,
-    done: bool,
+    ready: bool,
 }
 
 impl ReadyLoop {
-    fn new(interval: Duration, attempt: Duration, now: Instant) -> ReadyLoop {
+    fn new(interval: Duration, attempt: Duration, keep_running: bool, now: Instant) -> ReadyLoop {
         ReadyLoop {
             interval: interval.max(Duration::from_secs(1)),
             attempt,
+            keep_running,
             next: now,
             deadline: None,
-            done: false,
+            ready: false,
         }
     }
 
+    fn done(&self) -> bool {
+        self.ready && !self.keep_running
+    }
+
     fn due(&self, now: Instant) -> bool {
-        !self.done && self.deadline.is_none() && now >= self.next
+        !self.done() && self.deadline.is_none() && now >= self.next
     }
 
     fn started(&mut self, now: Instant) {
@@ -132,16 +146,23 @@ impl ReadyLoop {
         self.deadline.is_some_and(|deadline| now >= deadline)
     }
 
-    /// Whether this attempt is the one that makes the unit ready.
-    fn finished(&mut self, success: bool) -> bool {
+    /// What this attempt's end tells the host: that the unit is ready, once,
+    /// and with `keep_running` how every later attempt ended too.
+    // [spec:ars:req:stack.ready]
+    // [spec:ars:req:network.balanced.live]
+    fn finished(&mut self, success: bool) -> Option<Report> {
         self.deadline = None;
-        let first = success && !self.done;
-        self.done |= success;
-        first
+        let was_done = self.done();
+        self.ready |= success;
+        match success {
+            true if !was_done => Some(Report::Passed),
+            false if self.ready && !was_done => Some(Report::Failed),
+            _ => None,
+        }
     }
 
     fn wake_in(&self, now: Instant) -> Duration {
-        if self.done || self.deadline.is_some() {
+        if self.done() || self.deadline.is_some() {
             return TICK;
         }
         self.next.saturating_duration_since(now).min(TICK)
@@ -161,17 +182,21 @@ impl ReadyAttempts {
         let secs = Duration::from_secs;
         let command = &run.command;
         ReadyAttempts {
-            check: ReadyLoop::new(secs(command.interval_secs), secs(command.attempt_secs), now),
+            check: ReadyLoop::new(
+                secs(command.interval_secs),
+                secs(command.attempt_secs),
+                command.keep_running,
+                now,
+            ),
             run,
             running: None,
         }
     }
 
-    /// Whether `pid` was the running attempt and its exit made the unit
-    /// ready.
-    fn reaped(&mut self, pid: Pid, wait: WaitStatus) -> bool {
+    /// What to tell the host if `pid` was the running attempt.
+    fn reaped(&mut self, pid: Pid, wait: WaitStatus) -> Option<Report> {
         if self.running != Some(pid) {
-            return false;
+            return None;
         }
         self.running = None;
         self.check
@@ -180,9 +205,11 @@ impl ReadyAttempts {
 
     /// An overrun attempt counts as failed once its group is killed, not
     /// once it is reaped, so a process that dies slowly holds back no
-    /// attempt; init reaps it like any other child.
+    /// attempt; init reaps it like any other child. Returns what an attempt
+    /// that failed here tells the host.
     // [spec:ars:req:stack.ready.attempt]
-    fn tick(&mut self, now: Instant) {
+    fn tick(&mut self, now: Instant) -> Option<Report> {
+        let mut report = None;
         if let Some(pid) = self.running
             && self.check.overran(now)
         {
@@ -190,7 +217,7 @@ impl ReadyAttempts {
             warn!("ready command: still running after {limit}s; killing it");
             let _ = killpg(pid, Signal::SIGKILL);
             self.running = None;
-            self.check.finished(false);
+            report = self.check.finished(false);
         }
         if self.check.due(now) {
             self.check.started(now);
@@ -198,10 +225,11 @@ impl ReadyAttempts {
                 Ok(pid) => self.running = Some(pid),
                 Err(e) => {
                     warn!("ready command: {e:#}");
-                    self.check.finished(false);
+                    report = self.check.finished(false).or(report);
                 }
             }
         }
+        report
     }
 }
 
@@ -259,12 +287,21 @@ fn finish(sink: &Sink, code: i32) {
     }
 }
 
+/// Tells the host how an attempt ended. Only the first, that the unit is
+/// ready, is logged: with `keep_running` one follows every few seconds for
+/// as long as the unit runs, and the host logs what it makes of them.
 // [spec:ars:req:stack.ready]
-fn report_ready() {
+// [spec:ars:req:network.balanced.live]
+fn report(what: Report, first: bool) {
+    let message = match what {
+        Report::Passed => READY_MESSAGE,
+        Report::Failed => FAILED_MESSAGE,
+    };
     let reported =
-        connect_vsock(READY_VSOCK_PORT).and_then(|mut host| Ok(host.write_all(READY_MESSAGE)?));
+        connect_vsock(READY_VSOCK_PORT).and_then(|mut host| Ok(host.write_all(message)?));
     match reported {
-        Ok(()) => info!("ready"),
+        Ok(()) if first => info!("ready"),
+        Ok(()) => {}
         Err(e) => warn!("could not report readiness: {e:#}"),
     }
 }
@@ -313,16 +350,16 @@ pub(super) fn supervise(
     let mut status = None;
     let mut exited_at = None;
     let mut signalled = false;
+    let mut reported = false;
     loop {
         let now = Instant::now();
+        let mut results = vec![];
         for (pid, wait) in reap() {
             if pid == main {
                 status = Some(wait);
                 exited_at = Some(now);
-            } else if let Some(attempts) = &mut ready
-                && attempts.reaped(pid, wait)
-            {
-                report_ready();
+            } else if let Some(attempts) = &mut ready {
+                results.extend(attempts.reaped(pid, wait));
             }
         }
         if let Some(at) = exited_at {
@@ -331,7 +368,11 @@ pub(super) fn supervise(
                 break;
             }
         } else if let Some(attempts) = &mut ready {
-            attempts.tick(now);
+            results.extend(attempts.tick(now));
+        }
+        for result in results {
+            report(result, !reported);
+            reported = true;
         }
         let wait = ready
             .as_ref()
@@ -352,6 +393,8 @@ pub(super) fn supervise(
 
 #[cfg(test)]
 mod tests {
+    use anyhow::ensure;
+
     use super::*;
 
     // [spec:ars:req:stack.ready/test]
@@ -359,23 +402,24 @@ mod tests {
     fn ready_command_runs_one_attempt_per_interval() {
         let t0 = Instant::now();
         let secs = |n| t0 + Duration::from_secs(n);
-        let mut check = ReadyLoop::new(Duration::from_secs(2), Duration::from_secs(10), t0);
+        let mut check = ReadyLoop::new(Duration::from_secs(2), Duration::from_secs(10), false, t0);
         assert!(check.due(t0), "the first attempt starts at once");
         check.started(t0);
         assert!(!check.due(secs(5)), "never two attempts at once");
-        assert!(!check.finished(false));
+        assert_eq!(check.finished(false), None);
         assert!(!check.due(secs(1)) && check.due(secs(2)));
         assert_eq!(check.wake_in(secs(1)), TICK.min(Duration::from_secs(1)));
         check.started(secs(2));
         // An attempt that outlasts the interval is followed at once.
-        assert!(!check.finished(false));
+        assert_eq!(check.finished(false), None);
         assert!(check.due(secs(7)));
         check.started(secs(7));
-        assert!(check.finished(true), "the first success reports");
+        assert_eq!(check.finished(true), Some(Report::Passed));
         assert!(!check.due(secs(100)), "and the loop stops");
-        assert!(!check.finished(true), "readiness is reported once");
+        assert_eq!(check.finished(true), None, "readiness is reported once");
+        assert_eq!(check.finished(false), None);
 
-        let fast = ReadyLoop::new(Duration::ZERO, Duration::from_secs(10), t0);
+        let fast = ReadyLoop::new(Duration::ZERO, Duration::from_secs(10), false, t0);
         assert_eq!(fast.interval, Duration::from_secs(1));
     }
 
@@ -384,18 +428,74 @@ mod tests {
     fn an_overrunning_attempt_fails_and_the_next_follows() {
         let t0 = Instant::now();
         let secs = |n| t0 + Duration::from_secs(n);
-        let mut check = ReadyLoop::new(Duration::from_secs(2), Duration::from_secs(10), t0);
+        let mut check = ReadyLoop::new(Duration::from_secs(2), Duration::from_secs(10), false, t0);
         assert!(!check.overran(secs(100)), "nothing runs yet");
         check.started(t0);
         assert!(!check.overran(secs(9)) && check.overran(secs(10)));
         assert!(!check.due(secs(10)), "until the overrun attempt is counted");
-        assert!(!check.finished(false), "a killed attempt is a failure");
+        assert_eq!(check.finished(false), None, "a killed attempt is a failure");
         assert!(!check.overran(secs(10)));
         assert!(check.due(secs(10)), "the next attempt starts at once");
         check.started(secs(10));
         assert!(!check.overran(secs(19)) && check.overran(secs(20)));
-        assert!(check.finished(true));
+        assert_eq!(check.finished(true), Some(Report::Passed));
         assert!(!check.overran(secs(100)), "and none runs after readiness");
+    }
+
+    // [spec:ars:req:network.balanced.live/test]
+    #[test]
+    fn a_kept_ready_command_reports_every_attempt() -> Result<()> {
+        struct Reports {
+            before_ready: Option<Report>,
+            after: Vec<Option<Report>>,
+            still_due: bool,
+            overrun: Option<Report>,
+        }
+        fn run() -> Reports {
+            let t0 = Instant::now();
+            let secs = |n| t0 + Duration::from_secs(n);
+            let interval = Duration::from_secs(2);
+            let mut check = ReadyLoop::new(interval, Duration::from_secs(1), true, t0);
+            check.started(t0);
+            let before_ready = check.finished(false);
+            let mut after = vec![];
+            for (at, passed) in [(2, true), (4, true), (6, false), (8, false), (10, true)] {
+                check.started(secs(at));
+                after.push(check.finished(passed));
+            }
+            let still_due = !check.due(secs(11)) && check.due(secs(12));
+
+            let mut hung = attempts_of("sleep 30", &std::env::temp_dir(), interval, t0);
+            hung.check.keep_running = true;
+            hung.check.ready = true;
+            hung.tick(t0);
+            let overrun = hung.tick(secs(2));
+            Reports {
+                before_ready,
+                after,
+                still_due,
+                overrun,
+            }
+        }
+        fn check(
+            Reports {
+                before_ready,
+                after,
+                still_due,
+                overrun,
+            }: Reports,
+        ) -> Result<()> {
+            let (passed, failed) = (Some(Report::Passed), Some(Report::Failed));
+            ensure!(before_ready.is_none(), "{before_ready:?}");
+            ensure!(
+                after == [passed, passed, failed, failed, passed],
+                "{after:?}"
+            );
+            ensure!(still_due, "the loop stopped");
+            ensure!(overrun == failed, "{overrun:?}");
+            Ok(())
+        }
+        check(run())
     }
 
     fn attempts_of(
@@ -410,13 +510,14 @@ mod tests {
                 command,
                 interval_secs: 60,
                 attempt_secs: 0,
+                keep_running: false,
             },
             env: HashMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
             workdir: dir.display().to_string(),
             identity: None,
         };
         ReadyAttempts {
-            check: ReadyLoop::new(Duration::from_secs(60), attempt, now),
+            check: ReadyLoop::new(Duration::from_secs(60), attempt, false, now),
             run,
             running: None,
         }
@@ -465,7 +566,7 @@ mod tests {
         assert!(!dead(child));
         attempts.tick(t0 + limit);
         assert_eq!(attempts.running, None, "killed and counted as failed");
-        assert!(!attempts.check.done && !attempts.check.due(t0 + limit));
+        assert!(!attempts.check.ready && !attempts.check.due(t0 + limit));
         let status = waitpid(leader, None).unwrap();
         assert!(
             matches!(status, WaitStatus::Signaled(_, Signal::SIGKILL, _)),

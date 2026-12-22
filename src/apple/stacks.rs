@@ -592,6 +592,7 @@ impl MacosStackSupervisor {
                 resolvers: &dns,
                 host: &slot::host_name(),
                 networks: &[],
+                keep_checking: false,
             },
         )?;
         guest.power_off = true;

@@ -9,6 +9,7 @@
 //! instead, with iroh as the control plane.
 
 pub mod announce;
+pub mod balance;
 pub mod carriage;
 pub mod cc;
 pub mod check;

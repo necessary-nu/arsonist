@@ -2,7 +2,7 @@
 //! checks them by, the ICMP errors and TCP resets it answers members with,
 //! and the fragmentation of packets that allow it.
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 
 use bytes::{Bytes, BytesMut};
 
@@ -153,6 +153,34 @@ pub fn reset(orig: &[u8]) -> Option<Vec<u8>> {
     let c = !fold(sum(&p[20..], pseudo));
     put16(&mut p, 36, c);
     Some(p)
+}
+
+/// A TCP acknowledgement from `from` to `to` with the numbers `seq` and
+/// `ack`. With numbers that fit no connection between the two, the receiver
+/// answers with an acknowledgement of its own, whose numbers do (RFC 9293,
+/// 3.10.7.4).
+// [spec:ars:req:network.balanced.lost]
+pub fn stray_ack(from: SocketAddrV4, to: SocketAddrV4, seq: u32, ack: u32) -> Vec<u8> {
+    let mut p = vec![0u8; 40];
+    p[0] = 0x45;
+    put16(&mut p, 2, 40);
+    put16(&mut p, 6, FLAG_DF);
+    p[8] = 64;
+    p[9] = PROTO_TCP;
+    p[12..16].copy_from_slice(&from.ip().octets());
+    p[16..20].copy_from_slice(&to.ip().octets());
+    ip_checksum(&mut p, 20);
+    put16(&mut p, 20, from.port());
+    put16(&mut p, 22, to.port());
+    p[24..28].copy_from_slice(&seq.to_be_bytes());
+    p[28..32].copy_from_slice(&ack.to_be_bytes());
+    p[32] = 5 << 4;
+    p[33] = TCP_ACK;
+    put16(&mut p, 34, 1024);
+    let pseudo = sum(&p[12..20], 0) + u64::from(PROTO_TCP) + 20;
+    let c = !fold(sum(&p[20..], pseudo));
+    put16(&mut p, 36, c);
+    p
 }
 
 /// The header later fragments carry: the fixed part and only the options

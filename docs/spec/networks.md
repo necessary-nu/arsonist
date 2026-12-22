@@ -122,11 +122,10 @@ and why.
 
 ## Balanced names
 
-These rules are proposed in
-[balanced-names](../../plan/decisions/balanced-names.md) and not yet
-decided. A balanced name stands for several members. Each host picks among
-them for its own units, so no host balances for another. network.aliases
-and network.self-link are about names that map to one member.
+A balanced name stands for several members. Each host picks among them for
+its own units, so no host balances for another. network.aliases and
+network.self-link are about names that map to one member. The
+[decision](../../plan/decisions/balanced-names.md) says why.
 
 > [spec:ars:syn:network.balanced]
 > A network's `names` table MAY map a name to a list of one or more
@@ -155,7 +154,8 @@ and network.self-link are about names that map to one member.
 > from the unit's own network address, and keep it on that member. It MUST
 > prefer live members on the same host to those on others, choose at random
 > among several, and never choose the unit itself. When there is no member
-> to choose, it MUST answer at once with ICMP host unreachable.
+> to choose, it MUST answer with ICMP host unreachable, at once but for the
+> kernel's limit on how often it sends one address ICMP errors.
 
 > [spec:ars:def:network.balanced.live-member]
 > A member is live on a host while all of these hold:
@@ -181,11 +181,12 @@ and network.self-link are about names that map to one member.
 > unit that holds the stacks lock MUST NOT delay either.
 
 > [spec:ars:req:network.balanced.lost]
-> When a member stops, or the mesh loses its path to the member's host, the
-> host MUST end every connection its units have to that member through a
+> When a member's VM ends, or the mesh loses its path to the member's host,
+> the host MUST end every connection its units have to that member through a
 > balanced name with a TCP reset within the same two seconds, whether the
 > unit is sending or only waiting to receive. A member that only fails its
-> check MUST keep the connections it has.
+> check, or that was asked to stop and whose VM still runs, MUST keep the
+> connections it has.
 
 > [spec:ars:req:network.balanced.status]
 > `arsonist mesh status` MUST show each balanced name's address on this

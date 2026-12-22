@@ -113,6 +113,11 @@ pub struct ReadyCommand {
     pub command: Vec<String>,
     pub interval_secs: u64,
     pub attempt_secs: u64,
+    /// Go on after the first success, and tell the host how each attempt
+    /// ended.
+    // [spec:ars:req:network.balanced.live]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_running: bool,
 }
 
 /// An `/etc/hosts` line: names that resolve to `address`.

@@ -34,7 +34,26 @@ struct View {
     /// What the mesh finds wrong with the host.
     warnings: Vec<String>,
     peers: Vec<PeerView>,
+    names: Vec<NameView>,
     dropped: Vec<(String, u64)>,
+}
+
+/// A balanced name, as [`super::balance::NameReport`] writes it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct NameView {
+    network: String,
+    name: String,
+    address: Option<String>,
+    members: Vec<MemberView>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct MemberView {
+    name: String,
+    live: bool,
+    why: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -226,6 +245,29 @@ fn peer(text: &mut String, p: &PeerView, directory: &Saved) {
     drops(text, &p.dropped);
 }
 
+/// A balanced name: where this host has it, and how each member is.
+// [spec:ars:req:network.balanced.status]
+fn balanced(text: &mut String, name: &NameView) {
+    let address = match &name.address {
+        Some(address) => format!("at {address} here"),
+        None => "no unit here links to it".into(),
+    };
+    writeln!(
+        text,
+        "\n{} on network {}: {address}",
+        name.name, name.network
+    )
+    .unwrap();
+    for member in &name.members {
+        let how = match (&member.why, member.live) {
+            (_, true) => "live".to_string(),
+            (Some(why), false) => format!("not live: {why}"),
+            (None, false) => "not live".to_string(),
+        };
+        writeln!(text, "  {:<24} {how}", member.name).unwrap();
+    }
+}
+
 /// The status as `mesh status` prints it.
 // [spec:ars:req:mesh.status]
 pub fn render(status: &Value, age: Duration, directory: &Saved) -> Result<String> {
@@ -247,6 +289,9 @@ pub fn render(status: &Value, age: Duration, directory: &Saved) -> Result<String
     for p in &view.peers {
         peer(&mut text, p, directory);
     }
+    for name in &view.names {
+        balanced(&mut text, name);
+    }
     text.push_str("\nfor no peer\n");
     drops(&mut text, &view.dropped);
     Ok(text)
@@ -254,11 +299,15 @@ pub fn render(status: &Value, age: Duration, directory: &Saved) -> Result<String
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
     use std::sync::atomic::Ordering::Relaxed;
     use std::sync::{Arc, Mutex};
 
+    use anyhow::ensure;
+
     use super::*;
     use crate::mesh::announce::Entry;
+    use crate::mesh::balance::{MemberReport, NameReport};
     use crate::mesh::directory::{PeerDirectory, Received};
     use crate::mesh::hello::{Agreement, Disagreement};
     use crate::mesh::status::{Connection, PeerStatus, Reason, Status};
@@ -285,6 +334,7 @@ mod tests {
             warnings: Mutex::default(),
             tally: Arc::default(),
             peers: vec![peer("arson-2", "b2"), peer("arson-4", "d4")],
+            names: Arc::default(),
         };
         {
             let mut c = status.peers[0].connection.lock().unwrap();
@@ -362,6 +412,59 @@ mod tests {
         assert!(!text.contains("stuck"));
         let stale = render(&written(), Duration::from_secs(9), &directory()).unwrap();
         assert!(stale.contains("it may be stuck"));
+    }
+
+    // [spec:ars:req:network.balanced.status/test]
+    #[test]
+    fn status_shows_balanced_names_and_reasons() -> Result<()> {
+        struct Shown {
+            text: String,
+            without_names: String,
+        }
+        fn show() -> Shown {
+            let show = || -> Result<Shown> {
+                let member = |name: &str, why: Option<&str>| MemberReport {
+                    name: name.into(),
+                    live: why.is_none(),
+                    why: why.map(String::from),
+                };
+                let name = |name: &str, address: Option<Ipv4Addr>| NameReport {
+                    network: "s3".into(),
+                    name: name.into(),
+                    address,
+                    members: vec![
+                        member("garage.arson-1", None),
+                        member("garage.arson-2", Some("no path to arson-2")),
+                    ],
+                };
+                let mut status = written();
+                let without_names = render(&status, Duration::ZERO, &Saved::new())?;
+                status["names"] = serde_json::to_value([
+                    name("s3", Some("10.78.0.14".parse()?)),
+                    name("spare", None),
+                ])?;
+                Ok(Shown {
+                    text: render(&status, Duration::ZERO, &Saved::new())?,
+                    without_names,
+                })
+            };
+            show().expect("the set-up")
+        }
+        fn check(
+            Shown {
+                text,
+                without_names,
+            }: Shown,
+        ) -> Result<()> {
+            let members = "  garage.arson-1           live\n  garage.arson-2           not live: no path to arson-2\n";
+            let used = format!("\ns3 on network s3: at 10.78.0.14 here\n{members}");
+            let unused = format!("\nspare on network s3: no unit here links to it\n{members}");
+            ensure!(text.contains(&used), "{text}");
+            ensure!(text.contains(&unused), "{text}");
+            ensure!(!without_names.contains("on network"), "{without_names}");
+            Ok(())
+        }
+        check(show())
     }
 
     // [spec:ars:req:mesh.status/test]

@@ -13,6 +13,7 @@ use anyhow::{Context, Result};
 use iroh::TransportAddr;
 use serde::Serialize;
 
+use super::balance::{NameReport, Reports};
 use super::hello::Agreement;
 use super::table::Refused;
 
@@ -214,6 +215,8 @@ struct Report<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     warnings: Vec<String>,
     peers: Vec<PeerReport>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    names: Vec<NameReport>,
     dropped: Vec<(String, u64)>,
 }
 
@@ -229,6 +232,9 @@ pub struct Status {
     /// Drops that belong to no peer.
     pub tally: Arc<Tally>,
     pub peers: Vec<PeerStatus>,
+    /// The balanced names of the networks this host is on.
+    // [spec:ars:req:network.balanced.status]
+    pub names: Reports,
 }
 
 pub fn status_file(state_dir: &Path) -> PathBuf {
@@ -258,6 +264,7 @@ impl Status {
             wireguard: &self.wireguard,
             warnings: self.warnings.lock().expect("status lock").clone(),
             peers,
+            names: self.names.lock().expect("reports lock").clone(),
             dropped: self.tally.report(),
         };
         serde_json::to_string_pretty(&report).expect("the status serializes")

@@ -133,9 +133,9 @@ network but `s3`. A cluster node runs with replication factor 3 in
 consistent mode. It is also member `garage` of the network `garage`,
 serving RPC on 3901/tcp, and links to 3901/tcp of `garage-1`, `garage-2`
 and `garage-3`, one of which is itself
-([spec:ars:req:network.self-link]). Until arsonist spreads one name over
-several members (`networks.balanced-names`), `s3` names one of the three
-nodes. It advertises no RPC address.
+([spec:ars:req:network.self-link]). `s3` can list all three nodes, as a
+[balanced name](stack-networks.md#balanced-names), so that clients outlive
+the loss of any one. A node advertises no RPC address.
 Garage's autodetection would advertise the VM's stack address, which no
 other host reaches, so `rpc_public_addr_subnet` names a subnet no
 interface carries. Peers then call the node back at the source address of
