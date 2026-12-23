@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Balanced names across three simulated hosts, without root or VMs.
+"""Balanced names and stopped members across three simulated hosts, without
+root or VMs.
 
   scripts/mesh-balance-netns-test.py [--mtu N] [path/to/arsonist]
 
@@ -7,12 +8,13 @@ Each host is a network namespace running the real `arsonist stack network
 up` and `arsonist mesh run`; the default binary is target/debug/arsonist. A
 unit is a namespace behind an arsvc tap's stand-in, and its supervisor is
 this script, which holds the unit's run.lock and writes its `live` file as
-`arsonist stack run` would. Every host's stacks lock is held from the first
-check to the last, as a slow boot would hold it: nothing that is checked may
-wait for it.
+`arsonist stack run` would. Every host's stacks lock is held through the
+checks of balanced names, as a slow boot would hold it: none of what they
+check may wait for it.
 
   h1 arson-1: client 10.78.0.1, garage 10.78.0.2   h2 arson-2: garage 10.78.0.17
-  h3 arson-3: garage 10.78.0.33                     s3 = all three garages, 3900/tcp
+              direct 10.78.0.3                      h3 arson-3: garage 10.78.0.33
+  s3 = all three garages, 3900/tcp; direct links to garages 1 and 2 themselves
 
 With --mtu 9000 and the wireguard module loaded, kernel WireGuard carries
 the pairs instead of the iroh carriage. Needs unshare, nsenter, iproute2 and
@@ -43,6 +45,7 @@ PORT = 3900
 DIGEST = "sha256:" + "0123456789abcdef" * 4
 BLOCKS = {1: "10.78.0.0/28", 2: "10.78.0.16/28", 3: "10.78.0.32/28"}
 CLIENT = "10.78.0.1"
+DIRECT = "10.78.0.3"
 GARAGE = {1: "10.78.0.2", 2: "10.78.0.17", 3: "10.78.0.33"}
 # What the rules allow a change to take (network.balanced.failover, .lost).
 LIMIT = 2.0
@@ -126,12 +129,32 @@ class Host:
             ]
         self.config.write_text("\n".join(lines) + "\n")
 
+    def plug(self, block, unit, address):
+        """UNIT's tap and `eth0`, set up as its supervisor and init do."""
+        ns = f"{unit}{self.n}"
+        gateway, guest = f"172.31.0.{block * 4 + 1}", f"172.31.0.{block * 4 + 2}"
+        sh(f"""ip link add arsvc{block} netns {self.ns} type veth peer name eth0 netns {ns}
+            ip -n {self.ns} addr add {gateway}/30 dev arsvc{block}
+            ip -n {self.ns} link set arsvc{block} up
+            ip -n {self.ns} route replace {address}/32 dev arsvc{block}
+            ip -n {ns} link set lo up
+            ip -n {ns} addr add {guest}/30 dev eth0
+            ip -n {ns} addr add {address}/32 dev eth0
+            ip -n {ns} link set eth0 up
+            ip -n {ns} route add 10.78.0.0/24 via {gateway} src {address} mtu 1414""")
+
+    def unplug(self, block):
+        """The unit's VM ends with nothing said, and its supervisor removes
+        its tap."""
+        sh(f"ip -n {self.ns} link del arsvc{block}")
+
     def register(self, units):
-        """UNITS: (stack, unit, address, serves), each on the next arsvc tap."""
-        link = {"s3": [f"{PORT}/tcp"]}
+        """UNITS: (stack, unit, address, serves, link targets), each on the
+        next arsvc tap."""
         blocks, members = {}, {}
-        for block, (stack, unit, address, serves) in enumerate(units):
-            network = {"links": link} | ({"serve": [f"{PORT}/tcp"]} if serves else {})
+        for block, (stack, unit, address, serves, targets) in enumerate(units):
+            network = {"links": {target: [f"{PORT}/tcp"] for target in targets}}
+            network |= {"serve": [f"{PORT}/tcp"]} if serves else {}
             service = {"image": f"example.org/x@{DIGEST}", "networks": {"s3": network}}
             (self.stacks / stack).mkdir()
             (self.stacks / stack / "stack.json").write_text(
@@ -139,17 +162,8 @@ class Host:
             )
             blocks[stack] = {unit: block}
             members[unit] = {"address": address, "stack": stack, "unit": unit}
-            ns = f"{unit}{self.n}"
-            gateway, guest = f"172.31.0.{block * 4 + 1}", f"172.31.0.{block * 4 + 2}"
-            sh(f"""ip netns add {ns}
-                ip link add arsvc{block} netns {self.ns} type veth peer name eth0 netns {ns}
-                ip -n {self.ns} addr add {gateway}/30 dev arsvc{block}
-                ip -n {self.ns} link set arsvc{block} up
-                ip -n {ns} link set lo up
-                ip -n {ns} addr add {guest}/30 dev eth0
-                ip -n {ns} addr add {address}/32 dev eth0
-                ip -n {ns} link set eth0 up
-                ip -n {ns} route add 10.78.0.0/24 via {gateway} src {address} mtu 1414""")
+            sh(f"ip netns add {unit}{self.n}")
+            self.plug(block, unit, address)
         (self.stacks / "addresses.json").write_text(
             json.dumps({"stacks": blocks, "members": {"s3": members}})
         )
@@ -373,6 +387,22 @@ def changes(ns, address, wanted, seconds=5):
     return seconds
 
 
+def stopped(host, block, address, where):
+    """The garage at ADDRESS on HOST, BLOCK its tap's, stops and starts."""
+    rule = "network.failure.stopped"
+    sock, who, _ = dial("direct1", address)
+    check(rule, f"a member of {where} answers at its own address", sock is not None, who)
+    host.unplug(block)
+    since = time.monotonic()
+    outcome = echoes(sock) if sock else who
+    took = time.monotonic() - since
+    check(rule, "stopped, its connection is reset at the next segment", outcome == "ECONNRESET" and took < 0.5, f"{outcome} {took:.3f} s")
+    check(rule, "and a new one is refused at once", *refused("direct1", address))
+    host.plug(block, "garage", address)
+    took = until("the member answers again", 5, lambda: dial("direct1", address, timeout=1)[0])
+    check(rule, "started again, it answers", True, f"{took:.3f} s")
+
+
 def main():
     parser = argparse.ArgumentParser()
     root = pathlib.Path(__file__).resolve().parent.parent
@@ -410,8 +440,11 @@ def test(work, binary, mtu):
     garages = {}
     for n, host in hosts.items():
         host.configure(ids)
-        garage = ("s3", "garage", GARAGE[n], True)
-        host.register(([("app", "client", CLIENT, False)] if n == 1 else []) + [garage])
+        units = [("s3", "garage", GARAGE[n], True, ["s3"])]
+        if n == 1:
+            targets = ["garage.arson-1", "garage.arson-2"]
+            units = [("app", "client", CLIENT, False, ["s3"]), *units, ("peer", "direct", DIRECT, False, targets)]
+        host.register(units)
         host.arsonist("stack", "network", "up")
         garages[n] = Garage(host)
     one, two, three = hosts.values()
@@ -430,6 +463,8 @@ def test(work, binary, mtu):
         until("WireGuard carries every pair", 20, lambda: all(h.links() == {"wireguard"} for h in hosts.values()))
     print(f"      every pair is carried by {', '.join(sorted(map(str, one.links())))}")
     time.sleep(1)  # The last firewall reload that follows a directory change.
+    stopped(one, 1, GARAGE[1], "the same host")
+    stopped(two, 0, GARAGE[2], "another host")
     # From here every host's stacks lock is another's.
     locks = [open(h.stacks / "stacks.lock", "a") for h in hosts.values()]
     for lock in locks:
@@ -536,11 +571,13 @@ def test(work, binary, mtu):
     one.mesh.terminate()
     outcome, took = waiting.ended(since)
     check("network.balanced.lost", "a client is reset when its own mesh stops", outcome == "ECONNRESET" and took < LIMIT, f"{outcome} {took} s")
+    # A mesh reads its host's registrations every half minute, and ends only
+    # once a read that waits for the lock is done.
+    for lock in locks:
+        lock.close()
     code = one.mesh.wait(10)
     check("network.balanced.failover", "the mesh ends in order", code == 0, f"exit {code} after {time.monotonic() - since:.2f} s")
     check("network.balanced.choice", "then no member is left", *refused("client1", s3))
-    for lock in locks:
-        lock.close()
     if results["FAIL"]:
         print(one.table())
         for host in hosts.values():

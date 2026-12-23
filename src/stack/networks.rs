@@ -302,6 +302,40 @@ fn no_member_rule(networks: &[NetworkRules]) -> String {
     )
 }
 
+/// Resets a TCP segment for one of this host's own addresses that no tap
+/// leads to: its member's VM has ended, or it never had a member, so no
+/// connection there is left to save. Dropped instead, the segment would
+/// leave its sender retrying for minutes. Only the host's own block is
+/// answered for: while the mesh restarts, other hosts' blocks lead nowhere
+/// for a moment, and their members' connections live on. A balanced name's
+/// address is no member's, and an open connection can meet it here, by a
+/// segment outside its window, so [`no_member_rule`] and the mesh's table
+/// answer for those.
+// [spec:ars:req:network.failure.stopped]
+fn stopped_member_rules(networks: &[NetworkRules]) -> String {
+    let devices = one_or_set(&quoted(
+        [format!("{TAP_PREFIX}*")]
+            .into_iter()
+            .chain(MESH_DEVICES.map(String::from)),
+    ));
+    let mut rules = String::new();
+    for network in networks {
+        let Some(block) = network.block else {
+            continue;
+        };
+        let names: Vec<String> = network.names.iter().map(Ipv4Addr::to_string).collect();
+        let spared = match names.as_slice() {
+            [] => String::new(),
+            names => format!(" ip daddr != {}", one_or_set(names)),
+        };
+        rules += &format!(
+            "    iifname {devices} oifname != \"{TAP_PREFIX}*\" ip saddr {} ip daddr {block}{spared} meta l4proto tcp reject with tcp reset\n",
+            network.subnet
+        );
+    }
+    rules
+}
+
 /// Drops that hold for every packet, established or not, so that they
 /// also cut connections an earlier table accepted. The mesh's devices
 /// carry only network traffic between this host's members and other
@@ -314,8 +348,11 @@ fn no_member_rule(networks: &[NetworkRules]) -> String {
 /// them one at a time, and each device takes from a peer only sources in
 /// its blocks (the carriage checks them, and WireGuard allows only them).
 /// A network's addresses appear only on members' taps and the mesh's
-/// devices, and only together with addresses of the same network.
+/// devices, and only together with addresses of the same network. The
+/// segments [`stopped_member_rules`] answers have passed the checks on what
+/// the mesh's devices bring, so each reset goes back to a member.
 // [spec:ars:req:network.isolation]
+// [spec:ars:req:network.failure.stopped]
 // [spec:ars:req:network.same-host]
 // [spec:ars:req:network.wireguard]
 pub(super) fn network_isolation_rules(networks: &[NetworkRules]) -> String {
@@ -325,14 +362,15 @@ pub(super) fn network_isolation_rules(networks: &[NetworkRules]) -> String {
         blocks => {
             let blocks = one_or_set(blocks);
             format!(
-                r#"    iifname {mesh} oifname != "{TAP_PREFIX}*" drop
-    oifname {mesh} iifname != "{TAP_PREFIX}*" drop
-    iifname {mesh} fib saddr oifname != {mesh} drop
+                r#"    iifname {mesh} fib saddr oifname != {mesh} drop
     iifname {mesh} ip saddr {blocks} drop
     iifname {mesh} ip daddr != {blocks} drop
+{}    iifname {mesh} oifname != "{TAP_PREFIX}*" drop
+    oifname {mesh} iifname != "{TAP_PREFIX}*" drop
     oifname {mesh} ip saddr != {blocks} drop
     oifname {mesh} ip daddr {blocks} drop
-"#
+"#,
+                stopped_member_rules(networks)
             )
         }
     };
@@ -712,6 +750,83 @@ mod tests {
         vec![fdb, cicada]
     }
 
+    /// The reset for a segment to an address of `block` no tap leads to.
+    fn missing_member(subnet: &str, block: &str, spared: &str) -> String {
+        format!(
+            r#"iifname {{ "arsvc*", "arsmesh0", "arswg0" }} oifname != "arsvc*" ip saddr {subnet} ip daddr {block}{spared} meta l4proto tcp reject with tcp reset"#
+        )
+    }
+
+    // [spec:ars:req:network.failure.stopped/test]
+    #[test]
+    fn missing_members_are_answered_for_after_the_checks() -> Result<()> {
+        struct Answers {
+            resets: Vec<String>,
+            /// The rules before the first reset, and the one after the last.
+            before: Vec<String>,
+            after: String,
+            in_no_network: String,
+        }
+        fn load() -> Answers {
+            let config =
+                network_host("[networks.fdb.names]\ndb = [\"fdb.arson-1\", \"fdb-2.arson-2\"]\n");
+            let stacks = [members_stack(
+                "cicada",
+                "[services.server]\nIMAGE\nnetworks.fdb = { links = { db = [\"4500/tcp\"] } }\n",
+            )];
+            let mut assignments = register_members(&config, &stacks);
+            assignments.assign_names(&config, &stacks);
+            let rules = balanced_ruleset(&config, &[], assignments.names());
+            let forward = chain_owned(&rules, "forward");
+            let answers = |rule: &String| rule.ends_with("reset") && !rule.contains("ct state");
+            let first = forward.iter().position(answers).expect("a reset");
+            let resets: Vec<String> = forward.iter().filter(|r| answers(r)).cloned().collect();
+
+            let mut far = network_host("");
+            far.networks.retain(|name, _| name == "far");
+            Answers {
+                before: forward[..first].to_vec(),
+                after: forward[first + resets.len()].clone(),
+                resets,
+                in_no_network: network_ruleset(&far, &[]),
+            }
+        }
+        fn check(
+            Answers {
+                resets,
+                before,
+                after,
+                in_no_network,
+            }: Answers,
+        ) -> Result<()> {
+            ensure!(
+                resets
+                    == [
+                        missing_member("10.77.0.0/24", "10.77.0.0/28", " ip daddr != 10.77.0.14"),
+                        missing_member("10.79.0.0/24", "10.79.0.0/29", ""),
+                    ],
+                "only for the host's own blocks, and no balanced name: {resets:#?}"
+            );
+            for checked in ["fib saddr oifname !=", "} ip saddr {", "} ip daddr != {"] {
+                ensure!(
+                    before.iter().any(|r| r.contains(checked)),
+                    "{checked} comes first: {before:#?}"
+                );
+            }
+            ensure!(
+                before.iter().all(|r| r.ends_with(" drop")),
+                "before any accept: {before:#?}"
+            );
+            ensure!(
+                after == r#"iifname { "arsmesh0", "arswg0" } oifname != "arsvc*" drop"#,
+                "before what would drop it: {after}"
+            );
+            ensure!(!in_no_network.contains("reject"), "{in_no_network}");
+            Ok(())
+        }
+        check(load())
+    }
+
     // [spec:ars:req:network.access/test]
     // [spec:ars:req:network.isolation/test]
     // [spec:ars:req:network.same-host/test]
@@ -768,12 +883,14 @@ mod tests {
             r#"ip daddr 172.31.0.0/24 oifname != "arsvc*" drop"#.into(),
             r#"oifname "arsvc*" iifname != { "arsmesh0", "arswg0" } fib saddr . iif oif missing drop"#
                 .into(),
-            r#"iifname { "arsmesh0", "arswg0" } oifname != "arsvc*" drop"#.into(),
-            r#"oifname { "arsmesh0", "arswg0" } iifname != "arsvc*" drop"#.into(),
             r#"iifname { "arsmesh0", "arswg0" } fib saddr oifname != { "arsmesh0", "arswg0" } drop"#
                 .into(),
             format!(r#"iifname {{ "arsmesh0", "arswg0" }} ip saddr {blocks} drop"#),
             format!(r#"iifname {{ "arsmesh0", "arswg0" }} ip daddr != {blocks} drop"#),
+            missing_member("10.77.0.0/24", "10.77.0.0/28", ""),
+            missing_member("10.79.0.0/24", "10.79.0.0/29", ""),
+            r#"iifname { "arsmesh0", "arswg0" } oifname != "arsvc*" drop"#.into(),
+            r#"oifname { "arsmesh0", "arswg0" } iifname != "arsvc*" drop"#.into(),
             format!(r#"oifname {{ "arsmesh0", "arswg0" }} ip saddr != {blocks} drop"#),
             format!(r#"oifname {{ "arsmesh0", "arswg0" }} ip daddr {blocks} drop"#),
             format!(
@@ -1123,7 +1240,8 @@ mod tests {
             ensure!(
                 answers
                     == [
-                        r#"iifname "arsvc*" ip daddr 10.77.0.14 meta l4proto tcp ct state new reject with tcp reset"#
+                        missing_member("10.77.0.0/24", "10.77.0.0/28", " ip daddr != 10.77.0.14"),
+                        r#"iifname "arsvc*" ip daddr 10.77.0.14 meta l4proto tcp ct state new reject with tcp reset"#.into(),
                     ],
                 "{answers:#?}"
             );
@@ -1601,19 +1719,20 @@ mod tests {
 
             // Nothing new reaches a member's tap, network address or the mesh
             // without passing both halves.
+            let refuses =
+                |rule: &String| rule.ends_with(" drop") || rule.ends_with(" reject with tcp reset");
             let forward = chain_owned(&rules, "forward");
             let replies = forward
                 .iter()
                 .position(|r| r.contains("established"))
                 .unwrap();
-            assert!(forward[..replies].iter().all(|r| r.ends_with(" drop")));
+            assert!(forward[..replies].iter().all(refuses));
             let jumps: Vec<&String> = forward.iter().filter(|r| r.contains(" jump ")).collect();
             assert_eq!(jumps.len(), 2);
             assert!(
                 forward
                     .iter()
-                    .all(|r| !r.contains("arsmesh0") && !r.contains("arswg0")
-                        || r.ends_with(" drop"))
+                    .all(|r| !r.contains("arsmesh0") && !r.contains("arswg0") || refuses(r))
             );
         }
         assert!(

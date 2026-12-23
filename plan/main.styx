@@ -5400,14 +5400,38 @@ children (
 
             {
                 id networks.stopped-member-reset
-                title "Why do peers take a minute and a half to notice a member stopped on a live host?"
+                title "Reset connections to a member that has stopped on a live host, so peers notice at once"
                 kind @fix
+                implements {
+                    main ([spec:ars:req:network.failure.stopped])
+                }
                 log (
                     {
                         at 2026-12-21T22:36:32.186355667Z
                         author "brendan@necessary.nu"
                         kind @note
                         text "Seen by cicada on the trial's real Garage cluster on 2026-12-21, arsonist 7b36356. `arsonist stack stop garage` on cicada-garage, with the host and arsonist-mesh.service still running and the member still registered, was reported by Garage on n-cicada (GetClusterHealth, polled about every 6 s) only 91 s after the stop had returned. An earlier stop of the same node still read 3 of 3 after about 26 s. In the simulated cluster proof the same day a host whose link was cut read as down after 10.3 s, and one whose units and mesh were stopped at the first poll. network.failure.reset covers a host the mesh has lost, not a member that is down on a host the mesh still reaches. Not known: nobody captured packets or read Garage's logs, so whether peers got ICMP host unreachable, nothing at all, or a clean close is a guess, as is that Garage's own ping timeout set the 91 s. First step: capture on both hosts during a `stack stop` of a member with an open connection. If segments to it go unanswered or get only ICMP, the owning host could answer them with a reset, as network.failure.reset has the sending host do. That needs a spec rule and Brendan's decision. Clients were not affected in the trial: writes went on with two of three nodes."
+                    }
+
+                    {
+                        at 2026-12-23T20:26:15.654036368Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-23T20:29:08.875640023Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Cause, from the trial hosts' journals of 2026-12-21 (read on 2026-12-23, nothing run there). Garage on cicada-garage took its SIGTERM at 23:29:55 and exited cleanly; its VM ended at 23:29:57. Both peers logged the connection that node had opened to them as closed at 23:29:56. The connection each had opened to it stayed: five pings timed out, 15 s apart, and Garage closed it at 23:31:16 and 23:31:19. New connections to 10.78.0.33:3901 then timed out after 10 s instead of being refused. So nothing answered for the stopped member: its tap was gone, its address no longer routed to a tap, and the owning host's isolation rules dropped every segment. The simulated cluster saw no delay because it stopped the mesh as well, which makes the sending host answer (network.failure.reset). Reproduced without VMs in scripts/mesh-balance-netns-test.py, for a member on the same host and on another."
+                    }
+
+                    {
+                        at 2026-12-23T20:29:09.414418408Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "Brendan asked on 2026-12-23 for this bug to be fixed, before its cause was known; the shape of the fix was chosen by Claude and reported to him with the change. The owning host resets every TCP segment to an address of its own block that no tap leads to, a SYN included, from members on the same host or another. No connection is lost that could have lived, since a restarted member is a new VM. The one change in behaviour beyond the bug: a connection opened while a member restarts is refused at once, where its SYN used to go unanswered and might have got through a second or three later. Balanced names and lost hosts already refuse at once. Two limits: a balanced name's address is spared, since a segment outside its window can reach it from an open connection, and only the host's own block is answered for, since other hosts' blocks have no route while the mesh restarts. UDP and other protocols are still dropped."
                     }
                 )
             }

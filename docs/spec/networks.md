@@ -254,6 +254,17 @@ mesh has lost fails, and the member can retry elsewhere.
 > destination address and port to its source's, made as RFC 9293 makes a
 > reset for a segment that reaches no connection.
 
+A member's VM can also end on a host the mesh still reaches. Its
+connections end with it, but what its peers go on sending finds nobody to
+say so, and they too would keep sending for minutes.
+
+> [spec:ars:req:network.failure.stopped]
+> When a member sends a TCP segment other than a reset to an address of a
+> host's block that is no balanced name's, and no VM on that host has the
+> address, that host MUST answer the segment at once with a TCP reset, made
+> as in network.failure.reset, whether the two members share the host or
+> not. A SYN gets a reset too, so that the connection is refused.
+
 ## Operations
 
 > [spec:ars:req:mesh.status]

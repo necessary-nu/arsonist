@@ -409,7 +409,7 @@ others at once.
 `scripts/mesh-balance-netns-test.py` runs three real meshes with the real
 stack firewall in network namespaces, on Linux 6.12, with a garage on each
 and a client on the first. It stands in for the supervisors, and holds
-every host's stacks lock throughout. Six runs passed all 33 checks:
+every host's stacks lock while it checks these. Six runs passed all 33:
 
 | What happens | Until the client's new connections follow | Until its open ones are reset |
 |---|---|---|
@@ -923,6 +923,25 @@ unreachable. Units see:
 - Connected UDP sockets get EHOSTUNREACH.
 - Nothing is queued across an outage; datagrams in flight are lost, as on
   any IP network.
+
+A member can also stop while its host stays up (network.failure.stopped).
+Its guest closes the connections it has as it goes, but a peer that does not
+give its end up at once, or that a VM cut short never told, goes on sending
+to an address that no tap leads to. The member's own host answers for it: a
+reset for every TCP segment to an address of its block with no VM behind it,
+whether from its own members or from other hosts'. So a connection ends at
+the peer's next send, and a new one is refused.
+
+- Garage shows what silence costs. It keeps a connection until five pings,
+  15 s apart, go unanswered, and took 80 s to call a stopped node down. In
+  `scripts/mesh-balance-netns-test.py` a peer's next send was reset, and a
+  new connection refused, within 2 ms.
+- No connection is lost that could have lived: a member that starts again is
+  a new VM, whose kernel knows none of them. A connection opened while it
+  starts is refused, as by any restarting service, and the client retries.
+- The host answers only for its own block. Other hosts' blocks have no route
+  for a moment while the mesh restarts, and connections to their members
+  outlive that.
 
 The mesh reconnects in the background with backoff. `arsonist mesh status`
 shows each peer host, its path (direct or relay), RTT, and packets dropped
