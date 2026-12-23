@@ -4044,6 +4044,20 @@ children (
                     }
                 )
             }
+
+            {
+                id stacks.clock
+                title "Keep stack units' clocks in step with their hosts"
+                kind @fix
+                log (
+                    {
+                        at 2026-12-23T23:47:03.242110992Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "Brendan asked on 2026-12-24 for the clocks of long-running VMs to follow their hosts. Measured from the journals of cicada's three trial hosts, where each line carries the host's time and the guest's: a unit's clock is right at boot and then falls behind steadily, 0.8, 0.9 and 2.0 seconds a day on n-cicada, n-garage and cicada-garage, until the unit restarts. The host's clock is disciplined by NTP and the guest's is not. Claude chose the shape: init asks the host for the time over vsock and corrects the guest's clock itself. The kernel's PTP clock (ptp_kvm) was considered and rejected, because KVM offers it only where the host itself keeps time from the TSC. These hosts are VMs that keep it from kvm-clock, and Apple's Virtualization framework is not KVM. An NTP client in each image was rejected too, since most units have no way out to a time server and images are not ours to change. The scope is stack units, which run for weeks. A builder's or sandbox's VM ends with its job."
+                    }
+                )
+            }
         )
     }
 
