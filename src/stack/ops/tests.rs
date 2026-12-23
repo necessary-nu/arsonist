@@ -1,11 +1,15 @@
 use std::collections::VecDeque;
+use std::thread;
+use std::time::Instant;
 
 use super::*;
 use crate::stack::boots::RUN_LOCK;
-use crate::stack::stacks_dir;
+use crate::stack::images::store_dir;
+use crate::stack::registration::REGISTRATION_FILE;
 use crate::stack::supervisor::{RUNNING_FILE, unit_dir};
 use crate::stack::testing::{DIGEST, cicada, temp_dir};
 use crate::stack::units::parse_instance;
+use crate::stack::{StoreLock, stacks_dir};
 
 const SHOW_ALL: &str =
     "show -p Id,LoadState,ActiveState,SubState,Result,Job @fdb @garage @garage-layout @server @ui";
@@ -422,6 +426,88 @@ fn down_removes_stacks_whose_units_were_never_written() {
     assert!(!dir.exists(), "its records and volumes are gone");
     drop(lock);
     fs::remove_dir_all(&state).unwrap();
+}
+
+/// Whether the stacks lock comes free within ten seconds with `stack`
+/// unregistered.
+fn forgotten_and_unlocked(state: &Path, stack: &str) -> bool {
+    let dir = stacks_dir(state);
+    let lock = fs::File::open(dir.join("stacks.lock")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if lock.try_lock().is_ok() {
+            let registered = dir.join(stack).join(REGISTRATION_FILE).exists();
+            lock.unlock().unwrap();
+            if !registered {
+                return true;
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+// [spec:ars:req:stack.cli.down/test]
+// [spec:ars:req:stack.images/test]
+#[test]
+fn down_leaves_boots_free_during_a_conversion() -> Result<()> {
+    struct Down {
+        unlocked: bool,
+        kept_while_converting: bool,
+        kept_after: bool,
+        volumes_left: bool,
+        outcome: Result<()>,
+    }
+    fn down() -> Down {
+        let state = temp_dir("ops-down-converting");
+        let config = host(&state);
+        register_at(&config, &stack());
+        let files = unit_files(&state.join("systemd"));
+        let volumes = stacks_dir(&state).join("cicada/volumes");
+        fs::create_dir_all(&volumes).unwrap();
+        fs::write(volumes.join("fdb-data.img"), "").unwrap();
+        let unpinned = store_dir(&state).join("unpinned");
+        fs::create_dir_all(&unpinned).unwrap();
+
+        // Another stack's pull holds it until its last image is converted.
+        let converting = StoreLock::acquire(&state).unwrap();
+        let found = thread::scope(|scope| {
+            let down = scope.spawn(|| {
+                let sd = &mut Fake::default();
+                take_down(sd, &files, &config, "cicada", true, &mut |_| Ok(()))
+            });
+            let unlocked = forgotten_and_unlocked(&state, "cicada");
+            let kept_while_converting = unpinned.exists();
+            drop(converting);
+            let outcome = down.join().unwrap();
+            Down {
+                unlocked,
+                kept_while_converting,
+                kept_after: unpinned.exists(),
+                volumes_left: volumes.exists(),
+                outcome,
+            }
+        });
+        fs::remove_dir_all(&state).unwrap();
+        found
+    }
+    fn check(
+        Down {
+            unlocked,
+            kept_while_converting,
+            kept_after,
+            volumes_left,
+            outcome,
+        }: Down,
+    ) -> Result<()> {
+        ensure!(unlocked, "no unit could boot until the conversion ended");
+        ensure!(kept_while_converting, "pruned under a conversion");
+        outcome?;
+        ensure!(!kept_after, "the prune did not follow the conversion");
+        ensure!(!volumes_left, "the stack's volumes are left");
+        Ok(())
+    }
+    check(down())
 }
 
 // [spec:ars:req:stack.cli.down/test]

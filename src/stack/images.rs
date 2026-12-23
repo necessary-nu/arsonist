@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 
-use super::{Stack, StacksLock, Unit, lock_file, stacks_dir};
+use super::{Stack, StacksLock, Unit, lock_file, registration, stacks_dir};
 use crate::config::Config;
 use crate::images::{self, META, Meta, ROOTFS_FILE, Version};
 use crate::registry::{Client, Credentials, Platform, Reference};
@@ -31,8 +31,9 @@ pub fn store_dir(state_dir: &Path) -> PathBuf {
 }
 
 /// Held while converting into or pruning the stacks' store. It is not the
-/// pool side's `images.lock`, so neither side waits on the other. Whoever
-/// also holds [`StacksLock`] takes that first.
+/// pool side's `images.lock`, so neither side waits on the other. A
+/// conversion can hold it for minutes, and no unit boots while anyone holds
+/// [`StacksLock`], so whoever needs both takes this one first.
 // [spec:ars:req:stack.images]
 pub struct StoreLock {
     _lock: super::HeldLock,
@@ -318,20 +319,24 @@ pub fn pull_stack(config: &Config, stack: &Stack) -> Result<()> {
     Ok(())
 }
 
-/// Removes every generation but those the images of registered units
-/// (`pinned`) and the `stacks.kernel` pin name, and any partial conversion.
-/// `registered` shows the caller holds the stacks lock, so the
-/// registrations `pinned` was read from cannot change before the prune. A
-/// running boot's hard links keep its files alive after its generation is
-/// removed.
+/// Removes every generation but those the images of registered units and
+/// the `stacks.kernel` pin name, and any partial conversion, once no
+/// conversion is running. The caller must not hold the stacks lock, which
+/// this takes so that no registration changes during the prune. A running
+/// boot's hard links keep its files alive after its generation is removed.
 // [spec:ars:req:stack.images]
-pub fn prune_store(config: &Config, registered: &StacksLock, pinned: &[&str]) -> Result<()> {
-    ensure!(
-        registered.dir() == stacks_dir(&config.state_dir),
-        "{} is not the stacks directory of {}",
-        registered.dir().display(),
-        config.state_dir.display()
-    );
+pub fn prune_store(config: &Config) -> Result<()> {
+    let _store = StoreLock::acquire(&config.state_dir)?;
+    let lock = StacksLock::acquire(&config.state_dir)?;
+    let registered = registration::load_all(&lock)?;
+    let pinned = registered
+        .iter()
+        .flat_map(|stack| stack.units().map(|(_, _, unit)| unit.image.as_str()));
+    keep_only(config, pinned)
+}
+
+// [spec:ars:req:stack.images]
+fn keep_only<'a>(config: &Config, pinned: impl IntoIterator<Item = &'a str>) -> Result<()> {
     let platform = stacks_platform(config)?;
     let kernel =
         Pin::new(&config.stacks()?.kernel, Payload::Kernel, platform).context("stacks.kernel")?;
@@ -339,7 +344,6 @@ pub fn prune_store(config: &Config, registered: &StacksLock, pinned: &[&str]) ->
     for image in pinned {
         keep.push(Pin::new(image, Payload::Rootfs, platform)?);
     }
-    let _lock = StoreLock::acquire(&config.state_dir)?;
     prune(&store_dir(&config.state_dir), &keep)
 }
 
@@ -753,7 +757,6 @@ mod tests {
         let root = temp_dir("store-prune");
         let config = config_in(&root);
         let store = store_dir(&config.state_dir);
-        let lock = StacksLock::acquire(&config.state_dir).unwrap();
         let kernel = Pin::new(&kernel(), Payload::Kernel, Platform::LinuxAmd64).unwrap();
         let digests = [DIGEST, KERNEL_DIGEST];
         let images: Vec<String> = (0..4)
@@ -778,7 +781,7 @@ mod tests {
                 .filter(|_| rng.chance(40))
                 .map(String::as_str)
                 .collect();
-            prune_store(&config, &lock, &pinned).unwrap();
+            keep_only(&config, pinned.iter().copied()).unwrap();
             present.retain(|image| pinned.contains(image));
             let mut expected: HashSet<PathBuf> = present
                 .iter()
@@ -804,16 +807,13 @@ mod tests {
         let dir = plant(&store, &pin);
         let jailed = root.join("jailed-rootfs");
         fs::hard_link(dir.join(ROOTFS_FILE), &jailed).unwrap();
-        let e = prune_store(&config, &lock, &[images[1].as_str(), "ghcr.io/a/b:1"]);
+        let e = keep_only(&config, [images[1].as_str(), "ghcr.io/a/b:1"]);
         assert!(e.is_err());
         assert!(dir.is_dir(), "a refused prune removed something");
-        prune_store(&config, &lock, &[]).unwrap();
+        keep_only(&config, []).unwrap();
         assert!(!dir.exists());
         assert_eq!(fs::read(&jailed).unwrap(), images[1].as_bytes());
         assert!(stack_kernel(&config).unwrap().is_some());
-
-        let elsewhere = StacksLock::acquire(&root.join("other")).unwrap();
-        assert!(prune_store(&config, &elsewhere, &[]).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 }

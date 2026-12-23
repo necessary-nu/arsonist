@@ -395,18 +395,6 @@ fn restore(
     assignments.save(lock)
 }
 
-/// Removes from the stacks' store whatever no registered unit pins.
-// [spec:ars:req:stack.cli.up]
-// [spec:ars:req:stack.cli.down]
-fn prune(config: &Config, lock: &StacksLock) -> Result<()> {
-    let registered = registration::load_all(lock)?;
-    let pins: Vec<&str> = registered
-        .iter()
-        .flat_map(|s| s.units().map(|(_, _, u)| u.image.as_str()))
-        .collect();
-    prune_store(config, lock, &pins)
-}
-
 fn live_records(lock: &StacksLock, stack: &Stack) -> Result<BTreeMap<String, RunningRecord>> {
     let mut records = BTreeMap::new();
     for (name, _, _) in stack.units() {
@@ -467,7 +455,7 @@ pub fn up(config_path: &Path, file: &Path, wait: bool, units: &[String]) -> Resu
     let config_file = fs::canonicalize(&config.path)?;
     install_units(sd, &files, &exe, &config_file, &stack, &mut || {
         pull_stack(&config, &stack)?;
-        prune(&config, &StacksLock::acquire(&config.state_dir)?)
+        prune_store(&config)
     })?;
     reconcile_publish(sd, &files.dir, &exe, &config_file, &config.state_dir)?;
     let plan = observe(sd, &config, &stack, units)?;
@@ -603,11 +591,12 @@ fn take_down(
     uninstall_units(sd, files, name, &units)?;
     forget(&lock, config, name)?;
     firewall(&lock)?;
-    prune(config, &lock)?;
     if volumes {
         remove_volumes(config, name)?;
     }
-    remove_if_empty(&lock.dir().join(name))
+    remove_if_empty(&lock.dir().join(name))?;
+    drop(lock);
+    prune_store(config)
 }
 
 fn load_registered(config: &Config, name: &str) -> Result<Stack> {

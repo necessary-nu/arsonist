@@ -4020,6 +4020,20 @@ children (
                         kind @note
                         text "Found on 2026-12-22 by reading the code while designing networks.balanced-names; not reproduced. pull_stack (src/stack/images.rs) holds the StoreLock for its whole download and conversion of every missing image. prune_store, which ends `stack up` and `stack down`, is called with the StacksLock held and then waits for the StoreLock. So a `stack down`, or a `stack up` with nothing to convert, that runs while another pull converts holds the stacks lock until that pull is done, which can take minutes. Meanwhile no unit can boot, a service restarting after a failure included, since wait_to_boot takes the stacks lock, and the mesh cannot hand a changed directory to the firewall. Both locks are flocks waited for without a limit. First step: reproduce it with a slow conversion. Likely fixes: take the StoreLock before the StacksLock in a prune, or skip the prune when the store is busy, since the next one removes the same generations."
                     }
+
+                    {
+                        at 2026-12-23T20:15:09.693530981Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-23T20:30:31.646232313Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Reproduced on 2026-12-23 in a unit test: with the store lock held as a conversion holds it, a stack down kept the stacks lock until the conversion ended. Fixed by turning the order round: a prune takes the store lock, then the stacks lock, and reads the registrations only then, so it still keeps exactly what is pinned and never makes a boot wait for a conversion. The stack down itself still waits for the conversion before it returns. It now removes the stack's volumes before the prune, so a failed prune no longer leaves the volumes of a stack that is already forgotten. The macOS stacks take the same path; their code was type-checked for aarch64-apple-darwin, not run."
+                    }
                 )
             }
         )

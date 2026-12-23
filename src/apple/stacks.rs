@@ -1222,17 +1222,12 @@ pub fn down(config_path: &Path, stack: &str, volumes: bool) -> Result<()> {
     let mut assignments = Assignments::load(&lock)?;
     assignments.release(stack);
     assignments.save(&lock)?;
-    let remaining = registration::load_all(&lock)?;
-    let pinned: Vec<String> = remaining
-        .iter()
-        .flat_map(|s| s.units().map(|(_, _, u)| u.image.clone()))
-        .collect();
-    let pinned_refs: Vec<&str> = pinned.iter().map(String::as_str).collect();
-    let _ = stack_images::prune_store(&config, &lock, &pinned_refs);
     if volumes {
         let vol_dir = stacks_dir(&config.state_dir).join(stack).join("volumes");
         let _ = fs::remove_dir_all(vol_dir);
     }
+    drop(lock);
+    let _ = stack_images::prune_store(&config);
     Ok(())
 }
 
