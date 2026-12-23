@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-23T20:31:52.558955726Z
+last_sync_at 2026-12-23T20:36:46.485886484Z
 
 rule_versions (
     {id ars:def:garage.setup, version 0}
