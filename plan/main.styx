@@ -5433,6 +5433,14 @@ children (
                         kind @decision
                         text "Brendan asked on 2026-12-23 for this bug to be fixed, before its cause was known; the shape of the fix was chosen by Claude and reported to him with the change. The owning host resets every TCP segment to an address of its own block that no tap leads to, a SYN included, from members on the same host or another. No connection is lost that could have lived, since a restarted member is a new VM. The one change in behaviour beyond the bug: a connection opened while a member restarts is refused at once, where its SYN used to go unanswered and might have got through a second or three later. Balanced names and lost hosts already refuse at once. Two limits: a balanced name's address is spared, since a segment outside its window can reach it from an open connection, and only the host's own block is answered for, since other hosts' blocks have no route while the mesh restarts. UDP and other protocols are still dropped."
                     }
+
+                    {
+                        at 2026-12-23T23:37:41.694240298Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Tested with a real Garage cluster on cicada's three trial hosts on 2026-12-23, with Brendan's approval. 292090e replaced 2b579ad by installing the binary and restarting only the mesh on each host; no stack unit restarted. Garage was then stopped on cicada-garage while its host stayed up. The other two nodes reported it down 3.6 s and 7.5 s after it had stopped, where 2b579ad and earlier took about 80 s. Garage logged the connection as closed and its one retry as refused at once. After the start, the peers were back to three nodes in 8 s and 27 s, the second waiting for Garage's own 30 s retry. cicada's readiness endpoint answered 200 throughout, 186 samples. The mesh ran on the iroh carriage, so kernel WireGuard is still untested."
+                        after_done true
+                    }
                 )
             }
 
