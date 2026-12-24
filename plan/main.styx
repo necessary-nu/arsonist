@@ -4066,6 +4066,13 @@ children (
                         kind @status
                         text "Todo → Doing (nplan worktree)"
                     }
+
+                    {
+                        at 2026-12-24T00:05:21.24291963Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Run with real VMs on mac-host (macOS 27.2, Apple M1) on 2026-12-24: four stack units at once under Crabapple, with the release-built arm64 init and the host's own vsock relay, driven by a temporary test that was not committed. A clock set an hour back and one set 5 s ahead were both stepped back at the next comparison, to within 0.5 ms. One set 20 ms ahead was slewed at 0.5 ms a second, and 129,250 readings in a row never went backwards. A unit whose host did not listen on the clock port warned once and ran on. It started 0.24 s behind, since the PL031 clock an arm64 guest boots from counts whole seconds. The units that followed their host started within 0.2 ms. The guest kernel was built locally, because the arm64 one has never been published. Not run yet: a unit under Firecracker, whose supervisor answers through the same function. scripts/stack-acceptance.sh has a test for it, test_clock, which needs root."
+                    }
                 )
             }
         )
