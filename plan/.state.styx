@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-24T00:05:21.394959295Z
+last_sync_at 2026-12-24T00:05:54.180751892Z
 
 rule_versions (
     {id ars:def:garage.setup, version 0}
@@ -1736,7 +1736,11 @@ impl_evidence (
     ), rule_versions_seen (
         {id ars:req:stack.after-gate, version 0}
     )}
-    {id stacks.clock, rule_versions_seen (
+    {id stacks.clock, covered_rules (
+        ars:req:stack.clock
+    ), covered_claims (
+        {impl_name main, rule ars:req:stack.clock}
+    ), rule_versions_seen (
         {id ars:req:stack.clock, version 0}
     )}
     {id stacks.file, covered_rules (

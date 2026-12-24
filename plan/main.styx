@@ -4050,7 +4050,7 @@ children (
                 title "Keep stack units' clocks in step with their hosts"
                 kind @fix
                 implements {
-                    rust ([spec:ars:req:stack.clock])
+                    main ([spec:ars:req:stack.clock])
                 }
                 log (
                     {
