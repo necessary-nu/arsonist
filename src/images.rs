@@ -1611,6 +1611,16 @@ mod tests {
             ] {
                 ensure!(dockerfile.contains(needle), "Dockerfile missing {needle}");
             }
+            ensure!(
+                dockerfile.lines().any(|l| l == "ARG TARGETARCH"),
+                "a default for TARGETARCH overrides each platform's own"
+            );
+            // Without -h, grep starts each line of two files with its file's
+            // name, and no option is found in the final .config.
+            ensure!(
+                dockerfile.contains("grep -hE '^(CONFIG_"),
+                "the check of the final .config names files"
+            );
             for x86_only in [
                 "CONFIG_SERIO_I8042=y",
                 "CONFIG_SERIO_LIBPS2=y",

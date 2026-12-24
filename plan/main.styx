@@ -6181,6 +6181,13 @@ children (
                         kind @decision
                         text "The kernel workflow's only run since the multi-arch change, at a9a883e on 2026-12-18, failed, so ghcr.io/necessary-nu/arsonist-kernel:latest is still November's amd64 kernel and no arm64 one exists. Two faults. The check of the final .config greps two fragments at once, which puts the file's name before each line, so every option looks missing. And `ARG TARGETARCH=amd64` overrides the value BuildKit sets for each platform, so the arm64 image would have been built for amd64. Brendan approved on 2026-12-24 fixing the build and publishing the new kernel, having been told that hosts following :latest pick it up at a slot's next boot."
                     }
+
+                    {
+                        at 2026-12-24T00:21:02.266934205Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
                 )
             }
         )

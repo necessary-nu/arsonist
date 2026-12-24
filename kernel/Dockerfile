@@ -10,7 +10,9 @@
 FROM --platform=$BUILDPLATFORM ubuntu:24.04 AS build
 
 ARG BUILDARCH
-ARG TARGETARCH=amd64
+# BuildKit sets both for each platform it builds, and a default here would
+# override it.
+ARG TARGETARCH
 ARG KERNEL_TAG=microvm-kernel-6.18.25-57.115.amzn2023
 # Kept equal to firecracker::VERSION; a test checks.
 ARG FIRECRACKER_VERSION=v1.17.0
@@ -68,7 +70,7 @@ RUN set -eu; \
     if [ "$BUILDARCH" != "$TARGETARCH" ]; then export CROSS_COMPILE="$cross"; fi; \
     scripts/kconfig/merge_config.sh -m base.config arsonist.config "$arch_cfg"; \
     make olddefconfig; \
-    grep -E '^(CONFIG_|# CONFIG_.* is not set$)' arsonist.config "$arch_cfg" >wanted; \
+    grep -hE '^(CONFIG_|# CONFIG_.* is not set$)' arsonist.config "$arch_cfg" >wanted; \
     missing=0; \
     while IFS= read -r opt; do \
       grep -qxF "$opt" .config || { echo "not in the final .config: $opt" >&2; missing=1; }; \
