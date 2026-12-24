@@ -381,6 +381,7 @@ derived_priorities (
     {id macos-linux.guest-init, priority 2, derived_at 2026-12-18T22:23:38.378001Z}
     {id macos-linux.images, priority 3, derived_at 2026-12-18T22:23:38.378001Z}
     {id macos-linux.kernel, priority 2, derived_at 2026-12-18T22:23:38.378001Z}
+    {id macos-linux.kernel-build, priority 3, derived_at 2026-12-24T00:21:00.082825262Z}
     {id macos-linux.link-hardening, priority 2, derived_at 2026-12-18T22:23:38.378001Z}
     {id macos-linux.platform, priority 2, derived_at 2026-12-18T22:23:38.378001Z}
     {id macos-linux.runtime, priority 4, derived_at 2026-12-18T22:23:38.378001Z}
