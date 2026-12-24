@@ -449,6 +449,8 @@ test_up() {
         h1 nft list chain ip arsonist_stacks publish
     expect "arsacc-h1 routes the proxy's answers by mark" '^1443:.*fwmark 0x20000000/0x20000000 lookup 1443' \
         h1 ip rule show pref 1443
+    expect "and has the reverse-path filter look past that rule" '^1442:.*fwmark 0x20000000/0x20000000 iif arsvc[0-9]+ lookup main' \
+        h1 ip rule show pref 1442
     expect "to the proxy's veth" '^default via 172\.31\.0\.[0-9]+ dev arsvc[0-9]+' h1 ip route show table 1443
     h1_stack ps acc | tee "$work/ps.txt"
     expect "stack ps shows the tls publishes" '443:3340/tls,8443:3340/tls,7842/udp' cat "$work/ps.txt"
@@ -786,8 +788,8 @@ test_down() {
     systemctl stop arsonist-stack-network.service
     check "stopping arsonist-stack-network.service unloads the stack firewall" \
         sh -c "! nsenter --net=/run/netns/arsacc-h1 nft list table ip arsonist_stacks >/dev/null 2>&1"
-    detail=$(h1 ip rule show pref 1443)
-    check "and removes the rule for the proxy's answers" test -z "$detail"
+    detail=$(h1 ip rule show pref 1442; h1 ip rule show pref 1443)
+    check "and removes the rules for the proxy's answers" test -z "$detail"
 }
 
 test_leftovers() {

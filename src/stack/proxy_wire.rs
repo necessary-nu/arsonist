@@ -25,7 +25,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use super::address::{Assignments, unit_address};
-use super::proxy_rules::{PUBLISH_MARK, PUBLISH_TABLE};
+use super::proxy_rules::{PUBLISH_MARK, PUBLISH_TABLE, REVERSE_PREF};
 use super::{StacksLock, network};
 use crate::cmd::Cmd;
 use crate::config::Config;
@@ -158,8 +158,23 @@ fn proxy_side(link: &SlotAddress) -> Result<()> {
     ])
 }
 
+/// The host's rules for what [`PUBLISH_MARK`] marks, as `ip rule add` takes
+/// them: at [`REVERSE_PREF`] for the reverse-path filter's lookups, and at
+/// [`PUBLISH_TABLE`] for the packets themselves, to the proxy behind `tap`.
+/// No packet from `tap` carries the mark, so the first rule meets only
+/// lookups.
+// [spec:ars:req:stack.network.tls]
+// [spec:ars:req:stack.network.tls.strict-taps]
+fn host_rules(tap: &str) -> [String; 2] {
+    let mark = format!("fwmark {PUBLISH_MARK:#x}/{PUBLISH_MARK:#x}");
+    [
+        format!("pref {REVERSE_PREF} iif {tap} {mark} lookup main"),
+        format!("pref {PUBLISH_TABLE} {mark} lookup {PUBLISH_TABLE}"),
+    ]
+}
+
 /// The host's side: the tap-named end of the veth, with the kernel's
-/// reverse-path filter off, and the rule and route that send what
+/// reverse-path filter off, and the rules and route that send what
 /// [`PUBLISH_MARK`] marks to the proxy.
 // [spec:ars:req:stack.network.tls]
 // [spec:ars:req:stack.network.tls.reverse-path]
@@ -185,14 +200,12 @@ fn host_side(link: &SlotAddress, pid: u32) -> Result<()> {
     reverse_path_off(Path::new(IPV4_CONF), tap)?;
     ip(&["addr", "add", &format!("{}/30", link.host_ip), "dev", tap])?;
     ip(&["link", "set", tap, "up"])?;
-    remove_rule()?;
-    let (table, mark) = (
-        PUBLISH_TABLE.to_string(),
-        format!("{PUBLISH_MARK:#x}/{PUBLISH_MARK:#x}"),
-    );
-    ip(&[
-        "rule", "add", "pref", &table, "fwmark", &mark, "lookup", &table,
-    ])?;
+    remove_rules()?;
+    for rule in host_rules(tap) {
+        let mut args = vec!["rule", "add"];
+        args.extend(rule.split(' '));
+        ip(&args)?;
+    }
     ip(&[
         "route",
         "replace",
@@ -202,22 +215,24 @@ fn host_side(link: &SlotAddress, pid: u32) -> Result<()> {
         "dev",
         tap,
         "table",
-        &table,
+        &PUBLISH_TABLE.to_string(),
     ])
 }
 
-/// Removes the host's rule for [`PUBLISH_TABLE`], which outlives the veth
-/// and its route.
-pub fn remove_rule() -> Result<()> {
-    let table = PUBLISH_TABLE.to_string();
-    while Cmd::new("ip")
-        .args(["rule", "show", "pref", &table])
-        .run()?
-        .stdout
-        .trim()
-        != ""
-    {
-        ip(&["rule", "del", "pref", &table])?;
+/// Removes the host's rules of [`host_rules`], which outlive the veth and
+/// its route.
+// [spec:ars:req:stack.network.tls.strict-taps]
+pub fn remove_rules() -> Result<()> {
+    for pref in [REVERSE_PREF, PUBLISH_TABLE].map(|pref| pref.to_string()) {
+        while Cmd::new("ip")
+            .args(["rule", "show", "pref", &pref])
+            .run()?
+            .stdout
+            .trim()
+            != ""
+        {
+            ip(&["rule", "del", "pref", &pref])?;
+        }
     }
     Ok(())
 }
@@ -305,6 +320,32 @@ mod tests {
             Ok(())
         }
         check(std::thread::spawn(enter).join().expect("the thread"))
+    }
+
+    // scripts/stack-netns-test.sh sends real answers past a strict filter.
+    // [spec:ars:req:stack.network.tls.strict-taps/test]
+    #[test]
+    fn reverse_lookups_skip_the_proxys_table() -> Result<()> {
+        struct Rules {
+            reverse: String,
+            answers: String,
+        }
+        fn rules() -> Rules {
+            let [reverse, answers] = host_rules("arsvc5");
+            Rules { reverse, answers }
+        }
+        fn check(Rules { reverse, answers }: Rules) -> Result<()> {
+            ensure!(
+                reverse == "pref 1442 iif arsvc5 fwmark 0x20000000/0x20000000 lookup main",
+                "{reverse}"
+            );
+            ensure!(
+                answers == "pref 1443 fwmark 0x20000000/0x20000000 lookup 1443",
+                "{answers}"
+            );
+            Ok(())
+        }
+        check(rules())
     }
 
     // [spec:ars:req:stack.network.tls.reverse-path/test]

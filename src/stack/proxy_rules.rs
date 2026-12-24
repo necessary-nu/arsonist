@@ -27,6 +27,14 @@ pub const PUBLISH_MARK: u32 = 0x2000_0000;
 /// rule comes before the main table's and Tailscale's (5210 on).
 pub const PUBLISH_TABLE: u32 = 1443;
 
+/// The preference of the host's rule for the kernel's reverse-path filter,
+/// ahead of [`PUBLISH_TABLE`]'s. Where the host sets `src_valid_mark`, the
+/// filter looks up the way back to a unit with its answer's mark, as if from
+/// the device the answer leaves by, the proxy's veth. The main table names
+/// the unit's tap; [`PUBLISH_TABLE`] would name the veth, and a strict filter
+/// on the tap would drop the answer.
+pub const REVERSE_PREF: u32 = 1442;
+
 /// The proxy as the firewall sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyRules {

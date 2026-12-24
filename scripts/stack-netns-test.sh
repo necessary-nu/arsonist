@@ -663,6 +663,49 @@ fi
 tls "$client" "and tls publishes reach their units again" '^web saw 12\.0\.2\.2:' \
     11.0.0.1 443 --sni web.example.com "${ca[@]}"
 
+# [spec:ars:req:stack.network.tls.strict-taps/test]
+echo "== strict units' taps on a host that sets src_valid_mark"
+conf=/proc/sys/net/ipv4/conf
+# rp_drops: how many packets the kernel's reverse-path filter has dropped.
+rp_drops() {
+    python3 -I -c '
+lines = [l.split() for l in open("/proc/net/netstat") if l.startswith("TcpExt:")]
+print(dict(zip(*lines))["IPReversePathFilter"])'
+}
+echo 1 >"$conf/all/src_valid_mark"
+for tap in arsvc0 arsvc1 arsvc2; do echo 1 >"$conf/$tap/rp_filter"; done
+rules=$(ip rule show pref 1442)
+before=$(rp_drops)
+tls "$client" "a tls publish reaches web" '^web saw 12\.0\.2\.2:' \
+    11.0.0.1 443 --sni web.example.com "${ca[@]}"
+tls "$client" "and api" '^api saw 12\.0\.2\.2:' \
+    11.0.0.1 443 --sni api.example.com "${ca[@]}"
+dropped=$(($(rp_drops) - before))
+if [ "$dropped" = 0 ]; then
+    result ok "and the reverse-path filter dropped none of their packets"
+else
+    result fail "the reverse-path filter's drops" "$dropped"
+fi
+ip rule del pref 1442
+tls "$client" "without the rule at 1442, the filter drops the units' answers" '^TIMEOUT$' \
+    11.0.0.1 443 --sni web.example.com --ca none --timeout 3
+stop_proxy
+start_proxy
+if [ -n "$rules" ] && [ "$(ip rule show pref 1442)" = "$rules" ]; then
+    result ok "wired again, the host has the rule once: $rules"
+else
+    result fail "the rule at 1442 once wired again" "$(ip rule show pref 1442), was $rules"
+fi
+tls "$client" "and tls publishes reach web again" '^web saw 12\.0\.2\.2:' \
+    11.0.0.1 443 --sni web.example.com "${ca[@]}"
+if [ "$(cat "$conf"/arsvc{0,1,2}/rp_filter "$conf/all/src_valid_mark" | tr '\n' ' ')" = "1 1 1 1 " ]; then
+    result ok "wiring left the taps' rp_filter and the host's src_valid_mark alone"
+else
+    result fail "the taps' rp_filter and src_valid_mark" "$(cat "$conf"/arsvc{0,1,2}/rp_filter "$conf/all/src_valid_mark")"
+fi
+echo 0 >"$conf/all/src_valid_mark"
+for tap in arsvc0 arsvc1 arsvc2; do echo 0 >"$conf/$tap/rp_filter"; done
+
 echo "== replacing the table keeps established connections"
 in_ns "$client" python3 -I "$probe" connect tcp 11.0.0.1 80 --hold 3 >"$work/held.out" &
 held=$!
@@ -694,10 +737,11 @@ else
 fi
 stop_proxy
 arsonist stack network down
-if [ -z "$(ip rule show pref 1443)" ]; then
-    result ok "stack network down removed the rule that routes answers to the proxy"
+rules=$(ip rule show pref 1442; ip rule show pref 1443)
+if [ -z "$rules" ]; then
+    result ok "stack network down removed the rules that route answers to the proxy"
 else
-    result fail "the proxy's rule" "$(ip rule show pref 1443)"
+    result fail "the proxy's rules" "$rules"
 fi
 if nft list tables | grep -q arsonist_stacks; then
     result fail "stack network down without taps" "$(nft list tables)"

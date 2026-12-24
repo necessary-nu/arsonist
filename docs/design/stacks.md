@@ -352,6 +352,7 @@ host (arsonist_stacks)                       proxy's namespace
   sources:  arsvc3 may send as anyone to those two           rule iif eth0 lookup 1443
   steer:    new from arsvc3: ct mark |= 0x20000000           table 1443:
             replies on arsvc*: mark |= 0x20000000              local 0.0.0.0/0 dev lo
+  rule 1442: iif arsvc3 fwmark 0x20000000/0x20000000 lookup main
   rule 1443: fwmark 0x20000000/0x20000000 lookup 1443
   table 1443: default via 172.31.0.14 dev arsvc3
 ```
@@ -381,10 +382,19 @@ it, and loose (systemd's default, 2) passes all of it. The kernel applies
 the greater of a device's value and `net.ipv4.conf.all.rp_filter`, the
 host's, which arsonist leaves alone; while that is 1, strict, the proxy's
 connections are dropped whatever the veth's value, and `stack publish
-wire` and `stack up` say so. A host that also sets `src_valid_mark` should
-keep the units' taps from strict filtering too: the reverse-path check then
-looks the units' answers up by their mark, in table 1443, which routes them
-to the proxy's veth rather than back to the unit's tap.
+wire` and `stack up` say so.
+
+The units' own taps may be strict. On a host that sets
+`net.ipv4.conf.all.src_valid_mark`, as Tailscale does, the filter looks up
+the way back to a unit with the mark its answer carries. Table 1443 would name the proxy's veth, which is not where
+the answer came in, and the filter would drop it. The rule at preference
+1442 sends that lookup to the main table instead, which names the unit's
+tap. It matches `iif` the proxy's veth because the kernel makes the lookup
+for a forwarded packet as if from the device the packet leaves by; `iif lo`,
+which stands for the host's own lookups, does not match it. No packet from
+the veth carries the mark, so the rule routes no traffic. A unit that sends
+from an address not its own is still dropped, by the filter and by the
+stack table.
 
 The routing table lives in `state_dir/stacks/publish/routes.json`, which
 `stack up`, `stack down` and `stack network up` rewrite under the stacks

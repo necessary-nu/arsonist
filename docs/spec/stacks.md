@@ -167,6 +167,16 @@ publishes and the links other units declare. The
 > wire` and `stack up` MUST warn while the latter is 1, strict, that tls
 > publishes cannot reach their units.
 
+> [spec:ars:req:stack.network.tls.strict-taps]
+> A unit's answers to the publish proxy are routed to the proxy's veth by
+> their mark, and a host that sets `src_valid_mark` has the kernel's
+> reverse-path filter look their source up by that mark too. `stack publish
+> wire` MUST have that lookup find the unit's own tap, so that a strict
+> filter (`rp_filter` 1) on units' taps drops none of those answers. It MUST
+> leave the taps' `rp_filter` and the host's `src_valid_mark` as they are,
+> and what a unit sends from an address that is not its own MUST still be
+> dropped. `stack network down` MUST remove what `wire` added.
+
 > [spec:ars:req:stack.network.tls.names]
 > Server names are the host's to give. A stack's grant MAY list, in
 > `server_names`, the names each of its services answers to on its `tls`

@@ -673,7 +673,7 @@ pub fn down(config: &Config) -> Result<()> {
             .run()?;
     }
     #[cfg(target_os = "linux")]
-    super::proxy_wire::remove_rule()?;
+    super::proxy_wire::remove_rules()?;
     Ok(())
 }
 

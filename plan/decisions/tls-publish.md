@@ -30,7 +30,7 @@ consequences {
         "A stack file publishes `PORT/tls` alongside `tcp` and `udp`; any number of units on the host share a tls port, while a port is either tcp or tls."
         "The host's grant gives each service its server names and each port at most one default; names are unique on the host, checked when the configuration loads, so registration never meets two claims to one name."
         "arsonist-publish.service runs while any tls publish is registered: the proxy reads each ClientHello, picks the unit by its name, connects from the client's address and port, and splices the whole stream through; a ClientHello that is malformed, over 16 KiB or later than 10 seconds, or that picks no unit, is closed."
-        "The proxy holds one /30 of stacks.subnet from the first tls publish on, and the host carries one policy rule and route table (1443) and one connection-mark bit (0x20000000) for its answers."
+        "The proxy holds one /30 of stacks.subnet from the first tls publish on, and the host carries two policy rules (1442 and 1443), one route table (1443) and one connection-mark bit (0x20000000) for its answers."
         "The proxy runs as a dynamic user with CAP_NET_RAW and CAP_NET_BIND_SERVICE in its own namespace, reading nothing but its routes; the stack table lets its veth send only to the tls units' ports."
     )
     deferred (
@@ -60,6 +60,13 @@ The proxy is the only new thing on the data path, and it sits where a unit
 would: behind a tap in the stacks subnet, reached by translation, confined
 by the same table. The units see their clients' addresses because the proxy
 connects as the client and the host routes the answers back to it by
-connection mark, so no unit changes. See the
+connection mark, so no unit changes.
+
+The host carried one policy rule at first. Brendan approved the second on
+2026-12-24: without it, a strict reverse-path filter on the units' taps
+drops their answers on a host that sets `src_valid_mark`, and clients time
+out with nothing to say why. It answers only the filter's own lookups.
+
+See the
 [requirements](../../docs/spec/stacks.md) and the
 [design](../../docs/design/stacks.md#publishing-by-server-name).

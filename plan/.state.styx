@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-24T00:28:56.967726516Z
+last_sync_at 2026-12-24T15:33:55.766179304Z
 
 rule_versions (
     {id ars:def:garage.setup, version 0}
@@ -233,6 +233,7 @@ rule_versions (
     {id ars:req:stack.network.tls.names, version 0}
     {id ars:req:stack.network.tls.reload, version 0}
     {id ars:req:stack.network.tls.reverse-path, version 0}
+    {id ars:req:stack.network.tls.strict-taps, version 0}
     {id ars:req:stack.ready, version 0}
     {id ars:req:stack.ready.attempt, version 0}
     {id ars:req:stack.volumes, version 0}
@@ -1876,6 +1877,13 @@ impl_evidence (
     ), rule_versions_seen (
         {id ars:req:stack.network.tls.reload, version 0}
         {id ars:req:stack.network.tls.reverse-path, version 0}
+    )}
+    {id stacks.tls-tap-rp-filter, covered_rules (
+        ars:req:stack.network.tls.strict-taps
+    ), covered_claims (
+        {impl_name main, rule ars:req:stack.network.tls.strict-taps}
+    ), rule_versions_seen (
+        {id ars:req:stack.network.tls.strict-taps, version 0}
     )}
     {id stacks.volume-lock-lifetime, covered_rules (
         ars:req:stack.volumes.lock-lifetime

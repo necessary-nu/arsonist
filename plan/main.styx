@@ -3934,12 +3934,29 @@ children (
                 id stacks.tls-tap-rp-filter
                 title "Keep units' answers to the TLS proxy when their taps filter reverse paths strictly"
                 kind @fix
+                implements {
+                    main ([spec:ars:req:stack.network.tls.strict-taps])
+                }
                 log (
                     {
                         at 2026-12-17T09:27:05.994236267Z
                         author "brendan@necessary.nu"
                         kind @decision
                         text "From stacks.tls-publish-upgrade's rp_filter work. When a unit's tap has strict rp_filter (1) and the host sets net.ipv4.conf.*.src_valid_mark=1, as the build host does, the reverse-path lookup routes the unit's marked answers through table 1443 and the kernel drops them, so the proxy never hears back. Candidate fix: a host rule `pref 1442 iif lo fwmark 0x20000000/0x20000000 lookup main`. It changes [dec:ars:tls-publish]'s \"one rule, one mark bit\" consequence, so it needs Brendan's decision before it lands. Also documented: all=1 breaks everything and cannot be fixed per device (wire and stack up warn); making it work would need a second mark bit, src_valid_mark on the veth and an iif-lo rule into table 1443."
+                    }
+
+                    {
+                        at 2026-12-24T15:28:34.425969744Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-24T15:33:12.530785806Z
+                        author "brendan@necessary.nu"
+                        kind @decision
+                        text "Brendan approved on 2026-12-24 a second policy rule on the host, and [dec:ars:tls-publish] saying so. The candidate recorded on 2026-12-17 does not work: with `iif lo` the answers are still dropped, because the kernel makes a forwarded packet's reverse lookup as if from the device it leaves by. The rule is `pref 1442 iif <the proxy's veth> fwmark 0x20000000/0x20000000 lookup main`, shown by an unprivileged experiment on kernel 6.12 and by scripts/stack-netns-test.sh. No host of ours was affected: n-cicada, n-garage, cicada-garage and divvun-cihost-2 have src_valid_mark on, which Tailscale sets, and rp_filter loose (2). A running proxy gets the rule when it next starts, since a reload does not wire it again. A host-wide strict filter (all.rp_filter 1) still breaks tls publishes, with the warning there was."
                     }
                 )
             }
