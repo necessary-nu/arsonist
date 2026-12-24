@@ -4073,6 +4073,14 @@ children (
                         kind @note
                         text "Run with real VMs on mac-host (macOS 27.2, Apple M1) on 2026-12-24: four stack units at once under Crabapple, with the release-built arm64 init and the host's own vsock relay, driven by a temporary test that was not committed. A clock set an hour back and one set 5 s ahead were both stepped back at the next comparison, to within 0.5 ms. One set 20 ms ahead was slewed at 0.5 ms a second, and 129,250 readings in a row never went backwards. A unit whose host did not listen on the clock port warned once and ran on. It started 0.24 s behind, since the PL031 clock an arm64 guest boots from counts whole seconds. The units that followed their host started within 0.2 ms. The guest kernel was built locally, because the arm64 one has never been published. Not run yet: a unit under Firecracker, whose supervisor answers through the same function. scripts/stack-acceptance.sh has a test for it, test_clock, which needs root."
                     }
+
+                    {
+                        at 2026-12-24T01:25:46.897802009Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "First run under Firecracker: cicada's three trial hosts went from 292090e to f991669 on 2026-12-24, with Brendan's approval, and every stack restarted. Before, the Garage units were 1.3 s (n-cicada) and 1.9 s (n-garage) behind their hosts. An hour after the restart the journal, which adds its own delay of about a millisecond, put them a median 0.7 ms and 0.8 ms behind on n-cicada and cicada-garage and 6 ms on n-garage, from three lines. Without the fix they would have been 35 to 80 ms behind by then. No unit logged that its clock had stopped following the host's, or that it was moved."
+                        after_done true
+                    }
                 )
             }
         )
@@ -6202,6 +6210,14 @@ children (
                         author "brendan@necessary.nu"
                         kind @status
                         text "Doing → Done (nplan complete)"
+                    }
+
+                    {
+                        at 2026-12-24T01:25:50.359248599Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Published on 2026-12-24 by the Kernel workflow at 45a1b3d: ghcr.io/necessary-nu/arsonist-kernel:latest is the index sha256:e429dd4328d2, with an x86-64 vmlinux for linux/amd64 (sha256:17f5f7e72344) and an arm64 Image for linux/arm64 (sha256:688a1fa5381f). divvun-cihost-2 took it by itself at its next check. In the first 23 minutes its slots finished 67 jobs with a known result on it: 65 passed. Neither failure was the kernel's: kbdgen's build lacks llvm-ar on another builder too, and keyboard-fao's deploy had no installers to publish."
+                        after_done true
                     }
                 )
             }
