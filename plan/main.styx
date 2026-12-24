@@ -6174,6 +6174,7 @@ children (
                 title "Make the guest kernel build and publish for both architectures"
                 kind @fix
                 deps (macos-linux.kernel)
+                sealed true
                 log (
                     {
                         at 2026-12-24T00:20:54.277721564Z
@@ -6187,6 +6188,20 @@ children (
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-24T00:28:56.839989843Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Checked on 2026-12-24 before publishing. One `docker buildx build --platform linux/amd64,linux/arm64`, as CI runs it, gives an x86-64 vmlinux and an arm64 Image, both 6.18.25. The amd64 .config is that of the published November kernel but for the compiler's patch release (gcc 13.3.0-6ubuntu2~24.04.1 to .2). Both amd64 kernels boot arsonist-init and an alpine image to a clean reset under QEMU without KVM. The arm64 .config is that of the kernel which ran four stack units on mac-host for stacks.clock. The test kernel_build_supports_multi_arch_arm64_image now fails on either fault; it only looked for file names before, and passed while the build was broken."
+                    }
+
+                    {
+                        at 2026-12-24T00:28:57.085420818Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }
