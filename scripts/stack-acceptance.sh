@@ -4,7 +4,7 @@
 # images, stand-ins for the server and ui, a one-shot job and a probe job)
 # beside one builder, a sandbox run in egress mode, plus a second stack for
 # stop behaviour, volume locks outliving a killed supervisor, readiness,
-# the after gate, commands that cannot start and init's wind-down. Then
+# the after gate, a clock set wrong in the guest, commands that cannot start and init's wind-down. Then
 # stack-acceptance-networks.sh's tests: networks between three stacks
 # shaped like cicada's split into fdb, garage and cicada. Run it as root on
 # a Linux host with /dev/kvm, from a checkout, with arsonist and a static
@@ -431,6 +431,13 @@ memory = "256M"
 vcpus = 1
 command = ["sh", "-c", "echo ACC hung up; exec sleep 100000"]
 ready = { command = ["sleep", "999"], interval_secs = 1, attempt_secs = 2, timeout_secs = 10 }
+
+# Sets its clock an hour back, then says once a second what it reads.
+[services.clock]
+image = "$PY"
+memory = "256M"
+vcpus = 1
+command = ["python3", "-u", "-c", "import time; time.clock_settime(time.CLOCK_REALTIME, time.time() - 3600); print('ACC clock set back'); [(print('ACC clock at', time.time()), time.sleep(1)) for _ in range(100000)]"]
 
 [jobs.nocmd]
 image = "$BUSYBOX"
@@ -1409,6 +1416,32 @@ test_ready_attempts() {
     systemctl reset-failed "$(inst accx gated)" "$(inst accx slowready)" "$(inst accx hung)" 2>/dev/null || true
 }
 
+# How far a guest's clock is behind the journal's, from the last line it
+# said its time on.
+clock_behind() {
+    journalctl --no-pager -q -o short-unix -u "$(inst accx clock)" --since "@$1" |
+        awk '/ACC clock at [0-9]/ { behind = $1 - $NF } END { printf "%.3f", behind }'
+}
+
+test_clock() {
+    log "clock: a guest's clock set wrong comes back to the host's"
+    local since behind
+    since=$(now)
+    ars stack start accx clock
+    wait_log accx clock "$since" '^ACC clock at [0-9]' 60 || true
+    behind=$(clock_behind "$since")
+    detail="$behind s behind"
+    check "the guest's clock is an hour behind" awk "BEGIN { exit !($behind > 3590) }"
+    # Init compares the clocks every minute.
+    wait_log accx clock "$since" 'moved the clock by 3[56][0-9][0-9][.][0-9]* s' 75 || true
+    sleep 3
+    behind=$(clock_behind "$since")
+    detail="$behind s behind"
+    # [spec:ars:req:stack.clock/test/e2e]
+    check "a minute later it is back at the host's" awk "BEGIN { exit !($behind < 0.5 && $behind > -0.5) }"
+    ars stack stop accx clock || true
+}
+
 # sandbox_run NAME ARG...: `arsonist run --direct` of the python image
 # with ARG as its command; prints its exit status and seconds taken, and
 # keeps its output in $work/run-NAME.out and .err.
@@ -1558,7 +1591,7 @@ test_down() {
     check "stack down acc --volumes removed its volumes" test ! -e "$state/stacks/acc/volumes/server-state.img"
 }
 
-ACC_TESTS=${ACC_TESTS:-versions test_up test_logs_and_guest test_jails test_outside test_builder_and_units test_volumes test_stops test_supervisor_kill test_exit_69 test_after_gate test_ready_attempts test_unreported_exits test_wind_down test_init_lines test_down $NET_TESTS test_leftovers}
+ACC_TESTS=${ACC_TESTS:-versions test_up test_logs_and_guest test_jails test_outside test_builder_and_units test_volumes test_stops test_supervisor_kill test_exit_69 test_after_gate test_ready_attempts test_clock test_unreported_exits test_wind_down test_init_lines test_down $NET_TESTS test_leftovers}
 [ "$ACC_TESTS" != networks ] || ACC_TESTS="versions $NET_TESTS test_leftovers"
 
 # The test running, if any. It runs in the background, since bash would

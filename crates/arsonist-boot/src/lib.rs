@@ -1,17 +1,20 @@
 //! The boot protocol between arsonist and its Linux guest init: the guest
 //! configuration the host writes into each boot's initramfs, where it
 //! writes it, and the vsock ports and stdio framing the two talk over once
-//! the guest runs, with the guest's end of that framing.
+//! the guest runs, with the guest's end of that framing and both ends of
+//! the clock's.
 //!
 //! Host and init are separate programs and can be built apart, so the
 //! protocol carries [`BOOT_PROTOCOL_VERSION`].
 
+mod clock;
 mod config;
 mod note;
 mod owner;
 mod relay;
 mod stdio;
 
+pub use clock::{CLOCK_VSOCK_PORT, ClockOffset, answer_clock, ask_clock};
 pub use config::{
     GuestConfig, GuestEndpoint, GuestVolume, HostsEntry, NetworkGuest, ReadyCommand, UnitGuest,
     VmInfo, cache_subdir,
@@ -28,8 +31,9 @@ pub use stdio::{MAX_FRAME, StdioFrame, read_frame, write_frame};
 /// misreads it too: one that ignored a unit's networks would boot the
 /// member without them. 2 added a unit's networks; 3 a member's `eth0`
 /// MTU; 4 `power_off` and `DRAIN_VSOCK_PORT` for non-Firecracker VMMs; 5 a
-/// ready command that keeps running and [`FAILED_MESSAGE`].
-pub const BOOT_PROTOCOL_VERSION: u32 = 5;
+/// ready command that keeps running and [`FAILED_MESSAGE`]; 6
+/// [`CLOCK_VSOCK_PORT`].
+pub const BOOT_PROTOCOL_VERSION: u32 = 6;
 
 /// Where the initramfs holds the config and the shared files.
 pub const INITRAMFS_DIR: &str = "arsonist";

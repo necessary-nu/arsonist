@@ -53,7 +53,7 @@ pub(super) fn machine(unit: &Unit, link: &SlotAddress, boot_args: &str, volumes:
         boot_args,
         cache_drive: false,
         volumes: &volumes,
-        // The stdio channel, and the ready port.
+        // The stdio channel, the clock port and the ready port.
         vsock: true,
     })
 }

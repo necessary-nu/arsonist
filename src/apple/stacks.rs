@@ -33,6 +33,7 @@ use crate::{
     elf, error,
     images::{KERNEL_FILE_ARM64, ROOTFS_FILE},
     info, initramfs,
+    protocol::CLOCK_VSOCK_PORT,
     registry::Platform,
     signals, slot,
     stack::{
@@ -651,7 +652,8 @@ impl MacosStackSupervisor {
             .ready
             .as_ref()
             .is_some_and(|r| matches!(r.check(), ReadyCheck::Command(_)));
-        let vsock_ports = linux::collect_vsock_ports(false, 0, has_cmd_ready);
+        let mut vsock_ports = linux::collect_vsock_ports(false, 0, has_cmd_ready);
+        vsock_ports.push(CLOCK_VSOCK_PORT);
 
         let linux_cfg = crabapple::LinuxConfig {
             cpus: unit.vcpus.try_into()?,

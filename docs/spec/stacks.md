@@ -217,6 +217,14 @@ publishes and the links other units declare. The
 > unit MUST NOT receive the host configuration's `[runner]` settings,
 > shared `files`, cache paths or SSH agent.
 
+> [spec:ars:req:stack.clock]
+> Init MUST set a unit's clock from its host's before the unit's process
+> starts, and compare the two every minute for as long as the unit runs,
+> without needing a network. It MUST correct any difference it can tell
+> from the comparison's own error: one of less than 128 ms gradually, so
+> that the clock never runs backwards, and a larger one at once. A unit
+> whose host does not answer MUST run all the same, on its own clock.
+
 ## Files and volumes
 
 > [spec:ars:req:stack.files]

@@ -44,6 +44,7 @@ use crate::{info, warn};
 use unstarted::{OnFailure, program_to_run, start, unstarted_status};
 use vsock::{bridge_ssh_agent, connect_vsock, start_vsock_bridges, start_vsock_drain};
 
+mod clock;
 mod network;
 mod unit;
 mod unstarted;
@@ -830,6 +831,7 @@ fn wind_down(
 // [spec:ars:def:stack.identity]
 // [spec:ars:req:sandbox.run.unreported-exit]
 // [spec:ars:req:network.guest+1]
+// [spec:ars:req:stack.clock]
 fn run(on_failure: &mut OnFailure) -> Result<()> {
     // Without this Ctrl-Alt-Del resets the VM on the spot, killing the job,
     // instead of reaching PID 1 as SIGINT.
@@ -863,6 +865,7 @@ fn run(on_failure: &mut OnFailure) -> Result<()> {
     enter_root(&config, &drives)?;
     set_up_system(&config)?;
     if let Some(unit) = &config.unit {
+        clock::follow_host();
         network::join(network::DEVICE, &unit.networks, unit.mtu)?;
     }
     mount_cache(&config, &drives)?;

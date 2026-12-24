@@ -27,9 +27,9 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use arsonist_boot::{
-    BRIDGE_VSOCK_BASE, CACHE_LABEL, DRAIN_VSOCK_PORT, GuestConfig, GuestFile, GuestVolume,
-    READY_VSOCK_PORT, SCRATCH_LABEL, SSH_AGENT_PORT, SSH_AUTH_SOCK, STDIO_VSOCK_PORT, StdioFrame,
-    VmInfo, read_frame, write_frame,
+    BRIDGE_VSOCK_BASE, CACHE_LABEL, CLOCK_VSOCK_PORT, DRAIN_VSOCK_PORT, GuestConfig, GuestFile,
+    GuestVolume, READY_VSOCK_PORT, SCRATCH_LABEL, SSH_AGENT_PORT, SSH_AUTH_SOCK, STDIO_VSOCK_PORT,
+    StdioFrame, VmInfo, answer_clock, read_frame, write_frame,
 };
 use bao_ssh_agent::Serving;
 
@@ -252,11 +252,13 @@ pub(crate) struct VsockRelayConfig {
 
 /// Host side of Crabapple's `VSOCK_FD` (fd 4) channel: unlinks `initrd.cpio`
 /// on `Started`, dispatches accepted vsock fds to stdio / SSH agent / bridges /
-/// readiness, and sends host-initiated drain requests on `DRAIN_VSOCK_PORT`.
+/// readiness / the clock, and sends host-initiated drain requests on
+/// `DRAIN_VSOCK_PORT`.
 // [spec:ars:req:macos-linux.runtime.boot]
 // [spec:ars:req:sandbox.run.secrets-at-rest+1]
 // [spec:ars:req:sandbox.stdio+1]
 // [spec:ars:req:sandbox.bridges+1]
+// [spec:ars:req:stack.clock]
 pub(crate) struct VsockRelay {
     ctrl_tx: UnixStream,
     /// Held for each message to Crabapple, which the relay's thread and its
@@ -323,6 +325,10 @@ impl VsockRelay {
                             drop(fd);
                             continue;
                         }
+                        // A unit's init connects every minute for as long as
+                        // the unit runs, and a thread that has ended keeps its
+                        // stack until its handle goes.
+                        sub_threads.retain(|t| !t.is_finished());
                         if port == STDIO_VSOCK_PORT {
                             if let Some(handler) = stdio_handler.take() {
                                 let exit_bg = exit_code_bg.clone();
@@ -346,6 +352,11 @@ impl VsockRelay {
                                 cb();
                             }
                             drop(fd);
+                        } else if port == CLOCK_VSOCK_PORT {
+                            // [spec:ars:req:stack.clock]
+                            sub_threads.push(thread::spawn(move || {
+                                let _ = answer_clock(File::from(fd));
+                            }));
                         } else if port == DRAIN_VSOCK_PORT {
                             // Consume the guest's drain ack briefly so the guest sees clean close.
                             sub_threads.push(thread::spawn(move || {
@@ -1420,6 +1431,7 @@ mod tests {
     use super::*;
 
     // [spec:ars:req:macos-linux.runtime.boot/test]
+    // [spec:ars:req:stack.clock/test]
     #[test]
     fn apple_linux_runtime_args_staging_and_vsock_channels() -> Result<(), String> {
         struct Observed {
@@ -1432,6 +1444,7 @@ mod tests {
             stdio_exit: Option<i32>,
             ssh_agent_reply: Vec<u8>,
             bridge_reply: Vec<u8>,
+            clock: arsonist_boot::ClockOffset,
             /// Each message Crabapple got from the relay: an acknowledgement
             /// for each descriptor, in order, then the drain request.
             host_messages: Vec<crabapple::HostMessage>,
@@ -1618,11 +1631,23 @@ mod tests {
             drop(child_bridge);
             drop(guest_bridge);
 
+            // The clock (port 1019).
+            let (guest_clock, child_clock) = UnixStream::pair().unwrap();
+            crabapple::send_vsock_fd(
+                child_ctrl.as_raw_fd(),
+                CLOCK_VSOCK_PORT,
+                child_clock.as_raw_fd(),
+            )
+            .unwrap();
+            let clock = arsonist_boot::ask_clock(&guest_clock).unwrap();
+            drop(child_clock);
+            drop(guest_clock);
+
             // Graceful drain request -> port 1020.
             relay.send_drain().unwrap();
             let mut host_messages = Vec::new();
             let deadline = Instant::now() + Duration::from_secs(2);
-            while host_messages.len() < 4 && Instant::now() < deadline {
+            while host_messages.len() < 5 && Instant::now() < deadline {
                 match crabapple::try_recv_host_message(child_ctrl.as_raw_fd()).unwrap() {
                     Some(message) => host_messages.push(message),
                     None => thread::sleep(Duration::from_millis(5)),
@@ -1650,6 +1675,7 @@ mod tests {
                 stdio_exit,
                 ssh_agent_reply: ssh_agent_reply.to_vec(),
                 bridge_reply: bridge_reply.to_vec(),
+                clock,
                 host_messages,
                 vsock_ports_full,
                 staged_no_net_mac,
@@ -1667,6 +1693,7 @@ mod tests {
                 stdio_exit,
                 ssh_agent_reply,
                 bridge_reply,
+                clock,
                 host_messages,
                 vsock_ports_full,
                 staged_no_net_mac,
@@ -1707,11 +1734,15 @@ mod tests {
             if ssh_agent_reply != b"agent" || bridge_reply != b"bridge" {
                 return Err("ssh agent or bridge vsock relay failed".into());
             }
+            if clock.ahead_nanos.abs() > clock.within_nanos + 1_000 {
+                return Err(format!("one clock measured apart from itself: {clock:?}"));
+            }
             use crabapple::HostMessage::{Connect, Received};
             let expected = [
                 Received(STDIO_VSOCK_PORT),
                 Received(SSH_AGENT_PORT),
                 Received(BRIDGE_VSOCK_BASE),
+                Received(CLOCK_VSOCK_PORT),
                 Connect(DRAIN_VSOCK_PORT),
             ];
             if host_messages != expected {

@@ -9,6 +9,7 @@
 
 mod after;
 mod boot;
+mod clock;
 mod links;
 mod live;
 pub(super) mod notify;
@@ -48,7 +49,7 @@ use crate::backend::Backend;
 use crate::config::{Config, valid_pool_name};
 use crate::images::{KERNEL_FILE, ROOTFS_FILE, Version};
 use crate::initramfs::ResolvedFiles;
-use crate::protocol::{GuestConfig, READY_VSOCK_PORT};
+use crate::protocol::{CLOCK_VSOCK_PORT, GuestConfig, READY_VSOCK_PORT};
 use crate::sandbox::io::STDIO_VSOCK_PORT;
 use crate::signals::{ControlEvent, Signals};
 use crate::stack::Stack;
@@ -410,9 +411,10 @@ fn lay_out_jail(
 }
 
 /// Listens on the boot's vsock ports before Firecracker can connect: the
-/// stdio channel, relayed to the journal, and for a service with a ready
-/// command, the ready port.
+/// stdio channel, relayed to the journal, the clock port, and for a service
+/// with a ready command, the ready port.
 // [spec:ars:req:stack.logs]
+// [spec:ars:req:stack.clock]
 // [spec:ars:req:stack.ready]
 fn open_channels(boot: &mut Boot, unit: &Unit, uid: u32) -> Result<Option<UnixListener>> {
     let stdio = boot.listen(STDIO_VSOCK_PORT, uid)?;
@@ -424,6 +426,8 @@ fn open_channels(boot: &mut Boot, unit: &Unit, uid: u32) -> Result<Option<UnixLi
         output::stderr_sink(),
     );
     boot.relay(relay);
+    let clock = boot.listen(CLOCK_VSOCK_PORT, uid)?;
+    boot.keep(clock::answer(clock, boot.done.clone()));
     let command_check = unit.ready.as_ref().is_some_and(|r| r.command.is_some());
     command_check
         .then(|| boot.listen(READY_VSOCK_PORT, uid))

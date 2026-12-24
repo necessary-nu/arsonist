@@ -213,6 +213,7 @@ rule_versions (
     {id ars:req:stack.cli.down, version 0}
     {id ars:req:stack.cli.ops, version 0}
     {id ars:req:stack.cli.up, version 0}
+    {id ars:req:stack.clock, version 0}
     {id ars:req:stack.file.command, version 0}
     {id ars:req:stack.files, version 0}
     {id ars:req:stack.files.at-rest, version 0}
@@ -1734,6 +1735,9 @@ impl_evidence (
         {impl_name main, rule ars:req:stack.after-gate}
     ), rule_versions_seen (
         {id ars:req:stack.after-gate, version 0}
+    )}
+    {id stacks.clock, rule_versions_seen (
+        {id ars:req:stack.clock, version 0}
     )}
     {id stacks.file, covered_rules (
         ars:def:stack.file

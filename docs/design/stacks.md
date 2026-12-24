@@ -23,7 +23,7 @@ registration  state_dir/stacks/<stack>/stack.json   (resolved, absolute paths)
                                   ├─ jail, scratch, initramfs, tap arsvc<block>
                                   ├─ Firecracker via the jailer, as the unit's UID
                                   ├─ vsock: guest stdout/stderr → journal,
-                                  │         readiness, exit status
+                                  │         readiness, exit status, the time
                                   └─ on exit: tap, jail, locks removed;
                                        systemd restarts services
 ```
@@ -728,6 +728,35 @@ process exits: systemd's backoff, not a guest delay, paces restarts.
 Children the process leaves behind may hold its output open, so init
 waits at most two seconds for the output to end, then reports the exit
 status, stops whatever is left and resets.
+
+## The clock
+
+A guest's kernel reads the host's clock at boot and counts for itself from
+then on. NTP corrects the host's clock and not the guest's, so a unit left
+alone falls behind: between 0.8 and 2 seconds a day on the three hosts
+where it was measured. A unit runs for weeks, and Garage, for one, decides
+by timestamp which of two writes wins.
+
+So init follows the host's clock. It connects to vsock port 1019, writes a
+byte for each question, and the supervisor answers each with its own time.
+Init takes the host to have read its clock halfway between question and
+answer, which is wrong by at most half the time the answer took, and of
+five answers believes the fastest. It leaves alone a difference smaller
+than that error. It does this once before the unit's process starts, when
+it just sets the clock, and every minute from then on. It then makes up a
+difference of less than 128 ms, ntpd's limit too, with `adjtime`: the
+kernel runs the clock up to 0.5 ms a second faster or slower, and never
+backwards. A larger one means that the host's clock was set, or that a Mac
+slept, and is corrected at once.
+
+The kernel can read a KVM host's clock itself, as `/dev/ptp0`, but only on
+a host that keeps time from the TSC. A host that is a VM itself often keeps
+it from kvm-clock, and Virtualization.framework offers nothing like it. An
+NTP client would need a way out of the unit's network, and room in an image
+that is not ours.
+
+The VMs of builders and sandboxes do not follow the host's clock, since
+they end with their job.
 
 ## Readiness
 
