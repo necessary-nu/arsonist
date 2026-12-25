@@ -6582,12 +6582,20 @@ children (
                 id build.spec
                 title "Decide, specify and design arsonist build, with the Styx schemas of its files"
                 kind @docs
+                sealed true
                 log (
                     {
                         at 2026-12-25T11:47:42.582132646Z
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-25T11:56:20.729436107Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }
