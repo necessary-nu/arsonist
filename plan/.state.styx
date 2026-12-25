@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-25T15:06:04.91852918Z
+last_sync_at 2026-12-25T15:12:42.208211317Z
 
 rule_versions (
     {id ars:def:build.key, version 0}
@@ -852,6 +852,13 @@ impl_evidence (
     ), rule_versions_seen (
         {id ars:req:build.image.conflicts, version 0}
         {id ars:req:build.layer, version 0}
+    )}
+    {id build.push, covered_rules (
+        ars:req:build.push
+    ), covered_claims (
+        {impl_name main, rule ars:req:build.push}
+    ), rule_versions_seen (
+        {id ars:req:build.push, version 0}
     )}
     {id build.recipe, covered_rules (
         ars:def:build.recipe

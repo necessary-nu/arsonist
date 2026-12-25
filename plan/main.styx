@@ -6657,6 +6657,14 @@ children (
                     main ([spec:ars:req:build.push])
                 }
                 deps (build.spec)
+                log (
+                    {
+                        at 2026-12-25T15:06:57.753317736Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {

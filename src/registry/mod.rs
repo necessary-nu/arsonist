@@ -3,6 +3,7 @@
 
 mod auth;
 mod platform;
+pub mod push;
 mod reference;
 
 use std::collections::HashMap;
@@ -19,6 +20,9 @@ use ureq::http::Response;
 
 pub use auth::{Challenge, Credential, Credentials};
 pub use platform::Platform;
+pub use push::{
+    BlobSource, IndexPayload, PlatformImage, PushBlob, PushReport, UploadOutcome, push_image,
+};
 pub use reference::{Reference, valid_digest};
 
 const MANIFEST_TYPES: &str = "application/vnd.oci.image.index.v1+json, \
@@ -117,6 +121,18 @@ pub struct Client {
     authorizations: HashMap<String, String>,
 }
 
+pub(crate) fn scheme_for_host(host: &str) -> &'static str {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.split_once(']').map(|(ip, _)| ip))
+        .unwrap_or_else(|| host.split_once(':').map_or(host, |(h, _)| h));
+    if matches!(bare, "localhost" | "127.0.0.1" | "::1") {
+        "http"
+    } else {
+        "https"
+    }
+}
+
 impl Client {
     pub fn new(creds: Credentials, platform: Platform) -> Client {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -190,7 +206,12 @@ impl Client {
     }
 
     // [spec:ars:req:images.registry.challenge]
-    fn authorize(&self, r: &Reference, challenge: &Challenge) -> Result<String> {
+    pub(crate) fn authorize_for_scope(
+        &self,
+        r: &Reference,
+        challenge: &Challenge,
+        default_scope: &str,
+    ) -> Result<String> {
         let cred = self.creds.get(&r.registry);
         match challenge.scheme.as_str() {
             "basic" => cred.map(Credential::basic_header).with_context(|| {
@@ -207,9 +228,9 @@ impl Client {
                 let scope = challenge
                     .params
                     .get("scope")
-                    .cloned()
-                    .unwrap_or_else(|| format!("repository:{}:pull", r.repository));
-                let mut req = self.agent.get(realm).query("scope", &scope);
+                    .map(String::as_str)
+                    .unwrap_or(default_scope);
+                let mut req = self.agent.get(realm).query("scope", scope);
                 if let Some(service) = challenge.params.get("service") {
                     req = req.query("service", service);
                 }
@@ -245,10 +266,17 @@ impl Client {
         }
     }
 
+    // [spec:ars:req:images.registry.challenge]
+    fn authorize(&self, r: &Reference, challenge: &Challenge) -> Result<String> {
+        let default_scope = format!("repository:{}:pull", r.repository);
+        self.authorize_for_scope(r, challenge, &default_scope)
+    }
+
     // [spec:ars:req:images.registry.integrity]
     fn manifest_bytes(&mut self, r: &Reference, reference: &str) -> Result<(Vec<u8>, String)> {
         let url = format!(
-            "https://{}/v2/{}/manifests/{reference}",
+            "{}://{}/v2/{}/manifests/{reference}",
+            scheme_for_host(r.api_host()),
             r.api_host(),
             r.repository
         );
@@ -290,7 +318,8 @@ impl Client {
 
     fn blob_url(r: &Reference, digest: &str) -> String {
         format!(
-            "https://{}/v2/{}/blobs/{digest}",
+            "{}://{}/v2/{}/blobs/{digest}",
+            scheme_for_host(r.api_host()),
             r.api_host(),
             r.repository
         )
