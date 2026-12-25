@@ -120,13 +120,13 @@ every other machine uses it.
 
 A layer has to come out the same on every machine, or two builders would never
 agree on a digest. So a layer is written from a sorted list of paths, with
-numbers for owners, with times no later than 1980-01-01, and without anything
-that describes the machine. 1980 because zip files, and tools that compare
-times, do not go further back.
+numbers for owners, with times no later than 2000-01-01, and without anything
+that describes the machine. 2000-01-01 is safely past the 1980 DOS floor of zip
+files (even across timezones) and avoids tools that treat epoch 0 as unset.
 
 Times before that are kept, but few archives have any, so in practice every
-file is dated 1980. That is what BuildKit does with `SOURCE_DATE_EPOCH` and
-`rewrite-timestamp`, which its users have to turn on.
+file is dated 2000-01-01. That is what BuildKit does with `SOURCE_DATE_EPOCH`
+and `rewrite-timestamp`, which its users have to turn on.
 
 The compressed bytes depend on the compressor as well. The digest that must not
 change is the uncompressed one, and a record says which compressed blob goes

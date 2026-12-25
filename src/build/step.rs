@@ -196,7 +196,7 @@ pub fn check_step_platforms(
 
 /// Build the step's clean environment: base image environment, user's `HOME` and
 /// `PATH`, then the part's listed args, then the part's `env`, and
-/// `SOURCE_DATE_EPOCH=315532800`. Never inherits host shell variables
+/// `SOURCE_DATE_EPOCH=946684800`. Never inherits host shell variables
 /// ([spec:ars:req:build.step.environment]).
 // [spec:ars:req:build.step.environment]
 pub fn build_step_environment(

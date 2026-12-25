@@ -16,9 +16,9 @@ use tar::EntryType;
 
 use crate::tarball::{self, Header, TarWriter};
 
-/// Build date ceiling (`1980-01-01T00:00:00Z`) for reproducible layer timestamps.
-// [spec:ars:req:build.layer]
-pub const BUILD_EPOCH: u64 = 315_532_800;
+/// Build date ceiling (`2000-01-01T00:00:00Z`) for reproducible layer timestamps.
+// [spec:ars:req:build.layer+1]
+pub const BUILD_EPOCH: u64 = 946_684_800;
 
 const WHITEOUT_PREFIX: &str = ".wh.";
 const OPAQUE_NAME: &str = ".wh..wh..opq";
@@ -156,7 +156,7 @@ impl TreeEntry {
 ///
 /// Ancestor folders are NOT synthesized automatically: only entries explicitly
 /// inserted here appear in the emitted layer ([spec:ars:req:build.layer]).
-// [spec:ars:req:build.layer]
+// [spec:ars:req:build.layer+1]
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Tree {
     entries: BTreeMap<String, TreeEntry>,
@@ -273,7 +273,7 @@ impl<W: Write> Write for HashWriter<W> {
 }
 
 /// Write a deterministic uncompressed OCI tar layer for `tree`.
-// [spec:ars:req:build.layer]
+// [spec:ars:req:build.layer+1]
 pub fn write_layer_tar<W: Write>(tree: &Tree, out: W) -> Result<WrittenLayer> {
     let mut tar = TarWriter::new(HashWriter::new(out));
     // Emit entries in canonical sorted path order. Hardlinks must follow their
@@ -298,7 +298,7 @@ pub fn write_layer_tar<W: Write>(tree: &Tree, out: W) -> Result<WrittenLayer> {
 ///
 /// The gzip header carries mtime 0 and no filename so compressed output is
 /// reproducible across builds on the same compressor.
-// [spec:ars:req:build.layer]
+// [spec:ars:req:build.layer+1]
 pub fn write_layer_gzip<W: Write>(tree: &Tree, out: W) -> Result<WrittenLayer> {
     let compressed_hw = HashWriter::new(out);
     let gz = GzBuilder::new()
@@ -322,7 +322,7 @@ pub fn write_layer_gzip<W: Write>(tree: &Tree, out: W) -> Result<WrittenLayer> {
 }
 
 /// Write a deterministic zstd-compressed OCI layer blob for `tree`.
-// [spec:ars:req:build.layer]
+// [spec:ars:req:build.layer+1]
 // [spec:ars:req:build.image.docker]
 pub fn write_layer_zstd<W: Write>(tree: &Tree, out: W) -> Result<WrittenLayer> {
     let mut tar_bytes = Vec::new();
@@ -959,7 +959,7 @@ mod tests {
 
     use super::*;
 
-    // [spec:ars:req:build.layer/test]
+    // [spec:ars:req:build.layer+1/test]
     #[test]
     fn layer_is_sorted_clamped_minimal_and_reproducible() -> Result<()> {
         struct LayerFacts {

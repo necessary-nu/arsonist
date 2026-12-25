@@ -208,13 +208,13 @@ come later.
 
 ## Layers and images
 
-> [spec:ars:req:build.layer]
+> [spec:ars:req:build.layer+1]
 > Each part added to an image MUST be one layer, and so MUST each `@system`
 > part under it. A layer MUST list only what its part put there, sorted by
 > path, with numeric owners and no names, access times or other traces of the
 > machine; a folder above its files is listed only if the part itself made it
 > or set its mode or owner. A modification time later than the build's date,
-> 1980-01-01T00:00:00Z, MUST be that date. Two builds of one tree MUST give
+> 2000-01-01T00:00:00Z, MUST be that date. Two builds of one tree MUST give
 > layers with the same uncompressed digest on any machine.
 
 > [spec:ars:req:build.image.conflicts]

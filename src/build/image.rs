@@ -65,7 +65,7 @@ pub const ANNOTATION_ORDER: &str = "nu.necessary.arsonist.order";
 pub const ORDER_ANY: &str = "any";
 pub const OCI_CONFIG_MEDIA_TYPE: &str = "application/vnd.oci.image.config.v1+json";
 pub const OCI_INDEX_MEDIA_TYPE: &str = "application/vnd.oci.image.index.v1+json";
-const BUILD_CREATED_RFC3339: &str = "1980-01-01T00:00:00Z";
+const BUILD_CREATED_RFC3339: &str = "2000-01-01T00:00:00Z";
 
 /// Full OCI / Docker image configuration JSON.
 // [spec:ars:req:build.image.config]
