@@ -16,6 +16,9 @@ use arsonist::sandbox::{cli as sandbox_cli, network::NetworkMode, runtime::RunRe
 use arsonist::{error, host, images, info, log, net, slot};
 use indexmap::IndexMap;
 
+// [spec:ars:req:build.recipe.schema]
+styx_embed_macros::embed_files!("src/build/recipe.schema.styx", "src/build/lock.schema.styx",);
+
 /// Single-use VMs, booted from OCI images.
 #[derive(Parser)]
 #[command(version)]
@@ -61,6 +64,8 @@ enum Command {
     Status,
     #[command(subcommand)]
     Images(ImagesCommand),
+    /// Build OCI images from Styx recipes, check recipes, or print schemas.
+    Build(arsonist::build::cli::BuildArgs),
     #[command(subcommand)]
     Network(NetworkCommand),
     #[command(subcommand)]
@@ -546,6 +551,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             update_images_until_stopped(&cli.config)
         }
         Command::Images(command) => run_images(&cli.config, command),
+        Command::Build(args) => return arsonist::build::cli::run(args),
         Command::Network(NetworkCommand::Up) => {
             let config = Config::load(&cli.config)?;
             let network = &config.network;

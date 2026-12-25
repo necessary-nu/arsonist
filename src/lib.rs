@@ -9,6 +9,7 @@ pub use bao_ssh_agent;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod apple;
 pub mod backend;
+pub mod build;
 pub mod cmd;
 pub mod config;
 #[cfg(unix)]

@@ -6623,6 +6623,13 @@ children (
                         kind @note
                         text "The Styx library cicada uses is necessary-nu/styx at cd8a20d. Its validator does not follow @flatten in objects, does not check a string's pattern (a TODO in facet-styx's schema_validate.rs), and takes a tagged value for a plain string. arsonist's parser has to catch what those miss: modes, sizes, durations, platforms' names, relative destinations and tags such as @exec\"x\". Fixing them in the library would help cicada's editor as well, and let the schema share its fields."
                     }
+
+                    {
+                        at 2026-12-25T14:02:27.176225283Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
                 )
             }
 

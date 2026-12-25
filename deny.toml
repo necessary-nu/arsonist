@@ -58,4 +58,5 @@ allow-git = [
     "https://github.com/necessary-nu/iroh",
     "https://github.com/necessary-nu/iroh-metrics",
     "https://github.com/necessary-nu/noq",
+    "https://github.com/necessary-nu/styx",
 ]

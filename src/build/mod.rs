@@ -1,0 +1,25 @@
+//! Building OCI images from Styx recipes ([spec:ars:def:build.recipe]).
+
+pub mod args;
+pub mod cli;
+pub mod model;
+pub mod parse;
+pub mod schema;
+#[cfg(test)]
+mod tests;
+pub mod validate;
+
+pub use args::{
+    BUILTIN_ARGS, BuildContext, ResolvedCommand, ResolvedFetchSource, ResolvedFileSource,
+    ResolvedImage, ResolvedImageBase, ResolvedImageHealthcheck, ResolvedNetwork, ResolvedOn,
+    ResolvedPart, ResolvedPartKind, ResolvedSourceFiles, ResolvedStep, expand_image_env,
+    expand_placeholders, parse_arg_override,
+};
+pub use model::{
+    ArgDefault, BuildPlatform, Command, Compression, DEFAULT_RECIPE_FILE, Diagnostic, FetchPart,
+    FetchSource, FileSource, FilesPart, GitSource, GithubSource, Healthcheck, Image, ImageBase,
+    ImageHealthcheck, LoadReport, Network, On, Part, PartKind, PerPlatform, Recipe, RunPart,
+    RunsOn, Secret, SourceFiles, SourceLoc, Spanned, StepCommon, SystemPart, Warning,
+};
+pub use schema::{LOCK_SCHEMA, RECIPE_SCHEMA, SchemaKind, schema_text};
+pub use validate::{CheckReport, check_recipe, load_recipe, parse_recipe_str};

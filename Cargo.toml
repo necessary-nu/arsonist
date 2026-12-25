@@ -2,7 +2,7 @@
 name = "arsonist"
 version = "0.1.0"
 edition = "2024"
-build = "src/build.rs"
+build = "src/build_script.rs"
 description = "Single-use microVMs from OCI images on Linux (Firecracker), macOS (Crabapple), and Windows (Arrowslit)"
 repository = "https://github.com/necessary-nu/arsonist"
 license = "EUPL-1.2"
@@ -29,11 +29,18 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 sha2 = "0.11.1"
+styx-embed-macros = { git = "https://github.com/necessary-nu/styx", rev = "cd8a20d765ed2e81c9e6785d16d5d5bf1c22e881" }
+styx-parse = { git = "https://github.com/necessary-nu/styx", rev = "cd8a20d765ed2e81c9e6785d16d5d5bf1c22e881" }
+styx-tree = { git = "https://github.com/necessary-nu/styx", rev = "cd8a20d765ed2e81c9e6785d16d5d5bf1c22e881" }
 tar = "0.4.46"
 toml = "1.2.1"
 # No gzip: a Content-Encoding header must never get a layer decompressed
 # behind the digest check's back.
 ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+
+[dev-dependencies]
+facet-styx = { git = "https://github.com/necessary-nu/styx", rev = "cd8a20d765ed2e81c9e6785d16d5d5bf1c22e881" }
+styx-embed = { git = "https://github.com/necessary-nu/styx", rev = "cd8a20d765ed2e81c9e6785d16d5d5bf1c22e881" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
