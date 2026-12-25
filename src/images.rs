@@ -983,6 +983,52 @@ fn utc(unix: u64) -> String {
     )
 }
 
+/// Publish a locally built OCI image for `platform` as a new generation of
+/// `local/<name>` through the same staging, atomic `current` switch, and
+/// retention policy as pulled images ([spec:ars:req:build.load]).
+// [spec:ars:req:build.load]
+pub fn publish_built_local(
+    config: &Config,
+    image_name: &str,
+    platform: Platform,
+    manifest_digest: &str,
+    layer_blobs: &[PathBuf],
+    mut meta: Meta,
+) -> Result<Version> {
+    let local_ref = if is_local(image_name) {
+        image_name.to_owned()
+    } else {
+        format!("{LOCAL_PREFIX}{image_name}")
+    };
+    check_local(&local_ref)?;
+    let hex = manifest_digest
+        .strip_prefix("sha256:")
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .with_context(|| format!("invalid built image digest {manifest_digest:?}"))?;
+    let pinned = format!("{local_ref}@import:{hex}");
+    meta.image = pinned.clone();
+    meta.reference = Some(local_ref.clone());
+    meta.platform = Some(platform);
+
+    let _lock = acquire_images_lock(config)?;
+    let dir = image_dir(config, &local_ref, platform);
+    publish(&dir, hex, &pinned, &local_ref, &mut |partial| {
+        if !layer_blobs.is_empty() && platform.is_linux() {
+            let plan = layers::plan(layer_blobs)?;
+            make_erofs(
+                layer_blobs,
+                &plan,
+                &partial.join(ROOTFS_FILE),
+                &config.images.compression,
+                &config.tools,
+            )?;
+        }
+        Ok(meta.clone())
+    })?;
+    current_version(&dir)?
+        .with_context(|| format!("published {local_ref} but current version is missing"))
+}
+
 /// `arsonist image export`: the flattened image as a tar, for looking at
 /// what a guest would get.
 // [spec:ars:sem:images.versions.export]

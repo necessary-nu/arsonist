@@ -24,7 +24,7 @@ impl Credential {
 }
 
 /// Credentials by registry, read from a Docker `config.json`.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Credentials(HashMap<String, Credential>);
 
 #[derive(Deserialize)]

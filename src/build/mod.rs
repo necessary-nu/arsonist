@@ -4,6 +4,7 @@ pub mod args;
 pub mod cli;
 pub mod fetch;
 pub mod files;
+pub mod image;
 pub mod key;
 pub mod layer;
 pub mod lock;

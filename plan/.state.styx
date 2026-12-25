@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-25T15:36:21.654255698Z
+last_sync_at 2026-12-25T15:46:45.196304775Z
 
 rule_versions (
     {id ars:def:build.key, version 0}
@@ -871,6 +871,28 @@ impl_evidence (
         {id ars:req:build.files, version 0}
         {id ars:req:build.files.attributes, version 0}
         {id ars:req:build.source, version 0}
+    )}
+    {id build.images, covered_rules (
+        ars:req:build.image.config
+        ars:req:build.image.docker
+        ars:req:build.image.order
+        ars:req:build.load
+        ars:req:build.write
+        ars:syn:build.command
+    ), covered_claims (
+        {impl_name main, rule ars:req:build.image.config}
+        {impl_name main, rule ars:req:build.image.docker}
+        {impl_name main, rule ars:req:build.image.order}
+        {impl_name main, rule ars:req:build.load}
+        {impl_name main, rule ars:req:build.write}
+        {impl_name main, rule ars:syn:build.command}
+    ), rule_versions_seen (
+        {id ars:req:build.image.config, version 0}
+        {id ars:req:build.image.docker, version 0}
+        {id ars:req:build.image.order, version 0}
+        {id ars:req:build.load, version 0}
+        {id ars:req:build.write, version 0}
+        {id ars:syn:build.command, version 0}
     )}
     {id build.layers, covered_rules (
         ars:req:build.image.conflicts

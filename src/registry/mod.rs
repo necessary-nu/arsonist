@@ -326,7 +326,7 @@ impl Client {
     }
 
     // [spec:ars:req:images.registry.integrity]
-    pub fn image_config(&mut self, r: &Reference, manifest: &Manifest) -> Result<ImageConfig> {
+    pub fn raw_image_config(&mut self, r: &Reference, manifest: &Manifest) -> Result<Vec<u8>> {
         let url = Self::blob_url(r, &manifest.config.digest);
         let mut resp = self.get(r, &url, None)?;
         let bytes = resp
@@ -336,7 +336,14 @@ impl Client {
             .read_to_vec()
             .with_context(|| format!("reading {url}"))?;
         check_digest(&url, &manifest.config.digest, &sha256_hex(&bytes))?;
-        serde_json::from_slice(&bytes).with_context(|| format!("{url}: unreadable image config"))
+        Ok(bytes)
+    }
+
+    // [spec:ars:req:images.registry.integrity]
+    pub fn image_config(&mut self, r: &Reference, manifest: &Manifest) -> Result<ImageConfig> {
+        let bytes = self.raw_image_config(r, manifest)?;
+        serde_json::from_slice(&bytes)
+            .with_context(|| format!("{}: unreadable image config", manifest.config.digest))
     }
 
     /// Download a blob to `path`, checking its size and digest.

@@ -551,7 +551,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             update_images_until_stopped(&cli.config)
         }
         Command::Images(command) => run_images(&cli.config, command),
-        Command::Build(args) => return arsonist::build::cli::run(args),
+        Command::Build(args) => return arsonist::build::cli::run(&cli.config, args),
         Command::Network(NetworkCommand::Up) => {
             let config = Config::load(&cli.config)?;
             let network = &config.network;

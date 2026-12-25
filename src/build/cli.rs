@@ -1,24 +1,97 @@
-//! The `build` command group (`check`, `schema`, and later full image builds).
+//! The `arsonist build` command and its subcommands (`check`, `schema`,
+//! `shell`, `import`) ([spec:ars:syn:build.command]).
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 
 use super::args::{BuildContext, parse_arg_override};
+use super::image::{BuildRequest, run_build};
+use super::lock::UpdateMode;
 use super::model::{BuildPlatform, DEFAULT_RECIPE_FILE};
 use super::schema::{SchemaKind, schema_text};
 use super::validate::check_recipe;
+use crate::config::{Config, Images};
+use crate::registry::Credentials;
 
+/// CLI arguments for `arsonist build [FILE]` and its subcommands.
+// [spec:ars:syn:build.command]
 #[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct BuildArgs {
     #[command(subcommand)]
     pub command: Option<BuildSubcommand>,
+
+    /// Recipe file to build (defaults to `image.styx`).
+    #[arg(value_name = "FILE")]
+    pub file: Option<PathBuf>,
+
+    /// Build only these images. Repeatable.
+    #[arg(long = "image", value_name = "IMAGE")]
+    pub images: Vec<String>,
+
+    /// Build only these platforms (`linux/amd64`, `linux/arm64`). Repeatable.
+    #[arg(long = "platform", value_name = "PLATFORM")]
+    pub platforms: Vec<String>,
+
+    /// Override a recipe arg (`NAME=VALUE`). Repeatable.
+    #[arg(long = "arg", value_name = "NAME=VALUE")]
+    pub args: Vec<String>,
+
+    /// Pass a secret (`NAME=FILE` or `NAME=env:VARIABLE`). Repeatable.
+    #[arg(long = "secret", value_name = "NAME=SOURCE")]
+    pub secrets: Vec<String>,
+
+    /// Extra registry tag(s) to push the built image(s) under. Repeatable.
+    #[arg(long = "tag", value_name = "REF")]
+    pub tags: Vec<String>,
+
+    /// Fail instead of changing the lock file.
+    #[arg(long)]
+    pub locked: bool,
+
+    /// Look up everything in the lock file again, or only PART when given.
+    #[arg(long, num_args = 0..=1, default_missing_value = "*", value_name = "PART")]
+    pub update: Vec<String>,
+
+    /// Force PART to be made again by stamping its time in `rebuilds`.
+    #[arg(long = "rebuild", value_name = "PART")]
+    pub rebuilds: Vec<String>,
+
+    /// Print what would be reused or made (and why) without making anything.
+    #[arg(long)]
+    pub plan: bool,
+
+    /// Maximum number of independent parts to make at the same time.
+    #[arg(long, value_name = "N")]
+    pub jobs: Option<usize>,
+
+    /// Allow running steps in place on the building machine without a VM.
+    #[arg(long)]
+    pub in_place: bool,
+
+    /// Upload parts, records, and finished images to registries.
+    #[arg(long)]
+    pub push: bool,
+
+    /// Publish the host platform's image as `local/<image>`.
+    #[arg(long)]
+    pub load: bool,
+
+    /// Write the image as a tar of an OCI layout (readable by `docker load`).
+    #[arg(long, value_name = "FILE")]
+    pub oci: Option<PathBuf>,
+
+    /// Write the image's added parts as plain files into DIR (without base).
+    #[arg(long, value_name = "DIR")]
+    pub files: Option<PathBuf>,
 }
 
+// [spec:ars:syn:build.command]
 #[derive(Debug, Subcommand)]
 pub enum BuildSubcommand {
     /// Read and validate a recipe and its included files without building.
@@ -42,62 +115,324 @@ pub enum BuildSubcommand {
         #[arg(value_enum, default_value_t = SchemaKind::Recipe)]
         which: SchemaKind,
     },
+    /// Open an interactive shell in a part's step system.
+    Shell {
+        /// Name of the part whose step system to open.
+        part: String,
+        /// Recipe file (defaults to `image.styx`).
+        #[arg(long, default_value = DEFAULT_RECIPE_FILE)]
+        file: PathBuf,
+        /// Override a recipe arg (`NAME=VALUE`). Repeatable.
+        #[arg(long = "arg", value_name = "NAME=VALUE")]
+        args: Vec<String>,
+        /// Pass a secret (`NAME=FILE` or `NAME=env:VARIABLE`). Repeatable.
+        #[arg(long = "secret", value_name = "NAME=SOURCE")]
+        secrets: Vec<String>,
+        /// Target platform (`linux/amd64` or `linux/arm64`).
+        #[arg(long)]
+        platform: Option<String>,
+        /// Allow running in place without a VM.
+        #[arg(long)]
+        in_place: bool,
+    },
+    /// Convert a Linux Dockerfile into a Styx recipe.
+    Import {
+        /// Dockerfile to convert.
+        dockerfile: PathBuf,
+        /// Convert only up to this stage target.
+        #[arg(long)]
+        target: Option<String>,
+        /// Write the recipe to this file (stdout if omitted).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
 }
 
+fn parse_update_mode(raw: &[String]) -> UpdateMode {
+    if raw.is_empty() {
+        UpdateMode::None
+    } else if raw.iter().any(|s| s == "*" || s.is_empty()) || raw.len() > 1 {
+        UpdateMode::All
+    } else {
+        UpdateMode::Part(raw[0].clone())
+    }
+}
+
+fn parse_platforms(raw: &[String]) -> Result<Vec<BuildPlatform>> {
+    let mut out = Vec::with_capacity(raw.len());
+    for s in raw {
+        match s.parse::<BuildPlatform>() {
+            Ok(p) => out.push(p),
+            Err(msg) => bail!("{msg}"),
+        }
+    }
+    Ok(out)
+}
+
+fn parse_args_map(raw: &[String]) -> Result<BTreeMap<String, String>> {
+    let mut overrides = BTreeMap::new();
+    for item in raw {
+        let (k, v) = parse_arg_override(item)?;
+        overrides.insert(k, v);
+    }
+    Ok(overrides)
+}
+
+// [spec:ars:syn:build.command]
 // [spec:ars:req:build.recipe.schema]
 // [spec:ars:syn:build.recipe.syntax]
-pub fn run(args: BuildArgs) -> Result<ExitCode> {
-    let Some(command) = args.command else {
-        bail!(
-            "building images is not implemented yet; use `arsonist build check` or `arsonist build schema`"
-        );
+pub fn run(config_path: &Path, args: BuildArgs) -> Result<ExitCode> {
+    if let Some(command) = args.command {
+        return match command {
+            BuildSubcommand::Schema { which } => {
+                let mut stdout = io::stdout().lock();
+                stdout.write_all(schema_text(which).as_bytes())?;
+                Ok(ExitCode::SUCCESS)
+            }
+            BuildSubcommand::Check {
+                file,
+                args: raw_args,
+                images,
+                platforms: raw_platforms,
+            } => {
+                let overrides = parse_args_map(&raw_args)?;
+                let platforms = parse_platforms(&raw_platforms)?;
+                let host = BuildContext::for_host(BuildPlatform::LinuxAmd64);
+                match check_recipe(
+                    &file,
+                    &overrides,
+                    &images,
+                    &platforms,
+                    &host.builder_os,
+                    &host.builder_arch,
+                ) {
+                    Ok(report) => {
+                        for warning in &report.warnings {
+                            eprintln!("{warning}");
+                        }
+                        Ok(ExitCode::SUCCESS)
+                    }
+                    Err(diagnostics) => {
+                        for diag in &diagnostics {
+                            eprintln!("{diag}");
+                        }
+                        Ok(ExitCode::FAILURE)
+                    }
+                }
+            }
+            BuildSubcommand::Shell { part, .. } => {
+                bail!("`arsonist build shell {part}` requires step execution (not enabled yet)")
+            }
+            BuildSubcommand::Import { dockerfile, .. } => {
+                bail!(
+                    "`arsonist build import {}` is not implemented yet",
+                    dockerfile.display()
+                )
+            }
+        };
+    }
+
+    let recipe_path = args
+        .file
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_RECIPE_FILE));
+    let overrides = parse_args_map(&args.args)?;
+    let platforms = parse_platforms(&args.platforms)?;
+    let update = parse_update_mode(&args.update);
+
+    let loaded_config = if args.load || config_path.exists() {
+        Config::load(config_path).ok()
+    } else {
+        None
     };
-    match command {
-        BuildSubcommand::Schema { which } => {
-            let mut stdout = io::stdout().lock();
-            stdout.write_all(schema_text(which).as_bytes())?;
-            Ok(ExitCode::SUCCESS)
+    let auth_path = loaded_config
+        .as_ref()
+        .map(|c| c.images.auth_file.clone())
+        .unwrap_or_else(|| Images::default().auth_file);
+    let creds = Credentials::load(&auth_path).unwrap_or_default();
+
+    let req = BuildRequest {
+        recipe_path,
+        images: args.images,
+        platforms,
+        args: overrides,
+        tags: args.tags,
+        locked: args.locked,
+        update,
+        rebuilds: args.rebuilds,
+        plan_only: args.plan,
+        jobs: args.jobs,
+        push: args.push,
+        load: args.load,
+        oci_out: args.oci,
+        files_out: args.files,
+        local_store_dir: None,
+    };
+
+    let outcome = run_build(&req, loaded_config.as_ref(), creds)?;
+    for change in &outcome.lock_changes {
+        eprintln!("lock: {change}");
+    }
+    for line in &outcome.plan_lines {
+        println!("{line}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::ensure;
+    use clap::Parser;
+
+    use super::*;
+
+    #[derive(Parser)]
+    struct TestCli {
+        #[command(flatten)]
+        build: BuildArgs,
+    }
+
+    // [spec:ars:syn:build.command/test]
+    #[test]
+    fn build_cli_parses_all_flags_and_subcommands() -> Result<()> {
+        struct Facts {
+            default_flags_parsed: bool,
+            update_all_parsed: bool,
+            update_part_parsed: bool,
+            check_subcommand_parsed: bool,
+            schema_subcommand_parsed: bool,
+            shell_subcommand_parsed: bool,
+            import_subcommand_parsed: bool,
         }
-        BuildSubcommand::Check {
-            file,
-            args: raw_args,
-            images,
-            platforms: raw_platforms,
-        } => {
-            let mut overrides = BTreeMap::new();
-            for raw in &raw_args {
-                let (k, v) = parse_arg_override(raw)?;
-                overrides.insert(k, v);
-            }
-            let mut platforms = Vec::with_capacity(raw_platforms.len());
-            for raw in &raw_platforms {
-                match raw.parse::<BuildPlatform>() {
-                    Ok(p) => platforms.push(p),
-                    Err(msg) => bail!("{msg}"),
-                }
-            }
-            let host = BuildContext::for_host(BuildPlatform::LinuxAmd64);
-            match check_recipe(
-                &file,
-                &overrides,
-                &images,
-                &platforms,
-                &host.builder_os,
-                &host.builder_arch,
-            ) {
-                Ok(report) => {
-                    for warning in &report.warnings {
-                        eprintln!("{warning}");
-                    }
-                    Ok(ExitCode::SUCCESS)
-                }
-                Err(diagnostics) => {
-                    for diag in &diagnostics {
-                        eprintln!("{diag}");
-                    }
-                    Ok(ExitCode::FAILURE)
-                }
+
+        fn produce() -> Facts {
+            let full = TestCli::try_parse_from([
+                "build",
+                "ci.styx",
+                "--image",
+                "ci",
+                "--platform",
+                "linux/amd64",
+                "--arg",
+                "VER=1.0",
+                "--secret",
+                "TOKEN=env:MY_TOK",
+                "--tag",
+                "ghcr.io/org/ci:v1",
+                "--locked",
+                "--rebuild",
+                "ubuntu",
+                "--plan",
+                "--jobs",
+                "4",
+                "--in-place",
+                "--push",
+                "--load",
+                "--oci",
+                "out.tar",
+                "--files",
+                "out-dir",
+            ])
+            .unwrap()
+            .build;
+            let default_flags_parsed = full.file == Some(PathBuf::from("ci.styx"))
+                && full.images == vec!["ci"]
+                && full.platforms == vec!["linux/amd64"]
+                && full.args == vec!["VER=1.0"]
+                && full.secrets == vec!["TOKEN=env:MY_TOK"]
+                && full.tags == vec!["ghcr.io/org/ci:v1"]
+                && full.locked
+                && full.rebuilds == vec!["ubuntu"]
+                && full.plan
+                && full.jobs == Some(4)
+                && full.in_place
+                && full.push
+                && full.load
+                && full.oci == Some(PathBuf::from("out.tar"))
+                && full.files == Some(PathBuf::from("out-dir"));
+
+            let upd_all = TestCli::try_parse_from(["build", "ci.styx", "--update"])
+                .unwrap()
+                .build;
+            let update_all_parsed = parse_update_mode(&upd_all.update) == UpdateMode::All;
+
+            let upd_part = TestCli::try_parse_from(["build", "ci.styx", "--update", "hfst"])
+                .unwrap()
+                .build;
+            let update_part_parsed =
+                parse_update_mode(&upd_part.update) == UpdateMode::Part("hfst".into());
+
+            let check = TestCli::try_parse_from(["build", "check", "ci.styx"])
+                .unwrap()
+                .build;
+            let check_subcommand_parsed =
+                matches!(check.command, Some(BuildSubcommand::Check { .. }));
+
+            let schema = TestCli::try_parse_from(["build", "schema", "lock"])
+                .unwrap()
+                .build;
+            let schema_subcommand_parsed = matches!(
+                schema.command,
+                Some(BuildSubcommand::Schema {
+                    which: SchemaKind::Lock
+                })
+            );
+
+            let shell = TestCli::try_parse_from(["build", "shell", "builder", "--in-place"])
+                .unwrap()
+                .build;
+            let shell_subcommand_parsed = matches!(
+                shell.command,
+                Some(BuildSubcommand::Shell {
+                    ref part,
+                    in_place: true,
+                    ..
+                }) if part == "builder"
+            );
+
+            let import =
+                TestCli::try_parse_from(["build", "import", "Dockerfile", "--target", "runtime"])
+                    .unwrap()
+                    .build;
+            let import_subcommand_parsed = matches!(
+                import.command,
+                Some(BuildSubcommand::Import {
+                    ref target,
+                    ..
+                }) if target.as_deref() == Some("runtime")
+            );
+
+            Facts {
+                default_flags_parsed,
+                update_all_parsed,
+                update_part_parsed,
+                check_subcommand_parsed,
+                schema_subcommand_parsed,
+                shell_subcommand_parsed,
+                import_subcommand_parsed,
             }
         }
+
+        fn check(
+            Facts {
+                default_flags_parsed,
+                update_all_parsed,
+                update_part_parsed,
+                check_subcommand_parsed,
+                schema_subcommand_parsed,
+                shell_subcommand_parsed,
+                import_subcommand_parsed,
+            }: Facts,
+        ) -> Result<()> {
+            ensure!(default_flags_parsed);
+            ensure!(update_all_parsed);
+            ensure!(update_part_parsed);
+            ensure!(check_subcommand_parsed);
+            ensure!(schema_subcommand_parsed);
+            ensure!(shell_subcommand_parsed);
+            ensure!(import_subcommand_parsed);
+            Ok(())
+        }
+
+        check(produce())
     }
 }

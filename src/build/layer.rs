@@ -321,6 +321,42 @@ pub fn write_layer_gzip<W: Write>(tree: &Tree, out: W) -> Result<WrittenLayer> {
     })
 }
 
+/// Write a deterministic zstd-compressed OCI layer blob for `tree`.
+// [spec:ars:req:build.layer]
+// [spec:ars:req:build.image.docker]
+pub fn write_layer_zstd<W: Write>(tree: &Tree, out: W) -> Result<WrittenLayer> {
+    let mut tar_bytes = Vec::new();
+    let raw = write_layer_tar(tree, &mut tar_bytes)?;
+    let mut compressed_hw = HashWriter::new(out);
+    ruzstd::encoding::compress(
+        &tar_bytes[..],
+        &mut compressed_hw,
+        ruzstd::encoding::CompressionLevel::Fastest,
+    );
+    compressed_hw.flush().context("flushing zstd stream")?;
+    let (_, digest, size) = compressed_hw.finish();
+    Ok(WrittenLayer {
+        diff_id: raw.diff_id,
+        digest,
+        size,
+        uncompressed_size: raw.uncompressed_size,
+        manifest: raw.manifest,
+    })
+}
+
+/// Write a compressed OCI layer blob using the requested compression algorithm.
+// [spec:ars:req:build.image.docker]
+pub fn write_layer_compressed<W: Write>(
+    tree: &Tree,
+    compression: super::model::Compression,
+    out: W,
+) -> Result<WrittenLayer> {
+    match compression {
+        super::model::Compression::Gzip => write_layer_gzip(tree, out),
+        super::model::Compression::Zstd => write_layer_zstd(tree, out),
+    }
+}
+
 fn write_entry<W: Write>(tar: &mut TarWriter<W>, path: &str, entry: &TreeEntry) -> Result<()> {
     let mtime = entry.mtime.min(BUILD_EPOCH);
     let pax: Vec<(Vec<u8>, Vec<u8>)> = entry
