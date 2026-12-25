@@ -102,6 +102,7 @@ impl Daemon {
             allowed_uids: vec![],
             system_uid: nix::unistd::geteuid().as_raw(),
             ssh_agent_peers: vec![],
+            build_peers: vec![],
             trust: DaemonTrust::PerPeer,
         };
         let limits = Limits {

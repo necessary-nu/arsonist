@@ -49,6 +49,23 @@ pub struct GuestConfig {
     // [spec:ars:req:macos-linux.guest-init.vsock-drain]
     #[serde(default, skip_serializing_if = "is_false")]
     pub power_off: bool,
+    /// When set, this VM runs a single image build step and streams either
+    /// `/out` (`Out`) or the overlay's upper directory (`Upper`) back to the
+    /// host on [`BUILD_OUTPUT_VSOCK_PORT`](crate::BUILD_OUTPUT_VSOCK_PORT).
+    // [spec:ars:req:build.step.isolation]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_capture: Option<StepCapture>,
+}
+
+/// Which tree a build step VM captures and streams back to the host.
+// [spec:ars:req:build.step.isolation]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepCapture {
+    /// `@run` step: capture `/out` only.
+    Out,
+    /// `@system` step: capture the root overlay's upper directory.
+    Upper,
 }
 
 fn default_true() -> bool {

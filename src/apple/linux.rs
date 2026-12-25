@@ -898,6 +898,7 @@ pub(crate) fn run_sandbox(
         },
         unit: None,
         power_off: true,
+        step_capture: None,
     };
 
     let cmdline = linux_boot_args(nic_addr.as_ref(), &hostname, &dns, &config.kernel.args);
@@ -1243,6 +1244,7 @@ impl LinuxSlotBoot {
                 },
                 unit: None,
                 power_off: true,
+                step_capture: None,
             };
 
             let cmdline = linux_boot_args(Some(&address), &hostname, &dns, &config.kernel.args);
@@ -1494,6 +1496,7 @@ mod tests {
                 },
                 unit: None,
                 power_off: true,
+                step_capture: None,
             };
             initramfs::write_private(&fake_initrd, uid, |out| {
                 initramfs::write(out, b"INIT", &guest, &[])

@@ -59,6 +59,7 @@ fn secrets_never_leave_the_daemon() {
             allowed_uids: vec![],
             system_uid: me,
             ssh_agent_peers: vec![],
+            build_peers: vec![],
             trust: DaemonTrust::PerPeer,
         };
         let limits = Limits {

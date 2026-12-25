@@ -353,6 +353,10 @@ pub struct Sandbox {
     /// and the daemon's own UID. Empty: no other peer's.
     // [spec:ars:req:sandbox.run.ssh-agent-grant]
     pub ssh_agent_peers: Vec<u32>,
+    /// Peer UIDs permitted to execute image build steps through the daemon,
+    /// besides root and the daemon's own UID.
+    // [spec:ars:req:build.step.isolation]
+    pub build_peers: Vec<u32>,
     /// Canonical references, `*` for any run of characters, that runs and
     /// pulls are limited to; empty: runs of any installed image, and pulls
     /// by system principals and trusted peers only.
@@ -396,6 +400,7 @@ impl Default for Sandbox {
             max_concurrent: 4,
             allowed_uids: Vec::new(),
             ssh_agent_peers: Vec::new(),
+            build_peers: Vec::new(),
             images: Vec::new(),
             allowed_sids: Vec::new(),
             bridges: IndexMap::new(),

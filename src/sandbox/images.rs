@@ -209,6 +209,7 @@ mod tests {
         Peer {
             scope: Scope::Tenant(Tenant::uid(1000)),
             ssh_agent: false,
+            build: false,
         }
     }
 
@@ -389,6 +390,7 @@ mod tests {
             allowed_uids: vec![me],
             system_uid: me.wrapping_add(1),
             ssh_agent_peers: vec![],
+            build_peers: vec![],
             trust: DaemonTrust::PerPeer,
         };
         let limits = Limits {

@@ -34,13 +34,15 @@ impl Scope {
     }
 }
 
-/// Who asked for a run: the runs and volumes they reach, and whether the
-/// run may sign with the host's SSH agent.
+/// Who asked for a run: the runs and volumes they reach, whether the run may
+/// sign with the host's SSH agent, and whether they may execute build steps.
 // [spec:ars:req:sandbox.run.ssh-agent-grant]
+// [spec:ars:req:build.step.isolation]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Peer {
     pub scope: Scope,
     pub ssh_agent: bool,
+    pub build: bool,
 }
 
 impl Peer {
@@ -49,6 +51,7 @@ impl Peer {
         Self {
             scope: Scope::All,
             ssh_agent: true,
+            build: true,
         }
     }
 }
@@ -68,6 +71,11 @@ pub struct Access {
     /// system principals'.
     #[cfg(unix)]
     pub ssh_agent_peers: Vec<u32>,
+    /// Peer UIDs permitted to execute image build steps besides system
+    /// principals.
+    // [spec:ars:req:build.step.isolation]
+    #[cfg(unix)]
+    pub build_peers: Vec<u32>,
     /// Client SIDs or SDDL aliases the pipe admits besides SYSTEM and
     /// Administrators.
     #[cfg(not(unix))]
@@ -84,6 +92,8 @@ impl Access {
             system_uid: nix::unistd::geteuid().as_raw(),
             #[cfg(unix)]
             ssh_agent_peers: sandbox.ssh_agent_peers.clone(),
+            #[cfg(unix)]
+            build_peers: sandbox.build_peers.clone(),
             #[cfg(not(unix))]
             allowed_sids: sandbox.allowed_sids.clone(),
             trust: sandbox.trust,
@@ -108,6 +118,7 @@ impl Access {
         Some(Peer {
             scope,
             ssh_agent: system || self.ssh_agent_peers.contains(&peer),
+            build: system || self.build_peers.contains(&peer),
         })
     }
 
@@ -120,17 +131,18 @@ impl Access {
         &self,
         identify: impl FnOnce() -> Result<(String, bool)>,
     ) -> Result<Peer> {
-        let scope = if self.trust == DaemonTrust::Shared {
-            Scope::All
+        let (scope, build) = if self.trust == DaemonTrust::Shared {
+            (Scope::All, true)
         } else {
             match identify()? {
-                (_, true) => Scope::All,
-                (sid, false) => Scope::Tenant(Tenant::try_from(sid)?),
+                (_, true) => (Scope::All, true),
+                (sid, false) => (Scope::Tenant(Tenant::try_from(sid)?), false),
             }
         };
         Ok(Peer {
             scope,
             ssh_agent: false,
+            build,
         })
     }
 }
@@ -161,6 +173,7 @@ mod tests {
             allowed_uids: vec![1000, 1001],
             system_uid: 0,
             ssh_agent_peers: vec![],
+            build_peers: vec![],
             trust: DaemonTrust::PerPeer,
         };
         let scope = |access: &Access, uid| access.admit_uid(uid).map(|peer| peer.scope);
@@ -177,6 +190,7 @@ mod tests {
             allowed_uids: vec![],
             system_uid: 501,
             ssh_agent_peers: vec![],
+            build_peers: vec![],
             trust: DaemonTrust::PerPeer,
         };
         assert_eq!(scope(&own, 501), Some(Scope::All), "the daemon's own UID");
@@ -191,6 +205,7 @@ mod tests {
             allowed_uids: vec![501, 1000, 1001],
             system_uid: 501,
             ssh_agent_peers: vec![1001],
+            build_peers: vec![],
             trust: DaemonTrust::PerPeer,
         };
         let agent = |access: &Access, uid| access.admit_uid(uid).map(|peer| peer.ssh_agent);
@@ -219,6 +234,7 @@ mod tests {
             system_uid: 0,
             #[cfg(unix)]
             ssh_agent_peers: vec![],
+            build_peers: vec![],
             #[cfg(not(unix))]
             allowed_sids: vec!["BU".into()],
             trust,
@@ -326,6 +342,7 @@ mod tests {
                 allowed_uids: vec![me],
                 system_uid: me.wrapping_add(1),
                 ssh_agent_peers: vec![],
+                build_peers: vec![],
                 trust,
             };
             let limits = Limits {

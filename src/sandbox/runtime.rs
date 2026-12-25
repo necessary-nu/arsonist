@@ -788,6 +788,7 @@ fn run_firecracker(
         },
         unit: None,
         power_off: false,
+        step_capture: None,
     };
 
     // The initramfs holds the run's environment and files: the run's UID

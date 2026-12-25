@@ -33,8 +33,9 @@ use nix::unistd::{Pid, chdir, chroot, sethostname, sync};
 use serde::Serialize;
 
 use arsonist_boot::{
-    CACHE_LABEL, FileOwner, GuestConfig, GuestFile, GuestVolume, INITRAMFS_CONFIG, INITRAMFS_DIR,
-    SCRATCH_LABEL, STDIO_VSOCK_PORT, VM_INFO_PATH, cache_subdir, relay_child_stdio,
+    BUILD_OUTPUT_VSOCK_PORT, BUILD_SCRATCH_DIR, CACHE_LABEL, FileOwner, GuestConfig, GuestFile,
+    GuestVolume, INITRAMFS_CONFIG, INITRAMFS_DIR, SCRATCH_LABEL, STDIO_VSOCK_PORT, StepCapture,
+    VM_INFO_PATH, cache_subdir, relay_child_stdio,
 };
 #[cfg(test)]
 use arsonist_boot::{VolumeOwner, VolumeRoot};
@@ -45,6 +46,7 @@ use crate::{info, warn};
 use unstarted::{OnFailure, program_to_run, start, unstarted_status};
 use vsock::{bridge_ssh_agent, connect_vsock, start_vsock_bridges, start_vsock_drain};
 
+mod capture;
 mod clock;
 mod network;
 mod unit;
@@ -748,6 +750,65 @@ fn docker_wants_scratch(dir: &Path, on: FsType) -> Result<bool> {
     Ok(on == OVERLAYFS_SUPER_MAGIC && empty)
 }
 
+/// Bind a non-overlay folder on the scratch disk at [`BUILD_SCRATCH_DIR`] so
+/// in-place build steps inside a guest can mount an overlayfs upperdir.
+// [spec:ars:req:build.step.isolation]
+fn prepare_build_scratch(drives: &Drives) -> Result<()> {
+    mkdir(SCRATCH_MOUNT)?;
+    mnt(&drives.scratch, SCRATCH_MOUNT, "ext4", MsFlags::empty(), "")?;
+    let on_scratch = Path::new(SCRATCH_MOUNT).join("build-scratch");
+    let res = mkdir(&on_scratch)
+        .and_then(|()| mkdir(BUILD_SCRATCH_DIR))
+        .and_then(|()| bind(&on_scratch, Path::new(BUILD_SCRATCH_DIR)));
+    let _ = umount(SCRATCH_MOUNT);
+    res
+}
+
+/// Bind `/out` and `/tmp` from the scratch ext4 disk so a build step's `/out`
+/// and `/tmp` writes stay off the overlayfs upper directory.
+// [spec:ars:req:build.step.isolation]
+fn prepare_step_scratch(drives: &Drives) -> Result<()> {
+    mkdir(SCRATCH_MOUNT)?;
+    mnt(&drives.scratch, SCRATCH_MOUNT, "ext4", MsFlags::empty(), "")?;
+    let step_out = Path::new(SCRATCH_MOUNT).join("step-out");
+    let step_tmp = Path::new(SCRATCH_MOUNT).join("step-tmp");
+    let res = mkdir(&step_out)
+        .and_then(|()| mkdir(&step_tmp))
+        .and_then(|()| mkdir("/out"))
+        .and_then(|()| mkdir("/tmp"))
+        .and_then(|()| {
+            fs::set_permissions(&step_tmp, fs::Permissions::from_mode(0o1777))?;
+            bind(&step_out, Path::new("/out"))?;
+            bind(&step_tmp, Path::new("/tmp"))
+        });
+    let _ = umount(SCRATCH_MOUNT);
+    res
+}
+
+/// Archive either `/out` or the scratch overlay's `upper` directory and stream
+/// it to the host over [`BUILD_OUTPUT_VSOCK_PORT`].
+// [spec:ars:req:build.step.isolation]
+fn stream_step_capture(drives: &Drives, mode: StepCapture) -> Result<()> {
+    let mut stream = connect_vsock(BUILD_OUTPUT_VSOCK_PORT)?;
+    match mode {
+        StepCapture::Out => capture::write_dir_tar(Path::new("/out"), &mut stream),
+        StepCapture::Upper => {
+            mkdir(SCRATCH_MOUNT)?;
+            mnt(
+                &drives.scratch,
+                SCRATCH_MOUNT,
+                "ext4",
+                MsFlags::MS_RDONLY,
+                "",
+            )?;
+            let upper = Path::new(SCRATCH_MOUNT).join("upper");
+            let res = capture::write_dir_tar(&upper, &mut stream);
+            let _ = umount(SCRATCH_MOUNT);
+            res
+        }
+    }
+}
+
 /// Binds a directory of the scratch disk's own ext4 at [`DOCKER_DIR`] if
 /// that is on the root overlay. Docker refuses its overlay2 driver on an
 /// overlay and falls back to vfs, which copies every layer whole.
@@ -937,6 +998,11 @@ fn run(on_failure: &mut OnFailure) -> Result<()> {
     let mut children = Children::default();
     let mut stopping = false;
 
+    if config.step_capture.is_some() {
+        prepare_step_scratch(&drives)?;
+    } else if let Err(e) = prepare_build_scratch(&drives) {
+        warn!("could not prepare {BUILD_SCRATCH_DIR} on scratch disk: {e:#}");
+    }
     if let Some(dockerd) = dockerd_to_start(&config, &env) {
         if let Err(e) = docker_on_scratch(&drives) {
             warn!("could not put {DOCKER_DIR} on the scratch disk: {e:#}");
@@ -1030,6 +1096,11 @@ fn run(on_failure: &mut OnFailure) -> Result<()> {
         &volume_mounts,
         drives.cache.is_some(),
     )?;
+    if status.success()
+        && let Some(mode) = config.step_capture
+    {
+        stream_step_capture(&drives, mode)?;
+    }
     if !status.success() {
         if config.stdio {
             info!("the agent exited with {status}");
@@ -1087,6 +1158,7 @@ mod tests {
             },
             unit: None,
             power_off: false,
+            step_capture: None,
         }
     }
 

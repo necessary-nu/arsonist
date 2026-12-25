@@ -6770,6 +6770,14 @@ children (
                     )
                 }
                 deps (build.images)
+                log (
+                    {
+                        at 2026-12-25T15:55:37.618414438Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {

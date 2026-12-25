@@ -214,6 +214,7 @@ fn group_members_still_need_an_admitted_uid() {
             allowed_uids,
             system_uid: me,
             ssh_agent_peers: vec![],
+            build_peers: vec![],
             trust: DaemonTrust::PerPeer,
         };
         let limits = Limits {

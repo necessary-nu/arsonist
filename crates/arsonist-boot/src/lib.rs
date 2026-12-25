@@ -16,8 +16,8 @@ mod stdio;
 
 pub use clock::{CLOCK_VSOCK_PORT, ClockOffset, answer_clock, ask_clock};
 pub use config::{
-    GuestConfig, GuestEndpoint, GuestVolume, HostsEntry, NetworkGuest, ReadyCommand, UnitGuest,
-    VmInfo, cache_subdir,
+    GuestConfig, GuestEndpoint, GuestVolume, HostsEntry, NetworkGuest, ReadyCommand, StepCapture,
+    UnitGuest, VmInfo, cache_subdir,
 };
 pub use note::{BootNote, NT_BOOT_PROTOCOL, boot_protocol_of};
 pub use owner::{FileOwner, GuestFile, OwnerError, VolumeOwner, VolumeRoot};
@@ -32,8 +32,9 @@ pub use stdio::{MAX_FRAME, StdioFrame, read_frame, write_frame};
 /// member without them. 2 added a unit's networks; 3 a member's `eth0`
 /// MTU; 4 `power_off` and `DRAIN_VSOCK_PORT` for non-Firecracker VMMs; 5 a
 /// ready command that keeps running and [`FAILED_MESSAGE`]; 6
-/// [`CLOCK_VSOCK_PORT`].
-pub const BOOT_PROTOCOL_VERSION: u32 = 6;
+/// [`CLOCK_VSOCK_PORT`]; 7 [`StepCapture`], [`BUILD_OUTPUT_VSOCK_PORT`], and
+/// [`BUILD_SCRATCH_DIR`].
+pub const BOOT_PROTOCOL_VERSION: u32 = 7;
 
 /// Where the initramfs holds the config and the shared files.
 pub const INITRAMFS_DIR: &str = "arsonist";
@@ -52,6 +53,14 @@ pub const VM_INFO_PATH: &str = "/run/arsonist/vm.json";
 /// agent on vsock port [`SSH_AGENT_PORT`].
 pub const SSH_AUTH_SOCK: &str = "/run/arsonist/ssh-agent.sock";
 pub const SSH_AGENT_PORT: u32 = 1022;
+
+/// Non-overlay ext4 folder provided inside every Linux guest for in-place
+/// image build steps that need an overlayfs upperdir.
+pub const BUILD_SCRATCH_DIR: &str = "/run/arsonist/build-scratch";
+
+/// Host vsock port where init streams a build step's output tar (`/out` or
+/// overlay upperdir) when [`GuestConfig::step_capture`] is set.
+pub const BUILD_OUTPUT_VSOCK_PORT: u32 = 1019;
 
 /// Host connects here when `power_off` is set to request a graceful drain
 /// without x86 Ctrl-Alt-Del; init writes [`DRAIN_ACK`] and delivers one

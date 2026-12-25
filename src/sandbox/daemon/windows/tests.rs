@@ -305,6 +305,7 @@ fn pipe_handler_binds_requests_to_the_client() {
         let peer = scope.map(|scope| Peer {
             scope,
             ssh_agent: false,
+            build: false,
         });
         let out = SharedBuf::default();
         let mut admitted = admission.requests.try_acquire().unwrap();

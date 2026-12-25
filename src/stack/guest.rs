@@ -110,6 +110,7 @@ pub fn guest_config(config: &Config, boot: &UnitBoot) -> Result<GuestConfig> {
         },
         unit: Some(guest),
         power_off: false,
+        step_capture: None,
     })
 }
 

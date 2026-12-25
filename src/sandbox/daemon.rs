@@ -465,6 +465,7 @@ mod tests {
                 allowed_uids: vec![],
                 system_uid: nix::unistd::geteuid().as_raw(),
                 ssh_agent_peers: vec![],
+                build_peers: vec![],
                 trust: crate::config::DaemonTrust::PerPeer,
             };
             serve_until(&sock_bg, backend_bg, access, LIMITS, shutdown_bg).unwrap();
@@ -576,6 +577,7 @@ mod tests {
                 allowed_uids: disallowed,
                 system_uid: nix::unistd::geteuid().as_raw(),
                 ssh_agent_peers: vec![],
+                build_peers: vec![],
                 trust: crate::config::DaemonTrust::PerPeer,
             };
             serve_until(&sock_bg, backend, access, LIMITS, shutdown_bg).unwrap();

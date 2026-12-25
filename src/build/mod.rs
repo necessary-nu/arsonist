@@ -11,6 +11,7 @@ pub mod lock;
 pub mod model;
 pub mod parse;
 pub mod schema;
+pub mod step;
 pub mod store;
 #[cfg(test)]
 mod tests;

@@ -419,6 +419,7 @@ fn guest_config(
         },
         unit: None,
         power_off: false,
+        step_capture: None,
     })
 }
 

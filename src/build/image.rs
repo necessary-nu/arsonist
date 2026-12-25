@@ -10,6 +10,7 @@ use std::io::{self, BufWriter, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -18,18 +19,21 @@ use serde::{Deserialize, Serialize};
 
 use super::args::{
     BuildContext, ResolvedCommand, ResolvedFetchSource, ResolvedImage, ResolvedImageBase,
-    ResolvedImageHealthcheck, ResolvedPart, ResolvedPartKind, expand_image_env,
+    ResolvedImageHealthcheck, ResolvedOn, ResolvedPart, ResolvedPartKind, expand_image_env,
 };
 use super::fetch::{
     FetchOptions, LiveLockLookup, RetryPolicy, build_fetch_tree_from_locked, extract_image_layers,
 };
-use super::files::build_root_files_part;
+use super::files::{build_root_files_part, collect_step_source};
 use super::key::{DagNode, default_jobs, execute_dag};
 use super::layer::{
     BUILD_EPOCH, PartPaths, PathManifest, check_conflicts, format_conflicts, write_layer_compressed,
 };
 use super::lock::{LockFile, UpdateMode, lock_path_for, sync_lock, utc_now};
 use super::model::{BuildPlatform, Compression, Recipe};
+use super::step::{
+    StepKind, StepRunner, WithPart, build_step_spec, check_step_platforms, execute_step,
+};
 use super::store::{
     LocalStore, OCI_LAYER_GZIP_MEDIA_TYPE, OCI_LAYER_ZSTD_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
     PartAction, PartRecord, ReuseSource, default_local_store_dir, ensure_local_layer,
@@ -1046,12 +1050,23 @@ pub struct BuildOutcome {
     pub loaded: Vec<Version>,
 }
 
-/// Execute a full recipe build for `@files` and `@fetch` parts and assemble,
-/// write, load, or push the requested images.
+/// Execute a full recipe build and assemble, write, load, or push the
+/// requested images.
 pub fn run_build(
     req: &BuildRequest,
     config: Option<&Config>,
     creds: Credentials,
+) -> Result<BuildOutcome> {
+    run_build_with_runner(req, config, creds, None)
+}
+
+/// Execute a full recipe build using an explicit [`StepRunner`] for `@run` and
+/// `@system` steps.
+pub fn run_build_with_runner(
+    req: &BuildRequest,
+    config: Option<&Config>,
+    creds: Credentials,
+    runner: Option<&dyn StepRunner>,
 ) -> Result<BuildOutcome> {
     let report = super::validate::load_recipe(&req.recipe_path).map_err(|diags| {
         let msg = diags
@@ -1231,6 +1246,33 @@ pub fn run_build(
     }
 
     if !to_make.is_empty() {
+        let step_parts_to_make: Vec<ResolvedPart> = to_make
+            .iter()
+            .filter_map(|n| {
+                let (rp, _) = planned_map[&n.id];
+                matches!(
+                    rp.kind,
+                    ResolvedPartKind::Run { .. } | ResolvedPartKind::System { run: Some(_), .. }
+                )
+                .then(|| rp.clone())
+            })
+            .collect();
+        if !step_parts_to_make.is_empty() {
+            let Some(step_runner) = runner else {
+                let names: Vec<&str> = step_parts_to_make.iter().map(|p| p.name.as_str()).collect();
+                bail!(
+                    "parts needing a step cannot run without a VM or `--in-place`: {}",
+                    names.join(", ")
+                );
+            };
+            check_step_platforms(
+                &step_parts_to_make,
+                host_plat,
+                &step_runner.runnable_platforms(),
+            )?;
+        }
+
+        let shared_records = Mutex::new(records.clone());
         let outcome = execute_dag(&to_make, jobs, |id| {
             let (rp, pp) = planned_map[id];
             let compression = part_compression
@@ -1300,11 +1342,56 @@ pub fn run_build(
                         )?
                     }
                 },
-                ResolvedPartKind::Run { .. } | ResolvedPartKind::System { .. } => {
-                    bail!(
-                        "part `{}` requires step execution, which is not enabled in this build",
-                        rp.name
-                    );
+                ResolvedPartKind::System {
+                    run: None,
+                    files: Some(files),
+                    ..
+                } => build_root_files_part(&rp.root, files)?,
+                ResolvedPartKind::Run { step, run, .. } => {
+                    let step_runner = runner.context("step runner missing")?;
+                    let rec_snap = shared_records.lock().unwrap().clone();
+                    run_part_step(
+                        rp,
+                        step,
+                        StepKind::Run,
+                        run,
+                        None,
+                        &needed_parts,
+                        &rec_snap,
+                        &sync.lock,
+                        &local,
+                        store_repo.as_ref(),
+                        &creds,
+                        host_plat,
+                        step_runner,
+                    )?
+                }
+                ResolvedPartKind::System { step, run, files } => {
+                    let step_runner = runner.context("step runner missing")?;
+                    let sys_files = files
+                        .as_deref()
+                        .map(|f| build_root_files_part(&rp.root, f))
+                        .transpose()?;
+                    let cmd = run
+                        .as_ref()
+                        .cloned()
+                        .unwrap_or_else(|| ResolvedCommand::Script("true".into()));
+                    let rec_snap = shared_records.lock().unwrap().clone();
+                    run_part_step(
+                        rp,
+                        step,
+                        StepKind::System,
+                        &cmd,
+                        sys_files,
+                        &needed_parts,
+                        &rec_snap,
+                        &sync.lock,
+                        &local,
+                        store_repo.as_ref(),
+                        &creds,
+                        host_plat,
+                        step_runner,
+                    )?
                 }
             };
             let mut layer_bytes = Vec::new();
@@ -1318,6 +1405,10 @@ pub fn run_build(
                 compression,
             );
             local.put_record(&record, &layer_bytes)?;
+            shared_records.lock().unwrap().insert(
+                (rp.name.clone(), rp.platform),
+                (record.clone(), ReuseSource::Local),
+            );
             Ok(record)
         })?;
 
@@ -1384,9 +1475,17 @@ pub fn run_build(
                     &creds,
                     need_local_blobs,
                 )?,
-                ResolvedImageBase::Part(part_name) => {
-                    bail!("base part `{part_name}` requires step execution");
-                }
+                ResolvedImageBase::Part(part_name) => resolve_system_chain(
+                    part_name,
+                    img.platform,
+                    &needed_parts,
+                    &records,
+                    &sync.lock,
+                    &local,
+                    store_repo.as_ref(),
+                    &creds,
+                    need_local_blobs,
+                )?,
             };
             let PulledBase {
                 config: base_config,
@@ -1617,6 +1716,185 @@ fn resolve_locked_image_ref(raw: &str, lock: &LockFile) -> Result<Reference> {
         tag: None,
         digest: Some(locked.digest.clone()),
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_system_chain(
+    part_name: &str,
+    platform: BuildPlatform,
+    needed_parts: &HashMap<(String, BuildPlatform), ResolvedPart>,
+    records: &HashMap<(String, BuildPlatform), (PartRecord, ReuseSource)>,
+    lock: &LockFile,
+    local: &LocalStore,
+    store_repo: Option<&Reference>,
+    creds: &Credentials,
+    need_local_blobs: bool,
+) -> Result<PulledBase> {
+    let mut chain = Vec::new();
+    let mut current = part_name.to_owned();
+    let base_img_ref = loop {
+        let rp = needed_parts
+            .get(&(current.clone(), platform))
+            .with_context(|| format!("unknown base part `{current}` ({platform})"))?;
+        chain.push(current.clone());
+        match &rp.kind {
+            ResolvedPartKind::System { step, .. } => match &step.on {
+                ResolvedOn::Part(next) => current = next.clone(),
+                ResolvedOn::Image(img) => break img.clone(),
+            },
+            _ => bail!("base part `{current}` is not a `@system` part"),
+        }
+    };
+    chain.reverse();
+
+    let mut base = pull_base_image(
+        &base_img_ref,
+        platform,
+        lock,
+        local,
+        creds,
+        need_local_blobs,
+    )?;
+    let mut combined: BTreeMap<String, super::layer::PathEntry> = base
+        .manifest
+        .entries
+        .into_iter()
+        .map(|e| (e.path.clone(), e))
+        .collect();
+
+    for sys_name in chain {
+        let (rec, source) = records
+            .get(&(sys_name.clone(), platform))
+            .with_context(|| {
+                format!("missing record for `@system` part `{sys_name}` ({platform})")
+            })?;
+        for entry in &rec.manifest.entries {
+            combined.insert(entry.path.clone(), entry.clone());
+        }
+        let blob_path = match source {
+            ReuseSource::Local => local.blob_path(&rec.layer_digest)?,
+            ReuseSource::Store => {
+                if need_local_blobs {
+                    let repo = store_repo.context("remote reused part without store repository")?;
+                    let mut c = Client::new(creds.clone(), build_platform_to_registry(platform));
+                    ensure_local_layer(local, &mut c, repo, rec)?
+                } else {
+                    local.blob_path(&rec.layer_digest)?
+                }
+            }
+        };
+        if need_local_blobs {
+            base.local_paths.push(blob_path.clone());
+        }
+        base.layers.push(ImageLayerInput {
+            digest: rec.layer_digest.clone(),
+            diff_id: rec.diff_id.clone(),
+            size: rec.layer_size,
+            media_type: rec.layer_media_type.clone(),
+            blob: BlobSource::File(blob_path),
+            mount_from: store_repo.map(|r| r.repository.clone()),
+            added_part: None,
+        });
+    }
+    base.manifest = PathManifest {
+        entries: combined.into_values().collect(),
+    };
+    Ok(base)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_part_step(
+    rp: &ResolvedPart,
+    step: &super::args::ResolvedStep,
+    kind: StepKind,
+    cmd: &ResolvedCommand,
+    system_files: Option<super::layer::Tree>,
+    needed_parts: &HashMap<(String, BuildPlatform), ResolvedPart>,
+    records: &HashMap<(String, BuildPlatform), (PartRecord, ReuseSource)>,
+    lock: &LockFile,
+    local: &LocalStore,
+    store_repo: Option<&Reference>,
+    creds: &Credentials,
+    host_plat: BuildPlatform,
+    runner: &dyn StepRunner,
+) -> Result<super::layer::Tree> {
+    let base = match &step.on {
+        ResolvedOn::Image(img_ref) => {
+            pull_base_image(img_ref, rp.platform, lock, local, creds, true)?
+        }
+        ResolvedOn::Part(part_name) => resolve_system_chain(
+            part_name,
+            rp.platform,
+            needed_parts,
+            records,
+            lock,
+            local,
+            store_repo,
+            creds,
+            true,
+        )?,
+    };
+    let base_env: Vec<(String, String)> = base
+        .config
+        .as_ref()
+        .and_then(|c| c.config.env.as_deref())
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|e| e.split_once('='))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    let mut with_parts = Vec::with_capacity(step.with.len());
+    for wname in &step.with {
+        let (rec, source) = records
+            .get(&(wname.clone(), rp.platform))
+            .with_context(|| {
+                format!("missing record for `with` part `{wname}` ({})", rp.platform)
+            })?;
+        let blob_path = match source {
+            ReuseSource::Local => local.blob_path(&rec.layer_digest)?,
+            ReuseSource::Store => {
+                let repo = store_repo.context("remote reused part without store repository")?;
+                let mut c = Client::new(creds.clone(), build_platform_to_registry(rp.platform));
+                ensure_local_layer(local, &mut c, repo, rec)?
+            }
+        };
+        let replaces = needed_parts
+            .get(&(wname.clone(), rp.platform))
+            .map(|p| match &p.kind {
+                ResolvedPartKind::Files { replaces, .. }
+                | ResolvedPartKind::Fetch { replaces, .. }
+                | ResolvedPartKind::Run { replaces, .. } => replaces.clone(),
+                ResolvedPartKind::System { .. } => Vec::new(),
+            })
+            .unwrap_or_default();
+        with_parts.push(WithPart {
+            name: wname.clone(),
+            replaces,
+            manifest: rec.manifest.clone(),
+            layer_blob: blob_path,
+        });
+    }
+    let source = step
+        .source
+        .as_ref()
+        .map(|s| collect_step_source(&rp.root, s))
+        .transpose()?;
+    let spec = build_step_spec(
+        rp,
+        step,
+        kind,
+        cmd,
+        host_plat,
+        &base_env,
+        None,
+        base.local_paths,
+        with_parts,
+        system_files,
+        source,
+        Vec::new(),
+        false,
+    )?;
+    execute_step(&spec, &base.manifest, runner)
 }
 
 #[derive(Default)]
