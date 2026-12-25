@@ -1,0 +1,91 @@
+// A CI builder's image: a system with packages from apt, and tools that change
+// often. Updating a tool makes one small layer and leaves the rest as it is.
+args {
+    llvm 23
+    node 24.24.0
+}
+
+parts {
+    /// Installs into the system itself, so what it is built on matters.
+    ubuntu @system{
+        on @image"buildkite/agent:3-ubuntu-24.04"
+        args (llvm)
+        env {DEBIAN_FRONTEND noninteractive}
+        network @egress
+        run <<SH,sh
+        apt-get update
+        apt-get install -y build-essential git-lfs "clang-$llvm" "lld-$llvm"
+        rm -rf /var/lib/apt/lists/*
+        SH
+    }
+
+    /// Download and unpack. These go into the image in any order.
+    hfst @fetch{
+        from @github{
+            repo divvun/hfst-rs
+            release dev-latest
+            asset hfst_x86-64-unknown-linux-musl_*.tgz
+        }
+        files {
+            /opt/divvun/bin/hfst */hfst
+            /usr/local/lib/pkgconfig/hfst.pc */hfst.pc
+        }
+    }
+
+    b3sum @fetch{
+        from "https://github.com/BLAKE3-team/BLAKE3/releases/download/1.8.9/b3sum_linux_x64_bin"
+        files {
+            /usr/local/bin/b3sum @file{from b3sum_linux_x64_bin, mode 0755}
+        }
+    }
+
+    node @fetch{
+        args (node)
+        from "https://nodejs.org/dist/v{node}/node-v{node}-linux-x64.tar.xz"
+        strip 1
+        files {/opt/node/ **}
+    }
+
+    /// Compiled on another image, whose C library is older than ubuntu's. Only
+    /// what it leaves in /out is kept.
+    box @run{
+        on @image"rust:1.99.1-bookworm"
+        cache {/usr/local/cargo/registry cargo-registry}
+        network @egress
+        run <<SH,sh
+        cargo install box-cli --locked --root /tmp/box \
+            --git https://github.com/bbqsrc/box \
+            --rev bfdb748010e313595d03d013b4db057788538d73
+        install -D /tmp/box/bin/box /out/usr/local/bin/box
+        SH
+    }
+
+    /// Files of this folder, and links and folders written here.
+    setup @files{
+        files {
+            /entrypoint.sh @file{from ci/entrypoint.sh, mode 0755}
+            /usr/local/bin/clang-cl @link"/usr/lib/llvm-23/bin/clang-cl"
+            /var/cache/buildkite @dir{}
+        }
+    }
+}
+
+images {
+    linux {
+        name ghcr.io/example/ci:ubuntu-latest
+        platforms (linux/amd64)
+        base ubuntu
+        add (setup node box b3sum hfst)
+        env {
+            CARGO_TERM_COLOR always
+            PATH "/opt/node/bin:{PATH}"
+        }
+        entrypoint (/entrypoint.sh)
+        check <<SH,sh
+        node --version
+        box --version
+        b3sum --version
+        /opt/divvun/bin/hfst --version
+        SH
+    }
+}

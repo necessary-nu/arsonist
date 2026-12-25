@@ -1,0 +1,86 @@
+// arsonist's own guest kernel, as kernel/Dockerfile builds it: one image for
+// two processors, compiled on the builder's own processor for both, holding
+// the kernel and its configuration and nothing else.
+root ../../../kernel
+
+args {
+    kernel_tag microvm-kernel-6.18.25-57.115.amzn2023
+    firecracker v1.17.0
+}
+
+parts {
+    tools @system{
+        on @image"ubuntu:24.04"
+        runs_on @builder
+        args (BUILDARCH TARGETARCH)
+        env {DEBIAN_FRONTEND noninteractive}
+        network @egress
+        run <<SH,sh
+        cross=
+        if [ "$BUILDARCH" != "$TARGETARCH" ]; then
+            case "$TARGETARCH" in
+            amd64) cross="gcc-x86-64-linux-gnu binutils-x86-64-linux-gnu" ;;
+            arm64) cross="gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu" ;;
+            esac
+        fi
+        apt-get update
+        apt-get install -y --no-install-recommends bc bison build-essential \
+            ca-certificates curl dwarves flex libelf-dev libssl-dev python3 xz-utils $cross
+        SH
+    }
+
+    linux-source @fetch{
+        args (kernel_tag)
+        from "https://github.com/amazonlinux/linux/archive/refs/tags/{kernel_tag}.tar.gz"
+        strip 1
+        files {/linux/ **}
+    }
+
+    base-config @fetch{
+        args (firecracker)
+        from @per-platform{
+            linux/amd64 "https://raw.githubusercontent.com/firecracker-microvm/firecracker/{firecracker}/resources/guest_configs/microvm-kernel-ci-x86_64-6.18.config"
+            linux/arm64 "https://raw.githubusercontent.com/firecracker-microvm/firecracker/{firecracker}/resources/guest_configs/microvm-kernel-ci-aarch64-6.18.config"
+        }
+        files {/linux/base.config *.config}
+    }
+
+    kernel @run{
+        on tools
+        runs_on @builder
+        with (linux-source base-config)
+        source (arsonist.config arsonist-x86_64.config arsonist-arm64.config)
+        args (BUILDARCH TARGETARCH)
+        workdir /linux
+        vcpus 16
+        memory 16G
+        scratch 32G
+        run <<SH,sh
+        case "$TARGETARCH" in
+        amd64) export ARCH=x86_64 cross=x86_64-linux-gnu- fragment=arsonist-x86_64.config
+               target=vmlinux artifact=vmlinux ;;
+        arm64) export ARCH=arm64 cross=aarch64-linux-gnu- fragment=arsonist-arm64.config
+               target=Image artifact=arch/arm64/boot/Image ;;
+        esac
+        if [ "$BUILDARCH" != "$TARGETARCH" ]; then export CROSS_COMPILE="$cross"; fi
+        scripts/kconfig/merge_config.sh -m base.config /src/arsonist.config "/src/$fragment"
+        make olddefconfig
+        grep -hE '^(CONFIG_|# CONFIG_.* is not set$)' /src/arsonist.config "/src/$fragment" |
+            while IFS= read -r wanted; do
+                grep -qxF "$wanted" .config || { echo "not in the final .config: $wanted" >&2; exit 1; }
+            done
+        make -j"$(nproc)" "$target"
+        install -D -m 0644 "$artifact" "/out/$target"
+        install -m 0644 .config /out/config
+        SH
+    }
+}
+
+images {
+    kernel {
+        name ghcr.io/necessary-nu/arsonist-kernel:latest
+        platforms (linux/amd64 linux/arm64)
+        base @none
+        add (kernel)
+    }
+}

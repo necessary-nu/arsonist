@@ -100,6 +100,35 @@ children (
                     }
                 )
             }
+
+            {
+                id images.layer-reuse
+                title "Keep a pulled image's layers and download only the new ones"
+                kind @perf
+                log (
+                    {
+                        at 2026-12-25T11:55:33.400280717Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Every pull downloads all of an image's layers into a staging folder and deletes them after converting (src/images.rs, download_layers). On 2026-12-24 divvun-cihost-2 did that eight times for one CI image, 42 GiB in 53 minutes, while most of the changes were a few tools of 6 to 14 MB each. Keeping blobs by digest until no installed image has them saves the downloads and helps images Docker built too. The disk is still converted whole. It needs a rule in docs/spec/images.md first, on what is kept and for how long."
+                    }
+                )
+            }
+
+            {
+                id images.changed-layers-disk
+                title "Put an image's changed layers on a small disk of their own instead of converting it whole"
+                kind @perf
+                deps (images.layer-reuse build.images)
+                log (
+                    {
+                        at 2026-12-25T11:55:33.650231167Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "The idea Brendan liked on 2026-12-25: a second, small read-only disk with the layers that changed, laid over the image's old disk by the guest's overlay, with marks for the files only the old version had. Layers with the annotation nu.necessary.arsonist.order=any can go there wherever they are in the list; for others the difference between the two merged trees does. mkfs.erofs --aufs writes the marks, and the guest kernel has what it needs. It changes the boot protocol and needs a decision and rules first, among them when the two disks become one again."
+                    }
+                )
+            }
         )
     }
 
@@ -6553,6 +6582,174 @@ children (
                 id build.spec
                 title "Decide, specify and design arsonist build, with the Styx schemas of its files"
                 kind @docs
+                log (
+                    {
+                        at 2026-12-25T11:47:42.582132646Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
+            }
+
+            {
+                id build.recipe
+                title "Read and check recipes, with args, includes and the schemas"
+                implements {
+                    main (
+                        [spec:ars:def:build.recipe]
+                        [spec:ars:syn:build.recipe.syntax]
+                        [spec:ars:req:build.recipe.validate]
+                        [spec:ars:req:build.recipe.schema]
+                        [spec:ars:sem:build.recipe.include]
+                        [spec:ars:req:build.args]
+                        [spec:ars:syn:build.placeholders]
+                        [spec:ars:sem:build.per-platform]
+                    )
+                }
+                deps (build.spec)
+                log (
+                    {
+                        at 2026-12-25T11:55:33.875421302Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "The Styx library cicada uses is necessary-nu/styx at cd8a20d. Its validator does not follow @flatten in objects, does not check a string's pattern (a TODO in facet-styx's schema_validate.rs), and takes a tagged value for a plain string. arsonist's parser has to catch what those miss: modes, sizes, durations, platforms' names, relative destinations and tags such as @exec\"x\". Fixing them in the library would help cicada's editor as well, and let the schema share its fields."
+                    }
+                )
+            }
+
+            {
+                id build.layers
+                title "Write the same layer for the same files on any machine, and refuse parts that overlap"
+                implements {
+                    main ([spec:ars:req:build.layer] [spec:ars:req:build.image.conflicts])
+                }
+                deps (build.spec)
+            }
+
+            {
+                id build.push
+                title "Upload layers, manifests and names to a registry"
+                implements {
+                    main ([spec:ars:req:build.push])
+                }
+                deps (build.spec)
+            }
+
+            {
+                id build.files
+                title "Make parts from the recipe's own files"
+                implements {
+                    main ([spec:ars:req:build.files] [spec:ars:req:build.files.attributes] [spec:ars:req:build.source])
+                }
+                deps (build.recipe build.layers)
+            }
+
+            {
+                id build.fetch
+                title "Make parts from downloads, releases, commits and images, pinned by a lock file"
+                implements {
+                    main (
+                        [spec:ars:req:build.fetch]
+                        [spec:ars:req:build.fetch.integrity]
+                        [spec:ars:req:build.lock]
+                        [spec:ars:req:build.lock.update]
+                    )
+                }
+                deps (build.files)
+            }
+
+            {
+                id build.reuse
+                title "Make each part once for every machine, and say why one is made again"
+                implements {
+                    main (
+                        [spec:ars:def:build.key]
+                        [spec:ars:req:build.reuse]
+                        [spec:ars:req:build.store]
+                        [spec:ars:req:build.explain]
+                        [spec:ars:req:build.parallel]
+                    )
+                }
+                deps (build.fetch build.push)
+            }
+
+            {
+                id build.images
+                title "Put images together from parts, and push, load or write them"
+                implements {
+                    main (
+                        [spec:ars:req:build.image.order]
+                        [spec:ars:req:build.image.config]
+                        [spec:ars:req:build.image.docker]
+                        [spec:ars:req:build.load]
+                        [spec:ars:req:build.write]
+                        [spec:ars:syn:build.command]
+                    )
+                }
+                deps (build.reuse)
+            }
+
+            {
+                id build.steps
+                title "Run a part's program in a virtual machine and take what it changed"
+                implements {
+                    main (
+                        [spec:ars:def:build.step]
+                        [spec:ars:req:build.run]
+                        [spec:ars:req:build.system]
+                        [spec:ars:req:build.step.with]
+                        [spec:ars:req:build.step.environment]
+                        [spec:ars:req:build.step.isolation]
+                        [spec:ars:req:build.step.platform]
+                        [spec:ars:req:build.step.network]
+                        [spec:ars:req:build.step.failure]
+                    )
+                }
+                deps (build.images)
+            }
+
+            {
+                id build.step-inputs
+                title "Give steps caches, secrets and an SSH agent"
+                implements {
+                    main ([spec:ars:req:build.step.secrets] [spec:ars:req:build.step.cache])
+                }
+                deps (build.steps)
+            }
+
+            {
+                id build.in-place
+                title "Run steps in place in a CI job's own machine"
+                implements {
+                    main ([spec:ars:req:build.step.in-place])
+                }
+                deps (build.steps)
+            }
+
+            {
+                id build.check
+                title "Try a finished image before anything leaves the machine"
+                implements {
+                    main ([spec:ars:req:build.image.check])
+                }
+                deps (build.steps)
+            }
+
+            {
+                id build.import
+                title "Convert Dockerfiles, and prove the images equal to Docker's"
+                implements {
+                    main ([spec:ars:req:build.import] [spec:ars:req:build.import.equivalent])
+                }
+                deps (build.step-inputs)
+            }
+
+            {
+                id build.docker-acceptance
+                title "Try built images with both of Docker's image stores and a real registry"
+                kind @test
+                deps (build.images)
             }
         )
     }

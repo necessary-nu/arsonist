@@ -1,8 +1,11 @@
 schema_version 8
 
-last_sync_at 2026-12-25T02:21:17.505414484Z
+last_sync_at 2026-12-25T11:55:41.711359518Z
 
 rule_versions (
+    {id ars:def:build.key, version 0}
+    {id ars:def:build.recipe, version 0}
+    {id ars:def:build.step, version 0}
     {id ars:def:garage.setup, version 0}
     {id ars:def:host.config.slot-identity, version 0}
     {id ars:def:host.config.ssh-agent, version 0}
@@ -53,6 +56,42 @@ rule_versions (
     {id ars:req:arrowslit.sandbox.daemon, version 0}
     {id ars:req:arrowslit.sandbox.io, version 0}
     {id ars:req:arrowslit.snapshot, version 0}
+    {id ars:req:build.args, version 0}
+    {id ars:req:build.explain, version 0}
+    {id ars:req:build.fetch, version 0}
+    {id ars:req:build.fetch.integrity, version 0}
+    {id ars:req:build.files, version 0}
+    {id ars:req:build.files.attributes, version 0}
+    {id ars:req:build.image.check, version 0}
+    {id ars:req:build.image.config, version 0}
+    {id ars:req:build.image.conflicts, version 0}
+    {id ars:req:build.image.docker, version 0}
+    {id ars:req:build.image.order, version 0}
+    {id ars:req:build.import, version 0}
+    {id ars:req:build.import.equivalent, version 0}
+    {id ars:req:build.layer, version 0}
+    {id ars:req:build.load, version 0}
+    {id ars:req:build.lock, version 0}
+    {id ars:req:build.lock.update, version 0}
+    {id ars:req:build.parallel, version 0}
+    {id ars:req:build.push, version 0}
+    {id ars:req:build.recipe.schema, version 0}
+    {id ars:req:build.recipe.validate, version 0}
+    {id ars:req:build.reuse, version 0}
+    {id ars:req:build.run, version 0}
+    {id ars:req:build.source, version 0}
+    {id ars:req:build.step.cache, version 0}
+    {id ars:req:build.step.environment, version 0}
+    {id ars:req:build.step.failure, version 0}
+    {id ars:req:build.step.in-place, version 0}
+    {id ars:req:build.step.isolation, version 0}
+    {id ars:req:build.step.network, version 0}
+    {id ars:req:build.step.platform, version 0}
+    {id ars:req:build.step.secrets, version 0}
+    {id ars:req:build.step.with, version 0}
+    {id ars:req:build.store, version 0}
+    {id ars:req:build.system, version 0}
+    {id ars:req:build.write, version 0}
     {id ars:req:crabapple.boundary, version 0}
     {id ars:req:crabapple.confinement.identity, version 0}
     {id ars:req:crabapple.confinement.resources, version 0}
@@ -251,6 +290,8 @@ rule_versions (
     {id ars:req:windows-kvm.sandbox, version 0}
     {id ars:req:windows-kvm.snapshot, version 0}
     {id ars:req:windows-kvm.uvm.container, version 0}
+    {id ars:sem:build.per-platform, version 0}
+    {id ars:sem:build.recipe.include, version 0}
     {id ars:sem:host.network.host-resolvers, version 0}
     {id ars:sem:host.network.uplink, version 0}
     {id ars:sem:host.operations.image-timer, version 0}
@@ -269,6 +310,9 @@ rule_versions (
     {id ars:sem:runtime.slots.retry, version 0}
     {id ars:sem:security.agent.listener-lifetime, version 0}
     {id ars:sem:security.transit.approle-lease, version 0}
+    {id ars:syn:build.command, version 0}
+    {id ars:syn:build.placeholders, version 0}
+    {id ars:syn:build.recipe.syntax, version 0}
     {id ars:syn:garage.setup.file, version 0}
     {id ars:syn:host.config.guest-path, version 0}
     {id ars:syn:host.config.pool-table, version 3}
@@ -317,7 +361,20 @@ derived_priorities (
     {id arrowslit.warm-layer-leak, priority 2, derived_at 2026-12-12T12:28:40.7039611Z}
     {id arrowslit.win32-ffi, priority 7, derived_at 2026-12-08T15:28:10.815436289Z}
     {id arrowslit.windows-paths, priority 0, derived_at 2026-12-10T13:25:31.998458706Z}
+    {id build.check, priority 7, derived_at 2026-12-25T11:55:41.711359518Z}
+    {id build.docker-acceptance, priority 6, derived_at 2026-12-25T11:55:41.711359518Z}
+    {id build.fetch, priority 3, derived_at 2026-12-25T11:55:41.711359518Z}
+    {id build.files, priority 2, derived_at 2026-12-25T11:55:41.711359518Z}
+    {id build.images, priority 5, derived_at 2026-12-25T11:55:41.711359518Z}
+    {id build.import, priority 8, derived_at 2026-12-25T11:55:41.711359518Z}
+    {id build.in-place, priority 7, derived_at 2026-12-25T11:55:41.711359518Z}
+    {id build.layers, priority 1, derived_at 2026-12-25T11:55:41.711359518Z}
+    {id build.push, priority 1, derived_at 2026-12-25T11:55:41.711359518Z}
+    {id build.recipe, priority 1, derived_at 2026-12-25T11:55:41.711359518Z}
+    {id build.reuse, priority 4, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.spec, priority 0, derived_at 2026-12-25T11:46:55.86256934Z}
+    {id build.step-inputs, priority 7, derived_at 2026-12-25T11:55:41.711359518Z}
+    {id build.steps, priority 6, derived_at 2026-12-25T11:55:41.711359518Z}
     {id ci.macos-client-closed, priority 0, derived_at 2026-12-17T07:56:33.715493998Z}
     {id ci.macos-linux-builds, priority 0, derived_at 2026-12-19T01:15:30.04527335Z}
     {id ci.macos-tests, priority 0, derived_at 2026-12-17T07:56:33.715493998Z}
@@ -376,6 +433,8 @@ derived_priorities (
     {id host.tap-source-check, priority 0, derived_at 2026-12-10T08:01:07.567393634Z}
     {id host.uid-accounts, priority 0, derived_at 2026-12-10T08:55:13.258655659Z}
     {id host.uid-accounts-library, priority 0, derived_at 2026-12-10T15:18:22.550043609Z}
+    {id images.changed-layers-disk, priority 6, derived_at 2026-12-25T11:55:41.711359518Z}
+    {id images.layer-reuse, priority 0, derived_at 2026-12-25T11:55:41.711359518Z}
     {id images.layers, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
     {id images.local, priority 10, derived_at 2026-12-09T14:13:11.623158726Z}
     {id images.reference-record, priority 0, derived_at 2026-12-10T08:55:13.258655659Z}
@@ -643,6 +702,7 @@ assertions (
     {id windows-kvm.strip-extra-services, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:33:02.279023616Z}
     {id windows-kvm.trim-q35-devices, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:26:26.368598042Z}
     {id windows-kvm.uvm-builder-fixes, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:21:36.13452374Z}
+    {id build.spec, kind @doing, author "brendan@necessary.nu", at 2026-12-25T11:47:42.582132646Z}
 )
 
 impl_evidence (

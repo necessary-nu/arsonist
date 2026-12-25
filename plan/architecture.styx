@@ -1,5 +1,24 @@
 elements (
     {
+        id [arch:ars:build]
+        name "Image builds from recipes"
+        kind @subsystem
+        lifecycle @provisional
+        exposes (src/build/)
+        owns (
+            [spec:ars:def:build.recipe]
+            [spec:ars:req:build.recipe.schema]
+            [spec:ars:def:build.step]
+            [spec:ars:def:build.key]
+            [spec:ars:req:build.layer]
+            [spec:ars:req:build.reuse]
+            [spec:ars:req:build.lock]
+            [spec:ars:req:build.image.docker]
+        )
+        depends_on ([arch:ars:images] [arch:ars:guest-init])
+        decisions ([dec:ars:image-builds])
+    }
+    {
         id [arch:ars:images]
         name "Image distribution and publication"
         kind @subsystem

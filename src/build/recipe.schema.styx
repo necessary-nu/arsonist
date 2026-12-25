@@ -1,0 +1,410 @@
+// What an image recipe may hold, as a Styx schema
+// ([spec:ars:req:build.recipe.schema]). The parser decides what is accepted;
+// this says the same to an editor, with a line about each field to show there.
+
+meta {
+  id https://github.com/necessary-nu/arsonist/schemas/recipe
+  version 2026-12-25
+  description "An arsonist image recipe"
+}
+
+schema {
+  @ @object{
+    /// The folder that files come from, seen from this file. Normally this
+    /// file's own folder.
+    root @default(. @string)
+    /// Other files whose args and parts this one uses too, seen from this file.
+    include @optional(@seq(@string))
+    /// Values the command line can change, each with its default. A part sees
+    /// only the ones it lists.
+    args @optional(@map(@ArgName @ArgDefault))
+    /// The repository finished parts are kept in, for other machines to use.
+    /// Normally that of the first image's first name.
+    store @optional(@Reference)
+    /// The pieces images are made of, by name.
+    parts @optional(@map(@PartName @Part))
+    /// The images to build, by name. Only an included file has none.
+    images @optional(@map(@ImageName @Image))
+  }
+
+  ArgDefault @union(
+    @string
+    @enum{
+      /// Has no default: a build that needs it fails without it.
+      required @unit
+    }
+  )
+
+  // Fields that several kinds share are written out in each: Styx's own
+  // validator does not follow @flatten.
+
+  // Each part ends as one tree of files. The first three go into an image in
+  // any order. The last changes the system it runs on, so what is under it
+  // counts.
+  Part @enum{
+    /// Files from the recipe's own folder, or written here.
+    files @FilesPart
+    /// Files from somewhere else: a download, a release, a commit, an image.
+    fetch @FetchPart
+    /// Runs a program and keeps only what it leaves in /out.
+    run @RunPart
+    /// Runs a program and keeps everything it changes in the system.
+    system @SystemPart
+  }
+
+  FilesPart @object{
+    /// What goes where. Files come from the recipe's `root`.
+    files @Files
+    /// The args it uses, in its `{placeholders}`.
+    args @optional(@seq(@AnyArgName))
+    /// The paths of the image under it that this part's files may replace.
+    replaces @optional(@seq(@AbsolutePath))
+    /// The platforms it is for. Images for any other leave it out.
+    platforms @optional(@seq(@Platform))
+  }
+
+  FetchPart @object{
+    /// Where it comes from: an address, @github, @git or @image.
+    from @FetchSource
+    /// Which files of it go where. An archive is unpacked first.
+    files @Files
+    /// Whether an archive is unpacked. `false` keeps it as the one file it is.
+    unpack @default(true @bool)
+    /// How many leading folders to drop from every path in the archive.
+    strip @default(0 @int{min 0, max 32})
+    /// What the download has to be, where that is known beforehand. The lock
+    /// file records it in any case.
+    sha256 @optional(@PerPlatformSha256)
+    /// The secret to sign in with, for a private download. Only the host it is
+    /// downloaded from gets it.
+    token @optional(@SecretName)
+    /// The args it uses, in its `{placeholders}`.
+    args @optional(@seq(@AnyArgName))
+    /// The paths of the image under it that this part's files may replace.
+    replaces @optional(@seq(@AbsolutePath))
+    /// The platforms it is for. Images for any other leave it out.
+    platforms @optional(@seq(@Platform))
+  }
+
+  FetchSource @union(
+    @string
+    @enum{
+      /// A file attached to a GitHub release.
+      github @object{
+        /// The repository, as owner/name.
+        repo @string{pattern "[^/\\s]+/[^/\\s]+"}
+        /// The release's tag, or `latest`.
+        release @string
+        /// The file's name. Takes `*`; exactly one file has to match.
+        asset @PerPlatformString
+      }
+      /// The files of a git commit.
+      git @object{
+        /// The repository's address.
+        url @string
+        /// The branch, tag or commit.
+        ref @string
+        /// Whether its submodules are fetched too.
+        submodules @default(false @bool)
+      }
+      /// Another image's files.
+      image @Reference
+      /// A different one for each platform.
+      per-platform @map(@Platform @FetchSource)
+    }
+  )
+
+  RunPart @object{
+    /// The paths of the image under it that this part's files may replace.
+    replaces @optional(@seq(@AbsolutePath))
+    /// The system it runs on: a system part, or @image.
+    on @On
+    /// What it runs: a script, or @exec(program arguments…) without a shell.
+    run @Command
+    /// What reads the script. Normally `/bin/sh -eu`, which stops at the first
+    /// command that fails.
+    shell @optional(@seq(@string))
+    /// The args it uses, as environment variables and in `{placeholders}`.
+    args @optional(@seq(@AnyArgName))
+    /// Environment variables for it. The image does not get them.
+    env @optional(@map(@string @string))
+    /// Parts whose files it can see while it runs. They are not kept.
+    with @optional(@seq(@PartName))
+    /// Files of the recipe's `root` it can use, in /src. They are not kept, and
+    /// only a change to one of them runs it again.
+    source @optional(@SourceFiles)
+    /// Folders kept from one build to the next, each with its cache's name.
+    cache @optional(@map(@AbsolutePath @CacheName))
+    /// Secrets it can read, each as the file /run/secrets/<name>.
+    secrets @optional(@seq(@Secret))
+    /// Whether it can sign with the builder's SSH agent.
+    ssh @default(false @bool)
+    /// What it can reach: nothing, unless this says otherwise.
+    network @optional(@Network)
+    /// Who it runs as. Normally root.
+    user @optional(@string)
+    /// The folder it runs in. Normally /src with `source`, and / without.
+    workdir @optional(@AbsolutePath)
+    /// Which processor it runs on: the image's, or the builder's own, for a
+    /// program that compiles for the other one.
+    runs_on @optional(@enum{
+      /// The image's platform. This is the normal one.
+      target @unit
+      /// The builder's platform.
+      builder @unit
+    })
+    /// How many processors it gets.
+    vcpus @optional(@int{min 1, max 256})
+    /// How much memory it gets, such as 4G.
+    memory @optional(@Size)
+    /// How much disk it gets, such as 32G.
+    scratch @optional(@Size)
+    /// The longest it may take, in seconds.
+    timeout @optional(@int{min 1})
+    /// The platforms it is for. Images for any other leave it out.
+    platforms @optional(@seq(@Platform))
+  }
+
+  SystemPart @object{
+    /// Files put into the system before the program runs, and kept.
+    files @optional(@Files)
+    /// The system it runs on: a system part, or @image.
+    on @On
+    /// What it runs: a script, or @exec(program arguments…) without a shell.
+    /// A system part may do without, to add files alone.
+    run @optional(@Command)
+    /// What reads the script. Normally `/bin/sh -eu`, which stops at the first
+    /// command that fails.
+    shell @optional(@seq(@string))
+    /// The args it uses, as environment variables and in `{placeholders}`.
+    args @optional(@seq(@AnyArgName))
+    /// Environment variables for it. The image does not get them.
+    env @optional(@map(@string @string))
+    /// Parts whose files it can see while it runs. They are not kept.
+    with @optional(@seq(@PartName))
+    /// Files of the recipe's `root` it can use, in /src. They are not kept, and
+    /// only a change to one of them runs it again.
+    source @optional(@SourceFiles)
+    /// Folders kept from one build to the next, each with its cache's name.
+    cache @optional(@map(@AbsolutePath @CacheName))
+    /// Secrets it can read, each as the file /run/secrets/<name>.
+    secrets @optional(@seq(@Secret))
+    /// Whether it can sign with the builder's SSH agent.
+    ssh @default(false @bool)
+    /// What it can reach: nothing, unless this says otherwise.
+    network @optional(@Network)
+    /// Who it runs as. Normally root.
+    user @optional(@string)
+    /// The folder it runs in. Normally /src with `source`, and / without.
+    workdir @optional(@AbsolutePath)
+    /// Which processor it runs on: the image's, or the builder's own, for a
+    /// program that compiles for the other one.
+    runs_on @optional(@enum{
+      /// The image's platform. This is the normal one.
+      target @unit
+      /// The builder's platform.
+      builder @unit
+    })
+    /// How many processors it gets.
+    vcpus @optional(@int{min 1, max 256})
+    /// How much memory it gets, such as 4G.
+    memory @optional(@Size)
+    /// How much disk it gets, such as 32G.
+    scratch @optional(@Size)
+    /// The longest it may take, in seconds.
+    timeout @optional(@int{min 1})
+    /// The platforms it is for. Images for any other leave it out.
+    platforms @optional(@seq(@Platform))
+  }
+
+  On @union(
+    @PartName
+    @enum{
+      /// An image from a registry, or one arsonist has as local/<name>.
+      image @Reference
+      /// A different one for each platform.
+      per-platform @map(@Platform @On)
+    }
+  )
+
+  Command @union(
+    @string
+    @enum{
+      /// A program and its arguments, run without a shell.
+      exec @seq(@string)
+    }
+  )
+
+  Network @enum{
+    /// Nothing.
+    none @unit
+    /// The internet, but neither the host nor its local network.
+    egress @unit
+    /// Only these hosts and address ranges.
+    allow @seq(@string)
+  }
+
+  SourceFiles @union(
+    @seq(@string)
+    @enum{
+      /// Files with some left out.
+      paths @object{
+        /// The files it can use. Takes `*` and `**`.
+        include @seq(@string)
+        /// The ones among them to leave out. Takes `*` and `**`.
+        exclude @optional(@seq(@string))
+      }
+    }
+  )
+
+  Secret @union(
+    @SecretName
+    @enum{
+      /// One the build goes on without.
+      optional @SecretName
+    }
+  )
+
+  // Each destination in the image, and what goes there. A destination that
+  // ends in `/` is a folder to put any number of files in.
+  Files @map(@AbsolutePath @FileSource)
+
+  FileSource @union(
+    @string
+    @seq(@string)
+    @enum{
+      /// A file or folder, with its mode and owner.
+      file @object{
+        /// The path or pattern it comes from. Takes `*` and `**`.
+        from @union(@string @seq(@string))
+        /// Its permissions, such as 0755. Normally the ones it has already.
+        mode @optional(@string{pattern "0?[0-7]{3,4}"})
+        /// Its owner's numbers, as uid or uid:gid. Normally 0:0.
+        owner @optional(@string{pattern "[0-9]+(:[0-9]+)?"})
+      }
+      /// A file written here.
+      text @object{
+        /// What is in it.
+        content @string
+        /// Its permissions. Normally 0644.
+        mode @optional(@string{pattern "0?[0-7]{3,4}"})
+        /// Its owner's numbers, as uid or uid:gid. Normally 0:0.
+        owner @optional(@string{pattern "[0-9]+(:[0-9]+)?"})
+      }
+      /// An empty folder.
+      dir @object{
+        /// Its permissions. Normally 0755.
+        mode @optional(@string{pattern "0?[0-7]{3,4}"})
+        /// Its owner's numbers, as uid or uid:gid. Normally 0:0.
+        owner @optional(@string{pattern "[0-9]+(:[0-9]+)?"})
+      }
+      /// A symbolic link to this path.
+      link @string
+    }
+  )
+
+  Image @object{
+    /// Where it is pushed: one name, or several.
+    name @optional(@union(@Reference @seq(@Reference)))
+    /// The platforms to build it for.
+    platforms @seq(@Platform)
+    /// The args it uses, in its `{placeholders}`.
+    args @optional(@seq(@AnyArgName))
+    /// What it starts from: a system part, @image, or @none for nothing.
+    base @union(
+      @PartName
+      @enum{
+        /// Nothing at all.
+        none @unit
+        /// An image from a registry, or one arsonist has as local/<name>.
+        image @Reference
+        /// A different one for each platform.
+        per-platform @map(@Platform @On)
+      }
+    )
+    /// The parts to add. Their order makes no difference to the files. Put the
+    /// ones that change most last: Docker fetches less when they do.
+    add @optional(@seq(@PartName))
+    /// Environment variables, added to the base's. `{NAME}` is an arg listed
+    /// here, or else the base's value.
+    env @optional(@map(@string @string))
+    /// Who it runs as.
+    user @optional(@string)
+    /// The folder it starts in.
+    workdir @optional(@AbsolutePath)
+    /// The program it runs. Setting it drops the base's `command`.
+    entrypoint @optional(@Argv)
+    /// The arguments it runs with, or the program if it has no `entrypoint`.
+    command @optional(@Argv)
+    /// The ports it listens on, such as 8080/tcp.
+    expose @optional(@seq(@string{pattern "[0-9]+(-[0-9]+)?(/(tcp|udp|sctp))?"}))
+    /// Folders whose files outlive a container.
+    volumes @optional(@seq(@AbsolutePath))
+    /// Labels, added to the base's.
+    labels @optional(@map(@string @string))
+    /// Notes on the image's manifest, for registries and tools.
+    annotations @optional(@map(@string @string))
+    /// How to tell whether it works while it runs. @none drops the base's.
+    healthcheck @optional(@union(@Healthcheck @enum{none @unit}))
+    /// The signal that stops it, such as SIGTERM.
+    stop_signal @optional(@string)
+    /// What reads scripts in it, for `check`, `healthcheck` and Docker.
+    shell @optional(@seq(@string))
+    /// Runs in the finished image before anything is pushed. The image is
+    /// refused when it fails.
+    check @optional(@Command)
+    /// How its layers are compressed.
+    compression @default(gzip @one-of(@string (gzip zstd)))
+  }
+
+  Argv @seq(@string)
+
+  Healthcheck @object{
+    /// What to run in the container.
+    run @Command
+    /// The time between two runs, such as 30s.
+    interval @optional(@Duration)
+    /// The longest a run may take.
+    timeout @optional(@Duration)
+    /// How long it may fail after the start before that counts.
+    start_period @optional(@Duration)
+    /// The time between two runs in the start period.
+    start_interval @optional(@Duration)
+    /// How many failures in a row mean it does not work.
+    retries @optional(@int{min 1})
+  }
+
+  PerPlatformString @union(
+    @string
+    @enum{
+      /// A different one for each platform.
+      per-platform @map(@Platform @string)
+    }
+  )
+
+  PerPlatformSha256 @union(
+    @Sha256
+    @enum{
+      /// A different one for each platform.
+      per-platform @map(@Platform @Sha256)
+    }
+  )
+
+  Platform @one-of(@string (linux/amd64 linux/arm64))
+
+  Sha256 @string{pattern "[0-9a-f]{64}"}
+  Size @string{pattern "[0-9]+[KMGT]?"}
+  Duration @string{pattern "([0-9]+(ms|s|m|h))+"}
+  AbsolutePath @string{pattern "/.*"}
+  CacheName @string{pattern "[a-z0-9][a-z0-9._-]*"}
+  SecretName @string{pattern "[A-Za-z0-9][A-Za-z0-9._-]*"}
+  ArgName @string{pattern "[A-Za-z_][A-Za-z0-9_]*"}
+  // One of the recipe's args, or one every build has: TARGETPLATFORM,
+  // TARGETARCH, BUILDPLATFORM or BUILDARCH.
+  AnyArgName @string{pattern "[A-Za-z_][A-Za-z0-9_]*"}
+
+  // An editor knows the names there are of these.
+  PartName @string{pattern "[a-z0-9][a-z0-9._-]*"}
+  ImageName @string{pattern "[a-z0-9][a-z0-9._-]*"}
+  Reference @string
+}

@@ -1,0 +1,80 @@
+// A compiled server on a small runtime image: what a multi-stage Dockerfile
+// does. The toolchain is never part of the image.
+parts {
+    toolchain @system{
+        on @image"rust:1.99.1-bookworm"
+        network @egress
+        run <<SH,sh
+        apt-get update
+        apt-get install -y --no-install-recommends capnproto clang libclang-dev
+        SH
+    }
+
+    /// One library out of another image.
+    fdb-client @fetch{
+        from @image"foundationdb/foundationdb:7.4.11"
+        files {/usr/lib/libfdb_c.so /usr/lib/libfdb_c.so}
+    }
+
+    server @run{
+        on toolchain
+        with (fdb-client)
+        source @paths{
+            include (Cargo.toml Cargo.lock .cargo/** crates/**)
+            exclude (**/*.md)
+        }
+        cache {
+            /usr/local/cargo/registry cargo-registry
+            /src/target server-target
+        }
+        secrets (registry-token @optional"sentry-token")
+        ssh true
+        network @allow(index.crates.io static.crates.io github.com)
+        vcpus 8
+        memory 16G
+        run <<SH,sh
+        export CARGO_REGISTRY_TOKEN="$(cat /run/secrets/registry-token)"
+        cargo build --release --locked -p server
+        install -D target/release/server /out/usr/local/bin/server
+        SH
+    }
+
+    runtime @system{
+        on @image"debian:bookworm-slim"
+        network @egress
+        run <<SH,sh
+        apt-get update
+        apt-get install -y --no-install-recommends ca-certificates
+        rm -rf /var/lib/apt/lists/*
+        SH
+    }
+
+    state @files{
+        files {/var/lib/server @dir{mode 0700, owner 10001:10001}}
+    }
+}
+
+images {
+    server {
+        name (ghcr.io/example/server:latest ghcr.io/example/server:1.4.0)
+        platforms (linux/amd64)
+        base runtime
+        add (state fdb-client server)
+        user 10001:10001
+        workdir /var/lib/server
+        entrypoint (/usr/local/bin/server)
+        command (--listen "0.0.0.0:8433")
+        expose (8433/tcp)
+        volumes (/var/lib/server)
+        labels {org.opencontainers.image.licenses EUPL-1.2}
+        stop_signal SIGTERM
+        healthcheck {
+            run @exec(/usr/local/bin/server probe)
+            interval 30s
+            timeout 10s
+            start_period 5s
+            retries 3
+        }
+        check @exec(/usr/local/bin/server --version)
+    }
+}

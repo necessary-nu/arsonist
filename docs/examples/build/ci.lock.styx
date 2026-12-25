@@ -1,0 +1,35 @@
+// Written by `arsonist build`. Keep it in git; do not edit it.
+version 1
+images {
+    "buildkite/agent:3-ubuntu-24.04" {digest sha256:a21adb6c175caa9e74d84f4b52e1845e5bdef097a25ade956fc2e0cf7937d150, at 2026-12-25T12:00:00Z}
+    rust:1.99.1-bookworm {digest sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c, at 2026-12-25T12:00:00Z}
+}
+fetches {
+    b3sum {
+        linux/amd64 {
+            url "https://github.com/BLAKE3-team/BLAKE3/releases/download/1.8.9/b3sum_linux_x64_bin"
+            size 1580472
+            sha256 485254ddd11d29ec6c395f71e022f4a481e73868f531accb5f92391994503305
+            at 2026-12-25T12:00:00Z
+        }
+    }
+    hfst {
+        linux/amd64 {
+            url "https://github.com/divvun/hfst-rs/releases/download/dev-latest/hfst_x86-64-unknown-linux-musl_0.1.0-dev.20261224T200548Z%2Bbuild.302.tgz"
+            size 6819581
+            sha256 191ae4e92a95965f91e2b10474dd8a8bd2de5a617ff38a2ea4c0565d8f4808e7
+            at 2026-12-25T12:00:00Z
+        }
+    }
+    node {
+        linux/amd64 {
+            url "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz"
+            size 32331820
+            sha256 e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
+            at 2026-12-25T12:00:00Z
+        }
+    }
+}
+rebuilds {
+    ubuntu 2026-12-25T12:00:00Z
+}

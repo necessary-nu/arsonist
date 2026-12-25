@@ -30,7 +30,7 @@ alternatives (
     {option "Declare services in the host's config.toml.", rejected_because "It mixes what the host owns with what an application owns, and an application could not ship its services as one file."}
     {option "Read docker compose files.", rejected_because "Compose semantics rest on Docker networks, image builds, variable interpolation and shared volumes, none of which carry over to isolated VMs."}
     {option "Interpolate variables into stack files.", rejected_because "It moves secrets into environment variables and makes the file a host runs differ from the file the application ships. Secrets come from files; a better mechanism will be designed when one is needed."}
-    {option "Build images from a Dockerfile during stack up.", rejected_because "Arsonist runs images; CI builds them."}
+    {option "Build images from a Dockerfile during stack up.", rejected_because "`stack up` runs released images, pinned by digest, on hosts that need no source. `arsonist build` makes images ([dec:ars:image-builds])."}
     {option "Trust the stack file for host ports, host paths and resources.", rejected_because "The file comes from the application, while stack up runs as root: it could publish over the host's SSH port, copy any host file into a VM it controls, or exhaust the host's disk and memory."}
 )
 consequences {
@@ -43,7 +43,7 @@ consequences {
         "The same stack file runs on production hosts and on any Linux machine with /dev/kvm."
     )
     deferred (
-        "Importing a local OCI image layout on Linux, so a stack can run images built locally without a registry."
+        "Importing a local OCI image layout on Linux, so a stack can run images built locally without a registry. `arsonist build --load` will do so for the images arsonist builds ([dec:ars:image-builds])."
         "Running stacks on developer Macs, recorded in [dec:ars:macos-linux-guests]."
         "Running a command inside a running service VM, as docker compose exec does."
     )
