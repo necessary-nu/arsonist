@@ -6838,6 +6838,14 @@ children (
                     main ([spec:ars:req:build.import] [spec:ars:req:build.import.equivalent])
                 }
                 deps (build.step-inputs)
+                log (
+                    {
+                        at 2026-12-25T16:21:07.404082776Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {

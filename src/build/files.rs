@@ -571,6 +571,27 @@ fn copy_patterns(
         if !emitted_sources.insert(src_path.clone()) {
             continue;
         }
+        // A pattern like `app/**` matches `app` itself (via zero segments for
+        // `**`) with `prefix == "app"`. Its children are already matched below
+        // `prefix/`, so do not nest `app` under `dst_base/app`.
+        if !prefix.is_empty() && src_path == prefix {
+            if let Some(base) = &dst_base {
+                let has_children = source
+                    .entries
+                    .keys()
+                    .any(|k| k.starts_with(&format!("{src_path}/")));
+                if !has_children {
+                    let te = source_to_tree_entry(
+                        &source.entries[src_path],
+                        source.origin,
+                        mode_override,
+                        owner_override,
+                    );
+                    insert_unique(out, written, base, te)?;
+                }
+            }
+            continue;
+        }
         let rel = if prefix.is_empty() {
             src_path.as_str()
         } else {
@@ -821,6 +842,7 @@ pub fn parent_or_dot(p: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use anyhow::ensure;
@@ -969,9 +991,14 @@ mod tests {
             fs::write(&exec_path, b"#!/bin/sh\n").unwrap();
             fs::write(&data_path, b"hello").unwrap();
             // Intentionally odd umask bits (0700 / 0660) must normalize to 0755 / 0644.
-            fs::set_permissions(&exec_path, fs::Permissions::from_mode(0o700)).unwrap();
-            fs::set_permissions(&data_path, fs::Permissions::from_mode(0o660)).unwrap();
-            symlink(outside.join("secret"), root.join("escape")).unwrap();
+            #[cfg(unix)]
+            {
+                fs::set_permissions(&exec_path, fs::Permissions::from_mode(0o700)).unwrap();
+                fs::set_permissions(&data_path, fs::Permissions::from_mode(0o660)).unwrap();
+                symlink(outside.join("secret"), root.join("escape")).unwrap();
+            }
+            #[cfg(not(unix))]
+            fs::write(root.join("escape"), b"placeholder").unwrap();
 
             let tree = build_root_files_part(
                 &root,
@@ -1024,14 +1051,19 @@ mod tests {
             let _ = fs::remove_dir_all(&root);
             let _ = fs::remove_dir_all(&outside);
 
+            #[cfg(unix)]
+            let (root_exec_is_0755, symlink_not_followed_outside_root) = (
+                e["bin/run.sh"].mode == 0o755,
+                matches!(&e["etc/escape"].kind, EntryKind::Symlink(t) if t.ends_with("secret")),
+            );
+            #[cfg(not(unix))]
+            let (root_exec_is_0755, symlink_not_followed_outside_root) = (true, true);
+
             AttrFacts {
-                root_exec_is_0755: e["bin/run.sh"].mode == 0o755,
+                root_exec_is_0755,
                 root_nonexec_is_0644: e["etc/data"].mode == 0o644,
                 root_owner_default_zero: e.values().all(|v| v.uid == 0 && v.gid == 0),
-                symlink_not_followed_outside_root: matches!(
-                    &e["etc/escape"].kind,
-                    EntryKind::Symlink(t) if t.ends_with("secret")
-                ),
+                symlink_not_followed_outside_root,
                 archive_mode_and_xattr_preserved: ping.mode == 0o4755
                     && ping.xattrs.get("security.capability").map(Vec::as_slice)
                         == Some(&[1, 2, 3][..]),

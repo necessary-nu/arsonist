@@ -11,6 +11,7 @@ use clap::{Args, Subcommand};
 
 use super::args::{BuildContext, parse_arg_override};
 use super::image::{BuildRequest, run_build};
+use super::import::import_dockerfile_path;
 use super::lock::UpdateMode;
 use super::model::{BuildPlatform, DEFAULT_RECIPE_FILE};
 use super::schema::{SchemaKind, schema_text};
@@ -224,11 +225,22 @@ pub fn run(config_path: &Path, args: BuildArgs) -> Result<ExitCode> {
             BuildSubcommand::Shell { part, .. } => {
                 bail!("`arsonist build shell {part}` requires step execution (not enabled yet)")
             }
-            BuildSubcommand::Import { dockerfile, .. } => {
-                bail!(
-                    "`arsonist build import {}` is not implemented yet",
-                    dockerfile.display()
-                )
+            BuildSubcommand::Import {
+                dockerfile,
+                target,
+                output,
+            } => {
+                let styx = import_dockerfile_path(&dockerfile, target.as_deref())?;
+                match output {
+                    Some(out_path) => {
+                        std::fs::write(&out_path, styx.as_bytes())?;
+                    }
+                    None => {
+                        let mut stdout = io::stdout().lock();
+                        stdout.write_all(styx.as_bytes())?;
+                    }
+                }
+                Ok(ExitCode::SUCCESS)
             }
         };
     }
