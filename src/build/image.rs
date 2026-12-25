@@ -704,11 +704,19 @@ fn write_oci_tar_to_file(
 
     // Top-level index.json
     let mut top_annotations = BTreeMap::new();
+    let mut repo_tags = Vec::new();
     if let Some(name) = ref_name {
-        top_annotations.insert(
-            "org.opencontainers.image.ref.name".to_owned(),
-            name.to_owned(),
-        );
+        let canonical = Reference::parse(name)
+            .map(|mut r| {
+                if r.tag.is_none() && r.digest.is_none() {
+                    r.tag = Some("latest".into());
+                }
+                r.to_string()
+            })
+            .unwrap_or_else(|_| name.to_owned());
+        top_annotations.insert("io.containerd.image.name".to_owned(), canonical.clone());
+        top_annotations.insert("org.opencontainers.image.ref.name".to_owned(), canonical);
+        repo_tags.push(name.to_owned());
     }
     let top_descriptor = if let Some(idx) = index {
         OciIndexDescriptor {
@@ -738,6 +746,34 @@ fn write_oci_tar_to_file(
     };
     let root_index_bytes = serde_json::to_vec(&root_index)?;
     write_tar_file(&mut tar, "index.json", &root_index_bytes, 0o644)?;
+
+    // Also emit Docker's `manifest.json` referencing the same OCI blobs so
+    // classic graphdriver (`overlay2`) Docker daemons can `docker load` it too.
+    let primary = platforms
+        .iter()
+        .find(|p| p.platform == host_build_platform())
+        .unwrap_or(&platforms[0]);
+    let cfg_hex = primary
+        .config_digest
+        .strip_prefix("sha256:")
+        .with_context(|| format!("unsupported config digest {:?}", primary.config_digest))?;
+    let layer_paths: Vec<String> = primary
+        .all_layers()
+        .map(|l| {
+            let hex = l
+                .digest
+                .strip_prefix("sha256:")
+                .with_context(|| format!("unsupported layer digest {:?}", l.digest))?;
+            Ok(format!("blobs/sha256/{hex}"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let docker_manifest = serde_json::json!([{
+        "Config": format!("blobs/sha256/{cfg_hex}"),
+        "RepoTags": repo_tags,
+        "Layers": layer_paths,
+    }]);
+    let docker_manifest_bytes = serde_json::to_vec(&docker_manifest)?;
+    write_tar_file(&mut tar, "manifest.json", &docker_manifest_bytes, 0o644)?;
 
     // Write every unique blob under blobs/sha256/<hex>.
     let mut written_blobs: HashSet<String> = HashSet::new();
@@ -1194,14 +1230,6 @@ pub fn run_build(
         }
     }
 
-    let made_keys: HashSet<(String, BuildPlatform)> = to_make
-        .iter()
-        .map(|n| {
-            let (rp, _) = planned_map[&n.id];
-            (rp.name.clone(), rp.platform)
-        })
-        .collect();
-
     if !to_make.is_empty() {
         let outcome = execute_dag(&to_make, jobs, |id| {
             let (rp, pp) = planned_map[id];
@@ -1308,13 +1336,14 @@ pub fn run_build(
         }
     }
 
-    // Push newly made part records to remote store ONLY when --push is set.
+    // Push part records to remote store ONLY when --push is set (covers both
+    // newly made parts and locally cached parts not yet in the remote store).
     if req.push
         && let Some(repo) = &store_repo
     {
         let mut client = Client::new(creds.clone(), build_platform_to_registry(host_plat));
-        for key in &made_keys {
-            if let Some((rec, _)) = records.get(key) {
+        for (rec, source) in records.values() {
+            if matches!(source, ReuseSource::Local) {
                 let blob_path = local.blob_path(&rec.layer_digest)?;
                 push_remote_record(&mut client, repo, rec, BlobSource::File(blob_path))?;
             }
@@ -1382,31 +1411,57 @@ pub fn run_build(
                     | ResolvedPartKind::Run { replaces, .. } => replaces.clone(),
                     ResolvedPartKind::System { .. } => Vec::new(),
                 };
+                let want_media_type = match img.compression {
+                    Compression::Gzip => OCI_LAYER_GZIP_MEDIA_TYPE,
+                    Compression::Zstd => OCI_LAYER_ZSTD_MEDIA_TYPE,
+                };
+                let mut part_record = rec.clone();
+                let need_recompress = part_record.layer_media_type != want_media_type;
                 let (blob, mount_from) = match source {
                     ReuseSource::Local => {
-                        let p = local.blob_path(&rec.layer_digest)?;
-                        added_local_paths.push(p.clone());
-                        (
-                            BlobSource::File(p),
-                            store_repo.as_ref().map(|r| r.repository.clone()),
-                        )
+                        let p = local.blob_path(&part_record.layer_digest)?;
+                        if need_recompress {
+                            let (re_path, re_digest, re_size) =
+                                recompress_layer_blob(&p, img.compression, &local)?;
+                            part_record.layer_digest = re_digest;
+                            part_record.layer_size = re_size;
+                            part_record.layer_media_type = want_media_type.to_owned();
+                            added_local_paths.push(re_path.clone());
+                            (BlobSource::File(re_path), None)
+                        } else {
+                            added_local_paths.push(p.clone());
+                            (
+                                BlobSource::File(p),
+                                store_repo.as_ref().map(|r| r.repository.clone()),
+                            )
+                        }
                     }
                     ReuseSource::Store => {
                         let repo = store_repo
                             .as_ref()
                             .context("remote reused part without store repository")?;
-                        if need_local_blobs {
+                        if need_local_blobs || need_recompress {
                             let mut c = Client::new(
                                 creds.clone(),
                                 build_platform_to_registry(img.platform),
                             );
-                            let p = ensure_local_layer(&local, &mut c, repo, rec)?;
-                            added_local_paths.push(p.clone());
-                            (BlobSource::File(p), Some(repo.repository.clone()))
+                            let p = ensure_local_layer(&local, &mut c, repo, &part_record)?;
+                            if need_recompress {
+                                let (re_path, re_digest, re_size) =
+                                    recompress_layer_blob(&p, img.compression, &local)?;
+                                part_record.layer_digest = re_digest;
+                                part_record.layer_size = re_size;
+                                part_record.layer_media_type = want_media_type.to_owned();
+                                added_local_paths.push(re_path.clone());
+                                (BlobSource::File(re_path), None)
+                            } else {
+                                added_local_paths.push(p.clone());
+                                (BlobSource::File(p), Some(repo.repository.clone()))
+                            }
                         } else {
                             // Never download a remotely stored layer when only naming/mounting it.
                             (
-                                BlobSource::File(local.blob_path(&rec.layer_digest)?),
+                                BlobSource::File(local.blob_path(&part_record.layer_digest)?),
                                 Some(repo.repository.clone()),
                             )
                         }
@@ -1415,7 +1470,7 @@ pub fn run_build(
                 added_parts.push(AddedPartInput {
                     part_name: part_name.clone(),
                     replaces,
-                    record: rec.clone(),
+                    record: part_record,
                     blob,
                     mount_from,
                 });
@@ -1447,8 +1502,10 @@ pub fn run_build(
         }
 
         if let Some(oci_path) = &req.oci_out {
-            let ref_name = all_tags
+            let ref_name = req
+                .tags
                 .first()
+                .or_else(|| all_tags.first())
                 .cloned()
                 .unwrap_or_else(|| format!("local/{img_name}:latest"));
             write_oci_tar(
@@ -1644,6 +1701,36 @@ fn pull_base_image(
         layers: base_layers,
         local_paths,
     })
+}
+
+fn recompress_layer_blob(
+    src_path: &Path,
+    compression: Compression,
+    local: &LocalStore,
+) -> Result<(PathBuf, String, u64)> {
+    let mut raw_tar = Vec::new();
+    layers::open_layer(src_path)?.read_to_end(&mut raw_tar)?;
+    let mut out = Vec::new();
+    match compression {
+        Compression::Gzip => {
+            let mut gz = flate2::GzBuilder::new()
+                .mtime(0)
+                .write(&mut out, flate2::Compression::default());
+            gz.write_all(&raw_tar)?;
+            gz.finish()?;
+        }
+        Compression::Zstd => {
+            ruzstd::encoding::compress(
+                &raw_tar[..],
+                &mut out,
+                ruzstd::encoding::CompressionLevel::Fastest,
+            );
+        }
+    }
+    let digest = format!("sha256:{}", sha256_hex(&out));
+    let size = out.len() as u64;
+    let path = local.put_blob(&digest, &out)?;
+    Ok((path, digest, size))
 }
 
 fn detect_blob_media_type(path: &Path) -> Result<String> {

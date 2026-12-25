@@ -6813,6 +6813,29 @@ children (
                 title "Try built images with both of Docker's image stores and a real registry"
                 kind @test
                 deps (build.images)
+                sealed true
+                log (
+                    {
+                        at 2026-12-25T15:47:29.964632653Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-25T15:53:21.936333293Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Verified built images (gzip, zstd, swapped layer orders, merged config/env/workdir/labels/stop_signal/healthcheck, docker build FROM, --files, --oci, --push, and remote store part-<key> reuse) against Docker 29.10.1 (containerd image store), classic overlay2 graphdriver (docker:27-dind with containerd-snapshotter=false), and a real registry:2 instance. Fixed three issues found during testing: canonical io.containerd.image.name + shared-blob manifest.json in --oci tars, recompressing cached layers when an image asks for a different compression, and uploading locally cached parts to the remote store on --push."
+                    }
+
+                    {
+                        at 2026-12-25T15:53:22.178374181Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }
