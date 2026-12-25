@@ -6804,6 +6804,14 @@ children (
                     main ([spec:ars:req:build.step.in-place])
                 }
                 deps (build.steps)
+                log (
+                    {
+                        at 2026-12-25T16:13:29.139600133Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {

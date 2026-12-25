@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-25T16:12:52.704331319Z
+last_sync_at 2026-12-25T16:17:00.086779031Z
 
 rule_versions (
     {id ars:def:build.key, version 0}
@@ -894,6 +894,13 @@ impl_evidence (
         {id ars:req:build.load, version 0}
         {id ars:req:build.write, version 0}
         {id ars:syn:build.command, version 0}
+    )}
+    {id build.in-place, covered_rules (
+        ars:req:build.step.in-place
+    ), covered_claims (
+        {impl_name main, rule ars:req:build.step.in-place}
+    ), rule_versions_seen (
+        {id ars:req:build.step.in-place, version 0}
     )}
     {id build.layers, covered_rules (
         ars:req:build.image.conflicts

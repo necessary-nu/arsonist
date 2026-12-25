@@ -269,6 +269,7 @@ pub fn run(config_path: &Path, args: BuildArgs) -> Result<ExitCode> {
         rebuilds: args.rebuilds,
         plan_only: args.plan,
         jobs: args.jobs,
+        in_place: args.in_place,
         push: args.push,
         load: args.load,
         oci_out: args.oci,

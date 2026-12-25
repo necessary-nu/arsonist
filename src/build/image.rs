@@ -32,8 +32,9 @@ use super::layer::{
 use super::lock::{LockFile, UpdateMode, lock_path_for, sync_lock, utc_now};
 use super::model::{BuildPlatform, Compression, Recipe};
 use super::step::{
-    CacheKey, CachePool, StepKind, StepRunner, WithPart, build_step_spec, check_required_secrets,
-    check_step_platforms, execute_step, resolve_step_secrets,
+    CacheKey, CachePool, InPlaceRunner, StepKind, StepMode, StepRunner, WithPart, build_step_spec,
+    check_required_secrets, check_step_platforms, execute_step, in_arsonist_guest,
+    resolve_step_secrets, select_step_mode,
 };
 use super::store::{
     LocalStore, OCI_LAYER_GZIP_MEDIA_TYPE, OCI_LAYER_ZSTD_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
@@ -1036,6 +1037,7 @@ pub struct BuildRequest {
     pub rebuilds: Vec<String>,
     pub plan_only: bool,
     pub jobs: Option<usize>,
+    pub in_place: bool,
     pub push: bool,
     pub load: bool,
     pub oci_out: Option<PathBuf>,
@@ -1259,21 +1261,30 @@ pub fn run_build_with_runner(
                 .then(|| rp.clone())
             })
             .collect();
-        if !step_parts_to_make.is_empty() {
+        let owned_in_place: Option<InPlaceRunner>;
+        let active_runner: Option<&dyn StepRunner> = if !step_parts_to_make.is_empty() {
             check_required_secrets(&step_parts_to_make, &req.secrets)?;
-            let Some(step_runner) = runner else {
-                let names: Vec<&str> = step_parts_to_make.iter().map(|p| p.name.as_str()).collect();
-                bail!(
-                    "parts needing a step cannot run without a VM or `--in-place`: {}",
-                    names.join(", ")
-                );
+            let step_names: Vec<String> =
+                step_parts_to_make.iter().map(|p| p.name.clone()).collect();
+            let chosen: &dyn StepRunner = match runner {
+                Some(r) => r,
+                None => {
+                    let mode =
+                        select_step_mode(false, req.in_place, in_arsonist_guest(), &step_names)?;
+                    match mode {
+                        StepMode::InPlace => {
+                            owned_in_place = Some(InPlaceRunner::for_host());
+                            owned_in_place.as_ref().unwrap()
+                        }
+                        StepMode::Vm => unreachable!("vm_available was false"),
+                    }
+                }
             };
-            check_step_platforms(
-                &step_parts_to_make,
-                host_plat,
-                &step_runner.runnable_platforms(),
-            )?;
-        }
+            check_step_platforms(&step_parts_to_make, host_plat, &chosen.runnable_platforms())?;
+            Some(chosen)
+        } else {
+            runner
+        };
 
         let cache_pool = CachePool::new(local.root());
         let store_key = store_repo
@@ -1356,7 +1367,7 @@ pub fn run_build_with_runner(
                     ..
                 } => build_root_files_part(&rp.root, files)?,
                 ResolvedPartKind::Run { step, run, .. } => {
-                    let step_runner = runner.context("step runner missing")?;
+                    let step_runner = active_runner.context("step runner missing")?;
                     let rec_snap = shared_records.lock().unwrap().clone();
                     let cache_keys: Vec<CacheKey> = step
                         .cache
@@ -1387,7 +1398,7 @@ pub fn run_build_with_runner(
                     )?
                 }
                 ResolvedPartKind::System { step, run, files } => {
-                    let step_runner = runner.context("step runner missing")?;
+                    let step_runner = active_runner.context("step runner missing")?;
                     let sys_files = files
                         .as_deref()
                         .map(|f| build_root_files_part(&rp.root, f))

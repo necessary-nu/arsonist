@@ -973,6 +973,288 @@ impl CachePool {
     }
 }
 
+/// Where a build step will execute: in an isolated VM or in place via Linux
+/// namespaces ([spec:ars:req:build.step.in-place]).
+// [spec:ars:req:build.step.in-place]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepMode {
+    Vm,
+    InPlace,
+}
+
+/// Detect whether the current process is running inside an arsonist guest VM
+/// (which ends with its job) ([spec:ars:req:build.step.in-place]).
+// [spec:ars:req:build.step.in-place]
+pub fn in_arsonist_guest() -> bool {
+    std::path::Path::new(arsonist_boot::VM_INFO_PATH).exists()
+        || std::env::var_os("ARSONIST_VM_INFO").is_some_and(|v| !v.is_empty())
+}
+
+/// Choose the non-overlay scratch directory for in-place overlayfs upperdirs:
+/// uses [`arsonist_boot::BUILD_SCRATCH_DIR`] inside a guest, else temp dir.
+// [spec:ars:req:build.step.in-place]
+pub fn in_place_scratch_base(guest_scratch_exists: bool) -> PathBuf {
+    if guest_scratch_exists {
+        PathBuf::from(arsonist_boot::BUILD_SCRATCH_DIR)
+    } else {
+        std::env::temp_dir().join("arsonist-in-place")
+    }
+}
+
+/// Decide whether steps run in a VM or in place, failing early and naming
+/// every part needing a step when neither a VM nor `--in-place` nor an
+/// arsonist guest is present ([spec:ars:req:build.step.in-place]).
+// [spec:ars:req:build.step.in-place]
+pub fn select_step_mode(
+    vm_available: bool,
+    in_place_flag: bool,
+    inside_guest: bool,
+    step_parts: &[String],
+) -> Result<StepMode> {
+    if vm_available {
+        return Ok(StepMode::Vm);
+    }
+    if in_place_flag || inside_guest {
+        return Ok(StepMode::InPlace);
+    }
+    bail!(
+        "cannot start a virtual machine and neither `--in-place` nor an arsonist guest is active; \
+         parts needing a step: {}",
+        step_parts.join(", ")
+    );
+}
+
+/// Build the `unshare` namespace arguments for an in-place step: mount and PID
+/// namespaces always, plus an isolated network namespace when `network` is
+/// `None` ([spec:ars:req:build.step.in-place]).
+// [spec:ars:req:build.step.in-place]
+pub fn in_place_namespace_args(network: &NetworkMode) -> Vec<&'static str> {
+    let mut args = vec!["--mount", "--pid", "--fork", "--mount-proc"];
+    if matches!(network, NetworkMode::None) {
+        args.push("--net");
+    }
+    args
+}
+
+/// In-place Linux namespace + overlayfs + chroot [`StepRunner`] for `--in-place`
+/// builds or CI jobs running inside an arsonist guest
+/// ([spec:ars:req:build.step.in-place]).
+// [spec:ars:req:build.step.in-place]
+#[derive(Debug, Clone)]
+pub struct InPlaceRunner {
+    pub scratch_base: PathBuf,
+    pub host_platform: BuildPlatform,
+}
+
+impl InPlaceRunner {
+    pub fn for_host() -> Self {
+        let guest_scratch = std::path::Path::new(arsonist_boot::BUILD_SCRATCH_DIR).exists();
+        Self {
+            scratch_base: in_place_scratch_base(guest_scratch),
+            host_platform: super::image::host_build_platform(),
+        }
+    }
+}
+
+impl StepRunner for InPlaceRunner {
+    fn runnable_platforms(&self) -> Vec<BuildPlatform> {
+        vec![self.host_platform]
+    }
+
+    fn run_step(&self, spec: &StepSpec) -> Result<StepRunResult> {
+        #[cfg(target_os = "linux")]
+        {
+            run_in_place_linux(&self.scratch_base, spec)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = spec;
+            bail!("in-place namespace step execution is supported only on Linux");
+        }
+    }
+
+    fn run_shell(&self, spec: &StepSpec) -> Result<i32> {
+        #[cfg(target_os = "linux")]
+        {
+            let res = run_in_place_linux(&self.scratch_base, spec)?;
+            Ok(res.exit_code)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = spec;
+            bail!("in-place namespace step shell is supported only on Linux");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_in_place_linux(scratch_base: &std::path::Path, spec: &StepSpec) -> Result<StepRunResult> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+
+    ensure!(
+        nix::unistd::geteuid().is_root(),
+        "in-place step `{}` must run as root",
+        spec.part_name
+    );
+
+    let work_id = format!(
+        "step-{}-{}-{}",
+        spec.part_name,
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let root = scratch_base.join(work_id);
+    let lower = root.join("lower");
+    let upper = root.join("upper");
+    let work = root.join("work");
+    let merged = root.join("merged");
+    let out_dir = root.join("out");
+    let tmp_dir = root.join("tmp");
+    let secrets_dir = root.join("secrets");
+
+    for d in [
+        &lower,
+        &upper,
+        &work,
+        &merged,
+        &out_dir,
+        &tmp_dir,
+        &secrets_dir,
+    ] {
+        fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+    }
+    fs::set_permissions(&tmp_dir, fs::Permissions::from_mode(0o1777))?;
+
+    let cleanup = || {
+        let _ = fs::remove_dir_all(&root);
+    };
+
+    // Unpack `on` layers and `with` parts into lower/ as the read-only overlay base.
+    let mut all_layers = spec.on_layers.clone();
+    for wp in &spec.with_parts {
+        all_layers.push(wp.layer_blob.clone());
+    }
+    if !all_layers.is_empty()
+        && let Err(e) = super::image::write_files_dir(&lower, &all_layers)
+    {
+        cleanup();
+        return Err(e);
+    }
+
+    // Write secrets into tmpfs/secrets staging with mode 0400.
+    for sec in &spec.secrets {
+        let p = secrets_dir.join(&sec.name);
+        fs::write(&p, &sec.value)?;
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o400))?;
+    }
+
+    // Build inner helper script executed inside `unshare --mount --pid --fork [--net]`.
+    let ns_args = in_place_namespace_args(&spec.network);
+    let mut cmd = Command::new("unshare");
+    cmd.args(&ns_args)
+        .arg("--")
+        .arg("/bin/sh")
+        .arg("-eu")
+        .arg("-c");
+
+    let mut script = String::new();
+    script.push_str("mount --make-rprivate /\n");
+    script.push_str(&format!(
+        "mount -t overlay overlay -o lowerdir='{}',upperdir='{}',workdir='{}' '{}'\n",
+        lower.display(),
+        upper.display(),
+        work.display(),
+        merged.display()
+    ));
+    script.push_str(&format!(
+        "mkdir -p '{m}/dev' '{m}/proc' '{m}/sys' '{m}/tmp' '{m}/out' '{m}/run/secrets'\n",
+        m = merged.display()
+    ));
+    script.push_str(&format!(
+        "mount --bind '{t}' '{m}/tmp' && mount --bind '{o}' '{m}/out'\n",
+        t = tmp_dir.display(),
+        o = out_dir.display(),
+        m = merged.display()
+    ));
+    script.push_str(&format!(
+        "mount -t tmpfs -o mode=0755 tmpfs '{m}/run/secrets' && cp -a '{s}/.' '{m}/run/secrets/' 2>/dev/null || true\n",
+        s = secrets_dir.display(),
+        m = merged.display()
+    ));
+    script.push_str(&format!(
+        "mount --rbind /dev '{m}/dev' && mount -t proc proc '{m}/proc'\n",
+        m = merged.display()
+    ));
+    let mut exec_line = format!("exec chroot '{}' /usr/bin/env -i", merged.display());
+    for (k, v) in &spec.env {
+        exec_line.push_str(&format!(" '{}'='{}'", k, v.replace('\'', "'\\''")));
+    }
+    exec_line.push_str(&format!(
+        " /bin/sh -c 'cd \"$1\" && shift && exec \"$@\"' _ '{}'",
+        spec.workdir.replace('\'', "'\\''")
+    ));
+    for arg in &spec.argv {
+        exec_line.push_str(&format!(" '{}'", arg.replace('\'', "'\\''")));
+    }
+    script.push_str(&exec_line);
+    script.push('\n');
+
+    cmd.arg(&script).env_clear().env("PATH", DEFAULT_STEP_PATH);
+    if spec.interactive_shell {
+        cmd.stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+    } else {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+    }
+
+    let output = cmd.output().with_context(|| {
+        cleanup();
+        format!("spawning in-place step `{}`", spec.part_name)
+    })?;
+
+    let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
+    if !output.stderr.is_empty() {
+        combined.push_str(&String::from_utf8_lossy(&output.stderr));
+    }
+    let exit_code = output.status.code().unwrap_or(1);
+
+    let capture_tar = if exit_code == 0 {
+        let capture_root = match spec.kind {
+            StepKind::Run => &out_dir,
+            StepKind::System => &upper,
+        };
+        let mut tar_out = Vec::new();
+        let tar_cmd = Command::new("tar")
+            .args(["-C", &capture_root.to_string_lossy(), "-cf", "-", "."])
+            .output()?;
+        ensure!(
+            tar_cmd.status.success(),
+            "archiving in-place capture for `{}` failed",
+            spec.part_name
+        );
+        tar_out.write_all(&tar_cmd.stdout)?;
+        tar_out
+    } else {
+        Vec::new()
+    };
+
+    cleanup();
+    Ok(StepRunResult {
+        exit_code,
+        timed_out: false,
+        output: combined,
+        capture_tar,
+    })
+}
+
 /// Execute `spec` on `runner`, report part name + scrubbed output on failure
 /// or timeout, extract the `@run` or `@system` [`Tree`], enforce `@system`
 /// `with`-file immutability, and reject any leaked secret >= 8 bytes
@@ -2258,6 +2540,80 @@ images {
             ensure!(tree_leak_8plus_bytes_refused_without_value);
             ensure!(short_secret_under_8_bytes_not_false_positive);
             ensure!(guest_path_is_under_run_secrets);
+            Ok(())
+        }
+
+        check(produce())
+    }
+
+    // [spec:ars:req:build.step.in-place/test]
+    #[test]
+    fn in_place_requires_flag_or_guest_and_isolates_namespaces() -> Result<()> {
+        struct Facts {
+            vm_preferred_when_available: bool,
+            flag_enables_in_place: bool,
+            guest_enables_in_place: bool,
+            neither_fails_naming_parts: bool,
+            none_network_isolates_net_ns: bool,
+            egress_keeps_host_net_ns: bool,
+            guest_scratch_uses_non_overlay_dir: bool,
+        }
+
+        fn produce() -> Facts {
+            let parts = vec!["compile".to_owned(), "pkg".to_owned()];
+            let vm_preferred_when_available =
+                select_step_mode(true, false, false, &parts).unwrap() == StepMode::Vm;
+            let flag_enables_in_place =
+                select_step_mode(false, true, false, &parts).unwrap() == StepMode::InPlace;
+            let guest_enables_in_place =
+                select_step_mode(false, false, true, &parts).unwrap() == StepMode::InPlace;
+
+            let err = select_step_mode(false, false, false, &parts)
+                .unwrap_err()
+                .to_string();
+            let neither_fails_naming_parts = err.contains("compile") && err.contains("pkg");
+
+            let none_ns = in_place_namespace_args(&NetworkMode::None);
+            let none_network_isolates_net_ns = none_ns.contains(&"--mount")
+                && none_ns.contains(&"--pid")
+                && none_ns.contains(&"--net");
+            let egress_ns = in_place_namespace_args(&NetworkMode::Egress);
+            let egress_keeps_host_net_ns = egress_ns.contains(&"--mount")
+                && egress_ns.contains(&"--pid")
+                && !egress_ns.contains(&"--net");
+
+            let guest_scratch_uses_non_overlay_dir = in_place_scratch_base(true)
+                == std::path::Path::new(arsonist_boot::BUILD_SCRATCH_DIR);
+
+            Facts {
+                vm_preferred_when_available,
+                flag_enables_in_place,
+                guest_enables_in_place,
+                neither_fails_naming_parts,
+                none_network_isolates_net_ns,
+                egress_keeps_host_net_ns,
+                guest_scratch_uses_non_overlay_dir,
+            }
+        }
+
+        fn check(
+            Facts {
+                vm_preferred_when_available,
+                flag_enables_in_place,
+                guest_enables_in_place,
+                neither_fails_naming_parts,
+                none_network_isolates_net_ns,
+                egress_keeps_host_net_ns,
+                guest_scratch_uses_non_overlay_dir,
+            }: Facts,
+        ) -> Result<()> {
+            ensure!(vm_preferred_when_available);
+            ensure!(flag_enables_in_place);
+            ensure!(guest_enables_in_place);
+            ensure!(neither_fails_naming_parts);
+            ensure!(none_network_isolates_net_ns);
+            ensure!(egress_keeps_host_net_ns);
+            ensure!(guest_scratch_uses_non_overlay_dir);
             Ok(())
         }
 
