@@ -2,6 +2,7 @@
 
 pub mod args;
 pub mod cli;
+pub mod files;
 pub mod layer;
 pub mod model;
 pub mod parse;

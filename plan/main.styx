@@ -6674,6 +6674,14 @@ children (
                     main ([spec:ars:req:build.files] [spec:ars:req:build.files.attributes] [spec:ars:req:build.source])
                 }
                 deps (build.recipe build.layers)
+                log (
+                    {
+                        at 2026-12-25T15:14:29.392515881Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {
