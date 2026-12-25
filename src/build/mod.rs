@@ -4,11 +4,13 @@ pub mod args;
 pub mod cli;
 pub mod fetch;
 pub mod files;
+pub mod key;
 pub mod layer;
 pub mod lock;
 pub mod model;
 pub mod parse;
 pub mod schema;
+pub mod store;
 #[cfg(test)]
 mod tests;
 pub mod validate;

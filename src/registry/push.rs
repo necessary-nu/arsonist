@@ -333,6 +333,37 @@ impl Client {
         }
         Ok(expected_digest)
     }
+
+    /// Download a blob into memory with repository-scoped auth and verify its
+    /// SHA-256 digest.
+    pub fn get_blob_bytes(
+        &mut self,
+        r: &Reference,
+        digest: &str,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>> {
+        let url = Self::blob_url(r, digest);
+        let scope = Self::pull_scope(r);
+        let mut resp = self.call_scoped(r, &scope, &format!("GET {url}"), |agent, auth| {
+            let mut req = agent.get(&url);
+            if let Some(a) = auth {
+                req = req.header("Authorization", a);
+            }
+            req.call()
+        })?;
+        if !resp.status().is_success() {
+            let body = read_error_body(&mut resp);
+            bail!("GET {url}: HTTP {}: {body}", resp.status());
+        }
+        let bytes = resp
+            .body_mut()
+            .with_config()
+            .limit(max_bytes)
+            .read_to_vec()
+            .with_context(|| format!("reading {url}"))?;
+        check_digest(&url, digest, &sha256_hex(&bytes))?;
+        Ok(bytes)
+    }
 }
 
 /// Push all platforms of an image to every target name atomically:

@@ -6719,6 +6719,14 @@ children (
                     )
                 }
                 deps (build.fetch build.push)
+                log (
+                    {
+                        at 2026-12-25T15:26:26.286804034Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {
