@@ -1,9 +1,10 @@
 ---
 id [dec:ars:build-steps]
 epitome "Each step of an image build runs in a virtual machine of its own, or in place where the machine that builds is itself thrown away."
-state @tentative
+state @decided
 category @existence
 author "brendan@necessary.nu"
+decided_at "2026-12-25T14:00:00Z"
 scope {
     elements ([arch:ars:build] [arch:ars:guest-init] [arch:ars:control])
     rules (

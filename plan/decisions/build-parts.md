@@ -1,9 +1,10 @@
 ---
 id [dec:ars:build-parts]
 epitome "An image is a base with a set of parts whose order does not matter, each made only from what it names, and once for every machine."
-state @tentative
+state @decided
 category @existence
 author "brendan@necessary.nu"
+decided_at "2026-12-25T14:00:00Z"
 scope {
     elements ([arch:ars:build])
     rules (
