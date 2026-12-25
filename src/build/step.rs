@@ -7,10 +7,12 @@
 //! [spec:ars:req:build.step.isolation], [spec:ars:req:build.step.platform],
 //! [spec:ars:req:build.step.network], [spec:ars:req:build.step.failure]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::{self, File};
 use std::io::Read;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -19,12 +21,14 @@ use serde::{Deserialize, Serialize};
 use tar::EntryType;
 
 use super::args::{ResolvedCommand, ResolvedNetwork, ResolvedPart, ResolvedPartKind, ResolvedStep};
+use super::files::read_file_content;
 use super::layer::{
     BUILD_EPOCH, EntryKind, FileContent, PartPaths, PathKind, PathManifest, Tree, TreeEntry,
     canonical_path, check_conflicts, format_conflicts,
 };
-use super::model::{BuildPlatform, RunsOn};
+use super::model::{BuildPlatform, RunsOn, Secret};
 use crate::config::Sandbox;
+use crate::registry::sha256_hex;
 use crate::sandbox::network::{Ipv4Cidr, NetworkMode};
 use crate::sandbox::trust::Peer;
 
@@ -657,12 +661,326 @@ pub fn build_step_spec(
     })
 }
 
-/// Execute `spec` on `runner`, report part name + output on failure or
-/// timeout, extract the `@run` or `@system` [`Tree`], and enforce `@system`
-/// `with`-file immutability ([spec:ars:req:build.step.failure],
-/// [spec:ars:req:build.run], [spec:ars:req:build.system],
-/// [spec:ars:req:build.step.with]).
+/// Minimum secret length (in bytes) scanned for verbatim leakage in part
+/// output trees ([spec:ars:req:build.step.secrets]).
+// [spec:ars:req:build.step.secrets]
+pub const SECRET_LEAK_MIN_BYTES: usize = 8;
+
+/// Source of a `--secret NAME=FILE` or `--secret NAME=env:VARIABLE` flag.
+// [spec:ars:req:build.step.secrets]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretSource {
+    File(PathBuf),
+    Env(String),
+}
+
+/// Parse one `--secret NAME=FILE` or `--secret NAME=env:VARIABLE` CLI flag
+/// ([spec:ars:req:build.step.secrets]).
+// [spec:ars:req:build.step.secrets]
+pub fn parse_secret_flag(raw: &str) -> Result<(String, SecretSource)> {
+    let Some((name, rhs)) = raw.split_once('=') else {
+        bail!("--secret {raw:?}: expected NAME=FILE or NAME=env:VARIABLE");
+    };
+    ensure!(
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')),
+        "--secret: invalid secret name {name:?}"
+    );
+    ensure!(!rhs.is_empty(), "--secret {name}: empty secret source");
+    if let Some(var) = rhs.strip_prefix("env:") {
+        ensure!(!var.is_empty(), "--secret {name}: empty env variable name");
+        Ok((name.to_owned(), SecretSource::Env(var.to_owned())))
+    } else {
+        Ok((name.to_owned(), SecretSource::File(PathBuf::from(rhs))))
+    }
+}
+
+/// Load secret bytes from parsed `--secret` flags without ever including their
+/// values in error messages ([spec:ars:req:build.step.secrets]).
+// [spec:ars:req:build.step.secrets]
+pub fn load_secret_values(specs: &[(String, SecretSource)]) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut out = BTreeMap::new();
+    for (name, src) in specs {
+        let bytes = match src {
+            SecretSource::File(path) => fs::read(path)
+                .with_context(|| format!("reading secret `{name}` from {}", path.display()))?,
+            SecretSource::Env(var) => {
+                std::env::var(var)
+                    .map(String::into_bytes)
+                    .with_context(|| {
+                        format!("secret `{name}`: environment variable `{var}` is not set")
+                    })?
+            }
+        };
+        out.insert(name.clone(), bytes);
+    }
+    Ok(out)
+}
+
+/// Guest path where a step reads secret `name` on tmpfs (`0400` owned by the
+/// step's user) ([spec:ars:req:build.step.secrets]).
+// [spec:ars:req:build.step.secrets]
+pub fn secret_guest_path(name: &str) -> String {
+    format!("/run/secrets/{name}")
+}
+
+/// Fail early before doing anything if any part needing a step requires a
+/// non-optional secret that was not provided ([spec:ars:req:build.step.secrets]).
+// [spec:ars:req:build.step.secrets]
+pub fn check_required_secrets(
+    parts: &[ResolvedPart],
+    provided: &BTreeMap<String, Vec<u8>>,
+) -> Result<()> {
+    let mut missing = Vec::new();
+    for part in parts {
+        let step = match &part.kind {
+            ResolvedPartKind::Run { step, .. } | ResolvedPartKind::System { step, .. } => step,
+            ResolvedPartKind::Files { .. } | ResolvedPartKind::Fetch { .. } => continue,
+        };
+        for s in &step.secrets {
+            if let Secret::Required(name) = s
+                && !provided.contains_key(name)
+            {
+                missing.push(format!(
+                    "part `{}` requires secret `{name}` (pass `--secret {name}=FILE` or `--secret {name}=env:VAR`)",
+                    part.name
+                ));
+            }
+        }
+    }
+    if !missing.is_empty() {
+        bail!("missing required secrets:\n  {}", missing.join("\n  "));
+    }
+    Ok(())
+}
+
+/// Resolve the [`StepSecret`]s to mount at `/run/secrets/<name>` for one step
+/// ([spec:ars:req:build.step.secrets]).
+// [spec:ars:req:build.step.secrets]
+pub fn resolve_step_secrets(
+    part_name: &str,
+    declared: &[Secret],
+    provided: &BTreeMap<String, Vec<u8>>,
+) -> Result<Vec<StepSecret>> {
+    let mut out = Vec::new();
+    for s in declared {
+        match s {
+            Secret::Required(name) => {
+                let value = provided
+                    .get(name)
+                    .with_context(|| format!("part `{part_name}` requires secret `{name}`"))?;
+                out.push(StepSecret {
+                    name: name.clone(),
+                    value: value.clone(),
+                });
+            }
+            Secret::Optional(name) => {
+                if let Some(value) = provided.get(name) {
+                    out.push(StepSecret {
+                        name: name.clone(),
+                        value: value.clone(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Redact secret values from log lines and error messages so no secret value
+/// ever leaks to output ([spec:ars:req:build.step.secrets]).
+// [spec:ars:req:build.step.secrets]
+pub fn scrub_secrets(text: &str, secrets: &[StepSecret]) -> String {
+    let mut out = text.to_owned();
+    for secret in secrets {
+        if secret.value.is_empty() {
+            continue;
+        }
+        if let Ok(s) = std::str::from_utf8(&secret.value)
+            && !s.is_empty()
+        {
+            out = out.replace(s, "[REDACTED]");
+        }
+    }
+    out
+}
+
+/// Fail if any file in `tree` contains any secret value of at least
+/// [`SECRET_LEAK_MIN_BYTES`] (8) bytes verbatim; never prints the secret value
+/// ([spec:ars:req:build.step.secrets]).
+// [spec:ars:req:build.step.secrets]
+pub fn check_tree_for_leaked_secrets(
+    part_name: &str,
+    tree: &Tree,
+    secrets: &[StepSecret],
+) -> Result<()> {
+    let needles: Vec<(&str, &[u8])> = secrets
+        .iter()
+        .filter(|s| s.value.len() >= SECRET_LEAK_MIN_BYTES)
+        .map(|s| (s.name.as_str(), s.value.as_slice()))
+        .collect();
+    if needles.is_empty() {
+        return Ok(());
+    }
+    for (path, entry) in tree.entries() {
+        let EntryKind::File(fc) = &entry.kind else {
+            continue;
+        };
+        let bytes = read_file_content(fc)?;
+        for (name, needle) in &needles {
+            if bytes.windows(needle.len()).any(|w| w == *needle) {
+                bail!(
+                    "part `{part_name}` leaked secret `{name}` into `/{path}`; refusing to keep tree"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolve the builder's SSH agent socket when a step sets `ssh true`
+/// ([spec:ars:req:build.step.secrets]).
+// [spec:ars:req:build.step.secrets]
+pub fn resolve_builder_ssh_agent(step_ssh: bool) -> Result<Option<PathBuf>> {
+    if !step_ssh {
+        return Ok(None);
+    }
+    let sock = std::env::var_os("SSH_AUTH_SOCK")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .context("step sets `ssh true`, but SSH_AUTH_SOCK is not set on the builder")?;
+    Ok(Some(sock))
+}
+
+/// Identity of a persistent build cache folder: name, platform, and store
+/// ([spec:ars:req:build.step.cache]).
+// [spec:ars:req:build.step.cache]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CacheKey {
+    pub name: String,
+    pub platform: BuildPlatform,
+    pub store: String,
+}
+
+impl CacheKey {
+    pub fn digest(&self) -> String {
+        let raw = format!("{}|{}|{}", self.store, self.platform, self.name);
+        sha256_hex(raw.as_bytes())
+    }
+}
+
+type CacheGate = Arc<(Mutex<bool>, Condvar)>;
+
+/// Exclusive lease on one persistent build cache folder. Dropping releases
+/// both the in-process lock and the OS file lock so waiting steps proceed.
+// [spec:ars:req:build.step.cache]
+pub struct CacheLease {
+    pub key: CacheKey,
+    pub dir: PathBuf,
+    _file_lock: File,
+    gate: CacheGate,
+}
+
+impl Drop for CacheLease {
+    fn drop(&mut self) {
+        let (lock, cv) = &*self.gate;
+        *lock.lock().unwrap() = false;
+        cv.notify_one();
+    }
+}
+
+/// Manager for persistent build cache folders that serializes concurrent steps
+/// sharing the same `(name, platform, store)` ([spec:ars:req:build.step.cache]).
+// [spec:ars:req:build.step.cache]
+#[derive(Debug)]
+pub struct CachePool {
+    root: PathBuf,
+    gates: Mutex<HashMap<CacheKey, CacheGate>>,
+}
+
+impl CachePool {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            gates: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Persistent directory path for `key`.
+    pub fn dir_for(&self, key: &CacheKey) -> PathBuf {
+        self.root.join("caches").join(key.digest()).join("data")
+    }
+
+    fn lock_file_for(&self, key: &CacheKey) -> PathBuf {
+        self.root
+            .join("caches")
+            .join(key.digest())
+            .join("cache.lock")
+    }
+
+    /// Acquire exclusive leases for every cache in `keys` in canonical sorted
+    /// order so two steps sharing caches take turns without deadlocking.
+    // [spec:ars:req:build.step.cache]
+    pub fn acquire_all(&self, keys: &[CacheKey]) -> Result<Vec<CacheLease>> {
+        let unique: BTreeSet<CacheKey> = keys.iter().cloned().collect();
+        let mut leases = Vec::with_capacity(unique.len());
+        for key in unique {
+            let gate = {
+                let mut map = self.gates.lock().unwrap();
+                Arc::clone(
+                    map.entry(key.clone())
+                        .or_insert_with(|| Arc::new((Mutex::new(false), Condvar::new()))),
+                )
+            };
+            {
+                let (lock, cv) = &*gate;
+                let mut busy = lock.lock().unwrap();
+                while *busy {
+                    busy = cv.wait(busy).unwrap();
+                }
+                *busy = true;
+            }
+            let dir = self.dir_for(&key);
+            let setup = (|| -> Result<File> {
+                fs::create_dir_all(&dir)
+                    .with_context(|| format!("creating cache dir {}", dir.display()))?;
+                let lock_path = self.lock_file_for(&key);
+                let file_lock = File::create(&lock_path)
+                    .with_context(|| format!("opening cache lock {}", lock_path.display()))?;
+                file_lock
+                    .lock()
+                    .with_context(|| format!("locking cache `{}`", key.name))?;
+                Ok(file_lock)
+            })();
+            match setup {
+                Ok(file_lock) => leases.push(CacheLease {
+                    key,
+                    dir,
+                    _file_lock: file_lock,
+                    gate,
+                }),
+                Err(e) => {
+                    let (lock, cv) = &*gate;
+                    *lock.lock().unwrap() = false;
+                    cv.notify_one();
+                    return Err(e);
+                }
+            }
+        }
+        Ok(leases)
+    }
+}
+
+/// Execute `spec` on `runner`, report part name + scrubbed output on failure
+/// or timeout, extract the `@run` or `@system` [`Tree`], enforce `@system`
+/// `with`-file immutability, and reject any leaked secret >= 8 bytes
+/// ([spec:ars:req:build.step.failure], [spec:ars:req:build.run],
+/// [spec:ars:req:build.system], [spec:ars:req:build.step.with],
+/// [spec:ars:req:build.step.secrets]).
 // [spec:ars:req:build.step.failure]
+// [spec:ars:req:build.step.secrets]
 pub fn execute_step(
     spec: &StepSpec,
     system_manifest: &PathManifest,
@@ -671,27 +989,27 @@ pub fn execute_step(
     check_step_with_conflicts(&spec.part_name, system_manifest, &spec.with_parts)?;
     let res = runner
         .run_step(spec)
+        .map_err(|e| anyhow::anyhow!("{}", scrub_secrets(&format!("{e:#}"), &spec.secrets)))
         .with_context(|| format!("running step for part `{}`", spec.part_name))?;
 
+    let safe_output = scrub_secrets(&res.output, &spec.secrets);
     if res.timed_out {
         let secs = spec.timeout.map(|d| d.as_secs()).unwrap_or(0);
         bail!(
-            "step for part `{}` timed out after {secs}s\n{}",
+            "step for part `{}` timed out after {secs}s\n{safe_output}",
             spec.part_name,
-            res.output
         );
     }
     if res.exit_code != 0 {
         bail!(
-            "step for part `{}` failed with exit status {}\n{}",
+            "step for part `{}` failed with exit status {}\n{safe_output}",
             spec.part_name,
             res.exit_code,
-            res.output
         );
     }
 
-    match spec.kind {
-        StepKind::Run => extract_run_output(&spec.part_name, res.capture_tar.as_slice()),
+    let tree = match spec.kind {
+        StepKind::Run => extract_run_output(&spec.part_name, res.capture_tar.as_slice())?,
         StepKind::System => {
             let cache_paths: Vec<String> = spec.caches.iter().map(|(p, _)| p.clone()).collect();
             let diff = extract_system_diff(
@@ -700,9 +1018,11 @@ pub fn execute_step(
                 spec.system_files.as_ref(),
             )?;
             check_system_with_modifications(&spec.part_name, &diff, &spec.with_parts)?;
-            Ok(diff)
+            diff
         }
-    }
+    };
+    check_tree_for_leaked_secrets(&spec.part_name, &tree, &spec.secrets)?;
+    Ok(tree)
 }
 
 #[cfg(test)]
@@ -1669,6 +1989,275 @@ images {
             ensure!(timeout_names_part_and_shows_output);
             ensure!(sibling_finished_part_preserved);
             ensure!(shell_runner_receives_same_environment);
+            Ok(())
+        }
+
+        check(produce())
+    }
+
+    // [spec:ars:req:build.step.cache/test]
+    #[test]
+    fn cache_pool_keys_by_store_and_serializes_concurrent_steps() -> Result<()> {
+        struct Facts {
+            distinct_keys_get_distinct_dirs: bool,
+            files_persist_across_leases: bool,
+            concurrent_steps_take_turns: bool,
+        }
+
+        fn produce() -> Facts {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            let base =
+                std::env::temp_dir().join(format!("arsonist-cache-test-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&base);
+            let pool = Arc::new(CachePool::new(&base));
+
+            let k1 = CacheKey {
+                name: "cargo".into(),
+                platform: BuildPlatform::LinuxAmd64,
+                store: "ghcr.io/org/a".into(),
+            };
+            let k2 = CacheKey {
+                name: "cargo".into(),
+                platform: BuildPlatform::LinuxArm64,
+                store: "ghcr.io/org/a".into(),
+            };
+            let k3 = CacheKey {
+                name: "cargo".into(),
+                platform: BuildPlatform::LinuxAmd64,
+                store: "ghcr.io/org/b".into(),
+            };
+            let distinct_keys_get_distinct_dirs = pool.dir_for(&k1) != pool.dir_for(&k2)
+                && pool.dir_for(&k1) != pool.dir_for(&k3)
+                && pool.dir_for(&k2) != pool.dir_for(&k3);
+
+            // Persist a file across leases.
+            {
+                let leases = pool.acquire_all(std::slice::from_ref(&k1)).unwrap();
+                fs::write(leases[0].dir.join("crate.rlib"), b"cached").unwrap();
+            }
+            let files_persist_across_leases = {
+                let leases = pool.acquire_all(std::slice::from_ref(&k1)).unwrap();
+                fs::read(leases[0].dir.join("crate.rlib")).unwrap() == b"cached"
+            };
+
+            // Two threads acquiring the same cache must never overlap.
+            let active = Arc::new(AtomicUsize::new(0));
+            let peak = Arc::new(AtomicUsize::new(0));
+            std::thread::scope(|s| {
+                for _ in 0..2 {
+                    let pool = Arc::clone(&pool);
+                    let k1 = k1.clone();
+                    let active = Arc::clone(&active);
+                    let peak = Arc::clone(&peak);
+                    s.spawn(move || {
+                        let _lease = pool.acquire_all(std::slice::from_ref(&k1)).unwrap();
+                        let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(cur, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(30));
+                        active.fetch_sub(1, Ordering::SeqCst);
+                    });
+                }
+            });
+            let concurrent_steps_take_turns = peak.load(Ordering::SeqCst) == 1;
+            let _ = fs::remove_dir_all(&base);
+
+            Facts {
+                distinct_keys_get_distinct_dirs,
+                files_persist_across_leases,
+                concurrent_steps_take_turns,
+            }
+        }
+
+        fn check(
+            Facts {
+                distinct_keys_get_distinct_dirs,
+                files_persist_across_leases,
+                concurrent_steps_take_turns,
+            }: Facts,
+        ) -> Result<()> {
+            ensure!(distinct_keys_get_distinct_dirs);
+            ensure!(files_persist_across_leases);
+            ensure!(concurrent_steps_take_turns);
+            Ok(())
+        }
+
+        check(produce())
+    }
+
+    // [spec:ars:req:build.step.secrets/test]
+    #[test]
+    fn secrets_require_inputs_scrub_errors_and_block_leaks() -> Result<()> {
+        struct Facts {
+            flags_parse_file_and_env: bool,
+            missing_required_fails_and_optional_passes: bool,
+            error_output_never_contains_secret_value: bool,
+            tree_leak_8plus_bytes_refused_without_value: bool,
+            short_secret_under_8_bytes_not_false_positive: bool,
+            guest_path_is_under_run_secrets: bool,
+        }
+
+        fn produce() -> Facts {
+            let (n1, s1) = parse_secret_flag("TOKEN=/tmp/tok").unwrap();
+            let (n2, s2) = parse_secret_flag("NPM=env:NPM_TOKEN").unwrap();
+            let flags_parse_file_and_env = n1 == "TOKEN"
+                && s1 == SecretSource::File(PathBuf::from("/tmp/tok"))
+                && n2 == "NPM"
+                && s2 == SecretSource::Env("NPM_TOKEN".into());
+
+            let recipe = parse_recipe_str(
+                std::path::Path::new("build.styx"),
+                r#"
+parts {
+  p @run{
+    on @image"ubuntu:24.04"
+    secrets (API_KEY @optional"OPT_KEY")
+    ssh true
+    run "echo ok > /out/x"
+  }
+}
+images {
+  app {
+    platforms (linux/amd64)
+    base @none
+    add (p)
+  }
+}
+"#,
+            )
+            .unwrap()
+            .recipe;
+            let ctx = BuildContext::with_builder(BuildPlatform::LinuxAmd64, "linux", "amd64");
+            let rp = recipe.resolve_part("p", &ctx, &BTreeMap::new()).unwrap();
+
+            let missing_err = check_required_secrets(std::slice::from_ref(&rp), &BTreeMap::new());
+            let mut provided = BTreeMap::new();
+            provided.insert("API_KEY".into(), b"super-secret-value-12345".to_vec());
+            let with_req_ok = check_required_secrets(std::slice::from_ref(&rp), &provided);
+            let missing_required_fails_and_optional_passes =
+                missing_err.is_err() && with_req_ok.is_ok();
+
+            let secret_val = "super-secret-value-12345";
+            let secret = StepSecret {
+                name: "API_KEY".into(),
+                value: secret_val.as_bytes().to_vec(),
+            };
+            let runner = MockRunner {
+                platforms: vec![BuildPlatform::LinuxAmd64],
+                results: Mutex::new(BTreeMap::from([
+                    (
+                        "fail_sec".into(),
+                        StepRunResult {
+                            exit_code: 1,
+                            timed_out: false,
+                            output: format!("curl failed with header {secret_val}"),
+                            capture_tar: vec![],
+                        },
+                    ),
+                    (
+                        "leak_sec".into(),
+                        StepRunResult {
+                            exit_code: 0,
+                            timed_out: false,
+                            output: String::new(),
+                            capture_tar: make_tar(&[(
+                                "etc/cfg",
+                                tarball::REGULAR,
+                                0o644,
+                                0,
+                                0,
+                                format!("token={secret_val}\n").as_bytes(),
+                                (0, 0),
+                                &[],
+                            )]),
+                        },
+                    ),
+                ])),
+                shell_seen: Arc::new(Mutex::new(None)),
+            };
+            let base_spec = |name: &str, secs: Vec<StepSecret>| StepSpec {
+                part_name: name.into(),
+                kind: StepKind::Run,
+                platform: BuildPlatform::LinuxAmd64,
+                on_layers: vec![],
+                with_parts: vec![],
+                system_files: None,
+                source: None,
+                argv: vec!["/bin/sh".into()],
+                env: vec![],
+                user: "root".into(),
+                workdir: "/".into(),
+                network: NetworkMode::None,
+                caches: vec![],
+                secrets: secs,
+                ssh_agent: true,
+                vcpus: None,
+                memory_mib: None,
+                scratch_bytes: None,
+                timeout: None,
+                interactive_shell: false,
+            };
+
+            let fail_err = execute_step(
+                &base_spec("fail_sec", vec![secret.clone()]),
+                &PathManifest::default(),
+                &runner,
+            )
+            .unwrap_err()
+            .to_string();
+            let error_output_never_contains_secret_value =
+                !fail_err.contains(secret_val) && fail_err.contains("[REDACTED]");
+
+            let leak_err = execute_step(
+                &base_spec("leak_sec", vec![secret]),
+                &PathManifest::default(),
+                &runner,
+            )
+            .unwrap_err()
+            .to_string();
+            let tree_leak_8plus_bytes_refused_without_value = leak_err.contains("API_KEY")
+                && leak_err.contains("/etc/cfg")
+                && !leak_err.contains(secret_val);
+
+            let short_secret = StepSecret {
+                name: "SHORT".into(),
+                value: b"token".to_vec(),
+            };
+            let short_secret_under_8_bytes_not_false_positive = execute_step(
+                &base_spec("leak_sec", vec![short_secret]),
+                &PathManifest::default(),
+                &runner,
+            )
+            .is_ok();
+
+            let guest_path_is_under_run_secrets =
+                secret_guest_path("API_KEY") == "/run/secrets/API_KEY";
+
+            Facts {
+                flags_parse_file_and_env,
+                missing_required_fails_and_optional_passes,
+                error_output_never_contains_secret_value,
+                tree_leak_8plus_bytes_refused_without_value,
+                short_secret_under_8_bytes_not_false_positive,
+                guest_path_is_under_run_secrets,
+            }
+        }
+
+        fn check(
+            Facts {
+                flags_parse_file_and_env,
+                missing_required_fails_and_optional_passes,
+                error_output_never_contains_secret_value,
+                tree_leak_8plus_bytes_refused_without_value,
+                short_secret_under_8_bytes_not_false_positive,
+                guest_path_is_under_run_secrets,
+            }: Facts,
+        ) -> Result<()> {
+            ensure!(flags_parse_file_and_env);
+            ensure!(missing_required_fails_and_optional_passes);
+            ensure!(error_output_never_contains_secret_value);
+            ensure!(tree_leak_8plus_bytes_refused_without_value);
+            ensure!(short_secret_under_8_bytes_not_false_positive);
+            ensure!(guest_path_is_under_run_secrets);
             Ok(())
         }
 

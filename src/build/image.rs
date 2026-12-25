@@ -32,7 +32,8 @@ use super::layer::{
 use super::lock::{LockFile, UpdateMode, lock_path_for, sync_lock, utc_now};
 use super::model::{BuildPlatform, Compression, Recipe};
 use super::step::{
-    StepKind, StepRunner, WithPart, build_step_spec, check_step_platforms, execute_step,
+    CacheKey, CachePool, StepKind, StepRunner, WithPart, build_step_spec, check_required_secrets,
+    check_step_platforms, execute_step, resolve_step_secrets,
 };
 use super::store::{
     LocalStore, OCI_LAYER_GZIP_MEDIA_TYPE, OCI_LAYER_ZSTD_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
@@ -1028,6 +1029,7 @@ pub struct BuildRequest {
     pub images: Vec<String>,
     pub platforms: Vec<BuildPlatform>,
     pub args: BTreeMap<String, String>,
+    pub secrets: BTreeMap<String, Vec<u8>>,
     pub tags: Vec<String>,
     pub locked: bool,
     pub update: UpdateMode,
@@ -1258,6 +1260,7 @@ pub fn run_build_with_runner(
             })
             .collect();
         if !step_parts_to_make.is_empty() {
+            check_required_secrets(&step_parts_to_make, &req.secrets)?;
             let Some(step_runner) = runner else {
                 let names: Vec<&str> = step_parts_to_make.iter().map(|p| p.name.as_str()).collect();
                 bail!(
@@ -1272,6 +1275,11 @@ pub fn run_build_with_runner(
             )?;
         }
 
+        let cache_pool = CachePool::new(local.root());
+        let store_key = store_repo
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "local".to_owned());
         let shared_records = Mutex::new(records.clone());
         let outcome = execute_dag(&to_make, jobs, |id| {
             let (rp, pp) = planned_map[id];
@@ -1350,12 +1358,24 @@ pub fn run_build_with_runner(
                 ResolvedPartKind::Run { step, run, .. } => {
                     let step_runner = runner.context("step runner missing")?;
                     let rec_snap = shared_records.lock().unwrap().clone();
+                    let cache_keys: Vec<CacheKey> = step
+                        .cache
+                        .iter()
+                        .map(|(_, cname)| CacheKey {
+                            name: cname.clone(),
+                            platform: rp.platform,
+                            store: store_key.clone(),
+                        })
+                        .collect();
+                    let _cache_leases = cache_pool.acquire_all(&cache_keys)?;
+                    let step_secrets = resolve_step_secrets(&rp.name, &step.secrets, &req.secrets)?;
                     run_part_step(
                         rp,
                         step,
                         StepKind::Run,
                         run,
                         None,
+                        step_secrets,
                         &needed_parts,
                         &rec_snap,
                         &sync.lock,
@@ -1377,12 +1397,24 @@ pub fn run_build_with_runner(
                         .cloned()
                         .unwrap_or_else(|| ResolvedCommand::Script("true".into()));
                     let rec_snap = shared_records.lock().unwrap().clone();
+                    let cache_keys: Vec<CacheKey> = step
+                        .cache
+                        .iter()
+                        .map(|(_, cname)| CacheKey {
+                            name: cname.clone(),
+                            platform: rp.platform,
+                            store: store_key.clone(),
+                        })
+                        .collect();
+                    let _cache_leases = cache_pool.acquire_all(&cache_keys)?;
+                    let step_secrets = resolve_step_secrets(&rp.name, &step.secrets, &req.secrets)?;
                     run_part_step(
                         rp,
                         step,
                         StepKind::System,
                         &cmd,
                         sys_files,
+                        step_secrets,
                         &needed_parts,
                         &rec_snap,
                         &sync.lock,
@@ -1809,6 +1841,7 @@ fn run_part_step(
     kind: StepKind,
     cmd: &ResolvedCommand,
     system_files: Option<super::layer::Tree>,
+    secrets: Vec<super::step::StepSecret>,
     needed_parts: &HashMap<(String, BuildPlatform), ResolvedPart>,
     records: &HashMap<(String, BuildPlatform), (PartRecord, ReuseSource)>,
     lock: &LockFile,
@@ -1891,7 +1924,7 @@ fn run_part_step(
         with_parts,
         system_files,
         source,
-        Vec::new(),
+        secrets,
         false,
     )?;
     execute_step(&spec, &base.manifest, runner)

@@ -6787,6 +6787,14 @@ children (
                     main ([spec:ars:req:build.step.secrets] [spec:ars:req:build.step.cache])
                 }
                 deps (build.steps)
+                log (
+                    {
+                        at 2026-12-25T16:06:50.169090367Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {

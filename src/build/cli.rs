@@ -14,6 +14,7 @@ use super::image::{BuildRequest, run_build};
 use super::lock::UpdateMode;
 use super::model::{BuildPlatform, DEFAULT_RECIPE_FILE};
 use super::schema::{SchemaKind, schema_text};
+use super::step::{load_secret_values, parse_secret_flag};
 use super::validate::check_recipe;
 use crate::config::{Config, Images};
 use crate::registry::Credentials;
@@ -236,6 +237,12 @@ pub fn run(config_path: &Path, args: BuildArgs) -> Result<ExitCode> {
         .file
         .unwrap_or_else(|| PathBuf::from(DEFAULT_RECIPE_FILE));
     let overrides = parse_args_map(&args.args)?;
+    let parsed_secrets = args
+        .secrets
+        .iter()
+        .map(|s| parse_secret_flag(s))
+        .collect::<Result<Vec<_>>>()?;
+    let secrets = load_secret_values(&parsed_secrets)?;
     let platforms = parse_platforms(&args.platforms)?;
     let update = parse_update_mode(&args.update);
 
@@ -255,6 +262,7 @@ pub fn run(config_path: &Path, args: BuildArgs) -> Result<ExitCode> {
         images: args.images,
         platforms,
         args: overrides,
+        secrets,
         tags: args.tags,
         locked: args.locked,
         update,

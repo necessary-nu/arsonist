@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-25T16:06:10.489038483Z
+last_sync_at 2026-12-25T16:12:52.704331319Z
 
 rule_versions (
     {id ars:def:build.key, version 0}
@@ -958,6 +958,16 @@ impl_evidence (
         {id ars:req:build.parallel, version 0}
         {id ars:req:build.reuse, version 0}
         {id ars:req:build.store, version 0}
+    )}
+    {id build.step-inputs, covered_rules (
+        ars:req:build.step.cache
+        ars:req:build.step.secrets
+    ), covered_claims (
+        {impl_name main, rule ars:req:build.step.cache}
+        {impl_name main, rule ars:req:build.step.secrets}
+    ), rule_versions_seen (
+        {id ars:req:build.step.cache, version 0}
+        {id ars:req:build.step.secrets, version 0}
     )}
     {id build.steps, covered_rules (
         ars:def:build.step
