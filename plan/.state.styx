@@ -451,6 +451,7 @@ derived_priorities (
     {id sandbox.acceptance, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.daemon, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.daemon-close, priority 0, derived_at 2026-12-05T13:01:48.764055Z}
+    {id sandbox.docker-storage, priority 0, derived_at 2026-12-25T02:08:06.671492578Z}
     {id sandbox.io, priority 3, derived_at 2026-12-04T23:35:03.199652Z}
     {id sandbox.jail-names, priority 0, derived_at 2026-12-10T08:01:07.567393634Z}
     {id sandbox.jailer-errors, priority 2, derived_at 2026-12-10T12:22:24.533699543Z}
@@ -474,6 +475,7 @@ derived_priorities (
     {id security.ring-ban, priority 0, derived_at 2026-12-10T08:55:13.258655659Z}
     {id security.rustls-provider, priority 1, derived_at 2026-12-08T18:15:46.804096833Z}
     {id security.transit, priority 0, derived_at 2026-12-01T16:51:00.867298Z}
+    {id security.transit-retry, priority 0, derived_at 2026-12-25T02:08:06.671492578Z}
     {id snapshot.bench, priority 0, derived_at 2026-12-05T02:35:20.943309Z}
     {id snapshot.executor, priority 0, derived_at 2026-12-05T02:35:20.943309Z}
     {id snapshot.hardening, priority 0, derived_at 2026-12-05T03:20:35.40956Z}
