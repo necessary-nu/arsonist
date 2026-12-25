@@ -6640,6 +6640,14 @@ children (
                     main ([spec:ars:req:build.layer] [spec:ars:req:build.image.conflicts])
                 }
                 deps (build.spec)
+                log (
+                    {
+                        at 2026-12-25T15:00:47.675816748Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {
