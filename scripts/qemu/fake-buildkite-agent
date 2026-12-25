@@ -14,6 +14,9 @@ say "root fs: $(awk '$2=="/"{print $3}' /proc/mounts); /etc writable: $(touch /e
 say "mounts: $(awk '$2 ~ /^\/(buildkite|run\/arsonist|sys\/fs\/cgroup|dev\/pts)/ {print $2"("$3")"}' /proc/mounts | tr '\n' ' ')"
 say "nofile $(ulimit -n); cgroup controllers: $(cat /sys/fs/cgroup/cgroup.subtree_control)"
 say "eth0: $(ip -4 -o addr show eth0 | awk '{print $4}'); route: $(ip route | head -1)"
+# An image of this guest's own busybox, so nothing is pulled.
+tar -c /bin/busybox /lib/ld-musl-* 2>/dev/null | docker import - probe >/dev/null
+say "docker: $(docker info --format '{{.Driver}}') on $(awk '$2=="/var/lib/docker"{print $3}' /proc/mounts), $(docker run --rm --network none probe /bin/busybox echo a container ran 2>&1 | tr '\n' ' ')"
 sleep 600 &
 say "left an orphan behind: $!"
 if [ "$FAKE_AGENT_WAIT" = 1 ]; then

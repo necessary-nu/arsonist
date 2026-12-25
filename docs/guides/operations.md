@@ -9,7 +9,7 @@ Arsonist is runner-agnostic. Define defaults under `[runner]` and override per p
 - `command` — Guest argv for one job. Optional on Linux, `windows-container`, and `windows-kvm` UVM mode, where the image's OCI `ENTRYPOINT`, `CMD`, `USER`, and `WORKDIR` are used automatically.
 - `env` & `env_files` — Static environment variables and host files read fresh and trimmed on every boot (kept in guest memory, never written to guest disks).
 - `prepare` — Optional host pre-boot hook that receives slot/image metadata as JSON on stdin and prints per-boot `command`/`env` JSON on stdout (useful for JIT registration tokens or dynamic labels).
-- `dockerd` — On Linux, if the guest image ships `dockerd`, `arsonist-init` starts it automatically so jobs can build and run containers inside their own VM.
+- `dockerd` — On Linux, if the guest image ships `dockerd`, `arsonist-init` starts it automatically so jobs can build and run containers inside their own VM. Its data in `/var/lib/docker` is on the cache disk if `[cache] paths` lists that directory (the default), and otherwise on the VM's scratch disk, so size `scratch` for the images a job pulls.
 
 ## OpenBao SSH signing (`[ssh_agent]`)
 

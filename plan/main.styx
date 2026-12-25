@@ -1755,12 +1755,22 @@ children (
                 id sandbox.docker-storage
                 title "Keep a guest's Docker storage on the scratch disk itself, not on the root overlay"
                 kind @fix
+                implements {
+                    main ([spec:ars:req:runtime.guest.docker-storage])
+                }
                 log (
                     {
                         at 2026-12-25T02:07:59.765553952Z
                         author "brendan@necessary.nu"
                         kind @decision
                         text "Found by cicada's session: in a sandbox with no volume at /var/lib/docker, that directory is on the root overlay, whose upper is on the scratch ext4. Docker refuses overlay2 on an overlay and falls back to vfs, which copies every layer whole: pulling and starting a FoundationDB image took over 90 s against 26 s on ext4. Buildkite slots have it on the cache disk. Cicada's builder image works around it with a dockerd wrapper that mounts the scratch disk a second time and binds a directory of it there. Brendan approved the fix on 2026-12-25: init does that itself before it starts dockerd, a cache path or volume already there wins, and a directory the image ships files in is left as it is."
+                    }
+
+                    {
+                        at 2026-12-25T02:10:18.412063734Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
                     }
                 )
             }

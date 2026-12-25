@@ -10,8 +10,10 @@
 # Build the init with
 #   cargo build --release --target x86_64-unknown-linux-musl -p arsonist-init
 #
-# It boots twice on one cache disk: the first job runs to the end, the
-# second is stopped with Ctrl-Alt-Del while it runs and must still finish.
+# It boots three times on one cache disk: the first job runs to the end, the
+# second is stopped with Ctrl-Alt-Del while it runs and must still finish,
+# and the third has no cache path for Docker, whose data init must then put
+# on the scratch disk.
 set -euo pipefail
 
 kernel=$(realpath "$1")
@@ -44,7 +46,7 @@ ext4() { truncate -s "$2" "$1" && mkfs.ext4 -q -F -m 0 -L "$3" -E lazy_itable_in
 ext4 cache.ext4 1G arsonist-cache
 
 boot() {
-  local name=$1 wait=$2
+  local name=$1 wait=$2 cache_paths=$3
   ext4 scratch.ext4 2G arsonist-scratch
   cat >guest.json <<JSON
 {
@@ -54,7 +56,7 @@ boot() {
           ["BUILDKITE_AGENT_TOKEN", "not-a-token"], ["BUILDKITE_AGENT_NAME", "qemu-test-1"], ["BUILDKITE_AGENT_TAGS", "queue=test"],
           ["SSH_AUTH_SOCK", "/run/arsonist/ssh-agent.sock"]],
   "agent": ["buildkite-agent", "start", "--disconnect-after-job", "--tags-from-host", "--no-pty"],
-  "cache_paths": ["/buildkite/builds", "/var/lib/docker"],
+  "cache_paths": $cache_paths,
   "files": ["/buildkite/hooks"],
   "discard": true,
   "ssh_agent": true,
@@ -81,17 +83,32 @@ JSON
   wait
 }
 
-boot first 0
-boot stopped 1
-e2fsck -fn cache.ext4 >/dev/null && echo "--- cache disk is clean ---"
+boot first 0 '["/buildkite/builds", "/var/lib/docker"]'
+boot stopped 1 '["/buildkite/builds", "/var/lib/docker"]'
+boot scratch 0 '["/buildkite/builds"]'
+failed=0
+# check WHAT COMMAND...: the script fails in the end if any COMMAND does.
+check() {
+  local what=$1
+  shift
+  if "$@" >/dev/null; then echo "--- $what ---"; else echo "--- FAILED: $what ---"; failed=1; fi
+}
+check "cache disk is clean" e2fsck -fn cache.ext4
 # [spec:ars:req:runtime.guest.ssh-agent/test/e2e]
-grep -q "ssh agent at .*: 256 SHA256:.* qemu-test-key" first.log &&
-  echo "--- the guest reached the host's ssh agent ---"
+check "the guest reached the host's ssh agent" \
+  grep "ssh agent at .*: 256 SHA256:.* qemu-test-key" first.log
+# [spec:ars:req:runtime.guest.docker-storage/test/e2e]
+check "Docker uses overlay2 on the cache disk" \
+  grep "docker: overlay2 on ext4, a container ran" first.log
+check "and on the scratch disk without a cache path" \
+  grep "docker: overlay2 on ext4, a container ran" scratch.log
+exit "$failed"
 INNER
 
-# Docker's seccomp profile refuses AF_VSOCK sockets, which the agent's
-# listener needs.
-docker run --rm --device /dev/vhost-vsock --security-opt seccomp=unconfined \
+# Docker's seccomp and AppArmor profiles refuse AF_VSOCK sockets, which the
+# agent's listener needs.
+docker run --rm --device /dev/vhost-vsock \
+  --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
   -v "$repo:/src" -v "$work:/work" \
   -v arsonist-target:/target -v arsonist-cargo:/usr/local/cargo/registry \
   -e CARGO_TARGET_DIR=/target -w /src rust:1 bash /work/inner.sh

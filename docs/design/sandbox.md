@@ -326,6 +326,12 @@ the framed `X-Arsonist-Started` header inside the 64 KiB head.
 `scratch_mib` sizes the run's scratch disk, from 64 MiB up to `[sandbox]
 scratch`, which is also what a run gets without it.
 
+An image that ships `dockerd` keeps Docker's data on that disk too, unless a
+volume is mounted at `/var/lib/docker`. Init binds a directory of the disk's
+ext4 there before it starts `dockerd`. Left on the root filesystem, an
+overlay whose upper is on the same disk, Docker could not use its overlay2
+driver, and would copy every image layer whole.
+
 A run's environment and inline files are secrets the daemon only passes to
 the guest. Requests, validated runs and decoded files print without them
 (`Debug` lists environment names and file paths only); a request whose JSON

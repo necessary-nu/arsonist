@@ -23,10 +23,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use nix::errno::Errno;
-use nix::mount::{MsFlags, mount};
+use nix::mount::{MsFlags, mount, umount};
 use nix::sys::reboot::{RebootMode, reboot, set_cad_enabled};
 use nix::sys::resource::{Resource, setrlimit};
 use nix::sys::signal::{Signal, kill};
+use nix::sys::statfs::{FsType, OVERLAYFS_SUPER_MAGIC, statfs};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, chdir, chroot, sethostname, sync};
 use serde::Serialize;
@@ -57,6 +58,9 @@ const RUN_DIR: &str = "/run/arsonist";
 const CACHE_MOUNT: &str = "/run/arsonist/cache";
 const VOLUMES_DIR: &str = "/run/arsonist/volumes";
 const FILES_DIR: &str = "/run/arsonist/files";
+const SCRATCH_MOUNT: &str = "/run/arsonist/scratch";
+/// Where dockerd keeps images, containers and volumes unless told otherwise.
+const DOCKER_DIR: &str = "/var/lib/docker";
 const DOCKER_SOCKET: &str = "/var/run/docker.sock";
 const DOCKERD_LOG: &str = "/var/log/dockerd.log";
 
@@ -731,6 +735,40 @@ fn wait_until(
     }
 }
 
+/// Whether Docker's directory `dir`, on a filesystem of type `on`, should be
+/// on the scratch disk instead. A cache path or a volume there is not on the
+/// overlay, and a mount would hide what the image or the host's files put in
+/// it.
+// [spec:ars:req:runtime.guest.docker-storage]
+fn docker_wants_scratch(dir: &Path, on: FsType) -> Result<bool> {
+    let empty = fs::read_dir(dir)
+        .with_context(|| format!("reading {}", dir.display()))?
+        .next()
+        .is_none();
+    Ok(on == OVERLAYFS_SUPER_MAGIC && empty)
+}
+
+/// Binds a directory of the scratch disk's own ext4 at [`DOCKER_DIR`] if
+/// that is on the root overlay. Docker refuses its overlay2 driver on an
+/// overlay and falls back to vfs, which copies every layer whole.
+// [spec:ars:req:runtime.guest.docker-storage]
+fn docker_on_scratch(drives: &Drives) -> Result<()> {
+    let dir = Path::new(DOCKER_DIR);
+    mkdir(dir)?;
+    let on = statfs(dir).with_context(|| format!("statfs {DOCKER_DIR}"))?;
+    if !docker_wants_scratch(dir, on.filesystem_type())? {
+        return Ok(());
+    }
+    // The mount under the root overlay is out of reach since the switch into
+    // the root. This one shares its filesystem and its options.
+    mkdir(SCRATCH_MOUNT)?;
+    mnt(&drives.scratch, SCRATCH_MOUNT, "ext4", MsFlags::empty(), "")?;
+    let on_scratch = Path::new(SCRATCH_MOUNT).join("docker");
+    let bound = mkdir(&on_scratch).and_then(|()| bind(&on_scratch, dir));
+    umount(SCRATCH_MOUNT).with_context(|| format!("unmounting {SCRATCH_MOUNT}"))?;
+    bound
+}
+
 fn start_dockerd(
     dockerd: &Path,
     env: &HashMap<String, String>,
@@ -900,6 +938,9 @@ fn run(on_failure: &mut OnFailure) -> Result<()> {
     let mut stopping = false;
 
     if let Some(dockerd) = dockerd_to_start(&config, &env) {
+        if let Err(e) = docker_on_scratch(&drives) {
+            warn!("could not put {DOCKER_DIR} on the scratch disk: {e:#}");
+        }
         start_dockerd(&dockerd, &env, &signals, &mut children, &mut stopping)?;
     }
 
@@ -1002,6 +1043,9 @@ fn run(on_failure: &mut OnFailure) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
+
+    use anyhow::ensure;
+    use nix::sys::statfs::EXT4_SUPER_MAGIC;
 
     use super::*;
     use arsonist_boot::{HostsEntry, NetworkGuest, UnitGuest, VmInfo};
@@ -1161,6 +1205,48 @@ mod tests {
             json(slot_config()),
             serde_json::to_value(slot_config().info).unwrap()
         );
+    }
+
+    // scripts/qemu-boot.sh asks a real dockerd for its driver.
+    // [spec:ars:req:runtime.guest.docker-storage/test]
+    #[test]
+    fn docker_moves_only_off_an_empty_overlay() -> Result<()> {
+        struct Moves {
+            overlay: bool,
+            cache_or_volume: bool,
+            shipped: bool,
+            missing: bool,
+        }
+        fn moves() -> Moves {
+            let dir = scratch_dir("guest-docker-storage");
+            let (empty, shipped) = (dir.join("empty"), dir.join("shipped"));
+            fs::create_dir(&empty).expect("an empty directory");
+            fs::create_dir_all(shipped.join("overlay2")).expect("one with layers");
+            let wants = |dir: &Path, on| docker_wants_scratch(dir, on).expect("readable");
+            let moves = Moves {
+                overlay: wants(&empty, OVERLAYFS_SUPER_MAGIC),
+                cache_or_volume: wants(&empty, EXT4_SUPER_MAGIC),
+                shipped: wants(&shipped, OVERLAYFS_SUPER_MAGIC),
+                missing: docker_wants_scratch(&dir.join("none"), OVERLAYFS_SUPER_MAGIC).is_err(),
+            };
+            fs::remove_dir_all(&dir).expect("removed");
+            moves
+        }
+        fn check(
+            Moves {
+                overlay,
+                cache_or_volume,
+                shipped,
+                missing,
+            }: Moves,
+        ) -> Result<()> {
+            ensure!(overlay, "an empty directory on the overlay stays there");
+            ensure!(!cache_or_volume, "a cache path or volume is covered");
+            ensure!(!shipped, "what the image ships is hidden");
+            ensure!(missing, "a directory that is not there is no error");
+            Ok(())
+        }
+        check(moves())
     }
 
     // [spec:ars:req:stack.guest/test]

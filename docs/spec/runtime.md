@@ -98,6 +98,14 @@
 > A stop observed while waiting for Docker MUST wind down without launching
 > the agent.
 
+> [spec:ars:req:runtime.guest.docker-storage]
+> Before init starts the image's `dockerd`, it MUST bind a directory of the
+> scratch disk's own filesystem at `/var/lib/docker` if that directory is
+> empty or missing and on the root overlay, where Docker cannot use its
+> overlay2 driver. A cache path, a volume or a host file configured there
+> MUST stay in place, and so MUST anything the image ships in it. If the
+> directory cannot be bound, init MUST warn and start `dockerd` all the same.
+
 > [spec:ars:req:runtime.guest.oci-config]
 > When the boot carries an OCI `working_dir`, init MUST run the guest command
 > in that directory instead of `/`. When the boot carries an OCI `user`, init
