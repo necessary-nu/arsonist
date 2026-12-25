@@ -317,6 +317,7 @@ derived_priorities (
     {id arrowslit.warm-layer-leak, priority 2, derived_at 2026-12-12T12:28:40.7039611Z}
     {id arrowslit.win32-ffi, priority 7, derived_at 2026-12-08T15:28:10.815436289Z}
     {id arrowslit.windows-paths, priority 0, derived_at 2026-12-10T13:25:31.998458706Z}
+    {id build.spec, priority 0, derived_at 2026-12-25T11:46:55.86256934Z}
     {id ci.macos-client-closed, priority 0, derived_at 2026-12-17T07:56:33.715493998Z}
     {id ci.macos-linux-builds, priority 0, derived_at 2026-12-19T01:15:30.04527335Z}
     {id ci.macos-tests, priority 0, derived_at 2026-12-17T07:56:33.715493998Z}

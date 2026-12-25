@@ -6543,4 +6543,17 @@ children (
             }
         )
     }
+
+    {
+        id build
+        title "Build OCI images from Styx recipes, in place of Dockerfiles"
+        kind @feat
+        children (
+            {
+                id build.spec
+                title "Decide, specify and design arsonist build, with the Styx schemas of its files"
+                kind @docs
+            }
+        )
+    }
 )
