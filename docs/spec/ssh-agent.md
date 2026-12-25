@@ -69,6 +69,17 @@
 > retry once with the fresh token. A request using an explicitly supplied
 > token MUST return the refusal on the first attempt.
 
+> [spec:ars:req:security.transit.retry]
+> A transit request, or the login it needs, that fails because the server's
+> name was not looked up, the connection was not made or broke, the request
+> timed out, or the answer was a 5xx MUST be made again at least once, and
+> then with growing waits until it is answered or a new try would begin more
+> than ten seconds after the first began. Every failed try that is followed
+> by another MUST be logged. Any other answer, a certificate that does not
+> verify, and an AppRole file that does not read MUST end the request
+> without another try under this rule. A request waiting to try again MUST
+> NOT hold up others.
+
 > [spec:ars:req:security.transit.transit-key]
 > Transit key lookup MUST require the `ed25519` type and a 32-byte public key
 > decoded from the entry for `latest_version`. Signing MUST send the chosen

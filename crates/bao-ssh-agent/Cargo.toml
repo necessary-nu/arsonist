@@ -19,3 +19,7 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-pro
 
 [dev-dependencies]
 ed25519-dalek = "3"
+
+[lints.rust]
+dead_code = "deny"
+unused_variables = "deny"

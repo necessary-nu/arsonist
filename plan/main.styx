@@ -341,12 +341,22 @@ children (
                 id security.transit-retry
                 title "Try OpenBao again when a lookup, a connection or the server briefly fails"
                 kind @fix
+                implements {
+                    main ([spec:ars:req:security.transit.retry])
+                }
                 log (
                     {
                         at 2026-12-25T02:07:56.251556572Z
                         author "brendan@necessary.nu"
                         kind @decision
                         text "Found by cicada's session on `serve` sandboxes at 2b579ad: the login to OpenBao for a signature failed once with \"failed to lookup address information: Try again\" (EAI_AGAIN), nothing tried again, so the guest's agent refused, GitHub answered \"Permission denied (publickey)\" and the checkout failed. The same request worked seconds later. The client tries again only after a 403. Brendan approved the fix on 2026-12-25: a few tries over several seconds after a failed lookup, a failed or dropped connection or a 5xx, and none after any other answer. Logging in before the lease's end, which cicada's session also suggested, is left out: with tries again it would only save a login's time."
+                    }
+
+                    {
+                        at 2026-12-25T02:08:14.358533903Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
                     }
                 )
             }

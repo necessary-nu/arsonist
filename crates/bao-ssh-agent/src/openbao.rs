@@ -1,12 +1,13 @@
 //! OpenBao, and the Ed25519 key in its transit engine that the agent signs
 //! with. The key never leaves OpenBao.
 
-use std::fs;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use std::{fmt, fs, thread};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
@@ -80,6 +81,61 @@ pub struct OpenBao {
     /// The token in use, and when to log in again for a new one: at two
     /// thirds of its lease, or never for a token without one.
     token: Mutex<Option<(String, Option<Instant>)>>,
+    retry: Retry,
+}
+
+/// How a call goes on when OpenBao cannot be reached or cannot serve.
+struct Retry {
+    /// The wait before the second try, doubled before each one after it.
+    wait: Duration,
+    /// How long after its start a call may begin a new try. The second is
+    /// made regardless, since one failed lookup can take longer than this.
+    within: Duration,
+}
+
+/// Well inside the two minutes sshd gives a client to log in, even when two
+/// tries each take the request timeout.
+const RETRY: Retry = Retry {
+    wait: Duration::from_millis(250),
+    within: Duration::from_secs(10),
+};
+
+/// A 5xx answer: OpenBao, or a proxy before it, cannot serve now.
+#[derive(Debug)]
+struct Unavailable(String);
+
+impl fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unavailable {}
+
+/// The error for an answer with `status` that carries no result.
+fn unanswered(status: u16, message: String) -> anyhow::Error {
+    if status >= 500 {
+        Unavailable(message).into()
+    } else {
+        anyhow!(message)
+    }
+}
+
+/// Whether `error` may be gone in a moment: the server's name was not
+/// looked up, the connection was not made or broke, or the answer was a 5xx.
+/// A certificate that does not verify arrives as invalid data.
+fn may_pass(error: &anyhow::Error) -> bool {
+    match error.downcast_ref::<ureq::Error>() {
+        Some(ureq::Error::Io(e)) => e.kind() != ErrorKind::InvalidData,
+        Some(e) => matches!(
+            e,
+            ureq::Error::HostNotFound
+                | ureq::Error::ConnectionFailed
+                | ureq::Error::ConnectProxyFailed(_)
+                | ureq::Error::Timeout(_)
+        ),
+        None => error.is::<Unavailable>(),
+    }
 }
 
 /// Each `errors` entry of an answer OpenBao refused, for the message.
@@ -161,6 +217,7 @@ impl OpenBao {
             address: address.trim_end_matches('/').to_string(),
             login,
             token: Mutex::new(token),
+            retry: RETRY,
         })
     }
 
@@ -176,9 +233,29 @@ impl OpenBao {
         self.call(path, Some(body))
     }
 
+    /// Call OpenBao until it answers or [`Retry`] gives up. The waits are
+    /// here rather than around the login alone, which holds the token's lock
+    /// and would keep every other call waiting too.
+    // [spec:ars:req:security.transit.retry]
+    fn call(&self, path: &str, body: Option<&Value>) -> Result<Value> {
+        let give_up = Instant::now() + self.retry.within;
+        let mut wait = self.retry.wait;
+        for tried in 1.. {
+            match self.call_once(path, body) {
+                Err(e) if may_pass(&e) && (tried == 1 || Instant::now() + wait < give_up) => {
+                    log::warn!("{e:#}; trying again in {} ms", wait.as_millis());
+                    thread::sleep(wait);
+                    wait *= 2;
+                }
+                answer => return answer,
+            }
+        }
+        unreachable!("the tries end by time")
+    }
+
     /// Call OpenBao, logging in again once if an AppRole token is refused,
     /// and return the answer's `data`.
-    fn call(&self, path: &str, body: Option<&Value>) -> Result<Value> {
+    fn call_once(&self, path: &str, body: Option<&Value>) -> Result<Value> {
         let method = if body.is_some() { "POST" } else { "GET" };
         let attempts = match self.login {
             Login::AppRole { .. } => 2,
@@ -206,10 +283,11 @@ impl OpenBao {
                 return Ok(Value::Null);
             }
             if status != 200 {
-                bail!(
+                let message = format!(
                     "OpenBao answered {status} to {method} {path}: {}",
                     errors(&mut response)
                 );
+                return Err(unanswered(status, message));
             }
             return Ok(json_of(&mut response, path)?["data"].clone());
         }
@@ -247,11 +325,12 @@ impl OpenBao {
             .with_context(|| format!("logging in to {}", self.address))?;
         let status = response.status().as_u16();
         if status != 200 {
-            bail!(
+            let message = format!(
                 "OpenBao refused the AppRole in {} ({status}): {}",
                 file.display(),
                 errors(&mut response)
             );
+            return Err(unanswered(status, message));
         }
         let answer = json_of(&mut response, &path)?;
         let token = answer["auth"]["client_token"]
@@ -323,9 +402,12 @@ impl Transit {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-    use std::net::TcpListener;
-    use std::thread::{self, JoinHandle};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::path::Path;
+    use std::thread::JoinHandle;
+
+    use anyhow::ensure;
 
     use super::*;
 
@@ -370,6 +452,28 @@ mod tests {
         }
     }
 
+    /// The request a client sends on `stream`, as it arrived.
+    fn request_on(stream: &mut BufReader<TcpStream>) -> String {
+        let mut request = String::new();
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            if stream.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                length = value.trim().parse().unwrap();
+            }
+            request.push_str(&line);
+        }
+        let mut body = vec![0; length];
+        stream.read_exact(&mut body).unwrap();
+        request.push_str(&String::from_utf8(body).unwrap());
+        request
+    }
+
     /// A server on this machine that answers its one request with a
     /// redirect to `location`, and hands back the request as it arrived.
     fn redirecting(status: u16, location: String) -> (String, JoinHandle<String>) {
@@ -377,23 +481,7 @@ mod tests {
         let address = format!("http://{}", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
             let mut stream = BufReader::new(listener.accept().unwrap().0);
-            let mut request = String::new();
-            let mut length = 0;
-            loop {
-                let mut line = String::new();
-                if stream.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                    break;
-                }
-                if let Some((name, value)) = line.split_once(':')
-                    && name.eq_ignore_ascii_case("content-length")
-                {
-                    length = value.trim().parse().unwrap();
-                }
-                request.push_str(&line);
-            }
-            let mut body = vec![0; length];
-            stream.read_exact(&mut body).unwrap();
-            request.push_str(&String::from_utf8(body).unwrap());
+            let request = request_on(&mut stream);
             write!(
                 stream.get_mut(),
                 "HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\n\
@@ -415,15 +503,173 @@ mod tests {
         })
     }
 
-    // [spec:ars:req:security.transit.origin/test]
-    #[test]
-    fn approle_logins_never_follow_a_redirect() {
-        let file = std::env::temp_dir().join(format!("bao-ssh-agent-{}.json", std::process::id()));
+    fn approle_file(name: &str) -> PathBuf {
+        let pid = std::process::id();
+        let file = std::env::temp_dir().join(format!("bao-ssh-agent-{pid}-{name}.json"));
         fs::write(
             &file,
             r#"{"role_id": "the-role", "secret_id": "the-secret"}"#,
         )
         .unwrap();
+        file
+    }
+
+    const LOGIN: &str = r#"{"auth": {"client_token": "t", "lease_duration": 3600}}"#;
+    const DATA: &str = r#"{"data": {"answer": 42}}"#;
+
+    /// What came of one call to a server that answers one connection after
+    /// another with `answers`, each a status and a body, or status 0 to
+    /// close the connection without an answer.
+    struct Called {
+        result: Result<Value, String>,
+        /// The request line of each connection's request.
+        requests: Vec<String>,
+        /// Whether the client came back after the last answer.
+        more: bool,
+        took: Duration,
+    }
+
+    fn call_against(
+        approle: Option<&Path>,
+        within: Duration,
+        answers: &'static [(u16, &'static str)],
+    ) -> Called {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, body) in answers {
+                let mut stream = BufReader::new(listener.accept().unwrap().0);
+                let request = request_on(&mut stream);
+                requests.push(request.lines().next().unwrap_or_default().to_string());
+                if *status != 0 {
+                    let length = body.len();
+                    write!(
+                        stream.get_mut(),
+                        "HTTP/1.1 {status} Status\r\nContent-Length: {length}\r\n\
+                         Connection: close\r\n\r\n{body}"
+                    )
+                    .unwrap();
+                }
+            }
+            (requests, listener)
+        });
+        let login = match approle {
+            Some(file) => Login::AppRole {
+                mount: "approle".into(),
+                file: file.into(),
+            },
+            None => Login::Token("the-token".into()),
+        };
+        let mut openbao = OpenBao::new(&address, login).unwrap();
+        openbao.retry = Retry {
+            wait: Duration::from_millis(10),
+            within,
+        };
+        let start = Instant::now();
+        let result = openbao.get("transit/keys/ssh");
+        let took = start.elapsed();
+        let (requests, listener) = server.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        Called {
+            result: result.map_err(|e| format!("{e:#}")),
+            requests,
+            more: listener.accept().is_ok(),
+            took,
+        }
+    }
+
+    // [spec:ars:req:security.transit.retry/test]
+    #[test]
+    fn brief_failures_are_tried_again() -> Result<()> {
+        fn through_failures() -> Called {
+            let file = approle_file("retry");
+            let answers = &[
+                (0, ""),
+                (503, r#"{"errors": ["Vault is sealed"]}"#),
+                (200, LOGIN),
+                (502, "<html>bad gateway</html>"),
+                (200, DATA),
+            ];
+            let called = call_against(Some(&file), Duration::from_secs(20), answers);
+            fs::remove_file(&file).unwrap();
+            called
+        }
+        fn check(
+            Called {
+                result,
+                requests,
+                more,
+                took,
+            }: Called,
+        ) -> Result<()> {
+            ensure!(result == Ok(json!({ "answer": 42 })), "{result:?}");
+            let login = "POST /v1/auth/approle/login HTTP/1.1";
+            let key = "GET /v1/transit/keys/ssh HTTP/1.1";
+            ensure!(requests == [login, login, login, key, key], "{requests:?}");
+            ensure!(!more, "it came back after the answer");
+            ensure!(took >= Duration::from_millis(10 + 20 + 40), "{took:?}");
+            Ok(())
+        }
+        check(through_failures())
+    }
+
+    // [spec:ars:req:security.transit.retry/test]
+    #[test]
+    fn refusals_and_lasting_failures_end_calls() -> Result<()> {
+        struct Ended {
+            refused: Vec<Called>,
+            lasting: Called,
+            unreachable: String,
+        }
+        fn ended() -> Ended {
+            let long = Duration::from_secs(20);
+            let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
+            let mut nobody = OpenBao::new(
+                &format!("http://{}", closed.unwrap()),
+                Login::Token("the-token".into()),
+            )
+            .unwrap();
+            nobody.retry = Retry {
+                wait: Duration::from_millis(1),
+                within: Duration::from_millis(50),
+            };
+            Ended {
+                refused: vec![
+                    call_against(None, long, &[(400, "")]),
+                    call_against(None, long, &[(403, "")]),
+                    call_against(None, long, &[(404, "")]),
+                    call_against(None, long, &[(200, "not JSON")]),
+                ],
+                lasting: call_against(None, Duration::ZERO, &[(503, ""), (503, "")]),
+                unreachable: format!("{:#}", nobody.get("transit/keys/ssh").unwrap_err()),
+            }
+        }
+        fn check(
+            Ended {
+                refused,
+                lasting,
+                unreachable,
+            }: Ended,
+        ) -> Result<()> {
+            for (called, message) in refused.iter().zip(["400", "403", "404", "not JSON"]) {
+                let error = called.result.as_ref().err().map_or("", |e| e);
+                ensure!(error.contains(message), "{message}: {error}");
+                ensure!(!called.more, "a call answered {message} was tried again");
+            }
+            let error = lasting.result.as_ref().err().map_or("", |e| e);
+            ensure!(error.contains("OpenBao answered 503"), "{error}");
+            ensure!(!lasting.more, "a third try, past the time for them");
+            ensure!(unreachable.contains("refused"), "{unreachable}");
+            Ok(())
+        }
+        check(ended())
+    }
+
+    // [spec:ars:req:security.transit.origin/test]
+    #[test]
+    fn approle_logins_never_follow_a_redirect() {
+        let file = approle_file("redirect");
         for status in [302, 307] {
             let (other, reached) = elsewhere();
             let (address, server) = redirecting(status, format!("{other}/v1/auth/approle/login"));

@@ -38,6 +38,10 @@ It checks OpenBao's certificate against the system's trust store, so an
 OpenBao whose certificate comes from a private CA works once that CA is
 installed on the machine.
 
+A signature waits out a brief failure to reach OpenBao: a name that does not
+resolve, a connection that fails or a 5xx answer is tried again for about ten
+seconds, with a warning in the log each time. A refusal is final at once.
+
 ## Setting up OpenBao
 
 The key, made in OpenBao so it has never been anywhere else, and an AppRole
@@ -75,8 +79,8 @@ owner. This API opens no listener and does not authenticate boot identifiers.
 
 `cargo test` covers the agent with a key in memory.
 `scripts/e2e.sh` runs it against OpenBao's dev server and logs in to sshd
-through it, before and after OpenBao revokes the agent's token. It needs
-Docker.
+through it, before and after OpenBao revokes the agent's token, and while
+OpenBao's name does not resolve for a moment. It needs Docker.
 
 ## Licence
 

@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-24T15:33:55.766179304Z
+last_sync_at 2026-12-25T02:16:57.866885445Z
 
 rule_versions (
     {id ars:def:garage.setup, version 0}
@@ -207,6 +207,7 @@ rule_versions (
     {id ars:req:security.transit.origin, version 0}
     {id ars:req:security.transit.platform-trust, version 0}
     {id ars:req:security.transit.refused-token, version 0}
+    {id ars:req:security.transit.retry, version 0}
     {id ars:req:security.transit.transit-key, version 0}
     {id ars:req:stack.address, version 0}
     {id ars:req:stack.after-gate, version 0}
@@ -1733,6 +1734,13 @@ impl_evidence (
         {id ars:req:security.transit.refused-token, version 0}
         {id ars:req:security.transit.transit-key, version 0}
         {id ars:sem:security.transit.approle-lease, version 0}
+    )}
+    {id security.transit-retry, covered_rules (
+        ars:req:security.transit.retry
+    ), covered_claims (
+        {impl_name main, rule ars:req:security.transit.retry}
+    ), rule_versions_seen (
+        {id ars:req:security.transit.retry, version 0}
     )}
     {id stacks.after-gate, covered_rules (
         ars:req:stack.after-gate
