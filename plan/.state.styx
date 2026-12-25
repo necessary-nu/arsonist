@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-25T15:17:26.272010415Z
+last_sync_at 2026-12-25T15:25:14.181045396Z
 
 rule_versions (
     {id ars:def:build.key, version 0}
@@ -842,6 +842,22 @@ impl_evidence (
         {impl_name main, rule ars:req:arrowslit.images.windows-paths}
     ), rule_versions_seen (
         {id ars:req:arrowslit.images.windows-paths, version 0}
+    )}
+    {id build.fetch, covered_rules (
+        ars:req:build.fetch
+        ars:req:build.fetch.integrity
+        ars:req:build.lock
+        ars:req:build.lock.update
+    ), covered_claims (
+        {impl_name main, rule ars:req:build.fetch}
+        {impl_name main, rule ars:req:build.fetch.integrity}
+        {impl_name main, rule ars:req:build.lock}
+        {impl_name main, rule ars:req:build.lock.update}
+    ), rule_versions_seen (
+        {id ars:req:build.fetch, version 0}
+        {id ars:req:build.fetch.integrity, version 0}
+        {id ars:req:build.lock, version 0}
+        {id ars:req:build.lock.update, version 0}
     )}
     {id build.files, covered_rules (
         ars:req:build.files
