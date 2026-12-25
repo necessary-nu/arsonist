@@ -32,9 +32,9 @@ use super::layer::{
 use super::lock::{LockFile, UpdateMode, lock_path_for, sync_lock, utc_now};
 use super::model::{BuildPlatform, Compression, Recipe};
 use super::step::{
-    CacheKey, CachePool, InPlaceRunner, StepKind, StepMode, StepRunner, WithPart, build_step_spec,
-    check_required_secrets, check_step_platforms, execute_step, in_arsonist_guest,
-    resolve_step_secrets, select_step_mode,
+    CacheKey, CachePool, InPlaceRunner, StepKind, StepMode, StepRunner, StepSpec, WithPart,
+    build_step_argv, build_step_spec, check_required_secrets, check_step_platforms, execute_step,
+    in_arsonist_guest, resolve_step_secrets, select_step_mode,
 };
 use super::store::{
     LocalStore, OCI_LAYER_GZIP_MEDIA_TYPE, OCI_LAYER_ZSTD_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
@@ -502,6 +502,111 @@ impl AssembledPlatformImage {
             checked: self.checked,
         }
     }
+}
+
+/// Build the [`StepSpec`] to execute an image's `check` inside the finished
+/// image with the image's own user, workdir, environment, shell, and no
+/// network ([spec:ars:req:build.image.check]).
+// [spec:ars:req:build.image.check]
+pub fn build_image_check_spec(
+    image: &ResolvedImage,
+    assembled: &AssembledPlatformImage,
+    all_layer_blobs: Vec<PathBuf>,
+) -> Option<StepSpec> {
+    let cmd = image.check.as_ref()?;
+    let env: Vec<(String, String)> = assembled
+        .config
+        .config
+        .env
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|e| e.split_once('='))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    let user = assembled
+        .config
+        .config
+        .user
+        .clone()
+        .unwrap_or_else(|| "root".to_owned());
+    let workdir = assembled
+        .config
+        .config
+        .working_dir
+        .clone()
+        .unwrap_or_else(|| "/".to_owned());
+    let argv = build_step_argv(cmd, assembled.config.config.shell.as_deref());
+
+    Some(StepSpec {
+        part_name: format!("check:{}", image.name),
+        kind: StepKind::Run,
+        platform: image.platform,
+        on_layers: all_layer_blobs,
+        with_parts: Vec::new(),
+        system_files: None,
+        source: None,
+        argv,
+        env,
+        user,
+        workdir,
+        network: crate::sandbox::network::NetworkMode::None,
+        caches: Vec::new(),
+        secrets: Vec::new(),
+        ssh_agent: false,
+        vcpus: None,
+        memory_mib: None,
+        scratch_bytes: None,
+        timeout: None,
+        interactive_shell: false,
+    })
+}
+
+/// Run an image's `check` on `runner` in the finished image before anything
+/// leaves the machine; marks `assembled.checked = true` only when the check
+/// exits 0 ([spec:ars:req:build.image.check]).
+// [spec:ars:req:build.image.check]
+pub fn run_image_check(
+    image: &ResolvedImage,
+    assembled: &mut AssembledPlatformImage,
+    all_layer_blobs: Vec<PathBuf>,
+    runner: &dyn StepRunner,
+) -> Result<()> {
+    let Some(spec) = build_image_check_spec(image, assembled, all_layer_blobs) else {
+        assembled.checked = true;
+        return Ok(());
+    };
+    ensure!(
+        runner.runnable_platforms().contains(&image.platform),
+        "image `{}` check requires platform `{}` (cannot run on this machine)",
+        image.name,
+        image.platform
+    );
+    let res = runner.run_step(&spec).with_context(|| {
+        format!(
+            "running check for image `{}` ({})",
+            image.name, image.platform
+        )
+    })?;
+    if res.timed_out {
+        bail!(
+            "check for image `{}` ({}) timed out\n{}",
+            image.name,
+            image.platform,
+            res.output
+        );
+    }
+    if res.exit_code != 0 {
+        bail!(
+            "check for image `{}` ({}) failed with exit status {}\n{}",
+            image.name,
+            image.platform,
+            res.exit_code,
+            res.output
+        );
+    }
+    assembled.checked = true;
+    Ok(())
 }
 
 /// Assemble a single-platform OCI image: verify conflicts, enforce the
@@ -1470,28 +1575,24 @@ pub fn run_build_with_runner(
         }
     }
 
-    // Push part records to remote store ONLY when --push is set (covers both
-    // newly made parts and locally cached parts not yet in the remote store).
-    if req.push
-        && let Some(repo) = &store_repo
-    {
-        let mut client = Client::new(creds.clone(), build_platform_to_registry(host_plat));
-        for (rec, source) in records.values() {
-            if matches!(source, ReuseSource::Local) {
-                let blob_path = local.blob_path(&rec.layer_digest)?;
-                push_remote_record(&mut client, repo, rec, BlobSource::File(blob_path))?;
-            }
-        }
-    }
-
-    // Group resolved images by recipe image name and assemble each platform.
+    // Group resolved images by recipe image name and assemble EVERY platform
+    // first so all `check` steps run before anything leaves the machine.
     let mut by_image: IndexMap<String, Vec<ResolvedImage>> = IndexMap::new();
     for img in resolved_images {
         by_image.entry(img.name.clone()).or_default().push(img);
     }
 
-    let mut pushed = Vec::new();
-    let mut loaded = Vec::new();
+    struct PreparedImage {
+        name: String,
+        plat_images: Vec<ResolvedImage>,
+        assembled_platforms: Vec<AssembledPlatformImage>,
+        local_blobs_by_plat: HashMap<BuildPlatform, (Vec<PathBuf>, Vec<PathBuf>)>,
+        all_tags: Vec<String>,
+    }
+
+    let mut prepared_images = Vec::with_capacity(by_image.len());
+    let mut needs_check_runner = false;
+    let mut check_names = Vec::new();
 
     for (img_name, plat_images) in by_image {
         let mut assembled_platforms = Vec::with_capacity(plat_images.len());
@@ -1503,8 +1604,16 @@ pub fn run_build_with_runner(
             if target_tags.is_empty() {
                 target_tags = img.tags.clone();
             }
+            if img.check.is_some() {
+                needs_check_runner = true;
+                let label = format!("check:{}", img.name);
+                if !check_names.contains(&label) {
+                    check_names.push(label);
+                }
+            }
             let need_local_blobs = req.oci_out.is_some()
                 || req.files_out.is_some()
+                || img.check.is_some()
                 || (req.load && img.platform == host_plat);
 
             // Resolve base OCI image (if any).
@@ -1629,19 +1738,81 @@ pub fn run_build_with_runner(
             assembled_platforms.push(assembled);
         }
 
-        let index = if assembled_platforms.len() > 1 {
-            Some(build_image_index(&assembled_platforms)?)
-        } else {
-            None
-        };
-
-        // Determine final tags (recipe `name`s + CLI `--tag`s).
         let mut all_tags = target_tags;
         for t in &req.tags {
             if !all_tags.contains(t) {
                 all_tags.push(t.clone());
             }
         }
+
+        prepared_images.push(PreparedImage {
+            name: img_name,
+            plat_images,
+            assembled_platforms,
+            local_blobs_by_plat,
+            all_tags,
+        });
+    }
+
+    // Run every image's `check` across ALL platforms BEFORE any part record or
+    // image is pushed, loaded, or written ([spec:ars:req:build.image.check]).
+    if needs_check_runner {
+        let check_in_place: Option<InPlaceRunner>;
+        let check_runner: &dyn StepRunner = match runner {
+            Some(r) => r,
+            None => {
+                let mode =
+                    select_step_mode(false, req.in_place, in_arsonist_guest(), &check_names)?;
+                match mode {
+                    StepMode::InPlace => {
+                        check_in_place = Some(InPlaceRunner::for_host());
+                        check_in_place.as_ref().unwrap()
+                    }
+                    StepMode::Vm => unreachable!("vm_available was false"),
+                }
+            }
+        };
+        for prep in &mut prepared_images {
+            for (img, assembled) in prep
+                .plat_images
+                .iter()
+                .zip(prep.assembled_platforms.iter_mut())
+            {
+                let (base_paths, added_paths) = &prep.local_blobs_by_plat[&img.platform];
+                let mut all_blobs = base_paths.clone();
+                all_blobs.extend(added_paths.iter().cloned());
+                run_image_check(img, assembled, all_blobs, check_runner)?;
+            }
+        }
+    }
+
+    // All checks passed: publish part records to remote store (only with --push).
+    if req.push
+        && let Some(repo) = &store_repo
+    {
+        let mut client = Client::new(creds.clone(), build_platform_to_registry(host_plat));
+        for (rec, source) in records.values() {
+            if matches!(source, ReuseSource::Local) {
+                let blob_path = local.blob_path(&rec.layer_digest)?;
+                push_remote_record(&mut client, repo, rec, BlobSource::File(blob_path))?;
+            }
+        }
+    }
+
+    let mut pushed = Vec::new();
+    let mut loaded = Vec::new();
+
+    for prep in prepared_images {
+        let img_name = prep.name;
+        let assembled_platforms = prep.assembled_platforms;
+        let local_blobs_by_plat = prep.local_blobs_by_plat;
+        let all_tags = prep.all_tags;
+
+        let index = if assembled_platforms.len() > 1 {
+            Some(build_image_index(&assembled_platforms)?)
+        } else {
+            None
+        };
 
         if let Some(oci_path) = &req.oci_out {
             let ref_name = req
@@ -2765,6 +2936,146 @@ images {
             ensure!(published_under_local_name);
             ensure!(current_points_to_newest_generation);
             ensure!(config_metadata_preserved);
+            Ok(())
+        }
+
+        check(produce())
+    }
+
+    // [spec:ars:req:build.image.check/test]
+    #[test]
+    fn image_check_runs_before_outputs_and_aborts_on_failure() -> Result<()> {
+        struct Facts {
+            check_uses_image_user_env_workdir_and_no_network: bool,
+            failed_platform_aborts_all_outputs: bool,
+            passing_checks_write_outputs: bool,
+        }
+
+        struct CheckMockRunner {
+            fail_arm64: bool,
+            seen: Mutex<Vec<StepSpec>>,
+        }
+
+        impl StepRunner for CheckMockRunner {
+            fn runnable_platforms(&self) -> Vec<BuildPlatform> {
+                vec![BuildPlatform::LinuxAmd64, BuildPlatform::LinuxArm64]
+            }
+            fn run_step(&self, spec: &StepSpec) -> Result<super::super::step::StepRunResult> {
+                self.seen.lock().unwrap().push(spec.clone());
+                let fail = self.fail_arm64 && spec.platform == BuildPlatform::LinuxArm64;
+                Ok(super::super::step::StepRunResult {
+                    exit_code: if fail { 1 } else { 0 },
+                    timed_out: false,
+                    output: if fail {
+                        "arm64 check failed".into()
+                    } else {
+                        "ok".into()
+                    },
+                    capture_tar: Vec::new(),
+                })
+            }
+            fn run_shell(&self, _spec: &StepSpec) -> Result<i32> {
+                Ok(0)
+            }
+        }
+
+        fn produce() -> Facts {
+            let td = TestDir::new("image-check");
+            let recipe_path = td.path().join("build.styx");
+            fs::write(
+                &recipe_path,
+                r#"
+parts {
+  p @files{ files { "/app/ok" @text{ content "yes" } } }
+}
+images {
+  app {
+    platforms (linux/amd64 linux/arm64)
+    base @none
+    add (p)
+    user "1000:1000"
+    workdir "/app"
+    env { APP_CHECK "1" }
+    check "test -f /app/ok"
+  }
+}
+"#,
+            )
+            .unwrap();
+
+            let oci_fail = td.path().join("fail.tar");
+            let files_fail = td.path().join("fail-files");
+            let fail_runner = CheckMockRunner {
+                fail_arm64: true,
+                seen: Mutex::new(Vec::new()),
+            };
+            let req_fail = BuildRequest {
+                recipe_path: recipe_path.clone(),
+                images: vec![],
+                platforms: vec![],
+                args: BTreeMap::new(),
+                secrets: BTreeMap::new(),
+                tags: vec![],
+                locked: false,
+                update: UpdateMode::None,
+                rebuilds: vec![],
+                plan_only: false,
+                jobs: Some(2),
+                in_place: false,
+                push: false,
+                load: false,
+                oci_out: Some(oci_fail.clone()),
+                files_out: Some(files_fail.clone()),
+                local_store_dir: Some(td.path().join("store")),
+            };
+            let err =
+                run_build_with_runner(&req_fail, None, Credentials::default(), Some(&fail_runner));
+            let seen = fail_runner.seen.lock().unwrap().clone();
+            let check_uses_image_user_env_workdir_and_no_network = !seen.is_empty()
+                && seen.iter().all(|s| {
+                    s.user == "1000:1000"
+                        && s.workdir == "/app"
+                        && s.network == crate::sandbox::network::NetworkMode::None
+                        && s.env.contains(&("APP_CHECK".to_owned(), "1".to_owned()))
+                });
+            let failed_platform_aborts_all_outputs =
+                err.is_err() && !oci_fail.exists() && !files_fail.exists();
+
+            let oci_ok = td.path().join("ok.tar");
+            let files_ok = td.path().join("ok-files");
+            let pass_runner = CheckMockRunner {
+                fail_arm64: false,
+                seen: Mutex::new(Vec::new()),
+            };
+            let req_ok = BuildRequest {
+                oci_out: Some(oci_ok.clone()),
+                files_out: Some(files_ok.clone()),
+                ..req_fail
+            };
+            let ok =
+                run_build_with_runner(&req_ok, None, Credentials::default(), Some(&pass_runner));
+            let passing_checks_write_outputs = ok.is_ok()
+                && oci_ok.exists()
+                && files_ok.join("app/ok").exists()
+                && pass_runner.seen.lock().unwrap().len() == 2;
+
+            Facts {
+                check_uses_image_user_env_workdir_and_no_network,
+                failed_platform_aborts_all_outputs,
+                passing_checks_write_outputs,
+            }
+        }
+
+        fn check(
+            Facts {
+                check_uses_image_user_env_workdir_and_no_network,
+                failed_platform_aborts_all_outputs,
+                passing_checks_write_outputs,
+            }: Facts,
+        ) -> Result<()> {
+            ensure!(check_uses_image_user_env_workdir_and_no_network);
+            ensure!(failed_platform_aborts_all_outputs);
+            ensure!(passing_checks_write_outputs);
             Ok(())
         }
 
