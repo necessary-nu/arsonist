@@ -6987,6 +6987,22 @@ children (
                 title "Stream layer extraction and preserve mtime and uid/gid"
                 kind @fix
                 deps (build.import-multistage-fixes)
+                sealed true
+                log (
+                    {
+                        at 2026-12-26T23:43:26.197141513Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-26T23:47:05.52070409Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

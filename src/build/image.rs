@@ -988,11 +988,66 @@ fn extract_layers_to_dir(blobs: &[PathBuf], stage: &Path) -> Result<()> {
         return Ok(());
     }
     let plan = layers::plan(blobs)?;
-    let mut flat_tar = Vec::new();
-    layers::write_tar(blobs, &plan, &mut flat_tar)?;
+    let (rx, tx) = io::pipe().context("creating layer extraction pipe")?;
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || -> Result<()> {
+            let mut bw = BufWriter::with_capacity(64 * 1024, tx);
+            layers::write_tar(blobs, &plan, &mut bw)?;
+            bw.flush()?;
+            Ok(())
+        });
 
-    let mut archive = tar::Archive::new(io::Cursor::new(flat_tar));
-    let mut dir_modes: Vec<(PathBuf, u32)> = Vec::new();
+        let extract_res = extract_tar_stream(io::BufReader::with_capacity(64 * 1024, rx), stage);
+        let write_res = writer
+            .join()
+            .map_err(|_| anyhow::anyhow!("layer stream writer thread panicked"))?;
+        extract_res?;
+        write_res?;
+        Ok(())
+    })
+}
+
+#[cfg(unix)]
+fn apply_unix_metadata(
+    target: &Path,
+    mode: Option<u32>,
+    uid: Option<u32>,
+    gid: Option<u32>,
+    mtime: Option<u64>,
+    is_root: bool,
+) {
+    // Restore ownership before mode so lchown does not strip setuid/setgid bits.
+    if is_root && (uid.is_some() || gid.is_some()) {
+        let _ = std::os::unix::fs::lchown(target, uid, gid);
+    }
+    if let Some(m) = mode {
+        let _ = fs::set_permissions(target, fs::Permissions::from_mode(m));
+    }
+    if let Some(secs) = mtime {
+        let ts = nix::sys::time::TimeSpec::new(secs as i64, 0);
+        let _ = nix::sys::stat::utimensat(
+            nix::fcntl::AT_FDCWD,
+            target,
+            &ts,
+            &ts,
+            nix::sys::stat::UtimensatFlags::NoFollowSymlink,
+        );
+    }
+}
+
+struct ExtractedDirMeta {
+    path: PathBuf,
+    mode: u32,
+    uid: Option<u32>,
+    gid: Option<u32>,
+    mtime: Option<u64>,
+}
+
+fn extract_tar_stream<R: Read>(reader: R, stage: &Path) -> Result<()> {
+    let mut archive = tar::Archive::new(reader);
+    #[cfg(unix)]
+    let is_root = nix::unistd::geteuid().is_root();
+    let mut dir_metas: Vec<ExtractedDirMeta> = Vec::new();
     for entry in archive.entries()? {
         let mut entry = entry?;
         let raw_path = entry.path()?.into_owned();
@@ -1001,11 +1056,20 @@ fn extract_layers_to_dir(blobs: &[PathBuf], stage: &Path) -> Result<()> {
         let target = stage.join(&rel);
         let etype = entry.header().entry_type();
         let mode = entry.header().mode().unwrap_or(0o644) & 0o7777;
+        let uid = entry.header().uid().ok().map(|v| v as u32);
+        let gid = entry.header().gid().ok().map(|v| v as u32);
+        let mtime = entry.header().mtime().ok();
 
         match etype {
             tar::EntryType::Directory => {
                 fs::create_dir_all(&target)?;
-                dir_modes.push((target, mode));
+                dir_metas.push(ExtractedDirMeta {
+                    path: target,
+                    mode,
+                    uid,
+                    gid,
+                    mtime,
+                });
             }
             tar::EntryType::Regular | tar::EntryType::Continuous => {
                 if let Some(parent) = target.parent() {
@@ -1014,11 +1078,17 @@ fn extract_layers_to_dir(blobs: &[PathBuf], stage: &Path) -> Result<()> {
                 if fs::symlink_metadata(&target).is_ok() {
                     let _ = fs::remove_file(&target);
                 }
-                let mut buf = Vec::new();
-                entry.read_to_end(&mut buf)?;
-                fs::write(&target, &buf)?;
+                let mut out = File::create(&target)?;
+                io::copy(&mut entry, &mut out)?;
+                #[cfg(not(unix))]
+                if let Some(secs) = mtime {
+                    let _ = out.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs));
+                }
+                drop(out);
                 #[cfg(unix)]
-                let _ = fs::set_permissions(&target, fs::Permissions::from_mode(mode));
+                apply_unix_metadata(&target, Some(mode), uid, gid, mtime, is_root);
+                #[cfg(not(unix))]
+                let _ = (mode, uid, gid);
             }
             tar::EntryType::Symlink => {
                 if let Some(parent) = target.parent() {
@@ -1029,9 +1099,12 @@ fn extract_layers_to_dir(blobs: &[PathBuf], stage: &Path) -> Result<()> {
                 }
                 if let Some(link) = entry.link_name()? {
                     #[cfg(unix)]
-                    symlink(&link, &target)?;
+                    {
+                        symlink(&link, &target)?;
+                        apply_unix_metadata(&target, None, uid, gid, mtime, is_root);
+                    }
                     #[cfg(not(unix))]
-                    let _ = link;
+                    let _ = (link, uid, gid, mtime);
                 }
             }
             tar::EntryType::Link => {
@@ -1054,11 +1127,11 @@ fn extract_layers_to_dir(blobs: &[PathBuf], stage: &Path) -> Result<()> {
         }
     }
     #[cfg(unix)]
-    for (dir, mode) in dir_modes.into_iter().rev() {
-        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(mode));
+    for d in dir_metas.into_iter().rev() {
+        apply_unix_metadata(&d.path, Some(d.mode), d.uid, d.gid, d.mtime, is_root);
     }
     #[cfg(not(unix))]
-    let _ = dir_modes;
+    let _ = dir_metas;
     Ok(())
 }
 
@@ -3605,5 +3678,82 @@ images {
         }
 
         check(produce())
+    }
+
+    #[test]
+    fn extract_layers_streams_and_preserves_mtime_and_mode() -> Result<()> {
+        let td = TestDir::new("extract-meta");
+        let layer_path = td.path().join("layer.tar");
+        {
+            let mut f = File::create(&layer_path)?;
+            let mut tw = TarWriter::new(&mut f);
+
+            let dir_h = Header {
+                path: b"var/lib/apt/lists",
+                typeflag: tarball::DIRECTORY,
+                mode: 0o755,
+                uid: 0,
+                gid: 0,
+                size: 0,
+                mtime: 1_700_000_000,
+                ..Header::default()
+            };
+            tw.append(&dir_h, &mut io::empty())?;
+
+            let body = b"Origin: Debian\n";
+            let file_h = Header {
+                path: b"var/lib/apt/lists/InRelease",
+                typeflag: tarball::REGULAR,
+                mode: 0o644,
+                uid: 0,
+                gid: 0,
+                size: body.len() as u64,
+                mtime: 1_700_000_123,
+                ..Header::default()
+            };
+            tw.append(&file_h, &mut io::Cursor::new(body))?;
+
+            let link_h = Header {
+                path: b"var/lib/apt/lists/latest",
+                typeflag: tarball::SYMLINK,
+                mode: 0o777,
+                uid: 0,
+                gid: 0,
+                size: 0,
+                mtime: 1_700_000_456,
+                link: b"InRelease",
+                ..Header::default()
+            };
+            tw.append(&link_h, &mut io::empty())?;
+            tw.finish()?;
+        }
+
+        let out_dir = td.path().join("extracted");
+        write_files_dir(&out_dir, &[layer_path])?;
+
+        let file_mtime = fs::symlink_metadata(out_dir.join("var/lib/apt/lists/InRelease"))?
+            .modified()?
+            .duration_since(UNIX_EPOCH)?
+            .as_secs();
+        ensure!(file_mtime == 1_700_000_123, "got file mtime {file_mtime}");
+
+        #[cfg(unix)]
+        {
+            let dir_mtime = fs::symlink_metadata(out_dir.join("var/lib/apt/lists"))?
+                .modified()?
+                .duration_since(UNIX_EPOCH)?
+                .as_secs();
+            ensure!(dir_mtime == 1_700_000_000, "got dir mtime {dir_mtime}");
+
+            let link_mtime = fs::symlink_metadata(out_dir.join("var/lib/apt/lists/latest"))?
+                .modified()?
+                .duration_since(UNIX_EPOCH)?
+                .as_secs();
+            ensure!(
+                link_mtime == 1_700_000_456,
+                "got symlink mtime {link_mtime}"
+            );
+        }
+        Ok(())
     }
 }
