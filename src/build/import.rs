@@ -993,6 +993,96 @@ fn escape_placeholders(s: &str) -> String {
     s.replace('{', "{{").replace('}', "}}")
 }
 
+/// Convert Dockerfile `$ARG` / `${ARG}` expansions (for declared args or
+/// BuildKit built-ins) into Styx `{ARG}` placeholders while escaping literal
+/// braces, returning the converted string and the set of referenced arg names.
+fn convert_dockerfile_placeholders(
+    raw: &str,
+    known_args: &BTreeSet<String>,
+) -> (String, BTreeSet<String>) {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut used = BTreeSet::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'$' if bytes.get(i + 1) == Some(&b'{') => {
+                if let Some(close_rel) = raw[i + 2..].find('}') {
+                    let inner = &raw[i + 2..i + 2 + close_rel];
+                    if known_args.contains(inner) || is_builtin_arg(inner) {
+                        out.push('{');
+                        out.push_str(inner);
+                        out.push('}');
+                        used.insert(inner.to_owned());
+                        i = i + 2 + close_rel + 1;
+                        continue;
+                    }
+                }
+                out.push('$');
+                i += 1;
+            }
+            b'$' => {
+                let start = i + 1;
+                let mut end = start;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                {
+                    end += 1;
+                }
+                let name = &raw[start..end];
+                if !name.is_empty() && (known_args.contains(name) || is_builtin_arg(name)) {
+                    out.push('{');
+                    out.push_str(name);
+                    out.push('}');
+                    used.insert(name.to_owned());
+                    i = end;
+                    continue;
+                }
+                out.push('$');
+                i += 1;
+            }
+            b'{' => {
+                out.push_str("{{");
+                i += 1;
+            }
+            b'}' => {
+                out.push_str("}}");
+                i += 1;
+            }
+            _ => {
+                let ch = raw[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+    (out, used)
+}
+
+/// Follow `FROM <stage>` links through donor-only stages (stages with no parts
+/// of their own) to find the underlying external OCI image reference, if any.
+fn resolve_stage_donor_image(
+    df: &ParsedDockerfile,
+    stage_by_name: &HashMap<String, usize>,
+    mut idx: usize,
+) -> Option<String> {
+    let mut seen = HashSet::new();
+    while seen.insert(idx) {
+        let base = &df.stages[idx].base_image;
+        if base.eq_ignore_ascii_case("scratch") {
+            return None;
+        }
+        if let Some(&parent) = stage_by_name.get(&base.to_ascii_lowercase())
+            && parent < idx
+        {
+            idx = parent;
+        } else {
+            return Some(base.clone());
+        }
+    }
+    None
+}
+
 fn emit_comments(out: &mut String, indent: &str, comments: &[String]) {
     for c in comments {
         if c.is_empty() {
@@ -1090,7 +1180,7 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
     let mut stage_last_part: HashMap<usize, String> = HashMap::new();
     // Stages whose final `RUN` was emitted as `@run` so `/out` is captured
     // (`@system` excludes `/out` per [spec:ars:req:build.system]).
-    let mut stage_out_run: HashMap<usize, (String, String)> = HashMap::new();
+    let mut stage_out_run: HashMap<usize, (String, String, BTreeSet<String>)> = HashMap::new();
     let mut stage_image_meta: HashMap<usize, StageImageState> = HashMap::new();
     let image_stage_set: HashSet<usize> = image_stages.iter().copied().collect();
 
@@ -1117,8 +1207,11 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
         for ga in &df.global_args {
             stage_args.insert(ga.name.clone());
         }
+        let all_known_args: BTreeSet<String> = recipe_args.keys().cloned().collect();
 
         let is_scratch = st.base_image.eq_ignore_ascii_case("scratch");
+        let (converted_base_image, base_used_args) =
+            convert_dockerfile_placeholders(&st.base_image, &all_known_args);
         let mut init_env = IndexMap::new();
         if is_scratch {
             init_env.insert(
@@ -1127,21 +1220,30 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
             );
         }
 
-        let mut img_state = StageImageState {
-            base: if is_scratch {
-                StageBase::None
-            } else if let Some(&parent_idx) = stage_by_name.get(&st.base_image.to_ascii_lowercase())
-                && parent_idx < st.index
-            {
-                if let Some(p) = stage_last_part.get(&parent_idx) {
-                    StageBase::Part(p.clone())
-                } else {
-                    StageBase::None
-                }
+        let mut img_used_args: BTreeSet<String> = BTreeSet::new();
+        let stage_base = if is_scratch {
+            StageBase::None
+        } else if let Some(&parent_idx) = stage_by_name.get(&st.base_image.to_ascii_lowercase())
+            && parent_idx < st.index
+        {
+            if let Some(p) = stage_last_part.get(&parent_idx) {
+                StageBase::Part(p.clone())
+            } else if let Some(donor) = resolve_stage_donor_image(df, &stage_by_name, parent_idx) {
+                let (conv, u) = convert_dockerfile_placeholders(&donor, &all_known_args);
+                img_used_args.extend(u);
+                StageBase::Image(conv)
             } else {
-                StageBase::Image(st.base_image.clone())
-            },
+                StageBase::None
+            }
+        } else {
+            img_used_args.extend(base_used_args.iter().cloned());
+            StageBase::Image(converted_base_image.clone())
+        };
+
+        let mut img_state = StageImageState {
+            base: stage_base,
             add_parts: Vec::new(),
+            used_args: img_used_args,
             env: init_env,
             user: None,
             workdir: if is_scratch {
@@ -1251,7 +1353,8 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
                                 .iter()
                                 .any(|s| s == "/out" || s.starts_with("/out/"));
                             if reads_stage_out
-                                && let Some((out_part, extractor_on)) = stage_out_run.get(&src_idx)
+                                && let Some((out_part, extractor_on, ext_args)) =
+                                    stage_out_run.get(&src_idx)
                             {
                                 let direct_root_copy = sources.len() == 1
                                     && (sources[0] == "/out" || sources[0] == "/out/")
@@ -1280,6 +1383,11 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
                                     body.push_str(&format!("  {part_name} @run{{\n"));
                                     body.push_str(&format!("    on {extractor_on}\n"));
                                     body.push_str(&format!("    with ({out_part})\n"));
+                                    if !ext_args.is_empty() {
+                                        let list: Vec<&str> =
+                                            ext_args.iter().map(String::as_str).collect();
+                                        body.push_str(&format!("    args ({})\n", list.join(" ")));
+                                    }
                                     if df.stages[src_idx].runs_on_builder {
                                         body.push_str("    runs_on @builder\n");
                                     }
@@ -1294,18 +1402,9 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
                                     parts_styx.push((part_name.clone(), body));
                                     img_state.add_parts.push(part_name);
                                 }
-                            } else {
+                            } else if let Some(src_part) = stage_last_part.get(&src_idx).cloned() {
                                 step_counter += 1;
                                 let part_name = format!("{stage_prefix}-copy-{step_counter}");
-                                let src_part = stage_last_part
-                                    .get(&src_idx)
-                                    .with_context(|| {
-                                        format!(
-                                            "line {}: `COPY --from={from_ref}` references a stage with no parts",
-                                            instr.line
-                                        )
-                                    })?
-                                    .clone();
                                 let mut body = String::new();
                                 emit_comments(&mut body, "  ", &instr.comments);
                                 body.push_str(&format!("  {part_name} @run{{\n"));
@@ -1323,17 +1422,69 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
                                 body.push_str("  }\n");
                                 parts_styx.push((part_name.clone(), body));
                                 img_state.add_parts.push(part_name);
+                            } else if let Some(donor_img) =
+                                resolve_stage_donor_image(df, &stage_by_name, src_idx)
+                            {
+                                step_counter += 1;
+                                let part_name = format!("{stage_prefix}-fetch-{step_counter}");
+                                let (conv_img, used_args) =
+                                    convert_dockerfile_placeholders(&donor_img, &all_known_args);
+                                let rel_sources: Vec<String> = sources
+                                    .iter()
+                                    .map(|s| s.trim_start_matches('/').to_owned())
+                                    .collect();
+                                let rhs = format_copy_rhs(
+                                    &rel_sources,
+                                    chmod.as_deref(),
+                                    chown.as_deref(),
+                                    None,
+                                );
+                                let mut body = String::new();
+                                emit_comments(&mut body, "  ", &instr.comments);
+                                body.push_str(&format!("  {part_name} @fetch{{\n"));
+                                body.push_str(&format!("    from @image{}\n", styx_str(&conv_img)));
+                                if !used_args.is_empty() {
+                                    let list: Vec<&str> =
+                                        used_args.iter().map(String::as_str).collect();
+                                    body.push_str(&format!("    args ({})\n", list.join(" ")));
+                                }
+                                body.push_str("    files {\n");
+                                body.push_str(&format!("      {} {rhs}\n", styx_str(&abs_dest)));
+                                body.push_str("    }\n");
+                                body.push_str("  }\n");
+                                parts_styx.push((part_name.clone(), body));
+                                img_state.add_parts.push(part_name);
+                            } else {
+                                bail!(
+                                    "line {}: `COPY --from={from_ref}` references a stage with no parts or base image",
+                                    instr.line
+                                );
                             }
                         } else {
                             // Copy from an external OCI image -> `@fetch{ from @image"..." }`.
                             step_counter += 1;
                             let part_name = format!("{stage_prefix}-fetch-{step_counter}");
-                            let rhs =
-                                format_copy_rhs(sources, chmod.as_deref(), chown.as_deref(), None);
+                            let (conv_img, used_args) =
+                                convert_dockerfile_placeholders(from_ref, &all_known_args);
+                            let rel_sources: Vec<String> = sources
+                                .iter()
+                                .map(|s| s.trim_start_matches('/').to_owned())
+                                .collect();
+                            let rhs = format_copy_rhs(
+                                &rel_sources,
+                                chmod.as_deref(),
+                                chown.as_deref(),
+                                None,
+                            );
                             let mut body = String::new();
                             emit_comments(&mut body, "  ", &instr.comments);
                             body.push_str(&format!("  {part_name} @fetch{{\n"));
-                            body.push_str(&format!("    from @image{}\n", styx_str(from_ref)));
+                            body.push_str(&format!("    from @image{}\n", styx_str(&conv_img)));
+                            if !used_args.is_empty() {
+                                let list: Vec<&str> =
+                                    used_args.iter().map(String::as_str).collect();
+                                body.push_str(&format!("    args ({})\n", list.join(" ")));
+                            }
                             body.push_str("    files {\n");
                             body.push_str(&format!("      {} {rhs}\n", styx_str(&abs_dest)));
                             body.push_str("    }\n");
@@ -1419,8 +1570,17 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
                         fbody.push_str(&format!("  {files_part} @system{{\n"));
                         match &current_system {
                             Some(prev) => fbody.push_str(&format!("    on {prev}\n")),
-                            None => fbody
-                                .push_str(&format!("    on @image{}\n", styx_str(&st.base_image))),
+                            None => {
+                                fbody.push_str(&format!(
+                                    "    on @image{}\n",
+                                    styx_str(&converted_base_image)
+                                ));
+                                if !base_used_args.is_empty() {
+                                    let list: Vec<&str> =
+                                        base_used_args.iter().map(String::as_str).collect();
+                                    fbody.push_str(&format!("    args ({})\n", list.join(" ")));
+                                }
+                            }
                         }
                         fbody.push_str("    files {\n");
                         for (dst, rhs, fcomments) in pending_copy_files.drain(..) {
@@ -1436,15 +1596,22 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
                     let part_name = format!("{stage_prefix}-step-{step_counter}");
                     let on_expr = match &current_system {
                         Some(prev) => prev.clone(),
-                        None => format!("@image{}", styx_str(&st.base_image)),
+                        None => format!("@image{}", styx_str(&converted_base_image)),
                     };
+                    let mut step_args = stage_args.clone();
+                    if current_system.is_none() {
+                        step_args.extend(base_used_args.iter().cloned());
+                    }
                     let mut body = String::new();
                     emit_comments(&mut body, "  ", &instr.comments);
                     let tag = if as_run_capture { "@run" } else { "@system" };
                     body.push_str(&format!("  {part_name} {tag}{{\n"));
                     body.push_str(&format!("    on {on_expr}\n"));
-                    if !stage_args.is_empty() {
-                        let list: Vec<&str> = stage_args.iter().map(String::as_str).collect();
+                    if !img_state.add_parts.is_empty() {
+                        body.push_str(&format!("    with ({})\n", img_state.add_parts.join(" ")));
+                    }
+                    if !step_args.is_empty() {
+                        let list: Vec<&str> = step_args.iter().map(String::as_str).collect();
                         body.push_str(&format!("    args ({})\n", list.join(" ")));
                     }
                     if st.runs_on_builder {
@@ -1535,11 +1702,15 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
                     body.push_str("  }\n");
                     parts_styx.push((part_name.clone(), body));
                     if as_run_capture {
-                        let extractor_on = format!("@image{}", styx_str(&st.base_image));
-                        stage_out_run.insert(st.index, (part_name.clone(), extractor_on));
+                        let extractor_on = format!("@image{}", styx_str(&converted_base_image));
+                        stage_out_run.insert(
+                            st.index,
+                            (part_name.clone(), extractor_on, base_used_args.clone()),
+                        );
                     } else {
                         current_system = Some(part_name.clone());
                         img_state.base = StageBase::Part(part_name);
+                        img_state.used_args.clear();
                     }
                 }
             }
@@ -1609,6 +1780,10 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
         out.push_str(&format!("  {img_name} {{\n"));
         let plat = meta.platform_hint.as_deref().unwrap_or("linux/amd64");
         out.push_str(&format!("    platforms ({plat})\n"));
+        if !meta.used_args.is_empty() {
+            let list: Vec<&str> = meta.used_args.iter().map(String::as_str).collect();
+            out.push_str(&format!("    args ({})\n", list.join(" ")));
+        }
         match &meta.base {
             StageBase::None => out.push_str("    base @none\n"),
             StageBase::Part(p) => out.push_str(&format!("    base {p}\n")),
@@ -1746,6 +1921,7 @@ enum HealthcheckEmit {
 struct StageImageState {
     base: StageBase,
     add_parts: Vec<String>,
+    used_args: BTreeSet<String>,
     env: IndexMap<String, String>,
     user: Option<String>,
     workdir: Option<String>,
@@ -2396,5 +2572,69 @@ CMD ["--serve"]
         }
 
         check(produce())
+    }
+
+    #[test]
+    fn import_handles_donor_stages_and_arg_from_placeholders() -> Result<()> {
+        let df = r#"# syntax=docker/dockerfile:1
+ARG BASE=ubuntu:24.04
+
+FROM foundationdb/foundationdb:7.4.11@sha256:1111111111111111111111111111111111111111111111111111111111111111 AS fdb-client
+
+FROM ${BASE} AS builder
+COPY --from=fdb-client /usr/lib/libfdb_c.so /usr/lib/libfdb_c.so
+RUN echo built > /usr/local/bin/app
+
+FROM ${BASE}
+SHELL ["/bin/sh", "-c"]
+COPY --from=fdb-client /usr/lib/libfdb_c.so /usr/lib/libfdb_c.so
+COPY --from=builder /usr/local/bin/app /usr/local/bin/app
+ENTRYPOINT ["/usr/local/bin/app"]
+"#;
+        let styx = import_dockerfile(df, None)?;
+        ensure!(
+            styx.contains("@image\"{BASE}\""),
+            "expected {{BASE}} placeholder in:\n{styx}"
+        );
+        ensure!(
+            !styx.contains("${BASE}"),
+            "literal ${{BASE}} leaked into:\n{styx}"
+        );
+        ensure!(
+            styx.contains("from @image\"foundationdb/foundationdb:7.4.11@sha256:1111"),
+            "expected donor-stage @fetch in:\n{styx}"
+        );
+        ensure!(
+            styx.contains("\"usr/lib/libfdb_c.so\""),
+            "expected relative archive path in @fetch:\n{styx}"
+        );
+        ensure!(
+            styx.contains("with (builder-fetch-1)"),
+            "expected builder RUN to mount donor fetch via with:\n{styx}"
+        );
+
+        let td = std::env::temp_dir().join(format!("arsonist-import-donor-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&td);
+        fs::create_dir_all(&td)?;
+        let recipe_path = td.join("image.styx");
+        fs::write(&recipe_path, &styx)?;
+        let parsed = parse_recipe_str(&recipe_path, &styx)
+            .map_err(|d| anyhow::anyhow!("parse failed: {d:?}"))?;
+        ensure!(parsed.recipe.args.contains_key("BASE"));
+        let check = crate::build::validate::check_recipe(
+            &recipe_path,
+            &BTreeMap::new(),
+            &[],
+            &[],
+            "linux",
+            "amd64",
+        );
+        let _ = fs::remove_dir_all(&td);
+        ensure!(
+            check.is_ok(),
+            "imported recipe failed check_recipe: {:?}\n{styx}",
+            check.err()
+        );
+        Ok(())
     }
 }

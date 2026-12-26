@@ -709,6 +709,7 @@ assertions (
     {id build.docker-acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-25T15:53:22.178374181Z}
     {id build.vm-runner, kind @complete, author "brendan@necessary.nu", at 2026-12-26T16:05:03.606720546Z}
     {id build.live-acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-26T16:17:42.939528055Z}
+    {id build.cicada-fixes, kind @complete, author "brendan@necessary.nu", at 2026-12-26T23:29:31.851218102Z}
 )
 
 impl_evidence (

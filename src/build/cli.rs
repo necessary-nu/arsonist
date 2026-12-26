@@ -180,6 +180,25 @@ fn parse_args_map(raw: &[String]) -> Result<BTreeMap<String, String>> {
     Ok(overrides)
 }
 
+fn load_build_credentials(loaded_config: Option<&Config>) -> Credentials {
+    let auth_path = loaded_config
+        .as_ref()
+        .map(|c| c.images.auth_file.clone())
+        .unwrap_or_else(|| Images::default().auth_file);
+    if auth_path.exists() {
+        return Credentials::load(&auth_path).unwrap_or_default();
+    }
+    let docker_cfg = std::env::var_os("DOCKER_CONFIG")
+        .map(|d| PathBuf::from(d).join("config.json"))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".docker/config.json")));
+    if let Some(p) = docker_cfg
+        && p.exists()
+    {
+        return Credentials::load(&p).unwrap_or_default();
+    }
+    Credentials::default()
+}
+
 // [spec:ars:syn:build.command]
 // [spec:ars:req:build.recipe.schema]
 // [spec:ars:syn:build.recipe.syntax]
@@ -248,11 +267,7 @@ pub fn run(config_path: &Path, args: BuildArgs) -> Result<ExitCode> {
                 } else {
                     None
                 };
-                let auth_path = loaded_config
-                    .as_ref()
-                    .map(|c| c.images.auth_file.clone())
-                    .unwrap_or_else(|| Images::default().auth_file);
-                let creds = Credentials::load(&auth_path).unwrap_or_default();
+                let creds = load_build_credentials(loaded_config.as_ref());
                 let req = ShellRequest {
                     recipe_path: file,
                     part,
@@ -303,11 +318,7 @@ pub fn run(config_path: &Path, args: BuildArgs) -> Result<ExitCode> {
     } else {
         None
     };
-    let auth_path = loaded_config
-        .as_ref()
-        .map(|c| c.images.auth_file.clone())
-        .unwrap_or_else(|| Images::default().auth_file);
-    let creds = Credentials::load(&auth_path).unwrap_or_default();
+    let creds = load_build_credentials(loaded_config.as_ref());
 
     let req = BuildRequest {
         recipe_path,

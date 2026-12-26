@@ -6941,6 +6941,22 @@ children (
                 title "Fix git-ignore pipe deadlock, donor/arg import, and store 403 fallback"
                 kind @fix
                 deps (build.live-acceptance)
+                sealed true
+                log (
+                    {
+                        at 2026-12-26T23:22:38.414036635Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-26T23:29:31.851218102Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

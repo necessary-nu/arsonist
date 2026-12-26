@@ -80,16 +80,26 @@ impl SourceTree {
 // [spec:ars:req:build.source]
 // [spec:ars:req:build.files.attributes]
 pub fn scan_root(root: &Path) -> Result<SourceTree> {
+    scan_root_with_literals(root, None)
+}
+
+fn scan_root_with_literals(root: &Path, literal_patterns: Option<&[String]>) -> Result<SourceTree> {
     ensure!(
         root.is_dir(),
         "recipe root {} is not a directory",
         root.display()
     );
+    let is_git = is_git_checkout(root);
     let mut tree = SourceTree::new(SourceOrigin::HostRoot);
-    walk_dir(root, root, &mut tree)?;
+    walk_dir(root, root, is_git, literal_patterns, &mut tree)?;
 
-    if is_git_checkout(root) {
-        let paths: Vec<String> = tree.entries.keys().cloned().collect();
+    if is_git {
+        let paths: Vec<String> = tree
+            .entries
+            .iter()
+            .filter(|(_, e)| !e.git_ignored)
+            .map(|(k, _)| k.clone())
+            .collect();
         let ignored = git_ignored_paths(root, &paths)?;
         for p in ignored {
             if let Some(entry) = tree.entries.get_mut(&p) {
@@ -100,12 +110,49 @@ pub fn scan_root(root: &Path) -> Result<SourceTree> {
     Ok(tree)
 }
 
-fn walk_dir(root: &Path, dir: &Path, tree: &mut SourceTree) -> Result<()> {
+fn dir_needed_by_literal(rel_dir: &str, literals: &[String]) -> bool {
+    let prefix = format!("{rel_dir}/");
+    literals.iter().any(|lit| {
+        let clean = lit.trim_start_matches('/').trim_end_matches('/');
+        clean == rel_dir || clean.starts_with(&prefix)
+    })
+}
+
+fn walk_dir(
+    root: &Path,
+    dir: &Path,
+    is_git: bool,
+    literal_patterns: Option<&[String]>,
+    tree: &mut SourceTree,
+) -> Result<()> {
     let mut entries: Vec<_> = fs::read_dir(dir)
         .with_context(|| format!("reading directory {}", dir.display()))?
         .collect::<std::io::Result<Vec<_>>>()
         .with_context(|| format!("iterating directory {}", dir.display()))?;
     entries.sort_by_key(|e| e.file_name());
+
+    // Ask `git check-ignore` about immediate child directories once per folder
+    // so ignored trees like `target/` are pruned without walking them.
+    let mut ignored_dirs: HashSet<String> = HashSet::new();
+    if is_git && literal_patterns.is_some() {
+        let mut child_dirs = Vec::new();
+        for entry in &entries {
+            if entry.file_name() == ".git" {
+                continue;
+            }
+            let path = entry.path();
+            if let Ok(meta) = fs::symlink_metadata(&path)
+                && meta.file_type().is_dir()
+                && let Ok(rel) = path.strip_prefix(root)
+                && let Some(s) = rel.to_str()
+            {
+                child_dirs.push(s.replace('\\', "/"));
+            }
+        }
+        if !child_dirs.is_empty() {
+            ignored_dirs = git_ignored_paths(root, &child_dirs)?;
+        }
+    }
 
     for entry in entries {
         let name = entry.file_name();
@@ -144,6 +191,7 @@ fn walk_dir(root: &Path, dir: &Path, tree: &mut SourceTree) -> Result<()> {
                 },
             )?;
         } else if ftype.is_dir() {
+            let dir_ignored = ignored_dirs.contains(&rel_str);
             tree.insert(
                 &rel_str,
                 SourceEntry {
@@ -153,10 +201,14 @@ fn walk_dir(root: &Path, dir: &Path, tree: &mut SourceTree) -> Result<()> {
                     gid: 0,
                     mtime: BUILD_EPOCH,
                     xattrs: BTreeMap::new(),
-                    git_ignored: false,
+                    git_ignored: dir_ignored,
                 },
             )?;
-            walk_dir(root, &path, tree)?;
+            let skip_descent = dir_ignored
+                && literal_patterns.is_some_and(|lits| !dir_needed_by_literal(&rel_str, lits));
+            if !skip_descent {
+                walk_dir(root, &path, is_git, literal_patterns, tree)?;
+            }
         } else if ftype.is_file() {
             let mode = normalize_host_file_mode(&meta);
             tree.insert(
@@ -236,15 +288,24 @@ fn git_ignored_paths(root: &Path, rel_paths: &[String]) -> Result<HashSet<String
         .stderr(Stdio::null())
         .spawn()
         .context("running `git check-ignore`")?;
-    if let Some(mut stdin) = child.stdin.take() {
+    // Feed stdin on a background thread while `wait_with_output` drains stdout
+    // concurrently so large path lists never deadlock on the OS pipe buffer.
+    let writer = child.stdin.take().map(|mut stdin| {
+        let mut payload = Vec::new();
         for p in rel_paths {
-            let _ = stdin.write_all(p.as_bytes());
-            let _ = stdin.write_all(&[0]);
+            payload.extend_from_slice(p.as_bytes());
+            payload.push(0);
         }
-    }
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&payload);
+        })
+    });
     let out = child
         .wait_with_output()
         .context("waiting for `git check-ignore`")?;
+    if let Some(t) = writer {
+        let _ = t.join();
+    }
     // Exit 0 = some paths ignored, 1 = none ignored.
     if !matches!(out.status.code(), Some(0 | 1)) {
         return Ok(HashSet::new());
@@ -760,11 +821,16 @@ fn insert_unique(
 /// ([spec:ars:req:build.source]).
 // [spec:ars:req:build.source]
 pub fn collect_step_source(root: &Path, spec: &ResolvedSourceFiles) -> Result<Tree> {
-    let scanned = scan_root(root)?;
     let (includes, excludes): (&[String], &[String]) = match spec {
         ResolvedSourceFiles::Globs(g) => (g.as_slice(), &[]),
         ResolvedSourceFiles::Paths { include, exclude } => (include.as_slice(), exclude.as_slice()),
     };
+    let literals: Vec<String> = includes
+        .iter()
+        .filter(|p| !pattern_has_wildcard(p))
+        .cloned()
+        .collect();
+    let scanned = scan_root_with_literals(root, Some(&literals))?;
 
     let mut selected: BTreeMap<String, &SourceEntry> = BTreeMap::new();
     for pat in includes {
@@ -814,8 +880,22 @@ pub fn build_root_files_part(root: &Path, files: &[(String, ResolvedFileSource)]
                 | ResolvedFileSource::File { .. }
         )
     });
+    let mut literals = Vec::new();
+    for (_, src) in files {
+        match src {
+            ResolvedFileSource::Path(p) if !pattern_has_wildcard(p) => literals.push(p.clone()),
+            ResolvedFileSource::Paths(ps) | ResolvedFileSource::File { from: ps, .. } => {
+                for p in ps {
+                    if !pattern_has_wildcard(p) {
+                        literals.push(p.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     let scanned = if needs_root {
-        scan_root(root)?
+        scan_root_with_literals(root, Some(&literals))?
     } else {
         SourceTree::new(SourceOrigin::HostRoot)
     };
@@ -1175,5 +1255,57 @@ mod tests {
             Ok(())
         }
         check(produce())
+    }
+
+    #[test]
+    fn git_ignored_paths_handles_large_output_and_prunes_ignored_dirs() -> Result<()> {
+        let root = tmp("large-ignore");
+        let status = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status()?;
+        ensure!(status.success(), "git init failed");
+
+        fs::write(root.join(".gitignore"), "target/\n")?;
+        fs::create_dir_all(root.join("src"))?;
+        fs::write(root.join("src/main.rs"), b"fn main() {}\n")?;
+        let nested = root.join("target/nested");
+        fs::create_dir_all(&nested)?;
+        fs::write(nested.join("keep.txt"), b"literal-ok\n")?;
+        // Create >2,500 ignored paths (~100 KiB of NUL-delimited names) so both
+        // stdin and stdout exceed the 64 KiB Linux pipe buffer.
+        let bulk = root.join("target/bulk-artifacts-directory");
+        fs::create_dir_all(&bulk)?;
+        for i in 0..2600 {
+            fs::write(bulk.join(format!("artifact-{i:05}.bin")), b"x")?;
+        }
+
+        let scanned = scan_root(&root)?;
+        ensure!(scanned.entries.contains_key("src/main.rs"));
+        ensure!(
+            scanned
+                .entries
+                .get("target/bulk-artifacts-directory/artifact-02599.bin")
+                .is_some_and(|e| e.git_ignored)
+        );
+
+        let wild = build_root_files_part(
+            &root,
+            &[("/app/".into(), ResolvedFileSource::Path("**".into()))],
+        )?;
+        ensure!(wild.entries().contains_key("app/src/main.rs"));
+        ensure!(!wild.entries().keys().any(|k| k.starts_with("app/target/")));
+
+        let literal = build_root_files_part(
+            &root,
+            &[(
+                "/out/keep.txt".into(),
+                ResolvedFileSource::Path("target/nested/keep.txt".into()),
+            )],
+        )?;
+        ensure!(literal.entries().contains_key("out/keep.txt"));
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
     }
 }

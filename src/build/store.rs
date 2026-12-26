@@ -538,6 +538,19 @@ pub fn part_dependencies(part: &ResolvedPart) -> Vec<String> {
     deps
 }
 
+/// Return true when a remote store read failure is an expected
+/// unreadable/missing repository error (401/403/404/NAME_UNKNOWN) that should
+/// degrade cleanly to a cache miss during planning rather than aborting.
+fn is_unreadable_store_error(err: &anyhow::Error) -> bool {
+    let msg = format!("{err:#}");
+    msg.contains("HTTP 401")
+        || msg.contains("HTTP 403")
+        || msg.contains("HTTP 404")
+        || msg.contains("401 Unauthorized")
+        || msg.contains("403 Forbidden")
+        || msg.contains("NAME_UNKNOWN")
+}
+
 /// Compute keys and reuse/make decisions for `parts` (in dependency order per
 /// platform) without executing any step, downloading any fetch, or writing to
 /// any store ([spec:ars:req:build.reuse], [spec:ars:req:build.explain]).
@@ -590,17 +603,30 @@ pub fn plan_parts(
                     source: ReuseSource::Local,
                     record: Box::new(record),
                 }
-            } else if let Some((client, repo)) = remote.as_mut()
-                && let Some(record) = fetch_remote_record(client, repo, &key)?
-            {
-                PartAction::Reuse {
-                    source: ReuseSource::Store,
-                    record: Box::new(record),
-                }
             } else {
-                let prev = local.previous_inputs(&part.name, platform.as_str());
-                let reasons = diff_inputs(prev.as_ref(), &inputs);
-                PartAction::Make { reasons }
+                let mut remote_hit = None;
+                if let Some((client, repo)) = remote.as_mut() {
+                    match fetch_remote_record(client, repo, &key) {
+                        Ok(hit) => remote_hit = hit,
+                        Err(err) if is_unreadable_store_error(&err) => {
+                            eprintln!(
+                                "warning: remote store {repo} is not readable ({err:#}); continuing without remote reuse"
+                            );
+                            remote = None;
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+                if let Some(record) = remote_hit {
+                    PartAction::Reuse {
+                        source: ReuseSource::Store,
+                        record: Box::new(record),
+                    }
+                } else {
+                    let prev = local.previous_inputs(&part.name, platform.as_str());
+                    let reasons = diff_inputs(prev.as_ref(), &inputs);
+                    PartAction::Make { reasons }
+                }
             };
 
             planned.push(PlannedPart {
@@ -662,6 +688,7 @@ mod tests {
         log: Vec<String>,
         corrupt_blob: Option<String>,
         delete_blob: Option<String>,
+        forbid_all: bool,
     }
 
     fn start_mock_store() -> (String, Arc<Mutex<MockStoreState>>) {
@@ -707,6 +734,13 @@ mod tests {
 
         let mut st = state.lock().unwrap();
         st.log.push(format!("{method} {path}"));
+        if st.forbid_all {
+            let _ = write!(
+                stream,
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            return;
+        }
 
         // Blob upload start: POST /v2/<repo>/blobs/uploads/
         if method == "POST" && path.contains("/blobs/uploads/") {
@@ -1138,5 +1172,54 @@ images {
         }
 
         check(produce())
+    }
+
+    #[test]
+    fn unreadable_remote_store_degrades_to_make() -> Result<()> {
+        let td = TestDir::new("forbid-store");
+        let root = td.path().join("src");
+        fs::create_dir_all(&root)?;
+        fs::write(root.join("a.txt"), b"alpha")?;
+
+        let recipe = parse_recipe_str(
+            &root.join("build.styx"),
+            r#"
+parts {
+  a @files{ files { "/etc/a" "a.txt" } }
+}
+images {
+  app {
+    platforms (linux/amd64)
+    base @none
+    add (a)
+  }
+}
+"#,
+        )
+        .map_err(|d| anyhow::anyhow!("parse failed: {d:?}"))?
+        .recipe;
+        let ctx = BuildContext::with_builder(BuildPlatform::LinuxAmd64, "linux", "amd64");
+        let resolved = vec![
+            recipe
+                .resolve_part("a", &ctx, &BTreeMap::new())
+                .map_err(|d| anyhow::anyhow!("resolve failed: {d:?}"))?,
+        ];
+        let local = LocalStore::new(td.path().join("local"));
+
+        let (host, state) = start_mock_store();
+        state.lock().unwrap().forbid_all = true;
+        let store_repo = Reference::parse(&format!("{host}/org/private-app"))?;
+        let mut client = Client::new(Credentials::default(), Platform::LinuxAmd64);
+
+        let plan = plan_parts(
+            &resolved,
+            &LockFile::default(),
+            &local,
+            Some((&mut client, &store_repo)),
+            "linux/amd64",
+        )?;
+        ensure!(plan.parts.len() == 1);
+        ensure!(matches!(plan.parts[0].action, PartAction::Make { .. }));
+        Ok(())
     }
 }

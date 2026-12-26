@@ -232,7 +232,9 @@ pub fn build_step_argv(cmd: &ResolvedCommand, shell: Option<&[String]>) -> Vec<S
                 Some(s) if !s.is_empty() => s.to_vec(),
                 _ => DEFAULT_STEP_SHELL.iter().map(|s| (*s).to_owned()).collect(),
             };
-            argv.push("-c".to_owned());
+            if argv.last().map(String::as_str) != Some("-c") {
+                argv.push("-c".to_owned());
+            }
             argv.push(script.clone());
             argv
         }
@@ -2795,5 +2797,24 @@ images {
         }
 
         check(produce())
+    }
+
+    #[test]
+    fn step_argv_does_not_duplicate_dash_c() -> Result<()> {
+        let cmd = ResolvedCommand::Script("echo ok".into());
+        ensure!(
+            build_step_argv(&cmd, Some(&["/bin/sh".into(), "-c".into()]))
+                == vec!["/bin/sh", "-c", "echo ok"]
+        );
+        ensure!(
+            build_step_argv(&cmd, Some(&["/bin/sh".into()])) == vec!["/bin/sh", "-c", "echo ok"]
+        );
+        ensure!(
+            build_step_argv(
+                &cmd,
+                Some(&["/bin/bash".into(), "-euo".into(), "pipefail".into()])
+            ) == vec!["/bin/bash", "-euo", "pipefail", "-c", "echo ok"]
+        );
+        Ok(())
     }
 }
