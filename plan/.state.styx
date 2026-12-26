@@ -364,6 +364,7 @@ derived_priorities (
     {id build.check, priority 7, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.cicada-fixes, priority 10, derived_at 2026-12-26T23:22:22.440377974Z}
     {id build.docker-acceptance, priority 6, derived_at 2026-12-25T11:55:41.711359518Z}
+    {id build.extract-metadata-stream, priority 12, derived_at 2026-12-26T23:43:22.822279194Z}
     {id build.fetch, priority 3, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.files, priority 2, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.images, priority 5, derived_at 2026-12-25T11:55:41.711359518Z}

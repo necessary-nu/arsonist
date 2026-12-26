@@ -6981,6 +6981,13 @@ children (
                     }
                 )
             }
+
+            {
+                id build.extract-metadata-stream
+                title "Stream layer extraction and preserve mtime and uid/gid"
+                kind @fix
+                deps (build.import-multistage-fixes)
+            }
         )
     }
 )
