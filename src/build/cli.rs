@@ -10,7 +10,7 @@ use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 
 use super::args::{BuildContext, parse_arg_override};
-use super::image::{BuildRequest, run_build};
+use super::image::{BuildRequest, ShellRequest, run_build, run_build_shell};
 use super::import::import_dockerfile_path;
 use super::lock::UpdateMode;
 use super::model::{BuildPlatform, DEFAULT_RECIPE_FILE};
@@ -222,8 +222,48 @@ pub fn run(config_path: &Path, args: BuildArgs) -> Result<ExitCode> {
                     }
                 }
             }
-            BuildSubcommand::Shell { part, .. } => {
-                bail!("`arsonist build shell {part}` requires step execution (not enabled yet)")
+            BuildSubcommand::Shell {
+                part,
+                file,
+                args: raw_args,
+                secrets: raw_secrets,
+                platform,
+                in_place,
+            } => {
+                let overrides = parse_args_map(&raw_args)?;
+                let parsed_secrets = raw_secrets
+                    .iter()
+                    .map(|s| parse_secret_flag(s))
+                    .collect::<Result<Vec<_>>>()?;
+                let secrets = load_secret_values(&parsed_secrets)?;
+                let plat = match platform {
+                    Some(raw) => match raw.parse::<BuildPlatform>() {
+                        Ok(p) => Some(p),
+                        Err(msg) => bail!("{msg}"),
+                    },
+                    None => None,
+                };
+                let loaded_config = if config_path.exists() {
+                    Config::load(config_path).ok()
+                } else {
+                    None
+                };
+                let auth_path = loaded_config
+                    .as_ref()
+                    .map(|c| c.images.auth_file.clone())
+                    .unwrap_or_else(|| Images::default().auth_file);
+                let creds = Credentials::load(&auth_path).unwrap_or_default();
+                let req = ShellRequest {
+                    recipe_path: file,
+                    part,
+                    platform: plat,
+                    args: overrides,
+                    secrets,
+                    in_place,
+                    local_store_dir: None,
+                };
+                let code = run_build_shell(&req, loaded_config.as_ref(), creds)?;
+                Ok(ExitCode::from(code.clamp(0, 255) as u8))
             }
             BuildSubcommand::Import {
                 dockerfile,

@@ -582,25 +582,32 @@ fn environment(config: &GuestConfig, identity: Option<&GuestIdentity>) -> HashMa
     let home = identity
         .and_then(|id| id.home.as_deref())
         .unwrap_or("/root");
-    let mut env: HashMap<String, String> = [
-        ("PATH", DEFAULT_PATH),
-        ("HOME", home),
-        ("HOSTNAME", &config.hostname),
-        ("ARSONIST_VM_INFO", VM_INFO_PATH),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect();
+    let mut env: HashMap<String, String> = if config.step_capture.is_some() {
+        [("PATH", DEFAULT_PATH), ("HOME", home)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    } else {
+        [
+            ("PATH", DEFAULT_PATH),
+            ("HOME", home),
+            ("HOSTNAME", &config.hostname),
+            ("ARSONIST_VM_INFO", VM_INFO_PATH),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+    };
     env.extend(config.env.iter().cloned());
     env
 }
 
-/// The image's dockerd, if it has one. A unit runs its own process alone,
-/// even from an image that ships Docker.
+/// The image's dockerd, if it has one. A unit or build step runs its own
+/// process alone, even from an image that ships Docker.
 // [spec:ars:req:runtime.guest]
 // [spec:ars:req:stack.guest]
 fn dockerd_to_start(config: &GuestConfig, env: &HashMap<String, String>) -> Option<PathBuf> {
-    if config.unit.is_some() {
+    if config.unit.is_some() || config.step_capture.is_some() {
         return None;
     }
     find_on_path("dockerd", env)
@@ -767,9 +774,16 @@ fn prepare_build_scratch(drives: &Drives) -> Result<()> {
 /// Bind `/out` and `/tmp` from the scratch ext4 disk so a build step's `/out`
 /// and `/tmp` writes stay off the overlayfs upper directory.
 // [spec:ars:req:build.step.isolation]
-fn prepare_step_scratch(drives: &Drives) -> Result<()> {
+fn prepare_step_scratch(drives: &Drives, discard: bool) -> Result<()> {
+    let opts = if discard { "discard" } else { "" };
     mkdir(SCRATCH_MOUNT)?;
-    mnt(&drives.scratch, SCRATCH_MOUNT, "ext4", MsFlags::empty(), "")?;
+    mnt(
+        &drives.scratch,
+        SCRATCH_MOUNT,
+        "ext4",
+        MsFlags::empty(),
+        opts,
+    )?;
     let step_out = Path::new(SCRATCH_MOUNT).join("step-out");
     let step_tmp = Path::new(SCRATCH_MOUNT).join("step-tmp");
     let res = mkdir(&step_out)
@@ -788,18 +802,22 @@ fn prepare_step_scratch(drives: &Drives) -> Result<()> {
 /// Archive either `/out` or the scratch overlay's `upper` directory and stream
 /// it to the host over [`BUILD_OUTPUT_VSOCK_PORT`].
 // [spec:ars:req:build.step.isolation]
-fn stream_step_capture(drives: &Drives, mode: StepCapture) -> Result<()> {
+fn stream_step_capture(drives: &Drives, mode: StepCapture, discard: bool) -> Result<()> {
     let mut stream = connect_vsock(BUILD_OUTPUT_VSOCK_PORT)?;
     match mode {
         StepCapture::Out => capture::write_dir_tar(Path::new("/out"), &mut stream),
         StepCapture::Upper => {
+            // `drives.scratch` is already mounted read-write as the overlayfs
+            // upper backing filesystem; mount with matching superblock flags
+            // so the kernel does not reject the second mount with EBUSY.
+            let opts = if discard { "discard" } else { "" };
             mkdir(SCRATCH_MOUNT)?;
             mnt(
                 &drives.scratch,
                 SCRATCH_MOUNT,
                 "ext4",
-                MsFlags::MS_RDONLY,
-                "",
+                MsFlags::empty(),
+                opts,
             )?;
             let upper = Path::new(SCRATCH_MOUNT).join("upper");
             let res = capture::write_dir_tar(&upper, &mut stream);
@@ -999,7 +1017,7 @@ fn run(on_failure: &mut OnFailure) -> Result<()> {
     let mut stopping = false;
 
     if config.step_capture.is_some() {
-        prepare_step_scratch(&drives)?;
+        prepare_step_scratch(&drives, config.discard)?;
     } else if let Err(e) = prepare_build_scratch(&drives) {
         warn!("could not prepare {BUILD_SCRATCH_DIR} on scratch disk: {e:#}");
     }
@@ -1024,6 +1042,9 @@ fn run(on_failure: &mut OnFailure) -> Result<()> {
     let program = config.agent.first().context("no agent command")?;
     let program = program_to_run(program, &env)?;
     let workdir = config.working_dir.as_deref().unwrap_or("/");
+    if config.step_capture.is_some() && workdir != "/" {
+        mkdir(workdir)?;
+    }
     let mut cmd = Command::new(&program);
     signals::unblocked(&mut cmd);
     cmd.args(&config.agent[1..])
@@ -1099,7 +1120,7 @@ fn run(on_failure: &mut OnFailure) -> Result<()> {
     if status.success()
         && let Some(mode) = config.step_capture
     {
-        stream_step_capture(&drives, mode)?;
+        stream_step_capture(&drives, mode, config.discard)?;
     }
     if !status.success() {
         if config.stdio {

@@ -6888,6 +6888,22 @@ children (
                     build.in-place
                     build.check
                 )
+                sealed true
+                log (
+                    {
+                        at 2026-12-26T15:41:23.258220836Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-26T16:05:03.606720546Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

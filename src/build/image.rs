@@ -41,6 +41,7 @@ use super::store::{
     PartAction, PartRecord, ReuseSource, default_local_store_dir, ensure_local_layer,
     part_dependencies, plan_parts, push_remote_record, resolve_store_repo,
 };
+use super::vm_runner::VmStepRunner;
 use crate::config::Config;
 use crate::images::{Local, Meta, Version, publish_built_local};
 use crate::layers;
@@ -991,6 +992,7 @@ fn extract_layers_to_dir(blobs: &[PathBuf], stage: &Path) -> Result<()> {
     layers::write_tar(blobs, &plan, &mut flat_tar)?;
 
     let mut archive = tar::Archive::new(io::Cursor::new(flat_tar));
+    let mut dir_modes: Vec<(PathBuf, u32)> = Vec::new();
     for entry in archive.entries()? {
         let mut entry = entry?;
         let raw_path = entry.path()?.into_owned();
@@ -1003,12 +1005,14 @@ fn extract_layers_to_dir(blobs: &[PathBuf], stage: &Path) -> Result<()> {
         match etype {
             tar::EntryType::Directory => {
                 fs::create_dir_all(&target)?;
-                #[cfg(unix)]
-                let _ = fs::set_permissions(&target, fs::Permissions::from_mode(mode));
+                dir_modes.push((target, mode));
             }
             tar::EntryType::Regular | tar::EntryType::Continuous => {
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent)?;
+                }
+                if fs::symlink_metadata(&target).is_ok() {
+                    let _ = fs::remove_file(&target);
                 }
                 let mut buf = Vec::new();
                 entry.read_to_end(&mut buf)?;
@@ -1019,6 +1023,9 @@ fn extract_layers_to_dir(blobs: &[PathBuf], stage: &Path) -> Result<()> {
             tar::EntryType::Symlink => {
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent)?;
+                }
+                if fs::symlink_metadata(&target).is_ok() {
+                    let _ = fs::remove_file(&target);
                 }
                 if let Some(link) = entry.link_name()? {
                     #[cfg(unix)]
@@ -1031,11 +1038,14 @@ fn extract_layers_to_dir(blobs: &[PathBuf], stage: &Path) -> Result<()> {
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent)?;
                 }
+                if fs::symlink_metadata(&target).is_ok() {
+                    let _ = fs::remove_file(&target);
+                }
                 if let Some(link) = entry.link_name()?
                     && let Some(canon_link) = super::layer::canonical_path(&link.to_string_lossy())
                 {
                     let src = stage.join(canon_link);
-                    if src.exists() {
+                    if fs::symlink_metadata(&src).is_ok() {
                         fs::hard_link(&src, &target)?;
                     }
                 }
@@ -1043,10 +1053,19 @@ fn extract_layers_to_dir(blobs: &[PathBuf], stage: &Path) -> Result<()> {
             _ => {}
         }
     }
+    #[cfg(unix)]
+    for (dir, mode) in dir_modes.into_iter().rev() {
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    let _ = dir_modes;
     Ok(())
 }
 
 fn temp_sibling(path: &Path, suffix: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1055,7 +1074,7 @@ fn temp_sibling(path: &Path, suffix: &str) -> PathBuf {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "out".into());
-    parent.join(format!(".{name}.{suffix}.{}", std::process::id()))
+    parent.join(format!(".{name}.{suffix}.{}.{seq}", std::process::id()))
 }
 
 /// Publish a built platform image as `local/<image>` into arsonist's local
@@ -1157,6 +1176,510 @@ pub struct BuildOutcome {
     pub lock_changes: Vec<String>,
     pub pushed: Vec<PushReport>,
     pub loaded: Vec<Version>,
+}
+
+enum ChosenRunner {
+    Vm(Box<VmStepRunner>),
+    InPlace(InPlaceRunner),
+}
+
+impl ChosenRunner {
+    fn as_dyn(&self) -> &dyn StepRunner {
+        match self {
+            Self::Vm(v) => v.as_ref(),
+            Self::InPlace(i) => i,
+        }
+    }
+}
+
+fn choose_default_runner(
+    config: Option<&Config>,
+    in_place: bool,
+    step_names: &[String],
+    store_key: &str,
+    cache_root: &Path,
+) -> Result<ChosenRunner> {
+    let vm = VmStepRunner::try_from_config(config, store_key.to_owned(), cache_root.to_path_buf());
+    let mode = select_step_mode(vm.is_some(), in_place, in_arsonist_guest(), step_names)?;
+    match mode {
+        StepMode::Vm => Ok(ChosenRunner::Vm(Box::new(
+            vm.expect("select_step_mode returned Vm only when vm.is_some()"),
+        ))),
+        StepMode::InPlace => Ok(ChosenRunner::InPlace(InPlaceRunner::with_context(
+            cache_root.to_path_buf(),
+            store_key.to_owned(),
+        ))),
+    }
+}
+
+/// Options for opening an interactive shell in a part's step system
+/// (`arsonist build shell PART`) ([spec:ars:req:build.step.failure]).
+#[derive(Debug, Clone)]
+pub struct ShellRequest {
+    pub recipe_path: PathBuf,
+    pub part: String,
+    pub platform: Option<BuildPlatform>,
+    pub args: BTreeMap<String, String>,
+    pub secrets: BTreeMap<String, Vec<u8>>,
+    pub in_place: bool,
+    pub local_store_dir: Option<PathBuf>,
+}
+
+/// Prepare a part's upstream dependencies and open an interactive shell in its
+/// step environment (`arsonist build shell PART`)
+/// ([spec:ars:req:build.step.failure]).
+pub fn run_build_shell(
+    req: &ShellRequest,
+    config: Option<&Config>,
+    creds: Credentials,
+) -> Result<i32> {
+    let report = super::validate::load_recipe(&req.recipe_path).map_err(|diags| {
+        let msg = diags
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        anyhow::anyhow!("{msg}")
+    })?;
+    let recipe = report.recipe;
+    ensure!(
+        recipe.parts.contains_key(&req.part),
+        "unknown part `{}` in {}",
+        req.part,
+        req.recipe_path.display()
+    );
+    let host_plat = host_build_platform();
+    let plat = req.platform.unwrap_or(host_plat);
+    let ctx = BuildContext::for_host(plat);
+
+    // Collect the target part and all transitive dependencies.
+    let mut needed_parts: HashMap<(String, BuildPlatform), ResolvedPart> = HashMap::new();
+    let mut stack = vec![req.part.clone()];
+    while let Some(name) = stack.pop() {
+        let key = (name.clone(), plat);
+        if needed_parts.contains_key(&key) {
+            continue;
+        }
+        let rp = recipe.resolve_part(&name, &ctx, &req.args).map_err(|d| {
+            anyhow::anyhow!(
+                "{}",
+                d.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        })?;
+        for dep in part_dependencies(&rp) {
+            stack.push(dep);
+        }
+        needed_parts.insert(key, rp);
+    }
+
+    let target_rp = needed_parts[&(req.part.clone(), plat)].clone();
+    let (step, kind, system_files) = match &target_rp.kind {
+        ResolvedPartKind::Run { step, .. } => (step.clone(), StepKind::Run, None),
+        ResolvedPartKind::System { step, files, .. } => {
+            let sys_files = files
+                .as_deref()
+                .map(|f| build_root_files_part(&target_rp.root, f))
+                .transpose()?;
+            (step.clone(), StepKind::System, sys_files)
+        }
+        _ => bail!(
+            "part `{}` is not a `@run` or `@system` step; `arsonist build shell` only opens step parts",
+            req.part
+        ),
+    };
+
+    check_required_secrets(std::slice::from_ref(&target_rp), &req.secrets)?;
+
+    // Sync lock file for the target part and its dependencies.
+    let resolved_parts: Vec<ResolvedPart> = needed_parts.values().cloned().collect();
+    let lock_path = lock_path_for(&req.recipe_path);
+    let current_lock = LockFile::load(&lock_path)?;
+    let all_part_names: BTreeSet<String> = recipe.parts.keys().cloned().collect();
+    let tokens = BTreeMap::new();
+    let now = utc_now();
+    let mut lock_client = Client::new(creds.clone(), build_platform_to_registry(host_plat));
+    let mut lookup = LiveLockLookup::new(&mut lock_client);
+    let sync = sync_lock(
+        &current_lock,
+        &[],
+        &resolved_parts,
+        &all_part_names,
+        &mut lookup,
+        &tokens,
+        false,
+        &UpdateMode::None,
+        &[],
+        &now,
+    )?;
+    if sync.changed {
+        sync.lock.write(&lock_path)?;
+    }
+
+    let local = LocalStore::new(
+        req.local_store_dir
+            .clone()
+            .unwrap_or_else(default_local_store_dir),
+    );
+    let store_repo = resolve_store_repo(&recipe, &[])?;
+    let store_key = store_repo
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "local".to_owned());
+
+    let chosen = choose_default_runner(
+        config,
+        req.in_place,
+        std::slice::from_ref(&req.part),
+        &store_key,
+        local.root(),
+    )?;
+    let step_runner = chosen.as_dyn();
+    check_step_platforms(
+        std::slice::from_ref(&target_rp),
+        host_plat,
+        &step_runner.runnable_platforms(),
+    )?;
+
+    // Build any missing upstream dependencies of `req.part`.
+    let dep_parts: Vec<ResolvedPart> = resolved_parts
+        .iter()
+        .filter(|p| p.name != req.part)
+        .cloned()
+        .collect();
+    let mut remote_client = store_repo
+        .as_ref()
+        .map(|_| Client::new(creds.clone(), build_platform_to_registry(host_plat)));
+    let plan = {
+        let remote_opt = match (remote_client.as_mut(), store_repo.as_ref()) {
+            (Some(c), Some(r)) => Some((c, r)),
+            _ => None,
+        };
+        plan_parts(
+            &dep_parts,
+            &sync.lock,
+            &local,
+            remote_opt,
+            host_plat.as_str(),
+        )?
+    };
+    let mut records: HashMap<(String, BuildPlatform), (PartRecord, ReuseSource)> = HashMap::new();
+    let mut to_make: Vec<DagNode> = Vec::new();
+    let mut planned_map: HashMap<String, (&ResolvedPart, &super::store::PlannedPart)> =
+        HashMap::new();
+    for pp in &plan.parts {
+        match &pp.action {
+            PartAction::Reuse { source, record } => {
+                records.insert(
+                    (pp.part.clone(), pp.platform),
+                    ((**record).clone(), *source),
+                );
+            }
+            PartAction::Make { .. } => {
+                let id = format!("{}@{}", pp.part, pp.platform);
+                let rp = &needed_parts[&(pp.part.clone(), pp.platform)];
+                let deps = part_dependencies(rp)
+                    .into_iter()
+                    .filter(|d| !records.contains_key(&(d.clone(), pp.platform)))
+                    .map(|d| format!("{d}@{}", pp.platform))
+                    .collect();
+                to_make.push(DagNode {
+                    id: id.clone(),
+                    deps,
+                });
+                planned_map.insert(id, (rp, pp));
+            }
+        }
+    }
+    let cache_pool = CachePool::new(local.root());
+    if !to_make.is_empty() {
+        let shared_records = Mutex::new(records.clone());
+        let outcome = execute_dag(&to_make, default_jobs(), |id| {
+            let (rp, pp) = planned_map[id];
+            let tree = match &rp.kind {
+                ResolvedPartKind::Files { files, .. } => build_root_files_part(&rp.root, files)?,
+                ResolvedPartKind::System {
+                    run: None,
+                    files: Some(files),
+                    ..
+                } => build_root_files_part(&rp.root, files)?,
+                ResolvedPartKind::Run { step: s, run, .. } => {
+                    let rec_snap = shared_records.lock().unwrap().clone();
+                    let cache_keys: Vec<CacheKey> = s
+                        .cache
+                        .iter()
+                        .map(|(_, cname)| CacheKey {
+                            name: cname.clone(),
+                            platform: rp.platform,
+                            store: store_key.clone(),
+                        })
+                        .collect();
+                    let _leases = cache_pool.acquire_all(&cache_keys)?;
+                    let secs = resolve_step_secrets(&rp.name, &s.secrets, &req.secrets)?;
+                    run_part_step(
+                        rp,
+                        s,
+                        StepKind::Run,
+                        run,
+                        None,
+                        secs,
+                        &needed_parts,
+                        &rec_snap,
+                        &sync.lock,
+                        &local,
+                        store_repo.as_ref(),
+                        &creds,
+                        host_plat,
+                        step_runner,
+                    )?
+                }
+                ResolvedPartKind::System {
+                    step: s,
+                    run,
+                    files,
+                } => {
+                    let sys_f = files
+                        .as_deref()
+                        .map(|f| build_root_files_part(&rp.root, f))
+                        .transpose()?;
+                    let cmd = run
+                        .as_ref()
+                        .cloned()
+                        .unwrap_or_else(|| ResolvedCommand::Script("true".into()));
+                    let rec_snap = shared_records.lock().unwrap().clone();
+                    let cache_keys: Vec<CacheKey> = s
+                        .cache
+                        .iter()
+                        .map(|(_, cname)| CacheKey {
+                            name: cname.clone(),
+                            platform: rp.platform,
+                            store: store_key.clone(),
+                        })
+                        .collect();
+                    let _leases = cache_pool.acquire_all(&cache_keys)?;
+                    let secs = resolve_step_secrets(&rp.name, &s.secrets, &req.secrets)?;
+                    run_part_step(
+                        rp,
+                        s,
+                        StepKind::System,
+                        &cmd,
+                        sys_f,
+                        secs,
+                        &needed_parts,
+                        &rec_snap,
+                        &sync.lock,
+                        &local,
+                        store_repo.as_ref(),
+                        &creds,
+                        host_plat,
+                        step_runner,
+                    )?
+                }
+                ResolvedPartKind::Fetch {
+                    from,
+                    files,
+                    unpack,
+                    strip,
+                    sha256,
+                    token,
+                    ..
+                } => match from {
+                    ResolvedFetchSource::Image(img_ref) => {
+                        let mut c =
+                            Client::new(creds.clone(), build_platform_to_registry(rp.platform));
+                        let pinned = resolve_locked_image_ref(img_ref, &sync.lock)?;
+                        let resolved = c.resolve(&pinned)?;
+                        let td = temp_sibling(local.root(), "fetch-img");
+                        fs::create_dir_all(&td)?;
+                        let mut blobs = Vec::new();
+                        for (idx, layer) in resolved.manifest.layers.iter().enumerate() {
+                            let bp = td.join(format!("l{idx}"));
+                            c.blob_to_file(&pinned, layer, &bp)?;
+                            blobs.push(bp);
+                        }
+                        let src = extract_image_layers(&blobs);
+                        let _ = fs::remove_dir_all(&td);
+                        super::files::build_files_tree(&src?, files)?
+                    }
+                    _ => {
+                        let locked = sync
+                            .lock
+                            .fetches
+                            .get(&rp.name)
+                            .and_then(|m| m.get(&rp.platform))
+                            .with_context(|| {
+                                format!(
+                                    "missing lock entry for part `{}` ({})",
+                                    rp.name, rp.platform
+                                )
+                            })?;
+                        let submodules = matches!(
+                            from,
+                            ResolvedFetchSource::Git {
+                                submodules: true,
+                                ..
+                            }
+                        );
+                        build_fetch_tree_from_locked(
+                            locked,
+                            FetchOptions {
+                                recipe_sha256: sha256.as_deref(),
+                                token: token.as_deref(),
+                                unpack: *unpack,
+                                strip: *strip,
+                                submodules,
+                                retry: RetryPolicy::default(),
+                            },
+                            files,
+                        )?
+                    }
+                },
+            };
+            let mut layer_bytes = Vec::new();
+            let written = write_layer_compressed(&tree, Compression::Gzip, &mut layer_bytes)?;
+            let record = PartRecord::from_written(
+                &rp.name,
+                rp.platform,
+                pp.key.clone(),
+                pp.inputs.clone(),
+                written,
+                Compression::Gzip,
+            );
+            local.put_record(&record, &layer_bytes)?;
+            shared_records.lock().unwrap().insert(
+                (rp.name.clone(), rp.platform),
+                (record.clone(), ReuseSource::Local),
+            );
+            Ok(record)
+        })?;
+        for (id, rec) in outcome.completed {
+            let (rp, _) = planned_map[&id];
+            records.insert((rp.name.clone(), rp.platform), (rec, ReuseSource::Local));
+        }
+        if !outcome.failed.is_empty() {
+            let summary = outcome
+                .failed
+                .iter()
+                .map(|(id, e)| format!("{id}: {e:#}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            bail!(
+                "building dependencies for shell `{}` failed:\n{summary}",
+                req.part
+            );
+        }
+    }
+
+    let cache_keys: Vec<CacheKey> = step
+        .cache
+        .iter()
+        .map(|(_, cname)| CacheKey {
+            name: cname.clone(),
+            platform: target_rp.platform,
+            store: store_key.clone(),
+        })
+        .collect();
+    let _leases = cache_pool.acquire_all(&cache_keys)?;
+    let step_secrets = resolve_step_secrets(&target_rp.name, &step.secrets, &req.secrets)?;
+
+    let shell_argv = step
+        .shell
+        .as_ref()
+        .and_then(|s| s.first().cloned())
+        .map(|bin| vec![bin])
+        .unwrap_or_else(|| vec!["/bin/sh".into()]);
+    let base = match &step.on {
+        ResolvedOn::Image(img_ref) => pull_base_image(
+            img_ref,
+            target_rp.platform,
+            &sync.lock,
+            &local,
+            &creds,
+            true,
+        )?,
+        ResolvedOn::Part(part_name) => resolve_system_chain(
+            part_name,
+            target_rp.platform,
+            &needed_parts,
+            &records,
+            &sync.lock,
+            &local,
+            store_repo.as_ref(),
+            &creds,
+            true,
+        )?,
+    };
+    let base_env: Vec<(String, String)> = base
+        .config
+        .as_ref()
+        .and_then(|c| c.config.env.as_deref())
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|e| e.split_once('='))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    let mut with_parts = Vec::with_capacity(step.with.len());
+    for wname in &step.with {
+        let (rec, source) = records
+            .get(&(wname.clone(), target_rp.platform))
+            .with_context(|| {
+                format!(
+                    "missing record for `with` part `{wname}` ({})",
+                    target_rp.platform
+                )
+            })?;
+        let blob_path = match source {
+            ReuseSource::Local => local.blob_path(&rec.layer_digest)?,
+            ReuseSource::Store => {
+                let repo = store_repo
+                    .as_ref()
+                    .context("remote reused part without store repository")?;
+                let mut c = Client::new(
+                    creds.clone(),
+                    build_platform_to_registry(target_rp.platform),
+                );
+                ensure_local_layer(&local, &mut c, repo, rec)?
+            }
+        };
+        let replaces = needed_parts
+            .get(&(wname.clone(), target_rp.platform))
+            .map(|p| match &p.kind {
+                ResolvedPartKind::Files { replaces, .. }
+                | ResolvedPartKind::Fetch { replaces, .. }
+                | ResolvedPartKind::Run { replaces, .. } => replaces.clone(),
+                ResolvedPartKind::System { .. } => Vec::new(),
+            })
+            .unwrap_or_default();
+        with_parts.push(WithPart {
+            name: wname.clone(),
+            replaces,
+            manifest: rec.manifest.clone(),
+            layer_blob: blob_path,
+        });
+    }
+    let source_tree = step
+        .source
+        .as_ref()
+        .map(|sf| collect_step_source(&target_rp.root, sf))
+        .transpose()?;
+    let spec = build_step_spec(
+        &target_rp,
+        &step,
+        kind,
+        &ResolvedCommand::Exec(shell_argv),
+        host_plat,
+        &base_env,
+        None,
+        base.local_paths,
+        with_parts,
+        system_files,
+        source_tree,
+        step_secrets,
+        true,
+    )?;
+    step_runner.run_shell(&spec)
 }
 
 /// Execute a full recipe build and assemble, write, load, or push the
@@ -1366,7 +1889,11 @@ pub fn run_build_with_runner(
                 .then(|| rp.clone())
             })
             .collect();
-        let owned_in_place: Option<InPlaceRunner>;
+        let store_key = store_repo
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "local".to_owned());
+        let owned_runner: Option<ChosenRunner>;
         let active_runner: Option<&dyn StepRunner> = if !step_parts_to_make.is_empty() {
             check_required_secrets(&step_parts_to_make, &req.secrets)?;
             let step_names: Vec<String> =
@@ -1374,15 +1901,14 @@ pub fn run_build_with_runner(
             let chosen: &dyn StepRunner = match runner {
                 Some(r) => r,
                 None => {
-                    let mode =
-                        select_step_mode(false, req.in_place, in_arsonist_guest(), &step_names)?;
-                    match mode {
-                        StepMode::InPlace => {
-                            owned_in_place = Some(InPlaceRunner::for_host());
-                            owned_in_place.as_ref().unwrap()
-                        }
-                        StepMode::Vm => unreachable!("vm_available was false"),
-                    }
+                    owned_runner = Some(choose_default_runner(
+                        config,
+                        req.in_place,
+                        &step_names,
+                        &store_key,
+                        local.root(),
+                    )?);
+                    owned_runner.as_ref().unwrap().as_dyn()
                 }
             };
             check_step_platforms(&step_parts_to_make, host_plat, &chosen.runnable_platforms())?;
@@ -1392,10 +1918,6 @@ pub fn run_build_with_runner(
         };
 
         let cache_pool = CachePool::new(local.root());
-        let store_key = store_repo
-            .as_ref()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "local".to_owned());
         let shared_records = Mutex::new(records.clone());
         let outcome = execute_dag(&to_make, jobs, |id| {
             let (rp, pp) = planned_map[id];
@@ -1757,19 +2279,22 @@ pub fn run_build_with_runner(
     // Run every image's `check` across ALL platforms BEFORE any part record or
     // image is pushed, loaded, or written ([spec:ars:req:build.image.check]).
     if needs_check_runner {
-        let check_in_place: Option<InPlaceRunner>;
+        let check_store_key = store_repo
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "local".to_owned());
+        let owned_check: Option<ChosenRunner>;
         let check_runner: &dyn StepRunner = match runner {
             Some(r) => r,
             None => {
-                let mode =
-                    select_step_mode(false, req.in_place, in_arsonist_guest(), &check_names)?;
-                match mode {
-                    StepMode::InPlace => {
-                        check_in_place = Some(InPlaceRunner::for_host());
-                        check_in_place.as_ref().unwrap()
-                    }
-                    StepMode::Vm => unreachable!("vm_available was false"),
-                }
+                owned_check = Some(choose_default_runner(
+                    config,
+                    req.in_place,
+                    &check_names,
+                    &check_store_key,
+                    local.root(),
+                )?);
+                owned_check.as_ref().unwrap().as_dyn()
             }
         };
         for prep in &mut prepared_images {

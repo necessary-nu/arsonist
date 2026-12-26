@@ -706,6 +706,7 @@ assertions (
     {id windows-kvm.uvm-builder-fixes, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:21:36.13452374Z}
     {id build.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-25T11:56:20.729436107Z}
     {id build.docker-acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-25T15:53:22.178374181Z}
+    {id build.vm-runner, kind @complete, author "brendan@necessary.nu", at 2026-12-26T16:05:03.606720546Z}
 )
 
 impl_evidence (

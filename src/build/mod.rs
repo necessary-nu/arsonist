@@ -17,6 +17,7 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 pub mod validate;
+pub mod vm_runner;
 
 pub use args::{
     BUILTIN_ARGS, BuildContext, ResolvedCommand, ResolvedFetchSource, ResolvedFileSource,

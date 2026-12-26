@@ -1044,14 +1044,22 @@ pub fn in_place_namespace_args(network: &NetworkMode) -> Vec<&'static str> {
 pub struct InPlaceRunner {
     pub scratch_base: PathBuf,
     pub host_platform: BuildPlatform,
+    pub cache_root: PathBuf,
+    pub store_key: String,
 }
 
 impl InPlaceRunner {
     pub fn for_host() -> Self {
+        Self::with_context(super::store::default_local_store_dir(), "local".to_owned())
+    }
+
+    pub fn with_context(cache_root: PathBuf, store_key: String) -> Self {
         let guest_scratch = std::path::Path::new(arsonist_boot::BUILD_SCRATCH_DIR).exists();
         Self {
             scratch_base: in_place_scratch_base(guest_scratch),
             host_platform: super::image::host_build_platform(),
+            cache_root,
+            store_key,
         }
     }
 }
@@ -1064,7 +1072,7 @@ impl StepRunner for InPlaceRunner {
     fn run_step(&self, spec: &StepSpec) -> Result<StepRunResult> {
         #[cfg(target_os = "linux")]
         {
-            run_in_place_linux(&self.scratch_base, spec)
+            run_in_place_linux(&self.scratch_base, &self.cache_root, &self.store_key, spec)
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -1076,7 +1084,14 @@ impl StepRunner for InPlaceRunner {
     fn run_shell(&self, spec: &StepSpec) -> Result<i32> {
         #[cfg(target_os = "linux")]
         {
-            let res = run_in_place_linux(&self.scratch_base, spec)?;
+            let mut shell_spec = spec.clone();
+            shell_spec.interactive_shell = true;
+            let res = run_in_place_linux(
+                &self.scratch_base,
+                &self.cache_root,
+                &self.store_key,
+                &shell_spec,
+            )?;
             Ok(res.exit_code)
         }
         #[cfg(not(target_os = "linux"))]
@@ -1088,10 +1103,21 @@ impl StepRunner for InPlaceRunner {
 }
 
 #[cfg(target_os = "linux")]
-fn run_in_place_linux(scratch_base: &std::path::Path, spec: &StepSpec) -> Result<StepRunResult> {
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+#[cfg(target_os = "linux")]
+fn run_in_place_linux(
+    scratch_base: &std::path::Path,
+    cache_root: &std::path::Path,
+    store_key: &str,
+    spec: &StepSpec,
+) -> Result<StepRunResult> {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
+    use std::time::Instant;
 
     ensure!(
         nix::unistd::geteuid().is_root(),
@@ -1099,9 +1125,22 @@ fn run_in_place_linux(scratch_base: &std::path::Path, spec: &StepSpec) -> Result
         spec.part_name
     );
 
+    // Overlayfs treats `:` as a `lowerdir` separator, so strip non-safe chars
+    // (like `check:app`) from the scratch folder name.
+    let safe_name: String = spec
+        .part_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
     let work_id = format!(
         "step-{}-{}-{}",
-        spec.part_name,
+        safe_name,
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1116,6 +1155,7 @@ fn run_in_place_linux(scratch_base: &std::path::Path, spec: &StepSpec) -> Result
     let out_dir = root.join("out");
     let tmp_dir = root.join("tmp");
     let secrets_dir = root.join("secrets");
+    let src_dir = root.join("src");
 
     for d in [
         &lower,
@@ -1134,16 +1174,32 @@ fn run_in_place_linux(scratch_base: &std::path::Path, spec: &StepSpec) -> Result
         let _ = fs::remove_dir_all(&root);
     };
 
-    // Unpack `on` layers and `with` parts into lower/ as the read-only overlay base.
+    // Unpack `on` layers, `with` parts, and any `@system` `files` into lower/.
     let mut all_layers = spec.on_layers.clone();
     for wp in &spec.with_parts {
         all_layers.push(wp.layer_blob.clone());
+    }
+    if let Some(sys_tree) = &spec.system_files {
+        let sys_tar = root.join("system-files.tar");
+        let mut f = File::create(&sys_tar)?;
+        super::layer::write_layer_tar(sys_tree, &mut f)?;
+        all_layers.push(sys_tar);
     }
     if !all_layers.is_empty()
         && let Err(e) = super::image::write_files_dir(&lower, &all_layers)
     {
         cleanup();
         return Err(e);
+    }
+
+    if let Some(src_tree) = &spec.source {
+        let src_tar = root.join("source.tar");
+        let mut f = File::create(&src_tar)?;
+        super::layer::write_layer_tar(src_tree, &mut f)?;
+        if let Err(e) = super::image::write_files_dir(&src_dir, &[src_tar]) {
+            cleanup();
+            return Err(e);
+        }
     }
 
     // Write secrets into tmpfs/secrets staging with mode 0400.
@@ -1162,44 +1218,107 @@ fn run_in_place_linux(scratch_base: &std::path::Path, spec: &StepSpec) -> Result
         .arg("-eu")
         .arg("-c");
 
+    let m = merged.to_string_lossy().into_owned();
     let mut script = String::new();
     script.push_str("mount --make-rprivate /\n");
     script.push_str(&format!(
-        "mount -t overlay overlay -o lowerdir='{}',upperdir='{}',workdir='{}' '{}'\n",
-        lower.display(),
-        upper.display(),
-        work.display(),
-        merged.display()
+        "mount -t overlay overlay -o lowerdir={},upperdir={},workdir={} {}\n",
+        sh_quote(&lower.to_string_lossy()),
+        sh_quote(&upper.to_string_lossy()),
+        sh_quote(&work.to_string_lossy()),
+        sh_quote(&m),
     ));
     script.push_str(&format!(
-        "mkdir -p '{m}/dev' '{m}/proc' '{m}/sys' '{m}/tmp' '{m}/out' '{m}/run/secrets'\n",
-        m = merged.display()
+        "mkdir -p {m_q}/dev {m_q}/proc {m_q}/sys {m_q}/tmp {m_q}/out {m_q}/run/secrets\n",
+        m_q = sh_quote(&m),
     ));
     script.push_str(&format!(
-        "mount --bind '{t}' '{m}/tmp' && mount --bind '{o}' '{m}/out'\n",
-        t = tmp_dir.display(),
-        o = out_dir.display(),
-        m = merged.display()
+        "mount --bind {t} {m_q}/tmp && mount --bind {o} {m_q}/out\n",
+        t = sh_quote(&tmp_dir.to_string_lossy()),
+        o = sh_quote(&out_dir.to_string_lossy()),
+        m_q = sh_quote(&m),
     ));
     script.push_str(&format!(
-        "mount -t tmpfs -o mode=0755 tmpfs '{m}/run/secrets' && cp -a '{s}/.' '{m}/run/secrets/' 2>/dev/null || true\n",
-        s = secrets_dir.display(),
-        m = merged.display()
+        "mount -t tmpfs -o mode=0755 tmpfs {m_q}/run/secrets && cp -a {s}/. {m_q}/run/secrets/ 2>/dev/null || true\n",
+        s = sh_quote(&secrets_dir.to_string_lossy()),
+        m_q = sh_quote(&m),
     ));
-    script.push_str(&format!(
-        "mount --rbind /dev '{m}/dev' && mount -t proc proc '{m}/proc'\n",
-        m = merged.display()
-    ));
-    let mut exec_line = format!("exec chroot '{}' /usr/bin/env -i", merged.display());
-    for (k, v) in &spec.env {
-        exec_line.push_str(&format!(" '{}'='{}'", k, v.replace('\'', "'\\''")));
+    if spec.source.is_some() {
+        script.push_str(&format!(
+            "mkdir -p {m_q}/src && mount --bind {src} {m_q}/src && mount -o remount,bind,ro {m_q}/src\n",
+            src = sh_quote(&src_dir.to_string_lossy()),
+            m_q = sh_quote(&m),
+        ));
     }
-    exec_line.push_str(&format!(
-        " /bin/sh -c 'cd \"$1\" && shift && exec \"$@\"' _ '{}'",
-        spec.workdir.replace('\'', "'\\''")
+    let cache_pool = CachePool::new(cache_root);
+    for (guest_path, cache_name) in &spec.caches {
+        let ck = CacheKey {
+            name: cache_name.clone(),
+            platform: spec.platform,
+            store: store_key.to_owned(),
+        };
+        let host_cache = cache_pool.dir_for(&ck);
+        fs::create_dir_all(&host_cache)?;
+        let rel_guest = guest_path.trim_start_matches('/');
+        let target = format!("{m}/{rel_guest}");
+        script.push_str(&format!(
+            "mkdir -p {dst} && mount --bind {src} {dst}\n",
+            src = sh_quote(&host_cache.to_string_lossy()),
+            dst = sh_quote(&target),
+        ));
+    }
+    let mut step_env = spec.env.clone();
+    if let Some(host_sock) = resolve_builder_ssh_agent(spec.ssh_agent)? {
+        let guest_sock = format!("{m}{}", arsonist_boot::SSH_AUTH_SOCK);
+        let guest_sock_dir = format!("{m}/run/arsonist");
+        script.push_str(&format!(
+            "mkdir -p {d} && touch {g} && mount --bind {h} {g}\n",
+            d = sh_quote(&guest_sock_dir),
+            g = sh_quote(&guest_sock),
+            h = sh_quote(&host_sock.to_string_lossy()),
+        ));
+        step_env.retain(|(k, _)| k != "SSH_AUTH_SOCK");
+        step_env.push((
+            "SSH_AUTH_SOCK".into(),
+            arsonist_boot::SSH_AUTH_SOCK.to_owned(),
+        ));
+    }
+    if !matches!(spec.network, NetworkMode::None) {
+        script.push_str(&format!(
+            "mkdir -p {m_q}/etc && rm -f {m_q}/etc/resolv.conf && cp /etc/resolv.conf {m_q}/etc/resolv.conf 2>/dev/null || true\n",
+            m_q = sh_quote(&m),
+        ));
+    }
+    if spec.workdir != "/" {
+        let wd = format!("{m}/{}", spec.workdir.trim_start_matches('/'));
+        script.push_str(&format!("mkdir -p {}\n", sh_quote(&wd)));
+    }
+    script.push_str(&format!(
+        "mount --rbind /dev {m_q}/dev && mount -t proc proc {m_q}/proc\n",
+        m_q = sh_quote(&m),
     ));
+
+    // Set the clean environment on the host side via `/usr/bin/env -i` before
+    // `chroot` so the step works even inside minimal/scratch images without `env`.
+    let mut exec_line = String::from("exec /usr/bin/env -i");
+    for (k, v) in &step_env {
+        exec_line.push_str(&format!(" {}={}", sh_quote(k), sh_quote(v)));
+    }
+    exec_line.push_str(" chroot");
+    let non_root_user = !spec.user.is_empty() && spec.user != "0:0" && spec.user != "root";
+    if non_root_user {
+        exec_line.push_str(&format!(" --userspec={}", sh_quote(&spec.user)));
+    }
+    exec_line.push_str(&format!(" {}", sh_quote(&m)));
+    let has_guest_sh = lower.join("bin/sh").exists();
+    if spec.workdir != "/" && has_guest_sh {
+        exec_line.push_str(&format!(
+            " /bin/sh -c 'cd \"$1\" && shift && exec \"$@\"' _ {}",
+            sh_quote(&spec.workdir)
+        ));
+    }
     for arg in &spec.argv {
-        exec_line.push_str(&format!(" '{}'", arg.replace('\'', "'\\''")));
+        exec_line.push_str(&format!(" {}", sh_quote(arg)));
     }
     script.push_str(&exec_line);
     script.push('\n');
@@ -1209,36 +1328,91 @@ fn run_in_place_linux(scratch_base: &std::path::Path, spec: &StepSpec) -> Result
         cmd.stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
-    } else {
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let status = cmd.status().with_context(|| {
+            cleanup();
+            format!("spawning in-place shell for `{}`", spec.part_name)
+        })?;
+        cleanup();
+        return Ok(StepRunResult {
+            exit_code: status.code().unwrap_or(1),
+            timed_out: false,
+            output: String::new(),
+            capture_tar: Vec::new(),
+        });
     }
 
-    let output = cmd.output().with_context(|| {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().with_context(|| {
         cleanup();
         format!("spawning in-place step `{}`", spec.part_name)
     })?;
 
-    let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
-    if !output.stderr.is_empty() {
-        combined.push_str(&String::from_utf8_lossy(&output.stderr));
-    }
-    let exit_code = output.status.code().unwrap_or(1);
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut p) = stdout_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut p) = stderr_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
 
-    let capture_tar = if exit_code == 0 {
+    let deadline = spec.timeout.map(|d| Instant::now() + d);
+    let mut timed_out = false;
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
+        if let Some(dl) = deadline
+            && Instant::now() >= dl
+        {
+            timed_out = true;
+            let _ = child.kill();
+            break child.wait()?;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    let stdout_bytes = out_thread.join().unwrap_or_default();
+    let stderr_bytes = err_thread.join().unwrap_or_default();
+    let mut combined = String::from_utf8_lossy(&stdout_bytes).into_owned();
+    if !stderr_bytes.is_empty() {
+        combined.push_str(&String::from_utf8_lossy(&stderr_bytes));
+    }
+    let exit_code = status.code().unwrap_or(1);
+
+    let capture_tar = if exit_code == 0 && !timed_out {
         let capture_root = match spec.kind {
             StepKind::Run => &out_dir,
             StepKind::System => &upper,
         };
         let mut tar_out = Vec::new();
         let tar_cmd = Command::new("tar")
-            .args(["-C", &capture_root.to_string_lossy(), "-cf", "-", "."])
+            .args([
+                "--format=posix",
+                "--xattrs",
+                "--xattrs-include=*",
+                "-C",
+                &capture_root.to_string_lossy(),
+                "-cf",
+                "-",
+                ".",
+            ])
             .output()?;
         ensure!(
             tar_cmd.status.success(),
-            "archiving in-place capture for `{}` failed",
-            spec.part_name
+            "archiving in-place capture for `{}` failed: {}",
+            spec.part_name,
+            String::from_utf8_lossy(&tar_cmd.stderr)
         );
         tar_out.write_all(&tar_cmd.stdout)?;
         tar_out
@@ -1249,7 +1423,7 @@ fn run_in_place_linux(scratch_base: &std::path::Path, spec: &StepSpec) -> Result
     cleanup();
     Ok(StepRunResult {
         exit_code,
-        timed_out: false,
+        timed_out,
         output: combined,
         capture_tar,
     })

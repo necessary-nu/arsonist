@@ -1013,23 +1013,34 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
     }
 
     let mut used_stages: HashSet<usize> = HashSet::new();
+    let mut from_base_stages: HashSet<usize> = HashSet::new();
+    let mut copy_from_out_stages: HashSet<usize> = HashSet::new();
     let mut deps_of: HashMap<usize, Vec<usize>> = HashMap::new();
     for st in &df.stages {
         if let Some(&src_idx) = stage_by_name.get(&st.base_image.to_ascii_lowercase())
             && src_idx < st.index
         {
             used_stages.insert(src_idx);
+            from_base_stages.insert(src_idx);
             deps_of.entry(st.index).or_default().push(src_idx);
         }
         for instr in &st.instructions {
             if let InstrKind::Copy {
-                from: Some(ref f), ..
+                from: Some(ref f),
+                ref sources,
+                ..
             } = instr.kind
                 && let Some(&src_idx) = stage_by_name.get(&f.to_ascii_lowercase())
                 && src_idx < st.index
             {
                 used_stages.insert(src_idx);
                 deps_of.entry(st.index).or_default().push(src_idx);
+                if sources
+                    .iter()
+                    .any(|s| s == "/out" || s.starts_with("/out/"))
+                {
+                    copy_from_out_stages.insert(src_idx);
+                }
             }
         }
     }
@@ -1077,10 +1088,21 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
 
     let mut parts_styx: Vec<(String, String)> = Vec::new();
     let mut stage_last_part: HashMap<usize, String> = HashMap::new();
+    // Stages whose final `RUN` was emitted as `@run` so `/out` is captured
+    // (`@system` excludes `/out` per [spec:ars:req:build.system]).
+    let mut stage_out_run: HashMap<usize, (String, String)> = HashMap::new();
     let mut stage_image_meta: HashMap<usize, StageImageState> = HashMap::new();
+    let image_stage_set: HashSet<usize> = image_stages.iter().copied().collect();
 
     for &idx in &needed_stages {
         let st = &df.stages[idx];
+        let emit_last_run_as_out = copy_from_out_stages.contains(&idx)
+            && !from_base_stages.contains(&idx)
+            && !image_stage_set.contains(&idx);
+        let last_run_pos = st
+            .instructions
+            .iter()
+            .rposition(|i| matches!(i.kind, InstrKind::Run { .. }));
         let stage_prefix = st
             .alias
             .as_deref()
@@ -1142,7 +1164,7 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
         };
         let mut pending_copy_files: Vec<(String, String, Vec<String>)> = Vec::new();
 
-        for instr in &st.instructions {
+        for (instr_pos, instr) in st.instructions.iter().enumerate() {
             match &instr.kind {
                 InstrKind::Arg { name, .. } => {
                     stage_args.insert(name.clone());
@@ -1221,70 +1243,83 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
                         if let Some(&src_idx) = stage_by_name.get(&from_ref.to_ascii_lowercase())
                             && src_idx < st.index
                         {
-                            // Copy from an earlier stage via a `@run` extractor part.
-                            step_counter += 1;
-                            let part_name = format!("{stage_prefix}-copy-{step_counter}");
-                            let src_part = stage_last_part
-                                .get(&src_idx)
-                                .with_context(|| {
-                                    format!(
-                                        "line {}: `COPY --from={from_ref}` references a stage with no parts",
-                                        instr.line
-                                    )
-                                })?
-                                .clone();
                             let reads_stage_out = sources
                                 .iter()
                                 .any(|s| s == "/out" || s.starts_with("/out/"));
-                            let (run_on, rewritten_sources) = if reads_stage_out {
-                                // `@run` mounts an empty capture dir at `/out`, which would hide
-                                // files the source stage wrote under `/out`. Relocate them first
-                                // in a `@system` step where `/out` is part of the rootfs.
-                                let prep_name = format!("{part_name}-prep");
-                                let mut prep_body = String::new();
-                                prep_body.push_str(&format!("  {prep_name} @system{{\n"));
-                                prep_body.push_str(&format!("    on {src_part}\n"));
-                                if df.stages[src_idx].runs_on_builder {
-                                    prep_body.push_str("    runs_on @builder\n");
+                            if reads_stage_out
+                                && let Some((out_part, extractor_on)) = stage_out_run.get(&src_idx)
+                            {
+                                let direct_root_copy = sources.len() == 1
+                                    && (sources[0] == "/out" || sources[0] == "/out/")
+                                    && abs_dest == "/"
+                                    && chmod.is_none()
+                                    && chown.is_none();
+                                if direct_root_copy {
+                                    img_state.add_parts.push(out_part.clone());
+                                } else {
+                                    step_counter += 1;
+                                    let part_name = format!("{stage_prefix}-copy-{step_counter}");
+                                    let mapped: Vec<String> = sources
+                                        .iter()
+                                        .map(|s| {
+                                            if s == "/out" || s == "/out/" {
+                                                "/".to_owned()
+                                            } else if let Some(rest) = s.strip_prefix("/out/") {
+                                                format!("/{rest}")
+                                            } else {
+                                                s.clone()
+                                            }
+                                        })
+                                        .collect();
+                                    let mut body = String::new();
+                                    emit_comments(&mut body, "  ", &instr.comments);
+                                    body.push_str(&format!("  {part_name} @run{{\n"));
+                                    body.push_str(&format!("    on {extractor_on}\n"));
+                                    body.push_str(&format!("    with ({out_part})\n"));
+                                    if df.stages[src_idx].runs_on_builder {
+                                        body.push_str("    runs_on @builder\n");
+                                    }
+                                    let cp_cmd = build_stage_copy_script(
+                                        &mapped,
+                                        &abs_dest,
+                                        chmod.as_deref(),
+                                        chown.as_deref(),
+                                    );
+                                    body.push_str(&format!("    run {}\n", styx_str(&cp_cmd)));
+                                    body.push_str("  }\n");
+                                    parts_styx.push((part_name.clone(), body));
+                                    img_state.add_parts.push(part_name);
                                 }
-                                prep_body.push_str(
-                                    "    run \"mkdir -p /.arsonist-import-out && cp -a /out/. /.arsonist-import-out/\"\n",
-                                );
-                                prep_body.push_str("  }\n");
-                                parts_styx.push((prep_name.clone(), prep_body));
-                                let mapped: Vec<String> = sources
-                                    .iter()
-                                    .map(|s| {
-                                        if s == "/out" {
-                                            "/.arsonist-import-out".to_owned()
-                                        } else if let Some(rest) = s.strip_prefix("/out/") {
-                                            format!("/.arsonist-import-out/{rest}")
-                                        } else {
-                                            s.clone()
-                                        }
-                                    })
-                                    .collect();
-                                (prep_name, mapped)
                             } else {
-                                (src_part, sources.clone())
-                            };
-                            let mut body = String::new();
-                            emit_comments(&mut body, "  ", &instr.comments);
-                            body.push_str(&format!("  {part_name} @run{{\n"));
-                            body.push_str(&format!("    on {run_on}\n"));
-                            if df.stages[src_idx].runs_on_builder {
-                                body.push_str("    runs_on @builder\n");
+                                step_counter += 1;
+                                let part_name = format!("{stage_prefix}-copy-{step_counter}");
+                                let src_part = stage_last_part
+                                    .get(&src_idx)
+                                    .with_context(|| {
+                                        format!(
+                                            "line {}: `COPY --from={from_ref}` references a stage with no parts",
+                                            instr.line
+                                        )
+                                    })?
+                                    .clone();
+                                let mut body = String::new();
+                                emit_comments(&mut body, "  ", &instr.comments);
+                                body.push_str(&format!("  {part_name} @run{{\n"));
+                                body.push_str(&format!("    on {src_part}\n"));
+                                if df.stages[src_idx].runs_on_builder {
+                                    body.push_str("    runs_on @builder\n");
+                                }
+                                let cp_cmd = build_stage_copy_script(
+                                    sources,
+                                    &abs_dest,
+                                    chmod.as_deref(),
+                                    chown.as_deref(),
+                                );
+                                body.push_str(&format!("    run {}\n", styx_str(&cp_cmd)));
+                                body.push_str("  }\n");
+                                parts_styx.push((part_name.clone(), body));
+                                img_state.add_parts.push(part_name);
                             }
-                            let cp_cmd = build_stage_copy_script(
-                                &rewritten_sources,
-                                &abs_dest,
-                                chmod.as_deref(),
-                                chown.as_deref(),
-                            );
-                            body.push_str(&format!("    run {}\n", styx_str(&cp_cmd)));
-                            body.push_str("  }\n");
-                            parts_styx.push((part_name.clone(), body));
-                            img_state.add_parts.push(part_name);
                         } else {
                             // Copy from an external OCI image -> `@fetch{ from @image"..." }`.
                             step_counter += 1;
@@ -1372,17 +1407,38 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
                     ssh,
                     network_none,
                 } => {
+                    let as_run_capture = emit_last_run_as_out && last_run_pos == Some(instr_pos);
+                    if as_run_capture && !pending_copy_files.is_empty() {
+                        step_counter += 1;
+                        let files_part = format!("{stage_prefix}-files-{step_counter}");
+                        let mut fbody = String::new();
+                        fbody.push_str(&format!("  {files_part} @system{{\n"));
+                        match &current_system {
+                            Some(prev) => fbody.push_str(&format!("    on {prev}\n")),
+                            None => fbody
+                                .push_str(&format!("    on @image{}\n", styx_str(&st.base_image))),
+                        }
+                        fbody.push_str("    files {\n");
+                        for (dst, rhs, fcomments) in pending_copy_files.drain(..) {
+                            emit_comments(&mut fbody, "      ", &fcomments);
+                            fbody.push_str(&format!("      {} {rhs}\n", styx_str(&dst)));
+                        }
+                        fbody.push_str("    }\n");
+                        fbody.push_str("  }\n");
+                        parts_styx.push((files_part.clone(), fbody));
+                        current_system = Some(files_part);
+                    }
                     step_counter += 1;
                     let part_name = format!("{stage_prefix}-step-{step_counter}");
+                    let on_expr = match &current_system {
+                        Some(prev) => prev.clone(),
+                        None => format!("@image{}", styx_str(&st.base_image)),
+                    };
                     let mut body = String::new();
                     emit_comments(&mut body, "  ", &instr.comments);
-                    body.push_str(&format!("  {part_name} @system{{\n"));
-                    match &current_system {
-                        Some(prev) => body.push_str(&format!("    on {prev}\n")),
-                        None => {
-                            body.push_str(&format!("    on @image{}\n", styx_str(&st.base_image)))
-                        }
-                    }
+                    let tag = if as_run_capture { "@run" } else { "@system" };
+                    body.push_str(&format!("  {part_name} {tag}{{\n"));
+                    body.push_str(&format!("    on {on_expr}\n"));
                     if !stage_args.is_empty() {
                         let list: Vec<&str> = stage_args.iter().map(String::as_str).collect();
                         body.push_str(&format!("    args ({})\n", list.join(" ")));
@@ -1446,7 +1502,7 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
                     if *ssh {
                         body.push_str("    ssh true\n");
                     }
-                    if !pending_copy_files.is_empty() {
+                    if !as_run_capture && !pending_copy_files.is_empty() {
                         body.push_str("    files {\n");
                         for (dst, rhs, fcomments) in pending_copy_files.drain(..) {
                             emit_comments(&mut body, "      ", &fcomments);
@@ -1465,8 +1521,13 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
                     }
                     body.push_str("  }\n");
                     parts_styx.push((part_name.clone(), body));
-                    current_system = Some(part_name.clone());
-                    img_state.base = StageBase::Part(part_name);
+                    if as_run_capture {
+                        let extractor_on = format!("@image{}", styx_str(&st.base_image));
+                        stage_out_run.insert(st.index, (part_name.clone(), extractor_on));
+                    } else {
+                        current_system = Some(part_name.clone());
+                        img_state.base = StageBase::Part(part_name);
+                    }
                 }
             }
         }

@@ -272,15 +272,74 @@ impl<W: Write> Write for HashWriter<W> {
     }
 }
 
+/// Re-root hardlink groups onto each group's lexicographically first path so
+/// canonical path-sorted tar streams always emit a hardlink's target before any
+/// link that points to it (required by containerd/Docker layer unpacking).
+fn normalize_hardlink_order(entries: &BTreeMap<String, TreeEntry>) -> BTreeMap<String, TreeEntry> {
+    let mut has_forward_link = false;
+    for (path, entry) in entries {
+        if let EntryKind::Hardlink(target) = &entry.kind
+            && path.as_str() < target.as_str()
+        {
+            has_forward_link = true;
+            break;
+        }
+    }
+    if !has_forward_link {
+        return entries.clone();
+    }
+
+    // Group every hardlink with its resolved non-hardlink target.
+    let mut groups: HashMap<String, Vec<String>> = HashMap::new();
+    for (path, entry) in entries {
+        if let EntryKind::Hardlink(mut cur) = entry.kind.clone() {
+            let mut seen = HashSet::new();
+            seen.insert(path.clone());
+            while let Some(target_entry) = entries.get(&cur) {
+                if let EntryKind::Hardlink(next) = &target_entry.kind {
+                    if !seen.insert(cur.clone()) {
+                        break;
+                    }
+                    cur = next.clone();
+                } else {
+                    break;
+                }
+            }
+            groups.entry(cur).or_default().push(path.clone());
+        }
+    }
+
+    let mut out = entries.clone();
+    for (orig_root, mut members) in groups {
+        let Some(root_entry) = entries.get(&orig_root) else {
+            continue;
+        };
+        if matches!(root_entry.kind, EntryKind::Hardlink(_)) {
+            continue;
+        }
+        members.push(orig_root.clone());
+        members.sort();
+        members.dedup();
+        let new_root = members[0].clone();
+        if new_root == orig_root {
+            continue;
+        }
+        out.insert(new_root.clone(), root_entry.clone());
+        for member in &members[1..] {
+            if let Some(e) = out.get_mut(member) {
+                e.kind = EntryKind::Hardlink(new_root.clone());
+            }
+        }
+    }
+    out
+}
+
 /// Write a deterministic uncompressed OCI tar layer for `tree`.
 // [spec:ars:req:build.layer+1]
 pub fn write_layer_tar<W: Write>(tree: &Tree, out: W) -> Result<WrittenLayer> {
+    let normalized = normalize_hardlink_order(&tree.entries);
     let mut tar = TarWriter::new(HashWriter::new(out));
-    // Emit entries in canonical sorted path order. Hardlinks must follow their
-    // target if the target sorts later, so we write non-hardlinks and hardlinks
-    // whose target already appeared, or emit in strict path order when valid.
-    // Standard OCI layers sort strictly by path.
-    for (path, entry) in &tree.entries {
+    for (path, entry) in &normalized {
         write_entry(&mut tar, path, entry)?;
     }
     let hw = tar.finish().context("finishing tar stream")?;
@@ -300,12 +359,13 @@ pub fn write_layer_tar<W: Write>(tree: &Tree, out: W) -> Result<WrittenLayer> {
 /// reproducible across builds on the same compressor.
 // [spec:ars:req:build.layer+1]
 pub fn write_layer_gzip<W: Write>(tree: &Tree, out: W) -> Result<WrittenLayer> {
+    let normalized = normalize_hardlink_order(&tree.entries);
     let compressed_hw = HashWriter::new(out);
     let gz = GzBuilder::new()
         .mtime(0)
         .write(compressed_hw, GzLevel::default());
     let mut tar = TarWriter::new(HashWriter::new(gz));
-    for (path, entry) in &tree.entries {
+    for (path, entry) in &normalized {
         write_entry(&mut tar, path, entry)?;
     }
     let raw_hw = tar.finish().context("finishing tar stream")?;
@@ -1255,5 +1315,45 @@ mod tests {
             Ok(())
         }
         check(produce())
+    }
+
+    #[test]
+    fn hardlink_groups_reroot_onto_first_sorted_path() -> Result<()> {
+        let mut t = Tree::new();
+        t.insert(
+            "etc/terminfo/v/vt220",
+            TreeEntry::file(b"ti".to_vec(), 0o644, 0, 0),
+        )?;
+        t.insert(
+            "etc/terminfo/v/vt200",
+            TreeEntry {
+                kind: EntryKind::Hardlink("etc/terminfo/v/vt220".into()),
+                mode: 0o644,
+                uid: 0,
+                gid: 0,
+                mtime: BUILD_EPOCH,
+                xattrs: BTreeMap::new(),
+            },
+        )?;
+        let mut tar_bytes = Vec::new();
+        write_layer_tar(&t, &mut tar_bytes)?;
+
+        let mut ar = tar::Archive::new(Cursor::new(&tar_bytes));
+        let mut seen = Vec::new();
+        for item in ar.entries()? {
+            let e = item?;
+            let path = e.path()?.to_string_lossy().into_owned();
+            let kind = e.header().entry_type();
+            let link = e.link_name()?.map(|p| p.to_string_lossy().into_owned());
+            seen.push((path, kind, link));
+        }
+        ensure!(seen.len() == 2);
+        ensure!(seen[0].0 == "etc/terminfo/v/vt200" && seen[0].1 == EntryType::Regular);
+        ensure!(
+            seen[1].0 == "etc/terminfo/v/vt220"
+                && seen[1].1 == EntryType::Link
+                && seen[1].2.as_deref() == Some("etc/terminfo/v/vt200")
+        );
+        Ok(())
     }
 }
