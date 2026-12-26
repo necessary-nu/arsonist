@@ -6964,6 +6964,22 @@ children (
                 title "Preserve stage WORKDIR/ENV/parts and base refs across multi-stage import"
                 kind @fix
                 deps (build.cicada-fixes)
+                sealed true
+                log (
+                    {
+                        at 2026-12-26T23:34:14.787513508Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-26T23:36:50.200618948Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

@@ -1221,46 +1221,129 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
         }
 
         let mut img_used_args: BTreeSet<String> = BTreeSet::new();
-        let stage_base = if is_scratch {
-            StageBase::None
+        let mut img_state = if is_scratch {
+            StageImageState {
+                base: StageBase::None,
+                add_parts: Vec::new(),
+                used_args: BTreeSet::new(),
+                env: init_env,
+                user: None,
+                workdir: Some("/".to_owned()),
+                entrypoint: None,
+                cmd: None,
+                expose: Vec::new(),
+                volumes: Vec::new(),
+                labels: IndexMap::new(),
+                stop_signal: None,
+                shell: None,
+                healthcheck: None,
+                comments: st.comments.clone(),
+                platform_hint: st.platform_hint.clone(),
+            }
         } else if let Some(&parent_idx) = stage_by_name.get(&st.base_image.to_ascii_lowercase())
             && parent_idx < st.index
         {
-            if let Some(p) = stage_last_part.get(&parent_idx) {
-                StageBase::Part(p.clone())
-            } else if let Some(donor) = resolve_stage_donor_image(df, &stage_by_name, parent_idx) {
-                let (conv, u) = convert_dockerfile_placeholders(&donor, &all_known_args);
-                img_used_args.extend(u);
-                StageBase::Image(conv)
+            if let Some(parent_meta) = stage_image_meta.get(&parent_idx) {
+                if let Some(w) = &parent_meta.workdir {
+                    workdir = w.clone();
+                }
+                user = parent_meta.user.clone();
+                shell = parent_meta.shell.clone();
+                env_list = parent_meta.env.clone();
+                let base = if let Some(p) = stage_last_part.get(&parent_idx) {
+                    StageBase::Part(p.clone())
+                } else {
+                    match &parent_meta.base {
+                        StageBase::Part(p) => StageBase::Part(p.clone()),
+                        StageBase::Image(img) => {
+                            img_used_args.extend(parent_meta.used_args.iter().cloned());
+                            StageBase::Image(img.clone())
+                        }
+                        StageBase::None => StageBase::None,
+                    }
+                };
+                StageImageState {
+                    base,
+                    add_parts: parent_meta.add_parts.clone(),
+                    used_args: img_used_args.clone(),
+                    env: parent_meta.env.clone(),
+                    user: parent_meta.user.clone(),
+                    workdir: parent_meta.workdir.clone(),
+                    entrypoint: parent_meta.entrypoint.clone(),
+                    cmd: parent_meta.cmd.clone(),
+                    expose: parent_meta.expose.clone(),
+                    volumes: parent_meta.volumes.clone(),
+                    labels: parent_meta.labels.clone(),
+                    stop_signal: parent_meta.stop_signal.clone(),
+                    shell: parent_meta.shell.clone(),
+                    healthcheck: parent_meta.healthcheck.clone(),
+                    comments: st.comments.clone(),
+                    platform_hint: st
+                        .platform_hint
+                        .clone()
+                        .or_else(|| parent_meta.platform_hint.clone()),
+                }
             } else {
-                StageBase::None
+                let base = if let Some(p) = stage_last_part.get(&parent_idx) {
+                    StageBase::Part(p.clone())
+                } else if let Some(donor) =
+                    resolve_stage_donor_image(df, &stage_by_name, parent_idx)
+                {
+                    let (conv, u) = convert_dockerfile_placeholders(&donor, &all_known_args);
+                    img_used_args.extend(u);
+                    StageBase::Image(conv)
+                } else {
+                    StageBase::None
+                };
+                StageImageState {
+                    base,
+                    add_parts: Vec::new(),
+                    used_args: img_used_args.clone(),
+                    env: init_env,
+                    user: None,
+                    workdir: None,
+                    entrypoint: None,
+                    cmd: None,
+                    expose: Vec::new(),
+                    volumes: Vec::new(),
+                    labels: IndexMap::new(),
+                    stop_signal: None,
+                    shell: None,
+                    healthcheck: None,
+                    comments: st.comments.clone(),
+                    platform_hint: st.platform_hint.clone(),
+                }
             }
         } else {
             img_used_args.extend(base_used_args.iter().cloned());
-            StageBase::Image(converted_base_image.clone())
+            StageImageState {
+                base: StageBase::Image(converted_base_image.clone()),
+                add_parts: Vec::new(),
+                used_args: img_used_args.clone(),
+                env: init_env,
+                user: None,
+                workdir: None,
+                entrypoint: None,
+                cmd: None,
+                expose: Vec::new(),
+                volumes: Vec::new(),
+                labels: IndexMap::new(),
+                stop_signal: None,
+                shell: None,
+                healthcheck: None,
+                comments: st.comments.clone(),
+                platform_hint: st.platform_hint.clone(),
+            }
         };
 
-        let mut img_state = StageImageState {
-            base: stage_base,
-            add_parts: Vec::new(),
-            used_args: img_used_args,
-            env: init_env,
-            user: None,
-            workdir: if is_scratch {
-                Some("/".to_owned())
-            } else {
-                None
-            },
-            entrypoint: None,
-            cmd: None,
-            expose: Vec::new(),
-            volumes: Vec::new(),
-            labels: IndexMap::new(),
-            stop_signal: None,
-            shell: None,
-            healthcheck: None,
-            comments: st.comments.clone(),
-            platform_hint: st.platform_hint.clone(),
+        let (initial_base_on, initial_base_args): (String, BTreeSet<String>) = match &img_state.base
+        {
+            StageBase::Part(p) => (p.clone(), BTreeSet::new()),
+            StageBase::Image(img) => (format!("@image{}", styx_str(img)), img_used_args.clone()),
+            StageBase::None => (
+                format!("@image{}", styx_str(&converted_base_image)),
+                base_used_args.clone(),
+            ),
         };
 
         let mut step_counter = 0usize;
@@ -1402,63 +1485,105 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
                                     parts_styx.push((part_name.clone(), body));
                                     img_state.add_parts.push(part_name);
                                 }
-                            } else if let Some(src_part) = stage_last_part.get(&src_idx).cloned() {
-                                step_counter += 1;
-                                let part_name = format!("{stage_prefix}-copy-{step_counter}");
-                                let mut body = String::new();
-                                emit_comments(&mut body, "  ", &instr.comments);
-                                body.push_str(&format!("  {part_name} @run{{\n"));
-                                body.push_str(&format!("    on {src_part}\n"));
-                                if df.stages[src_idx].runs_on_builder {
-                                    body.push_str("    runs_on @builder\n");
-                                }
-                                let cp_cmd = build_stage_copy_script(
-                                    sources,
-                                    &abs_dest,
-                                    chmod.as_deref(),
-                                    chown.as_deref(),
-                                );
-                                body.push_str(&format!("    run {}\n", styx_str(&cp_cmd)));
-                                body.push_str("  }\n");
-                                parts_styx.push((part_name.clone(), body));
-                                img_state.add_parts.push(part_name);
-                            } else if let Some(donor_img) =
-                                resolve_stage_donor_image(df, &stage_by_name, src_idx)
-                            {
-                                step_counter += 1;
-                                let part_name = format!("{stage_prefix}-fetch-{step_counter}");
-                                let (conv_img, used_args) =
-                                    convert_dockerfile_placeholders(&donor_img, &all_known_args);
-                                let rel_sources: Vec<String> = sources
-                                    .iter()
-                                    .map(|s| s.trim_start_matches('/').to_owned())
-                                    .collect();
-                                let rhs = format_copy_rhs(
-                                    &rel_sources,
-                                    chmod.as_deref(),
-                                    chown.as_deref(),
-                                    None,
-                                );
-                                let mut body = String::new();
-                                emit_comments(&mut body, "  ", &instr.comments);
-                                body.push_str(&format!("  {part_name} @fetch{{\n"));
-                                body.push_str(&format!("    from @image{}\n", styx_str(&conv_img)));
-                                if !used_args.is_empty() {
-                                    let list: Vec<&str> =
-                                        used_args.iter().map(String::as_str).collect();
-                                    body.push_str(&format!("    args ({})\n", list.join(" ")));
-                                }
-                                body.push_str("    files {\n");
-                                body.push_str(&format!("      {} {rhs}\n", styx_str(&abs_dest)));
-                                body.push_str("    }\n");
-                                body.push_str("  }\n");
-                                parts_styx.push((part_name.clone(), body));
-                                img_state.add_parts.push(part_name);
                             } else {
-                                bail!(
-                                    "line {}: `COPY --from={from_ref}` references a stage with no parts or base image",
-                                    instr.line
-                                );
+                                let src_meta = stage_image_meta.get(&src_idx);
+                                let src_add_parts: &[String] =
+                                    src_meta.map(|m| m.add_parts.as_slice()).unwrap_or(&[]);
+                                let src_on_and_args: Option<(String, BTreeSet<String>)> =
+                                    if let Some(src_part) = stage_last_part.get(&src_idx) {
+                                        Some((src_part.clone(), BTreeSet::new()))
+                                    } else if !src_add_parts.is_empty() {
+                                        src_meta.and_then(|m| match &m.base {
+                                            StageBase::Part(p) => {
+                                                Some((p.clone(), BTreeSet::new()))
+                                            }
+                                            StageBase::Image(img) => Some((
+                                                format!("@image{}", styx_str(img)),
+                                                m.used_args.clone(),
+                                            )),
+                                            StageBase::None => None,
+                                        })
+                                    } else {
+                                        None
+                                    };
+
+                                if let Some((src_on, src_args)) = src_on_and_args {
+                                    step_counter += 1;
+                                    let part_name = format!("{stage_prefix}-copy-{step_counter}");
+                                    let mut body = String::new();
+                                    emit_comments(&mut body, "  ", &instr.comments);
+                                    body.push_str(&format!("  {part_name} @run{{\n"));
+                                    body.push_str(&format!("    on {src_on}\n"));
+                                    if !src_add_parts.is_empty() {
+                                        body.push_str(&format!(
+                                            "    with ({})\n",
+                                            src_add_parts.join(" ")
+                                        ));
+                                    }
+                                    if !src_args.is_empty() {
+                                        let list: Vec<&str> =
+                                            src_args.iter().map(String::as_str).collect();
+                                        body.push_str(&format!("    args ({})\n", list.join(" ")));
+                                    }
+                                    if df.stages[src_idx].runs_on_builder {
+                                        body.push_str("    runs_on @builder\n");
+                                    }
+                                    let cp_cmd = build_stage_copy_script(
+                                        sources,
+                                        &abs_dest,
+                                        chmod.as_deref(),
+                                        chown.as_deref(),
+                                    );
+                                    body.push_str(&format!("    run {}\n", styx_str(&cp_cmd)));
+                                    body.push_str("  }\n");
+                                    parts_styx.push((part_name.clone(), body));
+                                    img_state.add_parts.push(part_name);
+                                } else if let Some(donor_img) =
+                                    resolve_stage_donor_image(df, &stage_by_name, src_idx)
+                                {
+                                    step_counter += 1;
+                                    let part_name = format!("{stage_prefix}-fetch-{step_counter}");
+                                    let (conv_img, used_args) = convert_dockerfile_placeholders(
+                                        &donor_img,
+                                        &all_known_args,
+                                    );
+                                    let rel_sources: Vec<String> = sources
+                                        .iter()
+                                        .map(|s| s.trim_start_matches('/').to_owned())
+                                        .collect();
+                                    let rhs = format_copy_rhs(
+                                        &rel_sources,
+                                        chmod.as_deref(),
+                                        chown.as_deref(),
+                                        None,
+                                    );
+                                    let mut body = String::new();
+                                    emit_comments(&mut body, "  ", &instr.comments);
+                                    body.push_str(&format!("  {part_name} @fetch{{\n"));
+                                    body.push_str(&format!(
+                                        "    from @image{}\n",
+                                        styx_str(&conv_img)
+                                    ));
+                                    if !used_args.is_empty() {
+                                        let list: Vec<&str> =
+                                            used_args.iter().map(String::as_str).collect();
+                                        body.push_str(&format!("    args ({})\n", list.join(" ")));
+                                    }
+                                    body.push_str("    files {\n");
+                                    body.push_str(&format!(
+                                        "      {} {rhs}\n",
+                                        styx_str(&abs_dest)
+                                    ));
+                                    body.push_str("    }\n");
+                                    body.push_str("  }\n");
+                                    parts_styx.push((part_name.clone(), body));
+                                    img_state.add_parts.push(part_name);
+                                } else {
+                                    bail!(
+                                        "line {}: `COPY --from={from_ref}` references a stage with no parts or base image",
+                                        instr.line
+                                    );
+                                }
                             }
                         } else {
                             // Copy from an external OCI image -> `@fetch{ from @image"..." }`.
@@ -1571,13 +1696,10 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
                         match &current_system {
                             Some(prev) => fbody.push_str(&format!("    on {prev}\n")),
                             None => {
-                                fbody.push_str(&format!(
-                                    "    on @image{}\n",
-                                    styx_str(&converted_base_image)
-                                ));
-                                if !base_used_args.is_empty() {
+                                fbody.push_str(&format!("    on {initial_base_on}\n"));
+                                if !initial_base_args.is_empty() {
                                     let list: Vec<&str> =
-                                        base_used_args.iter().map(String::as_str).collect();
+                                        initial_base_args.iter().map(String::as_str).collect();
                                     fbody.push_str(&format!("    args ({})\n", list.join(" ")));
                                 }
                             }
@@ -1596,11 +1718,11 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
                     let part_name = format!("{stage_prefix}-step-{step_counter}");
                     let on_expr = match &current_system {
                         Some(prev) => prev.clone(),
-                        None => format!("@image{}", styx_str(&converted_base_image)),
+                        None => initial_base_on.clone(),
                     };
                     let mut step_args = stage_args.clone();
                     if current_system.is_none() {
-                        step_args.extend(base_used_args.iter().cloned());
+                        step_args.extend(initial_base_args.iter().cloned());
                     }
                     let mut body = String::new();
                     emit_comments(&mut body, "  ", &instr.comments);
@@ -1702,10 +1824,13 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
                     body.push_str("  }\n");
                     parts_styx.push((part_name.clone(), body));
                     if as_run_capture {
-                        let extractor_on = format!("@image{}", styx_str(&converted_base_image));
                         stage_out_run.insert(
                             st.index,
-                            (part_name.clone(), extractor_on, base_used_args.clone()),
+                            (
+                                part_name.clone(),
+                                initial_base_on.clone(),
+                                initial_base_args.clone(),
+                            ),
                         );
                     } else {
                         current_system = Some(part_name.clone());
@@ -2634,6 +2759,85 @@ ENTRYPOINT ["/usr/local/bin/app"]
             check.is_ok(),
             "imported recipe failed check_recipe: {:?}\n{styx}",
             check.err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn import_inherits_workdir_env_parts_and_resolves_stage_out_base() -> Result<()> {
+        let df = r#"# syntax=docker/dockerfile:1
+FROM foundationdb/foundationdb:7.4.11@sha256:1111111111111111111111111111111111111111111111111111111111111111 AS fdb-client
+FROM denoland/deno:bin-2.2.0@sha256:2222222222222222222222222222222222222222222222222222222222222222 AS deno
+
+FROM debian:bookworm-slim AS toolchain
+ENV CARGO_HOME=/cargo
+RUN echo toolchain-setup
+WORKDIR /build
+COPY --from=fdb-client /usr/lib/libfdb_c.so /usr/local/lib/
+
+FROM toolchain AS build
+COPY . .
+RUN mkdir -p /out && echo bin > /out/app
+
+FROM debian:bookworm-slim AS agent
+RUN echo agent-base
+COPY --from=deno /deno /usr/local/bin/deno
+COPY --from=build /out/app /usr/local/bin/app
+
+FROM toolchain AS builder
+COPY --from=agent /usr/local/bin/deno /usr/local/bin/app /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/app"]
+"#;
+        let styx = import_dockerfile(df, None)?;
+        ensure!(
+            styx.contains("\"/build/\" \"**\""),
+            "expected inherited WORKDIR /build on COPY . .:\n{styx}"
+        );
+        ensure!(
+            styx.contains("workdir \"/build\""),
+            "expected inherited workdir /build on child RUN:\n{styx}"
+        );
+        ensure!(
+            styx.contains("\"CARGO_HOME\" \"/cargo\""),
+            "expected inherited ENV CARGO_HOME on child stage:\n{styx}"
+        );
+        ensure!(
+            styx.contains("with (toolchain-fetch-2)"),
+            "expected build RUN to inherit toolchain-fetch-2 via with:\n{styx}"
+        );
+        ensure!(
+            !styx.contains("@image\"toolchain\""),
+            "local stage name must not become @image\"toolchain\":\n{styx}"
+        );
+        ensure!(
+            styx.contains("on toolchain-step-1\n    with (build-step-2)"),
+            "expected agent COPY --from=build /out/app to run on toolchain-step-1 with build-step-2:\n{styx}"
+        );
+        ensure!(
+            styx.contains("on agent-step-1\n    with (agent-fetch-2 agent-copy-3)"),
+            "expected builder COPY --from=agent to mount agent's trailing parts via with:\n{styx}"
+        );
+
+        let td =
+            std::env::temp_dir().join(format!("arsonist-import-multistage-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&td);
+        fs::create_dir_all(&td)?;
+        let recipe_path = td.join("image.styx");
+        fs::write(&recipe_path, &styx)?;
+        let report = crate::build::validate::check_recipe(
+            &recipe_path,
+            &BTreeMap::new(),
+            &[],
+            &[],
+            "linux",
+            "amd64",
+        )
+        .map_err(|d| anyhow::anyhow!("check_recipe failed: {d:?}\n{styx}"))?;
+        let _ = fs::remove_dir_all(&td);
+        ensure!(
+            report.warnings.is_empty(),
+            "expected zero unused-part warnings, got {:?}\n{styx}",
+            report.warnings
         );
         Ok(())
     }
