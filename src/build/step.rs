@@ -1310,7 +1310,10 @@ fn run_in_place_linux(
         exec_line.push_str(&format!(" --userspec={}", sh_quote(&spec.user)));
     }
     exec_line.push_str(&format!(" {}", sh_quote(&m)));
-    let has_guest_sh = lower.join("bin/sh").exists();
+    // Use `symlink_metadata` (not `exists`) so absolute guest symlinks like
+    // `/bin/sh -> /bin/busybox` are not resolved against the host root.
+    let has_guest_sh = lower.join("bin/sh").symlink_metadata().is_ok()
+        || lower.join("usr/bin/sh").symlink_metadata().is_ok();
     if spec.workdir != "/" && has_guest_sh {
         exec_line.push_str(&format!(
             " /bin/sh -c 'cd \"$1\" && shift && exec \"$@\"' _ {}",

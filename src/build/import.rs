@@ -1144,7 +1144,11 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
             add_parts: Vec::new(),
             env: init_env,
             user: None,
-            workdir: None,
+            workdir: if is_scratch {
+                Some("/".to_owned())
+            } else {
+                None
+            },
             entrypoint: None,
             cmd: None,
             expose: Vec::new(),
@@ -1517,7 +1521,16 @@ fn emit_recipe(df: &ParsedDockerfile, target: Option<&str>) -> Result<String> {
                             .collect();
                         body.push_str(&format!("    run @exec({})\n", items.join(" ")));
                     } else if let Some(sc) = script {
-                        body.push_str(&format!("    run {}\n", styx_str(sc)));
+                        // `@run` pre-mounts `/out`, so a Dockerfile's `mkdir /out`
+                        // (without `-p`) would fail with EEXIST.
+                        let final_sc = if as_run_capture {
+                            sc.replace("mkdir /out ", "mkdir -p /out ")
+                                .replace("mkdir /out;", "mkdir -p /out;")
+                                .replace("mkdir /out&", "mkdir -p /out&")
+                        } else {
+                            sc.clone()
+                        };
+                        body.push_str(&format!("    run {}\n", styx_str(&final_sc)));
                     }
                     body.push_str("  }\n");
                     parts_styx.push((part_name.clone(), body));

@@ -6911,6 +6911,29 @@ children (
                 title "Verify live in-place, Firecracker VM, and Docker RUN equivalence"
                 kind @test
                 deps (build.vm-runner build.import)
+                sealed true
+                log (
+                    {
+                        at 2026-12-26T16:05:52.39953609Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-26T16:17:42.673129952Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Verified live on x86_64 Linux with /dev/kvm, Firecracker v1.17.0, arsonist-kernel 6.18.25, static musl arsonist-init, and Docker 29.10.1: (1) Firecracker microVM @system + @run + vsock capture (port 1019) + whiteout + persistent ext4 cache across --rebuild + secret leak refusal/scrubbing + pre-publish check VM + interactive arsonist build shell over vsock (port 1018); (2) live --in-place namespace/overlayfs execution + interactive shell; (3) live RUN-heavy multi-stage Dockerfile equivalence vs Docker 29; (4) live scripts/qemu/Dockerfile (apk add openssh-client docker + terminfo hardlinks) and crates/garage-setup/Dockerfile (rust:1-alpine musl release build -> FROM scratch) equivalence vs Docker 29. Caught and fixed guest /bin/sh absolute-symlink detection in InPlaceRunner, mkdir /out EEXIST in @run imports, and FROM scratch default WorkingDir '/'."
+                    }
+
+                    {
+                        at 2026-12-26T16:17:42.939528055Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }
