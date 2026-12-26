@@ -6877,6 +6877,25 @@ children (
                     }
                 )
             }
+
+            {
+                id build.vm-runner
+                title "Wire live Firecracker VM step runner, in-place mounts, and build shell"
+                kind @feat
+                deps (
+                    build.steps
+                    build.step-inputs
+                    build.in-place
+                    build.check
+                )
+            }
+
+            {
+                id build.live-acceptance
+                title "Verify live in-place, Firecracker VM, and Docker RUN equivalence"
+                kind @test
+                deps (build.vm-runner build.import)
+            }
         )
     }
 )

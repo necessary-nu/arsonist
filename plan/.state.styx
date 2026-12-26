@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-25T17:01:10.90091534Z
+last_sync_at 2026-12-26T15:41:09.392350163Z
 
 rule_versions (
     {id ars:def:build.key, version 0}
@@ -369,12 +369,14 @@ derived_priorities (
     {id build.import, priority 8, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.in-place, priority 7, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.layers, priority 1, derived_at 2026-12-25T11:55:41.711359518Z}
+    {id build.live-acceptance, priority 9, derived_at 2026-12-26T15:41:09.392350163Z}
     {id build.push, priority 1, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.recipe, priority 1, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.reuse, priority 4, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.spec, priority 0, derived_at 2026-12-25T11:46:55.86256934Z}
     {id build.step-inputs, priority 7, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.steps, priority 6, derived_at 2026-12-25T11:55:41.711359518Z}
+    {id build.vm-runner, priority 8, derived_at 2026-12-26T15:41:09.392350163Z}
     {id ci.macos-client-closed, priority 0, derived_at 2026-12-17T07:56:33.715493998Z}
     {id ci.macos-linux-builds, priority 0, derived_at 2026-12-19T01:15:30.04527335Z}
     {id ci.macos-tests, priority 0, derived_at 2026-12-17T07:56:33.715493998Z}
