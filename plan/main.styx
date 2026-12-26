@@ -6958,6 +6958,13 @@ children (
                     }
                 )
             }
+
+            {
+                id build.import-multistage-fixes
+                title "Preserve stage WORKDIR/ENV/parts and base refs across multi-stage import"
+                kind @fix
+                deps (build.cicada-fixes)
+            }
         )
     }
 )

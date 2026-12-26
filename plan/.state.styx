@@ -368,6 +368,7 @@ derived_priorities (
     {id build.files, priority 2, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.images, priority 5, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.import, priority 8, derived_at 2026-12-25T11:55:41.711359518Z}
+    {id build.import-multistage-fixes, priority 11, derived_at 2026-12-26T23:34:07.020192444Z}
     {id build.in-place, priority 7, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.layers, priority 1, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.live-acceptance, priority 9, derived_at 2026-12-26T15:41:09.392350163Z}
