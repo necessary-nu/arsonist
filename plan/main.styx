@@ -6935,6 +6935,13 @@ children (
                     }
                 )
             }
+
+            {
+                id build.cicada-fixes
+                title "Fix git-ignore pipe deadlock, donor/arg import, and store 403 fallback"
+                kind @fix
+                deps (build.live-acceptance)
+            }
         )
     }
 )
