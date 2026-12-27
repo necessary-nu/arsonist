@@ -1,14 +1,18 @@
-//! Slot-aware helpers for `deploy = "overlap"` services in stack operations.
+//! Slot-aware helpers and stage/cutover/drain orchestration for
+//! `deploy = "overlap"` services in stack operations.
 
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 
 use super::{Act, Systemctl, instance_states, on_instances, stop_units};
-use crate::config::valid_pool_name;
-use crate::stack::plan::{self, UnitState};
-use crate::stack::units::{instance, slot_instance, with_dependents};
-use crate::stack::{Assignments, Slot, Stack};
+use crate::config::{Config, valid_pool_name};
+use crate::info;
+use crate::stack::plan::{self, UnitState, UpPlan};
+use crate::stack::units::{UnitFiles, instance, slot_instance, with_dependents};
+use crate::stack::{Assignments, Slot, Stack, StacksLock, registration};
 
 pub(super) fn stack_active_slots(
     stack: &Stack,
@@ -150,4 +154,275 @@ pub fn logs_args_for(
         args.extend(["--since".into(), since.to_string()]);
     }
     Ok(args)
+}
+
+/// Stops and disables any leftover inactive or staging slot left behind by an
+/// interrupted `stack up`, and clears stale `staging` markers in `addresses.json`.
+// [spec:ars:req:stack.deploy.cutover]
+pub fn cleanup_inactive_slots(
+    sd: &mut dyn Systemctl,
+    config: &Config,
+    stack: &Stack,
+    active_slots: &BTreeMap<String, Slot>,
+) -> Result<()> {
+    let inactive: Vec<String> = active_slots
+        .iter()
+        .map(|(u, active)| slot_instance(&stack.name, u, Some(active.other())))
+        .collect();
+    if !inactive.is_empty() {
+        let states = instance_states(sd, &inactive)?;
+        let unreported = UnitState::default();
+        let to_stop: Vec<String> = inactive
+            .iter()
+            .filter(|inst| {
+                let s = states.get(*inst).unwrap_or(&unreported);
+                !matches!(s.active.as_str(), "inactive" | "failed")
+            })
+            .cloned()
+            .collect();
+        let failed: Vec<String> = inactive
+            .iter()
+            .filter(|inst| {
+                let s = states.get(*inst).unwrap_or(&unreported);
+                s.load != "not-found" && s.active == "failed"
+            })
+            .cloned()
+            .collect();
+        let loaded: Vec<String> = inactive
+            .iter()
+            .filter(|inst| states.get(*inst).unwrap_or(&unreported).load != "not-found")
+            .cloned()
+            .collect();
+        on_instances(sd, &["stop"], &to_stop)?;
+        on_instances(sd, &["reset-failed"], &failed)?;
+        on_instances(sd, &["disable"], &loaded)?;
+    }
+    let lock = StacksLock::acquire(&config.state_dir)?;
+    let mut assignments = Assignments::load(&lock)?;
+    let mut changed = false;
+    for unit in active_slots.keys() {
+        if let Some(ov) = assignments.overlap_mut(&stack.name, unit)
+            && ov.staging.take().is_some()
+        {
+            changed = true;
+        }
+    }
+    if changed {
+        assignments.save(&lock)?;
+    }
+    Ok(())
+}
+
+/// Splits `plan.restart` into in-place restarts and live `overlap` services
+/// whose active slot is currently `active` (serving) and should be cut over
+/// without downtime.
+// [spec:ars:req:stack.deploy.cutover]
+pub fn partition_overlap_restarts(
+    stack: &Stack,
+    plan: &UpPlan,
+    states: &BTreeMap<String, UnitState>,
+    active_slots: &BTreeMap<String, Slot>,
+) -> (Vec<String>, Vec<String>) {
+    let mut replace = vec![];
+    let mut overlap = vec![];
+    for unit in &plan.restart {
+        let is_live_overlap = stack.unit(unit).is_some_and(|(_, def)| def.is_overlap())
+            && active_slots.get(unit).is_some_and(|slot| {
+                states
+                    .get(&slot_instance(&stack.name, unit, Some(*slot)))
+                    .is_some_and(|s| s.active == "active")
+            });
+        if is_live_overlap {
+            overlap.push(unit.clone());
+        } else {
+            replace.push(unit.clone());
+        }
+    }
+    (replace, overlap)
+}
+
+/// Waits for a staging overlap slot to reach systemd `active` (which `Type=notify`
+/// reaches only after its `ready` check passes), returning `Err` if it fails or stops.
+// [spec:ars:req:stack.deploy.cutover]
+fn wait_for_slot_ready(
+    sd: &mut dyn Systemctl,
+    stack: &str,
+    unit: &str,
+    slot: Slot,
+    poll: Duration,
+) -> Result<()> {
+    let inst = slot_instance(stack, unit, Some(slot));
+    let label = format!("{stack}:{unit}:{}", slot.as_str());
+    let mut reported = false;
+    loop {
+        let states = instance_states(sd, std::slice::from_ref(&inst))?;
+        let state = states.get(&inst).cloned().unwrap_or_default();
+        if state.queued {
+            if !reported {
+                info!("stack {stack}: waiting for staging slot {label}");
+                reported = true;
+            }
+        } else if state.active == "active" {
+            return Ok(());
+        } else if state.active == "failed" {
+            bail!(
+                "staging slot {label} failed ({}); `arsonist stack logs {stack} {unit}` shows why",
+                state.result
+            );
+        } else if state.sub.starts_with("auto-restart") {
+            bail!(
+                "staging slot {label} exited ({}) and waits to restart; `arsonist stack logs {stack} {unit}` shows why",
+                state.result
+            );
+        } else if state.active == "inactive" {
+            bail!(
+                "staging slot {label} is {} with no start queued",
+                state.describe()
+            );
+        } else if !reported {
+            info!("stack {stack}: waiting for staging slot {label}");
+            reported = true;
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+/// Restores `unit`'s prior definition in `stack.json` and clears `staging` on
+/// a failed overlap deploy so the live active slot remains registered.
+#[allow(clippy::too_many_arguments)]
+fn rollback_staging(
+    sd: &mut dyn Systemctl,
+    files: &UnitFiles,
+    exe: &Path,
+    config_file: &Path,
+    config: &Config,
+    stack: &Stack,
+    previous: Option<&Stack>,
+    unit: &str,
+    new_slot: Slot,
+    active_slots: &BTreeMap<String, Slot>,
+    apply_firewall: &mut dyn FnMut(&StacksLock, &Config) -> Result<()>,
+    reconcile: &mut dyn FnMut(&mut dyn Systemctl) -> Result<()>,
+) -> Result<()> {
+    let new_inst = slot_instance(&stack.name, unit, Some(new_slot));
+    let _ = on_instances(sd, &["stop"], std::slice::from_ref(&new_inst));
+    let _ = on_instances(sd, &["reset-failed"], std::slice::from_ref(&new_inst));
+    let _ = on_instances(sd, &["disable"], std::slice::from_ref(&new_inst));
+
+    let lock = StacksLock::acquire(&config.state_dir)?;
+    let mut assignments = Assignments::load(&lock)?;
+    if let Some(ov) = assignments.overlap_mut(&stack.name, unit) {
+        ov.staging = None;
+    }
+    assignments.save(&lock)?;
+
+    let mut restored = registration::load(&lock, &stack.name)?.unwrap_or_else(|| stack.clone());
+    if let Some(prev_def) = previous.and_then(|p| p.services.get(unit)) {
+        restored.services.insert(unit.to_string(), prev_def.clone());
+        registration::save(&lock, &restored)?;
+    }
+    apply_firewall(&lock, config)?;
+    drop(lock);
+    files.write_for(exe, config_file, &restored, active_slots)?;
+    sd.run(&["daemon-reload"])?;
+    reconcile(sd)?;
+    Ok(())
+}
+
+/// Stages, cuts over, and drains each live `overlap` service whose definition
+/// changed. On any staging failure, rolls back that unit and leaves its active
+/// slot untouched.
+// [spec:ars:req:stack.deploy.cutover]
+#[allow(clippy::too_many_arguments)]
+pub fn run_overlap_cutovers(
+    sd: &mut dyn Systemctl,
+    files: &UnitFiles,
+    exe: &Path,
+    config_file: &Path,
+    config: &Config,
+    stack: &Stack,
+    previous: Option<&Stack>,
+    overlap_units: &[String],
+    active_slots: &mut BTreeMap<String, Slot>,
+    poll: Duration,
+    apply_firewall: &mut dyn FnMut(&StacksLock, &Config) -> Result<()>,
+    reconcile: &mut dyn FnMut(&mut dyn Systemctl) -> Result<()>,
+) -> Result<()> {
+    for unit in overlap_units {
+        let old_slot = active_slots.get(unit).copied().unwrap_or(Slot::A);
+        let new_slot = old_slot.other();
+        let old_inst = slot_instance(&stack.name, unit, Some(old_slot));
+        let new_inst = slot_instance(&stack.name, unit, Some(new_slot));
+        info!(
+            "stack {}: staging {unit}:{} while {unit}:{} serves",
+            stack.name,
+            new_slot.as_str(),
+            old_slot.as_str()
+        );
+
+        {
+            let lock = StacksLock::acquire(&config.state_dir)?;
+            let mut assignments = Assignments::load(&lock)?;
+            if let Some(ov) = assignments.overlap_mut(&stack.name, unit) {
+                ov.staging = Some(new_slot);
+            }
+            assignments.save(&lock)?;
+            apply_firewall(&lock, config)?;
+        }
+
+        if let Err(e) = on_instances(
+            sd,
+            &["start", "--no-block"],
+            std::slice::from_ref(&new_inst),
+        )
+        .and_then(|()| wait_for_slot_ready(sd, &stack.name, unit, new_slot, poll))
+        {
+            let _ = rollback_staging(
+                sd,
+                files,
+                exe,
+                config_file,
+                config,
+                stack,
+                previous,
+                unit,
+                new_slot,
+                active_slots,
+                apply_firewall,
+                reconcile,
+            );
+            return Err(e);
+        }
+
+        info!(
+            "stack {}: cutting {unit} over from {} to {}",
+            stack.name,
+            old_slot.as_str(),
+            new_slot.as_str()
+        );
+        {
+            let lock = StacksLock::acquire(&config.state_dir)?;
+            let mut assignments = Assignments::load(&lock)?;
+            if let Some(ov) = assignments.overlap_mut(&stack.name, unit) {
+                ov.active = new_slot;
+                ov.staging = None;
+            }
+            assignments.save(&lock)?;
+            apply_firewall(&lock, config)?;
+        }
+        active_slots.insert(unit.clone(), new_slot);
+        reconcile(sd)?;
+        files.write_for(exe, config_file, stack, active_slots)?;
+        sd.run(&["daemon-reload"])?;
+        on_instances(sd, &["enable"], std::slice::from_ref(&new_inst))?;
+        on_instances(sd, &["disable"], std::slice::from_ref(&old_inst))?;
+
+        info!(
+            "stack {}: draining and stopping {unit}:{}",
+            stack.name,
+            old_slot.as_str()
+        );
+        on_instances(sd, &["stop"], std::slice::from_ref(&old_inst))?;
+    }
+    Ok(())
 }

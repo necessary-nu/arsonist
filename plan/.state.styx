@@ -2091,6 +2091,13 @@ impl_evidence (
         {id ars:req:stack.network.isolation, version 1}
         {id ars:req:stack.network.modes, version 2}
     )}
+    {id stacks.overlap-cutover, covered_rules (
+        ars:req:stack.deploy.cutover
+    ), covered_claims (
+        {impl_name main, rule ars:req:stack.deploy.cutover}
+    ), rule_versions_seen (
+        {id ars:req:stack.deploy.cutover, version 0}
+    )}
     {id stacks.overlap-slots, covered_rules (
         ars:req:stack.deploy.slots
         ars:syn:stack.deploy

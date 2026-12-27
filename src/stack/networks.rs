@@ -14,7 +14,7 @@ use std::net::Ipv4Addr;
 use anyhow::Result;
 
 use super::StacksLock;
-use super::address::{Assignments, TAP_PREFIX};
+use super::address::{Assignments, Slot, TAP_PREFIX};
 use super::file::Stack;
 use super::host::{MESH_DEVICE, MESH_DEVICES};
 use super::member_address::check_member_address;
@@ -45,6 +45,8 @@ pub struct MemberRules {
     pub network: String,
     /// `<member>.<host>`, for messages.
     pub name: MemberName,
+    /// Its stable primary member address (differs from `address` when overlap slot `b` is active).
+    pub primary_address: Ipv4Addr,
     /// Its network address, which it sends from on its own tap.
     pub address: Ipv4Addr,
     pub serve: Vec<PortProto>,
@@ -80,6 +82,7 @@ pub const DIRECTORY_FILE: &str = "directory.json";
 /// A member on this host that the firewall admits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LocalMember {
+    primary_address: Ipv4Addr,
     address: Ipv4Addr,
     tap: String,
 }
@@ -134,7 +137,9 @@ pub(super) fn local_members(
                 warn!("{who}: no address; run stack up again");
                 continue;
             };
-            if let Err(e) = check_member_address(*block, held.address) {
+            let active_slot = assignments.active_slot(&stack.name, joined.unit);
+            let active_addr = held.address_for(active_slot);
+            if let Err(e) = check_member_address(*block, active_addr) {
                 warn!("{who}: {e:#}; run stack up again");
                 continue;
             }
@@ -143,7 +148,8 @@ pub(super) fn local_members(
             found.insert(
                 key,
                 LocalMember {
-                    address: held.address,
+                    primary_address: held.address,
+                    address: active_addr,
                     tap,
                 },
             );
@@ -243,8 +249,86 @@ pub(super) fn member_rules(
         members.push(MemberRules {
             network: joined.network.to_string(),
             name,
+            primary_address: own.primary_address,
             address: own.address,
             serve: joined.membership.serve.clone(),
+            links,
+        });
+    }
+    members
+}
+
+/// Outbound-only memberships for an overlap unit's standby slot so it can
+/// reach linked network services during staging without receiving new inbound
+/// `serve` traffic.
+// [spec:ars:req:stack.deploy.cutover]
+pub(super) fn standby_member_rules(
+    config: &Config,
+    assignments: &Assignments,
+    local: &LocalMembers,
+    remote: &RemoteMembers,
+    stack: &Stack,
+    unit: &str,
+    standby: Slot,
+) -> Vec<MemberRules> {
+    let Some(mesh) = &config.mesh else {
+        return vec![];
+    };
+    let blocks = config.network_blocks();
+    let mut members = vec![];
+    for joined in stack.memberships().filter(|j| j.unit == unit) {
+        let Some(block) = blocks.get(joined.network) else {
+            continue;
+        };
+        let Some(held) = assignments
+            .members()
+            .get(joined.network, joined.member())
+            .filter(|h| h.stack == stack.name && h.unit == unit)
+        else {
+            continue;
+        };
+        let addr = held.address_for(Some(standby));
+        if check_member_address(*block, addr).is_err() {
+            continue;
+        }
+        let name = MemberName {
+            member: joined.member().to_string(),
+            host: mesh.name.clone(),
+        };
+        let mut links = vec![];
+        for (target, ports) in &joined.membership.links {
+            let Some(target) = target.on_host(config, joined.network) else {
+                continue;
+            };
+            let opened = match target {
+                Target::Member(_) => None,
+                Target::Balanced { name, .. } => {
+                    match assignments.names().get(joined.network, name) {
+                        Some(address) => Some(address),
+                        None => continue,
+                    }
+                }
+            };
+            for target in target.members().iter().filter(|target| **target != name) {
+                let Some((address, tap)) = resolve(config, local, remote, joined.network, target)
+                else {
+                    continue;
+                };
+                links.push(NetworkLink {
+                    target: target.clone(),
+                    opened,
+                    address,
+                    tap,
+                    ports: ports.clone(),
+                });
+            }
+        }
+        members.push(MemberRules {
+            network: joined.network.to_string(),
+            name,
+            primary_address: addr,
+            address: addr,
+            serve: vec![],
             links,
         });
     }

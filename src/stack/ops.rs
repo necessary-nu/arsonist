@@ -35,7 +35,10 @@ use crate::{info, warn};
 
 mod overlap;
 
-pub use overlap::{act_on_slots, logs_args_for};
+pub use overlap::{
+    act_on_slots, cleanup_inactive_slots, logs_args_for, partition_overlap_restarts,
+    run_overlap_cutovers,
+};
 use overlap::{
     active_instance, stack_active_slots, stack_staging_slots, stack_unit_states, start_units_slots,
 };
@@ -505,28 +508,6 @@ fn live_records(
     Ok(records)
 }
 
-/// What `stack up` does to the units named, from their running records,
-/// read under the stacks lock, and systemd's view.
-// [spec:ars:req:stack.cli.up]
-fn observe(
-    sd: &mut dyn Systemctl,
-    config: &Config,
-    stack: &Stack,
-    units: &[String],
-    active_slots: &BTreeMap<String, Slot>,
-) -> Result<UpPlan> {
-    let live: BTreeMap<String, String> = {
-        let lock = StacksLock::acquire(&config.state_dir)?;
-        let assignments = Assignments::load(&lock)?;
-        live_records(&lock, stack, &assignments)?
-            .into_iter()
-            .map(|(unit, record)| (unit, record.definition))
-            .collect()
-    };
-    let states = stack_unit_states(sd, stack, &unit_names(stack))?;
-    plan::plan_up_slots(stack, units, active_slots, &states, &live)
-}
-
 fn report(stack: &str, plan: &UpPlan) {
     for (what, units) in [
         ("starting", &plan.start),
@@ -553,11 +534,12 @@ pub fn up(config_path: &Path, file: &Path, wait: bool, units: &[String]) -> Resu
         stop_present(sd, &files, previous.as_ref().unwrap_or(&stack), &removed)?;
         uninstall_units(sd, &files, &stack.name, &removed)?;
     }
-    let active_slots = {
+    let mut active_slots = {
         let lock = StacksLock::acquire(&config.state_dir)?;
         let assignments = Assignments::load(&lock)?;
         stack_active_slots(&stack, &assignments)
     };
+    cleanup_inactive_slots(sd, &config, &stack, &active_slots)?;
     let exe = std::env::current_exe()?;
     let config_file = fs::canonicalize(&config.path)?;
     install_units_for(
@@ -573,9 +555,47 @@ pub fn up(config_path: &Path, file: &Path, wait: bool, units: &[String]) -> Resu
         },
     )?;
     reconcile_publish(sd, &files.dir, &exe, &config_file, &config.state_dir)?;
-    let plan = observe(sd, &config, &stack, units, &active_slots)?;
+    let states = stack_unit_states(sd, &stack, &unit_names(&stack))?;
+    let plan = {
+        let live: BTreeMap<String, String> = {
+            let lock = StacksLock::acquire(&config.state_dir)?;
+            let assignments = Assignments::load(&lock)?;
+            live_records(&lock, &stack, &assignments)?
+                .into_iter()
+                .map(|(unit, record)| (unit, record.definition))
+                .collect()
+        };
+        plan::plan_up_slots(&stack, units, &active_slots, &states, &live)?
+    };
+    let (replace_restart, overlap_restart) =
+        partition_overlap_restarts(&stack, &plan, &states, &active_slots);
+    let in_place_plan = UpPlan {
+        start: plan.start.clone(),
+        restart: replace_restart,
+        leave: plan.leave.clone(),
+    };
     report(&stack.name, &plan);
-    execute_up_slots(sd, &stack, &plan, &active_slots)?;
+    execute_up_slots(sd, &stack, &in_place_plan, &active_slots)?;
+    if !overlap_restart.is_empty() {
+        let mut apply_fw = |lock: &StacksLock, cfg: &Config| network::apply(lock, cfg);
+        let mut reconcile = |sd: &mut dyn Systemctl| {
+            reconcile_publish(sd, &files.dir, &exe, &config_file, &config.state_dir)
+        };
+        run_overlap_cutovers(
+            sd,
+            &files,
+            &exe,
+            &config_file,
+            &config,
+            &stack,
+            previous.as_ref(),
+            &overlap_restart,
+            &mut active_slots,
+            WAIT_POLL,
+            &mut apply_fw,
+            &mut reconcile,
+        )?;
+    }
     if wait {
         wait_until_up_slots(sd, &stack, &selected, &active_slots, WAIT_POLL)?;
         info!("stack {}: every unit is ready or done", stack.name);

@@ -737,3 +737,161 @@ fn overlap_slots_install_act_ps_logs_and_down() -> Result<()> {
     }
     check(produce())
 }
+
+// [spec:ars:req:stack.deploy.cutover/test]
+#[test]
+fn overlap_cutover_stages_swaps_and_rolls_back() -> Result<()> {
+    struct Facts {
+        happy_path_flips_active_enables_new_disables_and_stops_old: bool,
+        failed_staging_rolls_back_registration_and_keeps_active: bool,
+        cleanup_stops_leftover_inactive_slot_and_clears_staging: bool,
+    }
+    fn produce() -> Facts {
+        let state = temp_dir("ops-overlap-cutover");
+        let config = host(&state);
+        let digest2 = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let v1 = Stack::parse(
+            &format!(
+                "name = \"cicada\"\n[services.web]\nimage = \"x@{DIGEST}\"\ndeploy = \"overlap\"\nready = {{ tcp = 8080 }}\n"
+            ),
+            Path::new("/srv/cicada/stack.toml"),
+        )
+        .unwrap();
+        let v2 = Stack::parse(
+            &format!(
+                "name = \"cicada\"\n[services.web]\nimage = \"x@{digest2}\"\ndeploy = \"overlap\"\nready = {{ tcp = 8080 }}\n"
+            ),
+            Path::new("/srv/cicada/stack.toml"),
+        )
+        .unwrap();
+        register_at(&config, &v2);
+        let files = unit_files(&state.join("systemd"));
+        let exe = Path::new("/usr/local/bin/arsonist");
+        let cfg_path = Path::new("/etc/a.toml");
+
+        let mut active = BTreeMap::from([("web".to_string(), Slot::A)]);
+        let mut sd = Fake::default();
+        sd.shows.push_back(
+            "Id=arsonist-stack@cicada:web:b.service\nLoadState=loaded\nActiveState=activating\nSubState=start\nResult=success\nJob=\n".into(),
+        );
+        sd.shows.push_back(
+            "Id=arsonist-stack@cicada:web:b.service\nLoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nJob=\n".into(),
+        );
+        let mut fw_calls = 0usize;
+        run_overlap_cutovers(
+            &mut sd,
+            &files,
+            exe,
+            cfg_path,
+            &config,
+            &v2,
+            Some(&v1),
+            &["web".to_string()],
+            &mut active,
+            Duration::ZERO,
+            &mut |_, _| {
+                fw_calls += 1;
+                Ok(())
+            },
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        let after_happy = {
+            let lock = StacksLock::acquire(&config.state_dir).unwrap();
+            Assignments::load(&lock).unwrap()
+        };
+        let happy_path_flips_active_enables_new_disables_and_stops_old = active.get("web")
+            == Some(&Slot::B)
+            && after_happy.active_slot("cicada", "web") == Some(Slot::B)
+            && after_happy.staging_slot("cicada", "web").is_none()
+            && fw_calls == 2
+            && sd.calls.iter().any(|c| c == "start --no-block @web:b")
+            && sd.calls.iter().any(|c| c == "enable @web:b")
+            && sd.calls.iter().any(|c| c == "disable @web:a")
+            && sd.calls.iter().any(|c| c == "stop @web:a");
+
+        let v3 = Stack::parse(
+            &format!(
+                "name = \"cicada\"\n[services.web]\nimage = \"x@{DIGEST}\"\ndeploy = \"overlap\"\nready = {{ tcp = 8080 }}\n"
+            ),
+            Path::new("/srv/cicada/stack.toml"),
+        )
+        .unwrap();
+        {
+            let lock = StacksLock::acquire(&config.state_dir).unwrap();
+            registration::save(&lock, &v3).unwrap();
+        }
+        let mut sd_fail = Fake::default();
+        sd_fail.shows.push_back(
+            "Id=arsonist-stack@cicada:web:a.service\nLoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\nJob=\n".into(),
+        );
+        let err = run_overlap_cutovers(
+            &mut sd_fail,
+            &files,
+            exe,
+            cfg_path,
+            &config,
+            &v3,
+            Some(&v2),
+            &["web".to_string()],
+            &mut active,
+            Duration::ZERO,
+            &mut |_, _| Ok(()),
+            &mut |_| Ok(()),
+        );
+        let (after_fail_a, after_fail_reg) = {
+            let lock = StacksLock::acquire(&config.state_dir).unwrap();
+            (
+                Assignments::load(&lock).unwrap(),
+                registration::load(&lock, "cicada").unwrap().unwrap(),
+            )
+        };
+        let failed_staging_rolls_back_registration_and_keeps_active = err.is_err()
+            && active.get("web") == Some(&Slot::B)
+            && after_fail_a.active_slot("cicada", "web") == Some(Slot::B)
+            && after_fail_a.staging_slot("cicada", "web").is_none()
+            && after_fail_reg.services["web"].image == v2.services["web"].image
+            && sd_fail.calls.iter().any(|c| c == "stop @web:a")
+            && !sd_fail.calls.iter().any(|c| c == "stop @web:b");
+
+        {
+            let lock = StacksLock::acquire(&config.state_dir).unwrap();
+            let mut a = Assignments::load(&lock).unwrap();
+            a.overlap_mut("cicada", "web").unwrap().staging = Some(Slot::A);
+            a.save(&lock).unwrap();
+        }
+        let mut sd_clean = Fake::default();
+        sd_clean.shows.push_back(
+            "Id=arsonist-stack@cicada:web:a.service\nLoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nJob=\n".into(),
+        );
+        cleanup_inactive_slots(&mut sd_clean, &config, &v2, &active).unwrap();
+        let after_clean = {
+            let lock = StacksLock::acquire(&config.state_dir).unwrap();
+            Assignments::load(&lock).unwrap()
+        };
+        let cleanup_stops_leftover_inactive_slot_and_clears_staging =
+            after_clean.staging_slot("cicada", "web").is_none()
+                && sd_clean.calls.iter().any(|c| c == "stop @web:a")
+                && sd_clean.calls.iter().any(|c| c == "disable @web:a");
+
+        fs::remove_dir_all(&state).unwrap();
+        Facts {
+            happy_path_flips_active_enables_new_disables_and_stops_old,
+            failed_staging_rolls_back_registration_and_keeps_active,
+            cleanup_stops_leftover_inactive_slot_and_clears_staging,
+        }
+    }
+    fn check(
+        Facts {
+            happy_path_flips_active_enables_new_disables_and_stops_old,
+            failed_staging_rolls_back_registration_and_keeps_active,
+            cleanup_stops_leftover_inactive_slot_and_clears_staging,
+        }: Facts,
+    ) -> Result<()> {
+        ensure!(happy_path_flips_active_enables_new_disables_and_stops_old);
+        ensure!(failed_staging_rolls_back_registration_and_keeps_active);
+        ensure!(cleanup_stops_leftover_inactive_slot_and_clears_staging);
+        Ok(())
+    }
+    check(produce())
+}

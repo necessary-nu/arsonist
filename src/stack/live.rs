@@ -13,6 +13,7 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
 
+use super::address::{Slot, slot_unit_key};
 use super::boots::{RUN_LOCK, unit_dir};
 use super::supervisor::RUNNING_FILE;
 
@@ -86,13 +87,8 @@ impl FromStr for MemberState {
     }
 }
 
-/// Reads without the stacks lock, so that no boot or stack command holds
-/// it back. The run lock is tried first: a supervisor clears the file as
-/// soon as it takes the lock.
-// [spec:ars:def:network.balanced.live-member]
-// [spec:ars:req:network.balanced.failover]
-pub fn observe(stacks_dir: &Path, stack: &str, unit: &str) -> MemberState {
-    let dir = unit_dir(stacks_dir, stack, unit);
+fn observe_key(stacks_dir: &Path, stack: &str, key: &str) -> MemberState {
+    let dir = unit_dir(stacks_dir, stack, key);
     let Ok(lock) = File::open(dir.join(RUN_LOCK)) else {
         return MemberState::Stopped;
     };
@@ -109,6 +105,34 @@ pub fn observe(stacks_dir: &Path, stack: &str, unit: &str) -> MemberState {
         None if dir.join(RUNNING_FILE).exists() => MemberState::Unfollowed,
         None => MemberState::Stopped,
     }
+}
+
+fn state_rank(state: MemberState) -> u8 {
+    match state {
+        MemberState::Live => 5,
+        MemberState::Stopping => 4,
+        MemberState::Failing => 3,
+        MemberState::Starting => 2,
+        MemberState::Unfollowed => 1,
+        MemberState::Stopped => 0,
+    }
+}
+
+/// Reads without the stacks lock, so that no boot or stack command holds
+/// it back. The run lock is tried first: a supervisor clears the file as
+/// soon as it takes the lock. Overlap services report the healthiest state
+/// across their `:a` and `:b` slots so balanced names stay live across cutover.
+// [spec:ars:def:network.balanced.live-member]
+// [spec:ars:req:network.balanced.failover]
+// [spec:ars:req:stack.deploy.cutover]
+pub fn observe(stacks_dir: &Path, stack: &str, unit: &str) -> MemberState {
+    let direct = observe_key(stacks_dir, stack, unit);
+    if direct != MemberState::Stopped {
+        return direct;
+    }
+    let a = observe_key(stacks_dir, stack, &slot_unit_key(unit, Some(Slot::A)));
+    let b = observe_key(stacks_dir, stack, &slot_unit_key(unit, Some(Slot::B)));
+    if state_rank(b) > state_rank(a) { b } else { a }
 }
 
 /// Removes what an earlier boot left at `path`.

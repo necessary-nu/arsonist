@@ -15,14 +15,14 @@ use std::net::Ipv4Addr;
 
 use anyhow::{Context, Result, bail};
 
-use super::address::{Assignments, TAP_PREFIX, unit_address};
+use super::address::{Assignments, Slot, TAP_PREFIX, unit_address};
 use super::config::Stacks;
 use super::file::{NetworkMode, Stack, UnitKind};
 use super::host::{MESH_DEVICE, MESH_DEVICES, WIREGUARD_DEVICE, is_mesh_device};
 use super::networks::{
     MemberRules, NetworkRules, RemoteMembers, local_members, member_rules, mesh_mss_chain,
     network_chains, network_forward_rules, network_input_rules, network_isolation_rules,
-    network_rules, remote_members, subnets, sync_routes,
+    network_rules, remote_members, standby_member_rules, subnets, sync_routes,
 };
 use super::port::{HostPort, PortProto, Protocol, Publish};
 use super::proxy_rules::{
@@ -68,6 +68,9 @@ pub struct UnitRules {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkRules {
     pub tap: String,
+    /// Target's stable primary address (what linked callers resolve in `/etc/hosts`).
+    pub primary_guest: Ipv4Addr,
+    /// Target's active slot address (differs from `primary_guest` when overlap slot `b` is active).
     pub guest: Ipv4Addr,
     pub ports: Vec<PortProto>,
 }
@@ -119,8 +122,24 @@ pub(super) fn address_of(
     stack: &str,
     unit: &str,
 ) -> Result<(String, Ipv4Addr)> {
+    slot_address_of(
+        stacks,
+        assignments,
+        stack,
+        unit,
+        assignments.active_slot(stack, unit),
+    )
+}
+
+pub(super) fn slot_address_of(
+    stacks: &Stacks,
+    assignments: &Assignments,
+    stack: &str,
+    unit: &str,
+    slot: Option<Slot>,
+) -> Result<(String, Ipv4Addr)> {
     let block = assignments
-        .block(stack, unit)
+        .slot_block(stack, unit, slot)
         .with_context(|| format!("{stack}:{unit} has no address; run stack up again"))?;
     let link = unit_address(stacks, block)?.link;
     Ok((link.tap, link.guest_ip))
@@ -128,6 +147,7 @@ pub(super) fn address_of(
 
 /// The links of `unit`, which must each name a service of its own stack.
 // [spec:ars:req:stack.network.links]
+// [spec:ars:req:stack.deploy.cutover]
 fn link_rules(
     stacks: &Stacks,
     assignments: &Assignments,
@@ -143,9 +163,11 @@ fn link_rules(
                 stack.name
             );
         }
+        let (_, primary_guest) = slot_address_of(stacks, assignments, &stack.name, target, None)?;
         let (tap, guest) = address_of(stacks, assignments, &stack.name, target)?;
         links.push(LinkRules {
             tap,
+            primary_guest,
             guest,
             ports: link.ports.clone(),
         });
@@ -158,6 +180,7 @@ fn link_rules(
 /// publish the same host port, rather than load rules that would be wrong.
 /// `remote` holds what the directory resolved of other hosts' members.
 // [spec:ars:req:stack.network.rules]
+// [spec:ars:req:stack.deploy.cutover]
 pub fn unit_rules(
     config: &Config,
     registered: &[Stack],
@@ -175,6 +198,11 @@ pub fn unit_rules(
             if !taps.insert(tap.clone()) {
                 bail!("{}:{name} shares {tap} with another unit", stack.name);
             }
+            let links = link_rules(stacks, assignments, stack, name)?;
+            let reach = match (unit.network, stacks.grants.get(&stack.name)) {
+                (NetworkMode::Egress, Some(grant)) => grant.reach.clone(),
+                _ => vec![],
+            };
             units.push(UnitRules {
                 name: format!("{}:{name}", stack.name),
                 tap,
@@ -192,13 +220,45 @@ pub fn unit_rules(
                     .filter(|p| p.is_tls())
                     .copied()
                     .collect(),
-                links: link_rules(stacks, assignments, stack, name)?,
+                links: links.clone(),
                 members: member_rules(config, &local, remote, assignments.names(), stack, name),
-                reach: match (unit.network, stacks.grants.get(&stack.name)) {
-                    (NetworkMode::Egress, Some(grant)) => grant.reach.clone(),
-                    _ => vec![],
-                },
+                reach: reach.clone(),
             });
+            // Overlap standby slot gets source verification and outbound rules
+            // so staging can warm up and draining connections finish replies,
+            // while receiving no new inbound traffic until cutover.
+            if unit.is_overlap()
+                && let Some(active) = assignments.active_slot(&stack.name, name)
+            {
+                let standby = active.other();
+                let (s_tap, s_guest) =
+                    slot_address_of(stacks, assignments, &stack.name, name, Some(standby))?;
+                if !taps.insert(s_tap.clone()) {
+                    bail!(
+                        "{}:{name} standby shares {s_tap} with another unit",
+                        stack.name
+                    );
+                }
+                units.push(UnitRules {
+                    name: format!("{}:{name}:{}", stack.name, standby.as_str()),
+                    tap: s_tap,
+                    guest: s_guest,
+                    network: unit.network,
+                    publish: vec![],
+                    tls: vec![],
+                    links,
+                    members: standby_member_rules(
+                        config,
+                        assignments,
+                        &local,
+                        remote,
+                        stack,
+                        name,
+                        standby,
+                    ),
+                    reach,
+                });
+            }
         }
     }
     Ok(units)
@@ -302,6 +362,7 @@ fn forward_sources(uplink: &str, units: &[UnitRules]) -> Vec<String> {
 /// host's own addresses to the service. Where it may come from is the
 /// forward chain's to decide, so this matches every unit's tap.
 // [spec:ars:req:stack.network.publish+1]
+// [spec:ars:req:stack.deploy.cutover]
 fn publish_rules(uplink: &str, units: &[UnitRules], proxy: Option<&ProxyRules>) -> String {
     let sources = publish_sources(uplink);
     let mut rules = proxy_publish_rules(&sources, proxy);
@@ -315,6 +376,26 @@ fn publish_rules(uplink: &str, units: &[UnitRules], proxy: Option<&ProxyRules>) 
                 unit.guest,
                 p.port
             );
+        }
+        for link in &unit.links {
+            if link.primary_guest != link.guest {
+                for p in &link.ports {
+                    rules += &format!(
+                        "    iifname \"{}\" ip daddr {} {} dport {} dnat to {}:{}\n",
+                        unit.tap, link.primary_guest, p.proto, p.port, link.guest, p.port
+                    );
+                }
+            }
+        }
+        for member in &unit.members {
+            if member.primary_address != member.address {
+                for p in &member.serve {
+                    rules += &format!(
+                        "    ip daddr {} {} dport {} dnat to {}:{}\n",
+                        member.primary_address, p.proto, p.port, member.address, p.port
+                    );
+                }
+            }
         }
     }
     rules
@@ -420,6 +501,7 @@ fn egress_rules(
 /// from a unit's tap.
 // [spec:ars:req:stack.network.isolation+1]
 // [spec:ars:req:network.isolation]
+// [spec:ars:req:stack.deploy.cutover]
 fn forward_rules(
     subnet: Subnet,
     uplink: &str,
@@ -429,16 +511,37 @@ fn forward_rules(
     proxy: Option<&ProxyRules>,
 ) -> String {
     let mesh = unchecked_sources(&MESH_DEVICES, proxy);
+    let has_overlap_dnat = units.iter().any(|u| {
+        u.links.iter().any(|l| l.primary_guest != l.guest)
+            || u.members
+                .iter()
+                .any(|m| m.primary_address != m.address && !m.serve.is_empty())
+    });
+    // Conntrack reverses link/member DNAT in prerouting before forward, so an
+    // established reply from overlap slot b carries slot a's primary IP while
+    // arriving on slot b's tap; chain sources already verified its wire IP at
+    // priority raw. Keep the strict fib check on all original packets and all
+    // non-DNAT replies.
+    let reverse_path = if has_overlap_dnat {
+        format!(
+            "    oifname \"{TAP_PREFIX}*\" iifname != {mesh} ct direction original fib saddr . iif oif missing drop\n    oifname \"{TAP_PREFIX}*\" iifname != {mesh} ct direction reply ct status != dnat fib saddr . iif oif missing drop\n"
+        )
+    } else {
+        format!(
+            "    oifname \"{TAP_PREFIX}*\" iifname != {mesh} fib saddr . iif oif missing drop\n"
+        )
+    };
     format!(
         r#"    ip saddr {subnet} iifname != "{TAP_PREFIX}*" drop
     ip daddr {subnet} oifname != "{TAP_PREFIX}*" drop
-    oifname "{TAP_PREFIX}*" iifname != {mesh} fib saddr . iif oif missing drop
-{}    iifname "{TAP_PREFIX}*" ct state established,related accept
+{}{}{}    iifname "{TAP_PREFIX}*" ct state established,related accept
     oifname "{TAP_PREFIX}*" ct state established,related accept
 {}{}{}{}    iifname "{TAP_PREFIX}*" drop
     oifname "{TAP_PREFIX}*" drop
 "#,
+        reverse_path,
         network_isolation_rules(networks),
+        "",
         network_forward_rules(networks),
         link_forward_rules(units),
         published_forward_rules(uplink, units, proxy),
@@ -1354,5 +1457,153 @@ egress = true
             Ok(())
         }
         check(rules())
+    }
+
+    // [spec:ars:req:stack.deploy.cutover/test]
+    #[test]
+    fn overlap_cutover_switches_publish_tls_and_link_dnat() -> Result<()> {
+        struct Facts {
+            slot_a_owns_publish_tls_and_link_without_dnat: bool,
+            slot_b_owns_publish_and_tls_after_flip: bool,
+            slot_b_emits_same_stack_link_dnat_from_primary: bool,
+            both_slots_allowed_in_sources_and_safe_reply_fib: bool,
+        }
+        fn produce() -> Facts {
+            let cfg_text = format!(
+                r#"
+[stacks]
+kernel = "k@{DIGEST}"
+subnet = "172.31.0.0/24"
+[stacks.grants.app]
+publish = ["80/tcp", "443/tls"]
+server_names = {{ web = ["app.example.org"] }}
+vcpus = 8
+memory = "8G"
+"#
+            );
+            let config = Config::parse(&cfg_text, Path::new("c.toml"), 16).unwrap();
+            let stacks = config.stacks().unwrap();
+            let st = parse(&format!(
+                r#"
+name = "app"
+[services.web]
+image = "x@{DIGEST}"
+deploy = "overlap"
+publish = ["80:8080/tcp", "443:8443/tls"]
+ready = {{ tcp = 8080 }}
+
+[services.proxy]
+image = "x@{DIGEST}"
+links = {{ web = ["8080/tcp"] }}
+"#
+            ));
+            let mut assignments = Assignments::default();
+            assignments.register(&st, stacks.subnet).unwrap();
+            assignments.register_publish(stacks.subnet).unwrap();
+            let remote = RemoteMembers::new();
+
+            let units_a =
+                unit_rules(&config, std::slice::from_ref(&st), &assignments, &remote).unwrap();
+            let (routes_a, _) = Routes::build(stacks, &units_a).unwrap();
+            let proxy_a = ProxyRules::new(stacks, &assignments, &routes_a).unwrap();
+            let rules_a =
+                stack_ruleset(stacks.subnet, "vmbr0", &[], &[], &units_a, proxy_a.as_ref());
+            let a_guest = unit_address(
+                stacks,
+                assignments.slot_block("app", "web", Some(Slot::A)).unwrap(),
+            )
+            .unwrap()
+            .link
+            .guest_ip;
+            let b_link = unit_address(
+                stacks,
+                assignments.slot_block("app", "web", Some(Slot::B)).unwrap(),
+            )
+            .unwrap()
+            .link;
+            let b_guest = b_link.guest_ip;
+            let proxy_tap = unit_address(stacks, assignments.block("app", "proxy").unwrap())
+                .unwrap()
+                .link
+                .tap;
+
+            let pub_a = chain(&rules_a, "publish");
+            let slot_a_owns_publish_tls_and_link_without_dnat = pub_a
+                .iter()
+                .any(|r| r.contains(&format!("dnat to {a_guest}:8080")))
+                && !pub_a
+                    .iter()
+                    .any(|r| r.contains(&format!("ip daddr {a_guest}")))
+                && routes_a
+                    .route(443, Some(b"app.example.org"))
+                    .map(|t| t.address)
+                    == Some(std::net::SocketAddrV4::new(a_guest, 8443));
+
+            assignments.overlap_mut("app", "web").unwrap().active = Slot::B;
+            let units_b =
+                unit_rules(&config, std::slice::from_ref(&st), &assignments, &remote).unwrap();
+            let (routes_b, _) = Routes::build(stacks, &units_b).unwrap();
+            let proxy_b = ProxyRules::new(stacks, &assignments, &routes_b).unwrap();
+            let rules_b =
+                stack_ruleset(stacks.subnet, "vmbr0", &[], &[], &units_b, proxy_b.as_ref());
+            let pub_b = chain(&rules_b, "publish");
+            let fwd_b = chain(&rules_b, "forward");
+            let src_b = chain(&rules_b, "sources");
+
+            let slot_b_owns_publish_and_tls_after_flip = pub_b
+                .iter()
+                .any(|r| r.contains(&format!("dnat to {b_guest}:8080")))
+                && !pub_b
+                    .iter()
+                    .any(|r| r.contains(&format!("dnat to {a_guest}:8080")))
+                && routes_b
+                    .route(443, Some(b"app.example.org"))
+                    .map(|t| t.address)
+                    == Some(std::net::SocketAddrV4::new(b_guest, 8443));
+
+            let link_dnat = format!(
+                r#"iifname "{proxy_tap}" ip daddr {a_guest} tcp dport 8080 dnat to {b_guest}:8080"#
+            );
+            let link_fwd = format!(
+                r#"iifname "{proxy_tap}" oifname "{}" ip daddr {b_guest} tcp dport 8080 ct state new accept"#,
+                b_link.tap
+            );
+            let slot_b_emits_same_stack_link_dnat_from_primary =
+                pub_b.contains(&link_dnat.as_str()) && fwd_b.contains(&link_fwd.as_str());
+
+            let both_slots_allowed_in_sources_and_safe_reply_fib = src_b
+                .iter()
+                .any(|r| r.contains(&a_guest.to_string()) && r.contains(&b_guest.to_string()))
+                && fwd_b
+                    .iter()
+                    .any(|r| r.contains("ct direction original fib saddr . iif oif missing drop"))
+                && fwd_b.iter().any(|r| {
+                    r.contains(
+                        "ct direction reply ct status != dnat fib saddr . iif oif missing drop",
+                    )
+                });
+
+            Facts {
+                slot_a_owns_publish_tls_and_link_without_dnat,
+                slot_b_owns_publish_and_tls_after_flip,
+                slot_b_emits_same_stack_link_dnat_from_primary,
+                both_slots_allowed_in_sources_and_safe_reply_fib,
+            }
+        }
+        fn check(
+            Facts {
+                slot_a_owns_publish_tls_and_link_without_dnat,
+                slot_b_owns_publish_and_tls_after_flip,
+                slot_b_emits_same_stack_link_dnat_from_primary,
+                both_slots_allowed_in_sources_and_safe_reply_fib,
+            }: Facts,
+        ) -> Result<()> {
+            ensure!(slot_a_owns_publish_tls_and_link_without_dnat);
+            ensure!(slot_b_owns_publish_and_tls_after_flip);
+            ensure!(slot_b_emits_same_stack_link_dnat_from_primary);
+            ensure!(both_slots_allowed_in_sources_and_safe_reply_fib);
+            Ok(())
+        }
+        check(produce())
     }
 }

@@ -4220,6 +4220,14 @@ children (
                     main ([spec:ars:req:stack.deploy.cutover])
                 }
                 deps (stacks.overlap-slots)
+                log (
+                    {
+                        at 2026-12-27T22:54:17.096553794Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {
