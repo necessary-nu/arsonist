@@ -4235,6 +4235,29 @@ children (
                 title "Verify overlap deploys end to end on local Firecracker"
                 kind @test
                 deps (stacks.overlap-cutover)
+                sealed true
+                log (
+                    {
+                        at 2026-12-27T23:05:02.794381442Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+
+                    {
+                        at 2026-12-27T23:07:33.41105902Z
+                        author "brendan@necessary.nu"
+                        kind @note
+                        text "Verified live Firecracker v1.17.0 + nftables + systemd overlap deploys via confined scripts/overlap-acceptance.sh (20/20 passed, 0 failed in 44s): initial deploy on slot a under steady-state grant (4 vCPU, 1G); A->B cutover with 83/83 direct publish and 83/83 same-stack link DNAT probes returning 0 errors, caller VM never restarted, and 3s in-flight /slow request draining cleanly on slot a; stack logs reading both :a and :b journals; broken staging deploy failing and rolling back while slot b kept serving; B->A cutover with 83/83 direct and 83/83 linked probes returning 0 errors; clean teardown."
+                    }
+
+                    {
+                        at 2026-12-27T23:09:02.289551672Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

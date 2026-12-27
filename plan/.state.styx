@@ -722,6 +722,7 @@ assertions (
     {id build.import-multistage-fixes, kind @complete, author "brendan@necessary.nu", at 2026-12-26T23:36:50.200618948Z}
     {id build.extract-metadata-stream, kind @complete, author "brendan@necessary.nu", at 2026-12-26T23:47:05.52070409Z}
     {id stacks.overlap-spec, kind @complete, author "brendan@necessary.nu", at 2026-12-27T22:06:57.191080817Z}
+    {id stacks.overlap-acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-27T23:09:02.289551672Z}
 )
 
 impl_evidence (
