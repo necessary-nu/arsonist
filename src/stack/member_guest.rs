@@ -15,7 +15,7 @@ use std::net::Ipv4Addr;
 
 use anyhow::{Context, Result, bail};
 
-use super::address::{Assignments, unit_address};
+use super::address::{Assignments, Slot, unit_address};
 use super::file::Stack;
 use super::member_address::check_member_address;
 use super::members::{LinkTarget, MemberName, Target};
@@ -202,6 +202,22 @@ pub fn unit_networks(
     unit: &str,
     mtu: u32,
 ) -> Result<Vec<NetworkGuest>> {
+    unit_networks_for_slot(config, assignments, remote, stack, unit, None, mtu)
+}
+
+// [spec:ars:req:network.guest+1]
+// [spec:ars:req:network.aliases]
+// [spec:ars:req:network.balanced.address]
+// [spec:ars:req:stack.deploy.slots]
+pub fn unit_networks_for_slot(
+    config: &Config,
+    assignments: &Assignments,
+    remote: &RemoteMembers,
+    stack: &Stack,
+    unit: &str,
+    slot: Option<Slot>,
+    mtu: u32,
+) -> Result<Vec<NetworkGuest>> {
     let mut joined = stack.memberships().filter(|j| j.unit == unit).peekable();
     let Some(first) = joined.peek() else {
         return Ok(vec![]);
@@ -212,7 +228,7 @@ pub fn unit_networks(
         .with_context(|| format!("{}: the host has no [mesh]", first.field()))?
         .name;
     let block = assignments
-        .block(&stack.name, unit)
+        .slot_block(&stack.name, unit, slot)
         .with_context(|| format!("{}:{unit} has no address; stack up assigns one", stack.name))?;
     let gateway = unit_address(config.stacks()?, block)?.link.host_ip;
     let units: HashSet<&str> = stack.units().map(|(name, _, _)| name).collect();
@@ -232,7 +248,8 @@ pub fn unit_networks(
             .get(network, joined.member())
             .filter(|held| held.stack == stack.name && held.unit == unit)
             .with_context(|| format!("{field}: no address on {network}; stack up assigns one"))?;
-        check_member_address(own_block, held.address).with_context(|| field.clone())?;
+        let own_addr = held.address_for(slot);
+        check_member_address(own_block, own_addr).with_context(|| field.clone())?;
         let own = MemberName {
             member: joined.member().to_string(),
             host: host.clone(),
@@ -264,7 +281,7 @@ pub fn unit_networks(
                 hosts.push(HostsEntry { address, names });
             }
         };
-        add(held.address, Target::Member(&own));
+        add(own_addr, Target::Member(&own));
         for target in joined.membership.links.keys() {
             match resolve_link(config, assignments, remote, network, target) {
                 Ok((Target::Member(member), _)) if *member == own => {}
@@ -274,7 +291,7 @@ pub fn unit_networks(
         }
         networks.push(NetworkGuest {
             network: network.to_string(),
-            address: held.address,
+            address: own_addr,
             subnet: definition.subnet.base(),
             prefix: definition.subnet.prefix(),
             gateway,

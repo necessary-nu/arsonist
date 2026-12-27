@@ -42,8 +42,9 @@ use super::mtu::host_network_mtu;
 use super::networks::RemoteMembers;
 use super::ops::{HostSystemctl, Systemctl};
 use super::{
-    Assignments, AttachedVolume, StackVolumes, StacksLock, StillWritten, Unit, UnitAddress,
-    UnitKind, network, networks, registration, stack_kernel, stacks_dir, unit_address, unit_image,
+    Assignments, AttachedVolume, Slot, StackVolumes, StacksLock, StillWritten, Unit, UnitAddress,
+    UnitKind, network, networks, registration, slot_unit_key, stack_kernel, stacks_dir,
+    unit_address, unit_image,
 };
 use crate::backend::Backend;
 use crate::config::{Config, valid_pool_name};
@@ -80,11 +81,28 @@ const TICK: Duration = Duration::from_millis(100);
 /// `<stack>:<unit>`, each a valid name, so neither can reach outside the
 /// stacks directory.
 pub fn parse_target(target: &str) -> Result<(String, String)> {
-    match target.split_once(':') {
-        Some((stack, unit)) if valid_pool_name(stack) && valid_pool_name(unit) => {
-            Ok((stack.to_string(), unit.to_string()))
-        }
+    match parse_target_slot(target)? {
+        (stack, unit, None) => Ok((stack, unit)),
         _ => bail!("{target:?} is not <stack>:<unit>, each a stack or unit name"),
+    }
+}
+
+/// `<stack>:<unit>` or `<stack>:<unit>:a|b` for an `overlap` service slot.
+// [spec:ars:req:stack.deploy.slots]
+pub fn parse_target_slot(target: &str) -> Result<(String, String, Option<Slot>)> {
+    let Some((stack, rest)) = target.split_once(':') else {
+        bail!("{target:?} is not <stack>:<unit>[:a|:b]");
+    };
+    if !valid_pool_name(stack) {
+        bail!("{target:?} is not <stack>:<unit>[:a|:b]");
+    }
+    match rest.split_once(':') {
+        None if valid_pool_name(rest) => Ok((stack.to_string(), rest.to_string(), None)),
+        Some((unit, slot_str)) if valid_pool_name(unit) => match Slot::parse(slot_str) {
+            Some(slot) => Ok((stack.to_string(), unit.to_string(), Some(slot))),
+            None => bail!("{target:?} is not <stack>:<unit>[:a|:b]"),
+        },
+        _ => bail!("{target:?} is not <stack>:<unit>[:a|:b]"),
     }
 }
 
@@ -127,6 +145,7 @@ struct Pinned {
     run_lock: UnitLock,
     stack: Stack,
     unit_name: String,
+    slot: Option<Slot>,
     kind: UnitKind,
     unit: Unit,
     image: Version,
@@ -244,9 +263,11 @@ fn wait_to_boot(
     sd: &mut dyn Systemctl,
     stack: &str,
     unit: &str,
+    slot: Option<Slot>,
 ) -> Result<Option<Pinned>> {
     let mut run_lock = None;
     let mut announced = None;
+    let lock_key = slot_unit_key(unit, slot);
     loop {
         let lock = StacksLock::acquire(&config.state_dir)?;
         let registered = registration::load(&lock, stack)?
@@ -255,8 +276,15 @@ fn wait_to_boot(
             .unit(unit)
             .with_context(|| format!("stack {stack} has no unit {unit}"))?;
         let definition = definition.clone();
+        if definition.is_overlap() != slot.is_some() {
+            bail!(
+                "{stack}:{unit}: slot {:?} does not match deploy mode {:?}",
+                slot,
+                definition.deploy_mode()
+            );
+        }
         if run_lock.is_none() {
-            run_lock = Some(UnitLock::try_acquire(&lock, stack, unit)?);
+            run_lock = Some(UnitLock::try_acquire(&lock, stack, &lock_key)?);
         }
         let image = unit_image(config, &definition)?;
         let kernel = stack_kernel(config)?;
@@ -279,6 +307,7 @@ fn wait_to_boot(
                                     run_lock: run_lock.take().expect("taken above"),
                                     stack: registered,
                                     unit_name: unit.to_string(),
+                                    slot,
                                     kind,
                                     unit: definition,
                                     image,
@@ -339,14 +368,23 @@ fn unit_guest(
     let networks = if stack.memberships().any(|j| j.unit == pinned.unit_name) {
         let mtu = host_network_mtu(config).with_context(|| name.clone())?;
         let unit = &pinned.unit_name;
-        member_guest::unit_networks(config, assignments, &pinned.remote, stack, unit, mtu)
-            .with_context(|| name.clone())?
+        member_guest::unit_networks_for_slot(
+            config,
+            assignments,
+            &pinned.remote,
+            stack,
+            unit,
+            pinned.slot,
+            mtu,
+        )
+        .with_context(|| name.clone())?
     } else {
         vec![]
     };
     let boot = UnitBoot {
         stack,
         unit: &pinned.unit_name,
+        slot: pinned.slot,
         assignments,
         image: &pinned.image,
         kernel: &pinned.kernel,
@@ -440,32 +478,37 @@ fn open_channels(boot: &mut Boot, unit: &Unit, uid: u32) -> Result<Option<UnixLi
 // [spec:ars:req:stack.network.rules]
 // [spec:ars:req:network.guest+1]
 fn prepare(config: &Config, mut pinned: Pinned, init: &[u8]) -> Result<Prepared> {
-    let name = format!("{}:{}", pinned.stack.name, pinned.unit_name);
+    let name = match pinned.slot {
+        Some(s) => format!("{}:{}:{}", pinned.stack.name, pinned.unit_name, s.as_str()),
+        None => format!("{}:{}", pinned.stack.name, pinned.unit_name),
+    };
     if !network::table_present()? {
         bail!("{name}: the stack firewall is not loaded; `stack network up` loads it");
     }
     let stacks = config.stacks()?;
     let assignments = Assignments::load(&pinned.lock)?;
     let block = assignments
-        .block(&pinned.stack.name, &pinned.unit_name)
+        .slot_block(&pinned.stack.name, &pinned.unit_name, pinned.slot)
         .with_context(|| format!("{name} has no address; stack up assigns one"))?;
     let addr = unit_address(stacks, block)?;
     procs::refuse_if_in_use(addr.uid)?;
     let (guest, files) = unit_guest(config, &pinned, &assignments)?;
     let volumes = std::mem::take(&mut pinned.volumes);
+    let key = slot_unit_key(&pinned.unit_name, pinned.slot);
     let base = jail_base(&config.state_dir, &pinned.stack.name);
-    let jail = slot::jail_paths_under(base, config, &pinned.unit_name);
-    let jailer_args = slot::jailer_args(config, &pinned.unit_name, addr.uid, &jail);
+    let jail = slot::jail_paths_under(base, config, &key);
+    let jailer_args = slot::jailer_args(config, &key, addr.uid, &jail);
     let record_path = pinned.run_lock.record_path();
     let mut boot = Boot::new(name, jail, addr.link.clone(), record_path, volumes);
     lay_out_jail(config, &boot, &pinned, &addr, &guest, &files, init)?;
     let ready_port = open_channels(&mut boot, &pinned.unit, addr.uid)?;
     boot.tap_up(addr.uid, guest.unit.as_ref().and_then(|unit| unit.mtu))?;
-    networks::member_routes_up(
+    networks::member_routes_up_for_slot(
         config,
         &assignments,
         &pinned.stack,
         &pinned.unit_name,
+        pinned.slot,
         &addr.link.tap,
     )?;
     let listed = live::listed(config, &pinned.stack, &pinned.unit_name);
@@ -696,10 +739,11 @@ fn stop_pending(signals: &Signals) -> Result<bool> {
     Ok(stop)
 }
 
-/// `stack run <stack>:<unit>`: the exit status to leave with.
+/// `stack run <stack>:<unit>[:a|:b]`: the exit status to leave with.
 // [spec:ars:req:stack.lifecycle]
+// [spec:ars:req:stack.deploy.slots]
 pub fn run(config_path: &Path, target: &str) -> Result<u8> {
-    let (stack, unit) = parse_target(target)?;
+    let (stack, unit, slot) = parse_target_slot(target)?;
     Backend::Firecracker.check_host()?;
     let config = Config::load(config_path)?;
     config.stacks()?;
@@ -709,7 +753,8 @@ pub fn run(config_path: &Path, target: &str) -> Result<u8> {
         config.linux_init_path(),
         crate::registry::Platform::LinuxAmd64,
     )?;
-    let Some(pinned) = wait_to_boot(&config, &signals, &mut HostSystemctl, &stack, &unit)? else {
+    let Some(pinned) = wait_to_boot(&config, &signals, &mut HostSystemctl, &stack, &unit, slot)?
+    else {
         info!("{target}: stopped before it booted");
         return Ok(0);
     };

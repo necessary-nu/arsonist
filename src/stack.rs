@@ -57,9 +57,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::de::DeserializeOwned;
 
-pub use address::{Assignments, TAP_PREFIX, UnitAddress, unit_address};
+pub use address::{
+    Assignments, OverlapSlotState, Slot, TAP_PREFIX, UnitAddress, slot_unit_key, unit_address,
+};
 pub use config::{StackGrant, Stacks};
-pub use file::{Link, NetworkMode, Ready, ReadyCheck, Stack, Unit, UnitFile, UnitKind, Volume};
+pub use file::{
+    DeployMode, Link, NetworkMode, Ready, ReadyCheck, Stack, Unit, UnitFile, UnitKind, Volume,
+};
 pub use grants::{check_grant, granted_path};
 pub use host::check_subnet_unused;
 pub use images::{StoreLock, check_pinned, prune_store, pull_stack, stack_kernel, unit_image};

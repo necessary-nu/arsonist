@@ -9,7 +9,7 @@
 //! instance on with `%i`, which systemd leaves escaped. (`%I` would turn
 //! each hyphen into a slash.)
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::ErrorKind;
@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use super::address::Slot;
 use super::file::{Stack, UnitKind};
 use super::supervisor::DEFAULT_STOP_TIMEOUT_SECS;
 use crate::config::valid_pool_name;
@@ -36,14 +37,53 @@ pub fn instance(stack: &str, unit: &str) -> String {
     format!("{INSTANCE_PREFIX}{stack}:{unit}{SERVICE_SUFFIX}")
 }
 
-/// The stack and unit of an instance's unit name or drop-in directory.
-pub fn parse_instance(name: &str) -> Option<(&str, &str)> {
+/// Systemd instance name for a unit, including `:a` or `:b` for overlap slots.
+// [spec:ars:req:stack.deploy.slots]
+pub fn slot_instance(stack: &str, unit: &str, slot: Option<Slot>) -> String {
+    match slot {
+        None => instance(stack, unit),
+        Some(slot) => format!(
+            "{INSTANCE_PREFIX}{stack}:{unit}:{}{SERVICE_SUFFIX}",
+            slot.as_str()
+        ),
+    }
+}
+
+/// All systemd instance names a unit may ever use (unslotted, `:a`, `:b`).
+// [spec:ars:req:stack.deploy.slots]
+pub fn all_slot_instances(stack: &str, unit: &str) -> [String; 3] {
+    [
+        instance(stack, unit),
+        slot_instance(stack, unit, Some(Slot::A)),
+        slot_instance(stack, unit, Some(Slot::B)),
+    ]
+}
+
+/// The stack, unit and optional overlap slot of an instance's unit name or
+/// drop-in directory.
+// [spec:ars:req:stack.deploy.slots]
+pub fn parse_instance_slot(name: &str) -> Option<(&str, &str, Option<Slot>)> {
     let name = name.strip_suffix(DROP_IN_SUFFIX).unwrap_or(name);
     let target = name
         .strip_prefix(INSTANCE_PREFIX)?
         .strip_suffix(SERVICE_SUFFIX)?;
-    let (stack, unit) = target.split_once(':')?;
-    (valid_pool_name(stack) && valid_pool_name(unit)).then_some((stack, unit))
+    let (stack, rest) = target.split_once(':')?;
+    if !valid_pool_name(stack) {
+        return None;
+    }
+    match rest.split_once(':') {
+        None if valid_pool_name(rest) => Some((stack, rest, None)),
+        Some((unit, slot_str)) if valid_pool_name(unit) => {
+            Some((stack, unit, Some(Slot::parse(slot_str)?)))
+        }
+        _ => None,
+    }
+}
+
+/// The stack and unit of an instance's unit name or drop-in directory.
+pub fn parse_instance(name: &str) -> Option<(&str, &str)> {
+    let (stack, unit, _) = parse_instance_slot(name)?;
+    Some((stack, unit))
 }
 
 // [spec:ars:def:stack.units]
@@ -98,15 +138,28 @@ pub fn stop_timeout_secs(stack: &Stack, unit: &str) -> u64 {
 /// the supervisor says so, so ordering after one waits for readiness.
 // [spec:ars:def:stack.units]
 pub fn render_drop_in(stack: &Stack, unit: &str) -> Result<String> {
+    render_drop_in_for(stack, unit, &BTreeMap::new())
+}
+
+// [spec:ars:def:stack.units]
+// [spec:ars:req:stack.deploy.slots]
+pub fn render_drop_in_for(
+    stack: &Stack,
+    unit: &str,
+    active_slots: &BTreeMap<String, Slot>,
+) -> Result<String> {
     let (kind, definition) = stack
         .unit(unit)
         .with_context(|| format!("stack {} has no unit {unit}", stack.name))?;
     let (mut wants, mut requires, mut after) = (vec![], vec![], vec![]);
     for dependency in &definition.after {
-        let (dependency_kind, _) = stack
+        let (dependency_kind, dep_unit) = stack
             .unit(dependency)
             .with_context(|| format!("{}:{unit} starts after no unit", stack.name))?;
-        let name = instance(&stack.name, dependency);
+        let dep_slot = dep_unit
+            .is_overlap()
+            .then(|| active_slots.get(dependency).copied().unwrap_or(Slot::A));
+        let name = slot_instance(&stack.name, dependency, dep_slot);
         match dependency_kind {
             UnitKind::Service => wants.push(name.clone()),
             UnitKind::Job => requires.push(name.clone()),
@@ -217,38 +270,96 @@ impl UnitFiles {
         }
     }
 
-    fn drop_in_dir(&self, stack: &str, unit: &str) -> PathBuf {
-        let name = format!("{}{DROP_IN_SUFFIX}", instance(stack, unit));
+    fn drop_in_dir(&self, stack: &str, unit: &str, slot: Option<Slot>) -> PathBuf {
+        let name = format!("{}{DROP_IN_SUFFIX}", slot_instance(stack, unit, slot));
         self.dir.join(name)
+    }
+
+    fn remove_drop_in(&self, stack: &str, unit: &str, slot: Option<Slot>) -> Result<()> {
+        let dir = self.drop_in_dir(stack, unit, slot);
+        match fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                Err(e).with_context(|| format!("removing {}", dir.display()))
+            }
+            _ => Ok(()),
+        }
     }
 
     // [spec:ars:def:stack.units]
     // [spec:ars:req:stack.cli.up]
     pub fn write(&self, exe: &Path, config: &Path, stack: &Stack) -> Result<()> {
+        self.write_for(exe, config, stack, &BTreeMap::new())
+    }
+
+    // [spec:ars:def:stack.units]
+    // [spec:ars:req:stack.cli.up]
+    // [spec:ars:req:stack.deploy.slots]
+    pub fn write_for(
+        &self,
+        exe: &Path,
+        config: &Path,
+        stack: &Stack,
+        active_slots: &BTreeMap<String, Slot>,
+    ) -> Result<()> {
         let network = systemd::render_stack_network_unit(exe, config);
         for (name, text) in [render_template(exe, config), network] {
             write_file(&self.dir.join(name), &text)?;
         }
-        for (unit, _, _) in stack.units() {
-            let dir = self.drop_in_dir(&stack.name, unit);
-            fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-            write_file(&dir.join(DROP_IN_FILE), &render_drop_in(stack, unit)?)?;
+        for (unit, _, def) in stack.units() {
+            let text = render_drop_in_for(stack, unit, active_slots)?;
+            if def.is_overlap() {
+                self.remove_drop_in(&stack.name, unit, None)?;
+                for slot in [Slot::A, Slot::B] {
+                    let dir = self.drop_in_dir(&stack.name, unit, Some(slot));
+                    fs::create_dir_all(&dir)
+                        .with_context(|| format!("creating {}", dir.display()))?;
+                    write_file(&dir.join(DROP_IN_FILE), &text)?;
+                }
+            } else {
+                self.remove_drop_in(&stack.name, unit, Some(Slot::A))?;
+                self.remove_drop_in(&stack.name, unit, Some(Slot::B))?;
+                let dir = self.drop_in_dir(&stack.name, unit, None);
+                fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+                write_file(&dir.join(DROP_IN_FILE), &text)?;
+            }
         }
         Ok(())
     }
 
     // [spec:ars:req:stack.cli.down]
+    // [spec:ars:req:stack.deploy.slots]
     pub fn remove(&self, stack: &str, units: &[String]) -> Result<()> {
         for unit in units {
-            let dir = self.drop_in_dir(stack, unit);
-            match fs::remove_dir_all(&dir) {
-                Err(e) if e.kind() != ErrorKind::NotFound => {
-                    return Err(e).with_context(|| format!("removing {}", dir.display()));
-                }
-                _ => {}
+            for slot in [None, Some(Slot::A), Some(Slot::B)] {
+                self.remove_drop_in(stack, unit, slot)?;
             }
         }
         Ok(())
+    }
+
+    /// The systemd instance names for `unit` of `stack`: `[:a, :b]` when
+    /// `overlap`, else `[unslotted]`, plus any other slot form still present
+    /// on disk (from switching between `replace` and `overlap`).
+    // [spec:ars:req:stack.deploy.slots]
+    pub fn slot_instances_for(&self, stack: &str, unit: &str, overlap: bool) -> Vec<String> {
+        let mut out: Vec<String> = if overlap {
+            vec![
+                slot_instance(stack, unit, Some(Slot::A)),
+                slot_instance(stack, unit, Some(Slot::B)),
+            ]
+        } else {
+            vec![instance(stack, unit)]
+        };
+        for slot in [None, Some(Slot::A), Some(Slot::B)] {
+            let inst = slot_instance(stack, unit, slot);
+            if !out.contains(&inst)
+                && (self.drop_in_dir(stack, unit, slot).exists()
+                    || self.wants.join(&inst).symlink_metadata().is_ok())
+            {
+                out.push(inst);
+            }
+        }
+        out
     }
 
     /// The stack's units that have a drop-in or are enabled, sorted.

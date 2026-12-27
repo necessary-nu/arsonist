@@ -595,16 +595,40 @@ pub fn member_routes_up(
     unit: &str,
     tap: &str,
 ) -> Result<()> {
+    member_routes_up_for_slot(config, assignments, stack, unit, None, tap)
+}
+
+// [spec:ars:req:network.same-host]
+// [spec:ars:req:stack.deploy.slots]
+pub fn member_routes_up_for_slot(
+    config: &Config,
+    assignments: &Assignments,
+    stack: &Stack,
+    unit: &str,
+    slot: Option<super::address::Slot>,
+    tap: &str,
+) -> Result<()> {
     if stack.memberships().all(|j| j.unit != unit) {
         return Ok(());
     }
-    let local = local_members(config, std::slice::from_ref(stack), assignments)?;
-    let addresses = stack
-        .memberships()
-        .filter(|j| j.unit == unit)
-        .filter_map(|j| local.get(&(j.network.to_string(), j.member().to_string())))
-        .filter(|member| member.tap == tap)
-        .map(|member| member.address);
+    let blocks = config.network_blocks();
+    let mut addresses = vec![];
+    for j in stack.memberships().filter(|j| j.unit == unit) {
+        let Some(block) = blocks.get(j.network) else {
+            continue;
+        };
+        let Some(held) = assignments
+            .members()
+            .get(j.network, j.member())
+            .filter(|h| h.stack == stack.name && h.unit == unit)
+        else {
+            continue;
+        };
+        let addr = held.address_for(slot);
+        if super::member_address::check_member_address(*block, addr).is_ok() {
+            addresses.push(addr);
+        }
+    }
     route_members(tap, addresses)
 }
 

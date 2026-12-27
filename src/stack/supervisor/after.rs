@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 
-use crate::stack::ops::{Systemctl, unit_states};
+use crate::stack::ops::{Systemctl, instance_states};
 use crate::stack::plan::UnitState;
-use crate::stack::units::instance;
-use crate::stack::{Stack, Unit, UnitKind};
+use crate::stack::units::{instance, slot_instance};
+use crate::stack::{Slot, Stack, Unit, UnitKind};
 
 /// A unit of an `after` list that is not ready or complete yet, with the
 /// state systemd reports for it.
@@ -39,14 +39,14 @@ fn satisfied(kind: UnitKind, state: &UnitState) -> bool {
         }
 }
 
-fn after_units(stack: &Stack, unit: &Unit) -> Result<Vec<(String, UnitKind)>> {
+fn after_units(stack: &Stack, unit: &Unit) -> Result<Vec<(String, UnitKind, bool)>> {
     unit.after
         .iter()
         .map(|name| {
-            let (kind, _) = stack.unit(name).with_context(|| {
+            let (kind, def) = stack.unit(name).with_context(|| {
                 format!("stack {} has no unit {name} to start after", stack.name)
             })?;
-            Ok((name.clone(), kind))
+            Ok((name.clone(), kind, def.is_overlap()))
         })
         .collect()
 }
@@ -55,14 +55,34 @@ fn after_units(stack: &Stack, unit: &Unit) -> Result<Vec<(String, UnitKind)>> {
 /// systemd's view keyed by instance name. A unit systemd does not report
 /// is not running.
 // [spec:ars:req:stack.after-gate]
+// [spec:ars:req:stack.deploy.slots]
 fn blockers(
     stack: &str,
-    after: &[(String, UnitKind)],
+    after: &[(String, UnitKind, bool)],
     states: &BTreeMap<String, UnitState>,
 ) -> Vec<Blocker> {
     after
         .iter()
-        .filter_map(|(name, kind)| {
+        .filter_map(|(name, kind, overlap)| {
+            if *overlap {
+                let a = states
+                    .get(&slot_instance(stack, name, Some(Slot::A)))
+                    .cloned()
+                    .unwrap_or_default();
+                let b = states
+                    .get(&slot_instance(stack, name, Some(Slot::B)))
+                    .cloned()
+                    .unwrap_or_default();
+                if satisfied(*kind, &a) || satisfied(*kind, &b) {
+                    return None;
+                }
+                let state = if a.load == "loaded" { a } else { b };
+                return Some(Blocker {
+                    name: name.clone(),
+                    kind: *kind,
+                    state: state.describe(),
+                });
+            }
             let state = states
                 .get(&instance(stack, name))
                 .cloned()
@@ -84,8 +104,16 @@ pub(super) fn blocking(sd: &mut dyn Systemctl, stack: &Stack, unit: &Unit) -> Re
     if after.is_empty() {
         return Ok(vec![]);
     }
-    let names: Vec<String> = after.iter().map(|(n, _)| n.clone()).collect();
-    let states = unit_states(sd, &stack.name, &names)?;
+    let mut instances = Vec::new();
+    for (name, _, overlap) in &after {
+        if *overlap {
+            instances.push(slot_instance(&stack.name, name, Some(Slot::A)));
+            instances.push(slot_instance(&stack.name, name, Some(Slot::B)));
+        } else {
+            instances.push(instance(&stack.name, name));
+        }
+    }
+    let states = instance_states(sd, &instances)?;
     Ok(blockers(&stack.name, &after, &states))
 }
 

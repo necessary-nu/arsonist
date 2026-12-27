@@ -8,10 +8,11 @@ use std::net::Ipv4Addr;
 
 use anyhow::{Result, bail};
 
+use super::address::Slot;
 use super::file::{Stack, UnitKind};
 use super::member_guest::WaitingLink;
 use super::supervisor::{RunningRecord, definition_hash};
-use super::units::instance;
+use super::units::{instance, slot_instance};
 
 /// The properties [`parse_show`] reads, for `systemctl show -p`.
 pub const SHOW_PROPERTIES: &str = "Id,LoadState,ActiveState,SubState,Result,Job";
@@ -137,14 +138,29 @@ pub fn plan_up(
     states: &BTreeMap<String, UnitState>,
     live: &BTreeMap<String, String>,
 ) -> Result<UpPlan> {
+    plan_up_slots(stack, selected, &BTreeMap::new(), states, live)
+}
+
+// [spec:ars:req:stack.cli.up]
+// [spec:ars:req:stack.deploy.slots]
+pub fn plan_up_slots(
+    stack: &Stack,
+    selected: &[String],
+    active_slots: &BTreeMap<String, Slot>,
+    states: &BTreeMap<String, UnitState>,
+    live: &BTreeMap<String, String>,
+) -> Result<UpPlan> {
     let selected = select(stack, selected)?;
     let mut plan = UpPlan::default();
     for (name, kind, unit) in stack.units() {
         if !selected.iter().any(|s| s == name) {
             continue;
         }
+        let slot = unit
+            .is_overlap()
+            .then(|| active_slots.get(name).copied().unwrap_or(Slot::A));
         let state = states
-            .get(&instance(&stack.name, name))
+            .get(&slot_instance(&stack.name, name, slot))
             .cloned()
             .unwrap_or_default();
         let definition = definition_hash(kind, unit)?;
@@ -200,13 +216,28 @@ pub fn wait_progress(
     units: &[String],
     states: &BTreeMap<String, UnitState>,
 ) -> Progress {
+    wait_progress_slots(stack, units, &BTreeMap::new(), states)
+}
+
+// [spec:ars:req:stack.cli.up]
+// [spec:ars:req:stack.deploy.slots]
+pub fn wait_progress_slots(
+    stack: &Stack,
+    units: &[String],
+    active_slots: &BTreeMap<String, Slot>,
+    states: &BTreeMap<String, UnitState>,
+) -> Progress {
     let mut waiting = vec![];
     // Ranked, so that a unit that failed is named before one that never
     // started because it requires that unit.
     let mut failures: Vec<(u8, String)> = vec![];
     for unit in units {
+        let slot = stack
+            .unit(unit)
+            .is_some_and(|(_, u)| u.is_overlap())
+            .then(|| active_slots.get(unit).copied().unwrap_or(Slot::A));
         let state = states
-            .get(&instance(&stack.name, unit))
+            .get(&slot_instance(&stack.name, unit, slot))
             .cloned()
             .unwrap_or_default();
         let name = format!("{}:{unit}", stack.name);
@@ -262,6 +293,9 @@ pub struct PsRow {
     pub image: String,
     /// The image the running VM boots, when not the pinned one.
     pub running: Option<String>,
+    /// Active (and optional staging) slot label for `overlap` services.
+    // [spec:ars:req:stack.deploy.slots]
+    pub slot: Option<String>,
     /// The link targets an inactive unit waits for before it boots.
     pub waits_for: Vec<WaitingLink>,
 }
@@ -279,10 +313,36 @@ pub fn ps_rows(
     records: &BTreeMap<String, RunningRecord>,
     unresolved: &BTreeMap<String, Vec<WaitingLink>>,
 ) -> Vec<PsRow> {
+    ps_rows_slots(
+        stack,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        addresses,
+        states,
+        records,
+        unresolved,
+    )
+}
+
+// [spec:ars:req:stack.cli.ops]
+// [spec:ars:req:network.guest+1]
+// [spec:ars:req:stack.deploy.slots]
+pub fn ps_rows_slots(
+    stack: &Stack,
+    active_slots: &BTreeMap<String, Slot>,
+    staging_slots: &BTreeMap<String, Slot>,
+    addresses: &BTreeMap<String, Ipv4Addr>,
+    states: &BTreeMap<String, UnitState>,
+    records: &BTreeMap<String, RunningRecord>,
+    unresolved: &BTreeMap<String, Vec<WaitingLink>>,
+) -> Vec<PsRow> {
     let mut rows = vec![];
     for (name, kind, unit) in stack.units() {
+        let slot = unit
+            .is_overlap()
+            .then(|| active_slots.get(name).copied().unwrap_or(Slot::A));
         let state = states
-            .get(&instance(&stack.name, name))
+            .get(&slot_instance(&stack.name, name, slot))
             .cloned()
             .unwrap_or_default();
         let publish: Vec<String> = unit.publish().iter().map(|p| p.to_string()).collect();
@@ -290,6 +350,10 @@ pub fn ps_rows(
             .get(name)
             .map(|r| &r.image)
             .filter(|image| **image != unit.image);
+        let slot_label = slot.map(|active| match staging_slots.get(name) {
+            Some(staging) => format!("slot {} (staging {})", active.as_str(), staging.as_str()),
+            None => format!("slot {}", active.as_str()),
+        });
         rows.push(PsRow {
             unit: format!("{}:{name}", stack.name),
             kind: match kind {
@@ -306,6 +370,7 @@ pub fn ps_rows(
             },
             image: unit.image.clone(),
             running: running.cloned(),
+            slot: slot_label,
             waits_for: match unresolved.get(name) {
                 Some(links) if state.active != "active" => links.clone(),
                 _ => vec![],
@@ -317,6 +382,7 @@ pub fn ps_rows(
 
 /// `stack ps`'s table, the image last since references run long.
 // [spec:ars:req:stack.cli.ops]
+// [spec:ars:req:stack.deploy.slots]
 pub fn format_ps(rows: &[PsRow]) -> String {
     let width = |f: fn(&PsRow) -> usize, title: &str| {
         rows.iter().map(f).chain([title.len()]).max().unwrap_or(0)
@@ -344,6 +410,9 @@ pub fn format_ps(rows: &[PsRow]) -> String {
             &row.image,
         ]);
         out.push('\n');
+        if let Some(slot) = &row.slot {
+            out += &format!("{:unit$}  {slot}\n", "");
+        }
         if let Some(running) = &row.running {
             out += &format!("{:unit$}  runs {running}\n", "");
         }
@@ -362,10 +431,18 @@ fn active(stack: &Stack, states: Option<&BTreeMap<String, UnitState>>) -> String
     };
     let up = stack
         .units()
-        .filter(|(n, _, _)| {
-            states
-                .get(&instance(&stack.name, n))
-                .is_some_and(|s| s.active == "active")
+        .filter(|(n, _, u)| {
+            if u.is_overlap() {
+                [Slot::A, Slot::B].iter().any(|s| {
+                    states
+                        .get(&slot_instance(&stack.name, n, Some(*s)))
+                        .is_some_and(|st| st.active == "active")
+                })
+            } else {
+                states
+                    .get(&instance(&stack.name, n))
+                    .is_some_and(|s| s.active == "active")
+            }
         })
         .count();
     format!("{up}/{}", stack.services.len() + stack.jobs.len())

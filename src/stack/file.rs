@@ -100,6 +100,19 @@ pub struct Unit {
     pub ready: Option<Ready>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_timeout_secs: Option<u64>,
+    // [spec:ars:syn:stack.deploy]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deploy: Option<DeployMode>,
+}
+
+/// How `stack up` updates a running service whose resolved definition changed.
+// [spec:ars:syn:stack.deploy]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeployMode {
+    #[default]
+    Replace,
+    Overlap,
 }
 
 fn default_vcpus() -> u32 {
@@ -117,6 +130,15 @@ fn default_scratch() -> Size {
 impl Unit {
     pub fn publish(&self) -> &[Publish] {
         self.publish.as_deref().unwrap_or_default()
+    }
+
+    // [spec:ars:syn:stack.deploy]
+    pub fn deploy_mode(&self) -> DeployMode {
+        self.deploy.unwrap_or_default()
+    }
+
+    pub fn is_overlap(&self) -> bool {
+        self.deploy_mode() == DeployMode::Overlap
     }
 
     /// Every host path the unit reads at boot, with the field that names it.
@@ -471,9 +493,25 @@ impl Stack {
                 ("publish", unit.publish.is_some()),
                 ("ready", unit.ready.is_some()),
                 ("stop_timeout_secs", unit.stop_timeout_secs.is_some()),
+                ("deploy", unit.deploy.is_some()),
             ];
             if let Some((key, _)) = service_only.iter().find(|(_, set)| *set) {
                 bail!("{field}: unknown field `{key}`, which only services set");
+            }
+        }
+        // [spec:ars:syn:stack.deploy]
+        if unit.is_overlap() {
+            if unit.ready.is_none() {
+                bail!("{field}.deploy: overlap requires `ready`");
+            }
+            if !unit.volumes.is_empty() {
+                bail!("{field}.deploy: overlap services cannot attach `volumes`");
+            }
+            if unit.address.is_some() {
+                bail!("{field}.deploy: overlap services cannot pin `address`");
+            }
+            if let Some((net, _)) = unit.networks.iter().find(|(_, m)| m.address.is_some()) {
+                bail!("{field}.deploy: overlap services cannot pin networks.{net}.address");
             }
         }
         for (what, path) in unit.host_paths() {
@@ -1161,5 +1199,95 @@ files = [{ host = "${DIR}/x", guest = "/x" }, { host = "~/y", guest = "/y" }]"#;
             }
             assert_eq!(parse(&text).is_err(), cyclic, "{text}");
         }
+    }
+
+    // [spec:ars:syn:stack.deploy/test]
+    #[test]
+    fn overlap_deploy_syntax_constraints_and_steady_state_grant() -> Result<()> {
+        struct Facts {
+            defaults_to_replace: bool,
+            valid_overlap_parses: bool,
+            job_deploy_refused: bool,
+            missing_ready_refused: bool,
+            volumes_refused: bool,
+            pinned_address_refused: bool,
+            pinned_network_address_refused: bool,
+            steady_state_grant_accepted: bool,
+        }
+        fn produce() -> Facts {
+            let base = format!("name = \"web\"\n[services.app]\nimage = \"x@{DIGEST}\"\n");
+            let default_stack = parse(&base).unwrap();
+            let defaults_to_replace =
+                default_stack.services["app"].deploy_mode() == DeployMode::Replace;
+
+            let valid_toml = format!(
+                "{base}deploy = \"overlap\"\nready = {{ tcp = 8080 }}\nvcpus = 2\nmemory = \"1G\"\n"
+            );
+            let valid_stack = parse(&valid_toml).unwrap();
+            let valid_overlap_parses = valid_stack.services["app"].is_overlap();
+
+            let job_deploy_refused = parse(&format!(
+                "name = \"web\"\n[jobs.migrate]\nimage = \"x@{DIGEST}\"\ndeploy = \"overlap\"\n"
+            ))
+            .is_err();
+            let missing_ready_refused = parse(&format!("{base}deploy = \"overlap\"\n")).is_err();
+            let volumes_refused = parse(&format!(
+                "{base}deploy = \"overlap\"\nready = {{ tcp = 8080 }}\nvolumes = [{{ name = \"d\", guest = \"/data\" }}]\n"
+            ))
+            .is_err();
+            let pinned_address_refused = parse(&format!(
+                "{base}deploy = \"overlap\"\nready = {{ tcp = 8080 }}\naddress = \"172.31.0.2\"\n"
+            ))
+            .is_err();
+            let pinned_network_address_refused = parse(&format!(
+                "{base}deploy = \"overlap\"\nready = {{ tcp = 8080 }}\nnetworks.net = {{ address = \"10.77.0.2\" }}\n"
+            ))
+            .is_err();
+
+            let host_cfg = crate::config::Config::parse(
+                &format!(
+                    "[stacks]\nkernel = \"k@{DIGEST}\"\n[stacks.grants.web]\nvcpus = 2\nmemory = \"1G\"\n"
+                ),
+                Path::new("c.toml"),
+                16,
+            )
+            .unwrap();
+            let steady_state_grant_accepted =
+                crate::stack::check_grant(&valid_stack, host_cfg.stacks().unwrap()).is_ok();
+
+            Facts {
+                defaults_to_replace,
+                valid_overlap_parses,
+                job_deploy_refused,
+                missing_ready_refused,
+                volumes_refused,
+                pinned_address_refused,
+                pinned_network_address_refused,
+                steady_state_grant_accepted,
+            }
+        }
+        fn check(
+            Facts {
+                defaults_to_replace,
+                valid_overlap_parses,
+                job_deploy_refused,
+                missing_ready_refused,
+                volumes_refused,
+                pinned_address_refused,
+                pinned_network_address_refused,
+                steady_state_grant_accepted,
+            }: Facts,
+        ) -> Result<()> {
+            anyhow::ensure!(defaults_to_replace);
+            anyhow::ensure!(valid_overlap_parses);
+            anyhow::ensure!(job_deploy_refused);
+            anyhow::ensure!(missing_ready_refused);
+            anyhow::ensure!(volumes_refused);
+            anyhow::ensure!(pinned_address_refused);
+            anyhow::ensure!(pinned_network_address_refused);
+            anyhow::ensure!(steady_state_grant_accepted);
+            Ok(())
+        }
+        check(produce())
     }
 }

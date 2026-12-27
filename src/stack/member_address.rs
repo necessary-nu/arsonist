@@ -6,6 +6,7 @@ use std::net::Ipv4Addr;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use super::address::Slot;
 use super::file::Stack;
 use super::members::Joined;
 use super::name_address::NameAddresses;
@@ -42,8 +43,26 @@ pub fn check_member_address(block: Subnet, address: Ipv4Addr) -> Result<()> {
 #[serde(deny_unknown_fields)]
 pub struct HeldAddress {
     pub address: Ipv4Addr,
+    /// Alternate member address for slot `b` of an `overlap` service.
+    // [spec:ars:req:stack.deploy.slots]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby: Option<Ipv4Addr>,
     pub stack: String,
     pub unit: String,
+}
+
+impl HeldAddress {
+    pub fn addresses(&self) -> impl Iterator<Item = Ipv4Addr> {
+        std::iter::once(self.address).chain(self.standby)
+    }
+
+    // [spec:ars:req:stack.deploy.slots]
+    pub fn address_for(&self, slot: Option<Slot>) -> Ipv4Addr {
+        match slot {
+            Some(Slot::B) => self.standby.unwrap_or(self.address),
+            None | Some(Slot::A) => self.address,
+        }
+    }
 }
 
 /// The address each member of each network holds on this host, by network
@@ -69,10 +88,19 @@ impl MemberAddresses {
     }
 
     fn holder(&self, network: &str, address: Ipv4Addr) -> Option<&HeldAddress> {
-        self.0.get(network)?.values().find(|h| h.address == address)
+        self.0
+            .get(network)?
+            .values()
+            .find(|h| h.address == address || h.standby == Some(address))
     }
 
-    fn place(&mut self, joined: &Joined, stack: &str, address: Ipv4Addr) -> Result<()> {
+    fn place(
+        &mut self,
+        joined: &Joined,
+        stack: &str,
+        address: Ipv4Addr,
+        standby: Option<Ipv4Addr>,
+    ) -> Result<()> {
         let members = self.0.entry(joined.network.to_string()).or_default();
         if let Some(held) = members.get(joined.member()) {
             bail!(
@@ -86,6 +114,7 @@ impl MemberAddresses {
         }
         let held = HeldAddress {
             address,
+            standby,
             stack: stack.to_string(),
             unit: joined.unit.to_string(),
         };
@@ -152,7 +181,18 @@ impl MemberAddresses {
                 && check_member_address(*block, held.address).is_ok()
                 && next.holder(joined.network, held.address).is_none()
             {
-                next.place(joined, &stack.name, held.address)?;
+                let is_overlap = stack.unit(joined.unit).is_some_and(|(_, u)| u.is_overlap());
+                let standby = if is_overlap {
+                    held.standby.filter(|s| {
+                        *s != held.address
+                            && check_member_address(*block, *s).is_ok()
+                            && next.holder(joined.network, *s).is_none()
+                            && names.holder(joined.network, *s).is_none()
+                    })
+                } else {
+                    None
+                };
+                next.place(joined, &stack.name, held.address, standby)?;
                 *placed = true;
             }
         }
@@ -174,14 +214,14 @@ impl MemberAddresses {
                     joined.field()
                 );
             }
-            next.place(joined, &stack.name, pin)?;
+            next.place(joined, &stack.name, pin, None)?;
             *placed = true;
         }
         for (joined, block, _) in wanted.iter().filter(|(_, _, placed)| !placed) {
             let taken: BTreeSet<Ipv4Addr> = next
                 .network(joined.network)
                 .into_iter()
-                .flat_map(|m| m.values().map(|h| h.address))
+                .flat_map(|m| m.values().flat_map(HeldAddress::addresses))
                 .chain(names.on(joined.network))
                 .collect();
             let address = member_addresses(*block)
@@ -193,7 +233,42 @@ impl MemberAddresses {
                         joined.network
                     )
                 })?;
-            next.place(joined, &stack.name, address)?;
+            next.place(joined, &stack.name, address, None)?;
+        }
+        // [spec:ars:req:stack.deploy.slots]
+        for (joined, block, _) in &wanted {
+            let is_overlap = stack.unit(joined.unit).is_some_and(|(_, u)| u.is_overlap());
+            if !is_overlap {
+                continue;
+            }
+            let has_standby = next
+                .get(joined.network, joined.member())
+                .is_some_and(|h| h.standby.is_some());
+            if has_standby {
+                continue;
+            }
+            let taken: BTreeSet<Ipv4Addr> = next
+                .network(joined.network)
+                .into_iter()
+                .flat_map(|m| m.values().flat_map(HeldAddress::addresses))
+                .chain(names.on(joined.network))
+                .collect();
+            let standby = member_addresses(*block)
+                .find(|a| !taken.contains(a))
+                .with_context(|| {
+                    format!(
+                        "{}: this host's block {block} of network {} has no free standby address left for overlap service",
+                        joined.field(),
+                        joined.network
+                    )
+                })?;
+            if let Some(held) = next
+                .0
+                .get_mut(joined.network)
+                .and_then(|m| m.get_mut(joined.member()))
+            {
+                held.standby = Some(standby);
+            }
         }
         *self = next;
         Ok(())

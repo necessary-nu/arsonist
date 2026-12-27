@@ -75,7 +75,7 @@ impl NameAddresses {
             let taken: BTreeSet<Ipv4Addr> = members
                 .network(&network)
                 .into_iter()
-                .flat_map(|m| m.values().map(|held| held.address))
+                .flat_map(|m| m.values().flat_map(|held| held.addresses()))
                 .chain(self.on(&network))
                 .collect();
             match member_addresses(*block).rev().find(|a| !taken.contains(a)) {

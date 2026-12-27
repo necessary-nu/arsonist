@@ -21,17 +21,24 @@ use super::proxy_reload::{ProxyChange, RunningProxy};
 use super::proxy_wire::strict_reverse_path;
 use super::supervisor::{RunningRecord, jail_base};
 use super::tls_routes::{Routes, routes_dir};
-use super::units::{UnitFiles, instance, stop_waves, with_dependents};
+use super::units::{UnitFiles, instance, slot_instance, stop_waves};
 use super::{
-    Assignments, Stack, StackVolumes, StacksLock, check_grant, check_member_names,
+    Assignments, Slot, Stack, StackVolumes, StacksLock, check_grant, check_member_names,
     check_network_grant, check_subnet_unused, network, prune_store, pull_stack, registration,
-    unit_address,
+    slot_unit_key, unit_address,
 };
 use crate::backend::Backend;
 use crate::cmd::Cmd;
 use crate::config::{Config, MAX_POOL_NAME, valid_pool_name};
 use crate::systemd::{PUBLISH_UNIT, STACK_NETWORK_UNIT, render_publish_unit};
 use crate::{info, warn};
+
+mod overlap;
+
+pub use overlap::{act_on_slots, logs_args_for};
+use overlap::{
+    active_instance, stack_active_slots, stack_staging_slots, stack_unit_states, start_units_slots,
+};
 
 const WAIT_POLL: Duration = Duration::from_secs(1);
 
@@ -70,14 +77,31 @@ fn unit_names(stack: &Stack) -> Vec<String> {
     stack.units().map(|(n, _, _)| n.to_string()).collect()
 }
 
-fn on_units(sd: &mut dyn Systemctl, verb: &[&str], stack: &str, units: &[String]) -> Result<()> {
-    if units.is_empty() {
+fn on_instances(sd: &mut dyn Systemctl, verb: &[&str], instances: &[String]) -> Result<()> {
+    if instances.is_empty() {
         return Ok(());
     }
-    let instances: Vec<String> = units.iter().map(|u| instance(stack, u)).collect();
     let mut args = verb.to_vec();
     args.extend(instances.iter().map(String::as_str));
     sd.run(&args).map(drop)
+}
+
+fn on_units(sd: &mut dyn Systemctl, verb: &[&str], stack: &str, units: &[String]) -> Result<()> {
+    let instances: Vec<String> = units.iter().map(|u| instance(stack, u)).collect();
+    on_instances(sd, verb, &instances)
+}
+
+/// systemd's view of the given instance names, keyed by instance name.
+pub fn instance_states(
+    sd: &mut dyn Systemctl,
+    instances: &[String],
+) -> Result<BTreeMap<String, UnitState>> {
+    if instances.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut args = vec!["show", "-p", plan::SHOW_PROPERTIES];
+    args.extend(instances.iter().map(String::as_str));
+    Ok(plan::parse_show(&sd.run(&args)?))
 }
 
 /// systemd's view of the units, keyed by instance name.
@@ -86,13 +110,8 @@ pub fn unit_states(
     stack: &str,
     units: &[String],
 ) -> Result<BTreeMap<String, UnitState>> {
-    if units.is_empty() {
-        return Ok(BTreeMap::new());
-    }
     let instances: Vec<String> = units.iter().map(|u| instance(stack, u)).collect();
-    let mut args = vec!["show", "-p", plan::SHOW_PROPERTIES];
-    args.extend(instances.iter().map(String::as_str));
-    Ok(plan::parse_show(&sd.run(&args)?))
+    instance_states(sd, &instances)
 }
 
 /// Queues the units' starts without waiting for them: systemd orders them
@@ -110,7 +129,20 @@ pub fn start_units(sd: &mut dyn Systemctl, stack: &str, units: &[String]) -> Res
 pub fn stop_units(sd: &mut dyn Systemctl, stack: &Stack, units: &[String]) -> Result<()> {
     for wave in stop_waves(stack, units) {
         info!("stack {}: stopping {}", stack.name, wave.join(", "));
-        on_units(sd, &["stop"], &stack.name, &wave)?;
+        let instances: Vec<String> = wave
+            .iter()
+            .flat_map(|u| {
+                if stack.unit(u).is_some_and(|(_, def)| def.is_overlap()) {
+                    vec![
+                        slot_instance(&stack.name, u, Some(Slot::A)),
+                        slot_instance(&stack.name, u, Some(Slot::B)),
+                    ]
+                } else {
+                    vec![instance(&stack.name, u)]
+                }
+            })
+            .collect();
+        on_instances(sd, &["stop"], &instances)?;
     }
     Ok(())
 }
@@ -128,32 +160,53 @@ fn stoppable(state: &UnitState) -> bool {
     !file_missing(state) || !matches!(state.active.as_str(), "inactive" | "failed")
 }
 
-/// A unit systemd did not report on counts as one it has no unit file for.
-fn units_where(
-    states: &BTreeMap<String, UnitState>,
-    stack: &str,
-    units: &[String],
-    keep: impl Fn(&UnitState) -> bool,
-) -> Vec<String> {
-    let unreported = UnitState::default();
-    units
-        .iter()
-        .filter(|u| keep(states.get(&instance(stack, u)).unwrap_or(&unreported)))
-        .cloned()
-        .collect()
-}
-
 /// [`stop_units`], passing over the units systemd has nothing of: a
 /// `stack up` that stopped before writing the units leaves a registration
-/// naming units systemd never had.
+/// naming units systemd never had. Stops any running or loaded slot of
+/// overlap units as well.
 // [spec:ars:req:stack.cli.down]
-fn stop_present(sd: &mut dyn Systemctl, stack: &Stack, units: &[String]) -> Result<()> {
-    let states = unit_states(sd, &stack.name, units)?;
-    stop_units(
-        sd,
-        stack,
-        &units_where(&states, &stack.name, units, stoppable),
-    )
+// [spec:ars:req:stack.deploy.slots]
+fn stop_present(
+    sd: &mut dyn Systemctl,
+    files: &UnitFiles,
+    stack: &Stack,
+    units: &[String],
+) -> Result<()> {
+    let all: Vec<String> = units
+        .iter()
+        .flat_map(|u| {
+            let overlap = stack.unit(u).is_some_and(|(_, def)| def.is_overlap());
+            files.slot_instances_for(&stack.name, u, overlap)
+        })
+        .collect();
+    let states = instance_states(sd, &all)?;
+    let unreported = UnitState::default();
+    let stoppable_units: Vec<String> = units
+        .iter()
+        .filter(|u| {
+            let overlap = stack.unit(u).is_some_and(|(_, def)| def.is_overlap());
+            files
+                .slot_instances_for(&stack.name, u, overlap)
+                .iter()
+                .any(|inst| stoppable(states.get(inst).unwrap_or(&unreported)))
+        })
+        .cloned()
+        .collect();
+    for wave in stop_waves(stack, &stoppable_units) {
+        let to_stop: Vec<String> = wave
+            .iter()
+            .flat_map(|u| {
+                let overlap = stack.unit(u).is_some_and(|(_, def)| def.is_overlap());
+                files.slot_instances_for(&stack.name, u, overlap)
+            })
+            .filter(|inst| stoppable(states.get(inst).unwrap_or(&unreported)))
+            .collect();
+        if !to_stop.is_empty() {
+            info!("stack {}: stopping {}", stack.name, wave.join(", "));
+            on_instances(sd, &["stop"], &to_stop)?;
+        }
+    }
+    Ok(())
 }
 
 /// Writes the stack's unit files and reloads systemd, has `convert` convert
@@ -173,15 +226,29 @@ pub fn install_units(
     stack: &Stack,
     convert: &mut dyn FnMut() -> Result<()>,
 ) -> Result<()> {
-    files.write(exe, config, stack)?;
+    install_units_for(sd, files, exe, config, stack, &BTreeMap::new(), convert)
+}
+
+// [spec:ars:def:stack.units]
+// [spec:ars:req:stack.cli.up]
+// [spec:ars:req:stack.deploy.slots]
+pub fn install_units_for(
+    sd: &mut dyn Systemctl,
+    files: &UnitFiles,
+    exe: &Path,
+    config: &Path,
+    stack: &Stack,
+    active_slots: &BTreeMap<String, Slot>,
+    convert: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
+    files.write_for(exe, config, stack, active_slots)?;
     sd.run(&["daemon-reload"])?;
     convert()?;
-    on_units(
-        sd,
-        &["enable", STACK_NETWORK_UNIT],
-        &stack.name,
-        &unit_names(stack),
-    )
+    let mut to_enable = vec![STACK_NETWORK_UNIT.to_string()];
+    for u in unit_names(stack) {
+        to_enable.push(active_instance(stack, &u, active_slots));
+    }
+    on_instances(sd, &["enable"], &to_enable)
 }
 
 /// Writes, enables and starts the publish proxy's unit while the routes
@@ -256,6 +323,7 @@ fn take_up_binary(sd: &mut dyn Systemctl, exe: &Path) -> Result<()> {
 }
 
 // [spec:ars:req:stack.cli.down]
+// [spec:ars:req:stack.deploy.slots]
 pub fn uninstall_units(
     sd: &mut dyn Systemctl,
     files: &UnitFiles,
@@ -265,25 +333,42 @@ pub fn uninstall_units(
     if units.is_empty() {
         return Ok(());
     }
-    let states = unit_states(sd, stack, units)?;
-    let found = |s: &UnitState| !file_missing(s);
-    let failed = units_where(&states, stack, units, |s| found(s) && s.active == "failed");
-    on_units(sd, &["reset-failed"], stack, &failed)?;
-    on_units(
-        sd,
-        &["disable"],
-        stack,
-        &units_where(&states, stack, units, found),
-    )?;
+    let all: Vec<String> = units
+        .iter()
+        .flat_map(|u| files.slot_instances_for(stack, u, false))
+        .collect();
+    let states = instance_states(sd, &all)?;
+    let unreported = UnitState::default();
+    let found = |inst: &String| !file_missing(states.get(inst).unwrap_or(&unreported));
+    let failed: Vec<String> = all
+        .iter()
+        .filter(|inst| {
+            let s = states.get(*inst).unwrap_or(&unreported);
+            !file_missing(s) && s.active == "failed"
+        })
+        .cloned()
+        .collect();
+    let present: Vec<String> = all.iter().filter(|inst| found(inst)).cloned().collect();
+    on_instances(sd, &["reset-failed"], &failed)?;
+    on_instances(sd, &["disable"], &present)?;
     files.remove(stack, units)?;
     sd.run(&["daemon-reload"]).map(drop)
 }
 
 // [spec:ars:req:stack.cli.up]
 pub fn execute_up(sd: &mut dyn Systemctl, stack: &Stack, plan: &UpPlan) -> Result<()> {
+    execute_up_slots(sd, stack, plan, &BTreeMap::new())
+}
+
+fn execute_up_slots(
+    sd: &mut dyn Systemctl,
+    stack: &Stack,
+    plan: &UpPlan,
+    active_slots: &BTreeMap<String, Slot>,
+) -> Result<()> {
     stop_units(sd, stack, &plan.restart)?;
     let start: Vec<String> = plan.start.iter().chain(&plan.restart).cloned().collect();
-    start_units(sd, &stack.name, &start)
+    start_units_slots(sd, stack, &start, active_slots)
 }
 
 // [spec:ars:req:stack.cli.up]
@@ -293,10 +378,24 @@ pub fn wait_until_up(
     units: &[String],
     poll: Duration,
 ) -> Result<()> {
+    wait_until_up_slots(sd, stack, units, &BTreeMap::new(), poll)
+}
+
+fn wait_until_up_slots(
+    sd: &mut dyn Systemctl,
+    stack: &Stack,
+    units: &[String],
+    active_slots: &BTreeMap<String, Slot>,
+    poll: Duration,
+) -> Result<()> {
     let mut reported = None;
     loop {
-        let states = unit_states(sd, &stack.name, units)?;
-        match plan::wait_progress(stack, units, &states) {
+        let instances: Vec<String> = units
+            .iter()
+            .map(|u| active_instance(stack, u, active_slots))
+            .collect();
+        let states = instance_states(sd, &instances)?;
+        match plan::wait_progress_slots(stack, units, active_slots, &states) {
             Progress::Done => return Ok(()),
             Progress::Failed(why) => {
                 bail!(
@@ -326,16 +425,7 @@ pub enum Act {
 /// requires a job stops and restarts with it, as systemd would make it.
 // [spec:ars:req:stack.cli.ops]
 pub fn act_on(sd: &mut dyn Systemctl, stack: &Stack, units: &[String], act: Act) -> Result<()> {
-    let selected = plan::select(stack, units)?;
-    match act {
-        Act::Start => start_units(sd, &stack.name, &selected),
-        Act::Stop => stop_units(sd, stack, &with_dependents(stack, &selected)),
-        Act::Restart => {
-            let all = with_dependents(stack, &selected);
-            stop_units(sd, stack, &all)?;
-            start_units(sd, &stack.name, &all)
-        }
-    }
+    act_on_slots(sd, stack, units, &BTreeMap::new(), act)
 }
 
 /// Validates `stack` against the host and records it, under the stacks
@@ -395,10 +485,20 @@ fn restore(
     assignments.save(lock)
 }
 
-fn live_records(lock: &StacksLock, stack: &Stack) -> Result<BTreeMap<String, RunningRecord>> {
+fn live_records(
+    lock: &StacksLock,
+    stack: &Stack,
+    assignments: &Assignments,
+) -> Result<BTreeMap<String, RunningRecord>> {
     let mut records = BTreeMap::new();
-    for (name, _, _) in stack.units() {
-        if let Some(record) = RunningRecord::load_live(lock, &stack.name, name)? {
+    for (name, _, unit) in stack.units() {
+        let slot = unit.is_overlap().then(|| {
+            assignments
+                .active_slot(&stack.name, name)
+                .unwrap_or(Slot::A)
+        });
+        let key = slot_unit_key(name, slot);
+        if let Some(record) = RunningRecord::load_live(lock, &stack.name, &key)? {
             records.insert(name.to_string(), record);
         }
     }
@@ -413,16 +513,18 @@ fn observe(
     config: &Config,
     stack: &Stack,
     units: &[String],
+    active_slots: &BTreeMap<String, Slot>,
 ) -> Result<UpPlan> {
     let live: BTreeMap<String, String> = {
         let lock = StacksLock::acquire(&config.state_dir)?;
-        live_records(&lock, stack)?
+        let assignments = Assignments::load(&lock)?;
+        live_records(&lock, stack, &assignments)?
             .into_iter()
             .map(|(unit, record)| (unit, record.definition))
             .collect()
     };
-    let states = unit_states(sd, &stack.name, &unit_names(stack))?;
-    plan::plan_up(stack, units, &states, &live)
+    let states = stack_unit_states(sd, stack, &unit_names(stack))?;
+    plan::plan_up_slots(stack, units, active_slots, &states, &live)
 }
 
 fn report(stack: &str, plan: &UpPlan) {
@@ -448,21 +550,34 @@ pub fn up(config_path: &Path, file: &Path, wait: bool, units: &[String]) -> Resu
     let installed = files.installed(&stack.name)?;
     let removed = plan::removed_units(&stack, &installed, previous.as_ref());
     if !removed.is_empty() {
-        stop_present(sd, previous.as_ref().unwrap_or(&stack), &removed)?;
+        stop_present(sd, &files, previous.as_ref().unwrap_or(&stack), &removed)?;
         uninstall_units(sd, &files, &stack.name, &removed)?;
     }
+    let active_slots = {
+        let lock = StacksLock::acquire(&config.state_dir)?;
+        let assignments = Assignments::load(&lock)?;
+        stack_active_slots(&stack, &assignments)
+    };
     let exe = std::env::current_exe()?;
     let config_file = fs::canonicalize(&config.path)?;
-    install_units(sd, &files, &exe, &config_file, &stack, &mut || {
-        pull_stack(&config, &stack)?;
-        prune_store(&config)
-    })?;
+    install_units_for(
+        sd,
+        &files,
+        &exe,
+        &config_file,
+        &stack,
+        &active_slots,
+        &mut || {
+            pull_stack(&config, &stack)?;
+            prune_store(&config)
+        },
+    )?;
     reconcile_publish(sd, &files.dir, &exe, &config_file, &config.state_dir)?;
-    let plan = observe(sd, &config, &stack, units)?;
+    let plan = observe(sd, &config, &stack, units, &active_slots)?;
     report(&stack.name, &plan);
-    execute_up(sd, &stack, &plan)?;
+    execute_up_slots(sd, &stack, &plan, &active_slots)?;
     if wait {
-        wait_until_up(sd, &stack, &selected, WAIT_POLL)?;
+        wait_until_up_slots(sd, &stack, &selected, &active_slots, WAIT_POLL)?;
         info!("stack {}: every unit is ready or done", stack.name);
     }
     Ok(())
@@ -574,15 +689,18 @@ fn take_down(
     firewall: &mut dyn FnMut(&StacksLock) -> Result<()>,
 ) -> Result<()> {
     let (stack, units) = registered_or_installed(config, files, name)?;
-    stop_present(sd, &stack, &units)?;
+    stop_present(sd, files, &stack, &units)?;
     let lock = StacksLock::acquire(&config.state_dir)?;
     let running: Vec<&String> = units
         .iter()
         .filter(|u| {
-            matches!(
-                RunningRecord::load_live(&lock, name, u),
-                Ok(Some(_)) | Err(_)
-            )
+            [None, Some(Slot::A), Some(Slot::B)].iter().any(|slot| {
+                let key = slot_unit_key(u, *slot);
+                matches!(
+                    RunningRecord::load_live(&lock, name, &key),
+                    Ok(Some(_)) | Err(_)
+                )
+            })
         })
         .collect();
     if let Some(unit) = running.first() {
@@ -599,16 +717,20 @@ fn take_down(
     prune_store(config)
 }
 
-fn load_registered(config: &Config, name: &str) -> Result<Stack> {
-    check_stack_name(name)?;
-    let lock = StacksLock::acquire(&config.state_dir)?;
-    registration::load(&lock, name)?.with_context(|| format!("stack {name} is not registered"))
-}
-
 // [spec:ars:req:stack.cli.ops]
+// [spec:ars:req:stack.deploy.slots]
 pub fn act(config_path: &Path, name: &str, units: &[String], act: Act) -> Result<()> {
-    let stack = load_registered(&Config::load(config_path)?, name)?;
-    act_on(&mut HostSystemctl, &stack, units, act)
+    let config = Config::load(config_path)?;
+    check_stack_name(name)?;
+    let (stack, active_slots) = {
+        let lock = StacksLock::acquire(&config.state_dir)?;
+        let stack = registration::load(&lock, name)?
+            .with_context(|| format!("stack {name} is not registered"))?;
+        let assignments = Assignments::load(&lock)?;
+        let slots = stack_active_slots(&stack, &assignments);
+        (stack, slots)
+    };
+    act_on_slots(&mut HostSystemctl, &stack, units, &active_slots, act)
 }
 
 type Line = fn(&Stack, Option<&BTreeMap<String, UnitState>>) -> String;
@@ -619,7 +741,7 @@ fn stack_lines(config: &Config, line: Line) -> Result<Vec<String>> {
     let stacks = registration::load_all(&StacksLock::acquire(&config.state_dir)?)?;
     let mut lines = vec![];
     for stack in stacks {
-        let states = unit_states(&mut HostSystemctl, &stack.name, &unit_names(&stack));
+        let states = stack_unit_states(&mut HostSystemctl, &stack, &unit_names(&stack));
         if let Err(e) = &states {
             warn!("stack {}: {e:#}", stack.name);
         }
@@ -665,10 +787,12 @@ pub fn ps(config_path: &Path, name: Option<&str>) -> Result<()> {
     });
     let mut rows = vec![];
     for stack in &stacks {
+        let active_slots = stack_active_slots(stack, &assignments);
+        let staging_slots = stack_staging_slots(stack, &assignments);
         let mut addresses = BTreeMap::new();
         let mut unresolved = BTreeMap::new();
         for unit in unit_names(stack) {
-            if let Some(block) = assignments.block(&stack.name, &unit) {
+            if let Some(block) = assignments.active_block(&stack.name, &unit) {
                 addresses.insert(unit.clone(), unit_address(host, block)?.link.guest_ip);
             }
             let waiting = waiting_links(&config, &assignments, &remote, stack, &unit);
@@ -676,10 +800,12 @@ pub fn ps(config_path: &Path, name: Option<&str>) -> Result<()> {
                 unresolved.insert(unit, waiting);
             }
         }
-        let records = live_records(&lock, stack)?;
-        let states = unit_states(&mut HostSystemctl, &stack.name, &unit_names(stack))?;
-        rows.extend(plan::ps_rows(
+        let records = live_records(&lock, stack, &assignments)?;
+        let states = stack_unit_states(&mut HostSystemctl, stack, &unit_names(stack))?;
+        rows.extend(plan::ps_rows_slots(
             stack,
+            &active_slots,
+            &staging_slots,
             &addresses,
             &states,
             &records,
@@ -700,31 +826,28 @@ pub fn logs_args(
     follow: bool,
     since: Option<&str>,
 ) -> Result<Vec<String>> {
-    check_stack_name(stack)?;
-    let mut args = match unit {
-        Some(unit) => {
-            ensure!(valid_pool_name(unit), "{unit:?} is not a unit name");
-            vec!["--unit".to_string(), instance(stack, unit)]
-        }
-        None => vec![
-            "--unit".to_string(),
-            instance(stack, "*"),
-            "--output".into(),
-            "with-unit".into(),
-        ],
-    };
-    if follow {
-        args.push("--follow".into());
-    }
-    if let Some(since) = since {
-        args.extend(["--since".into(), since.to_string()]);
-    }
-    Ok(args)
+    logs_args_for(stack, unit, false, follow, since)
 }
 
 // [spec:ars:req:stack.cli.ops]
-pub fn logs(stack: &str, unit: Option<&str>, follow: bool, since: Option<&str>) -> Result<()> {
-    let args = logs_args(stack, unit, follow, since)?;
+// [spec:ars:req:stack.deploy.slots]
+pub fn logs(
+    config_path: &Path,
+    stack: &str,
+    unit: Option<&str>,
+    follow: bool,
+    since: Option<&str>,
+) -> Result<()> {
+    let overlap = match unit {
+        Some(u) => Config::load(config_path)
+            .ok()
+            .and_then(|c| StacksLock::acquire(&c.state_dir).ok())
+            .and_then(|lock| registration::load(&lock, stack).ok().flatten())
+            .and_then(|s| s.unit(u).map(|(_, def)| def.is_overlap()))
+            .unwrap_or(false),
+        None => false,
+    };
+    let args = logs_args_for(stack, unit, overlap, follow, since)?;
     let status = Command::new("journalctl")
         .args(&args)
         .status()

@@ -4202,6 +4202,14 @@ children (
                     main ([spec:ars:syn:stack.deploy] [spec:ars:req:stack.deploy.slots])
                 }
                 deps (stacks.overlap-spec stacks.systemd)
+                log (
+                    {
+                        at 2026-12-27T22:36:56.564051047Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan worktree)"
+                    }
+                )
             }
 
             {

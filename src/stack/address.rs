@@ -19,6 +19,66 @@ pub const TAP_PREFIX: &str = "arsvc";
 
 pub const ADDRESSES_FILE: &str = "addresses.json";
 
+/// One of the two alternating slots (`a` or `b`) of an `overlap` service.
+// [spec:ars:req:stack.deploy.slots]
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Slot {
+    #[default]
+    A,
+    B,
+}
+
+impl Slot {
+    pub fn other(self) -> Slot {
+        match self {
+            Slot::A => Slot::B,
+            Slot::B => Slot::A,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Slot::A => "a",
+            Slot::B => "b",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Slot> {
+        match s {
+            "a" => Some(Slot::A),
+            "b" => Some(Slot::B),
+            _ => None,
+        }
+    }
+}
+
+/// Filesystem and jailer key for a unit slot. Uses `--` because valid unit
+/// names only permit single hyphens, guaranteeing no collisions and staying
+/// valid for Firecracker's `--id`.
+// [spec:ars:req:stack.deploy.slots]
+pub fn slot_unit_key(unit: &str, slot: Option<Slot>) -> String {
+    match slot {
+        None => unit.to_string(),
+        Some(slot) => format!("{unit}--{}", slot.as_str()),
+    }
+}
+
+/// Persistent dual-slot bookkeeping for an `overlap` service: slot `a` uses
+/// the unit's primary block in `stacks`, and slot `b` uses `alternate_block`.
+// [spec:ars:req:stack.deploy.slots]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverlapSlotState {
+    pub alternate_block: u32,
+    #[serde(default)]
+    pub active: Slot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staging: Option<Slot>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitAddress {
     pub block: u32,
@@ -73,6 +133,10 @@ pub struct Assignments {
     // [spec:ars:req:stack.network.tls]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     publish: Option<u32>,
+    /// Alternate blocks and active/staging slots for `deploy = "overlap"` services.
+    // [spec:ars:req:stack.deploy.slots]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    overlap: BTreeMap<String, BTreeMap<String, OverlapSlotState>>,
 }
 
 impl Assignments {
@@ -100,13 +164,54 @@ impl Assignments {
         self.stacks.keys().map(String::as_str)
     }
 
+    // [spec:ars:req:stack.deploy.slots]
+    pub fn overlap(&self, stack: &str, unit: &str) -> Option<&OverlapSlotState> {
+        self.overlap.get(stack)?.get(unit)
+    }
+
+    pub fn overlap_mut(&mut self, stack: &str, unit: &str) -> Option<&mut OverlapSlotState> {
+        self.overlap.get_mut(stack)?.get_mut(unit)
+    }
+
+    pub fn active_slot(&self, stack: &str, unit: &str) -> Option<Slot> {
+        self.overlap(stack, unit).map(|o| o.active)
+    }
+
+    pub fn staging_slot(&self, stack: &str, unit: &str) -> Option<Slot> {
+        self.overlap(stack, unit).and_then(|o| o.staging)
+    }
+
+    // [spec:ars:req:stack.deploy.slots]
+    pub fn slot_block(&self, stack: &str, unit: &str, slot: Option<Slot>) -> Option<u32> {
+        match slot {
+            None | Some(Slot::A) => self.block(stack, unit),
+            Some(Slot::B) => self.overlap(stack, unit).map(|o| o.alternate_block),
+        }
+    }
+
+    pub fn active_block(&self, stack: &str, unit: &str) -> Option<u32> {
+        self.slot_block(stack, unit, self.active_slot(stack, unit))
+    }
+
+    pub fn all_unit_blocks(&self, stack: &str, unit: &str) -> Vec<(Option<Slot>, u32)> {
+        let Some(primary) = self.block(stack, unit) else {
+            return vec![];
+        };
+        match self.overlap(stack, unit) {
+            Some(o) => vec![(Some(Slot::A), primary), (Some(Slot::B), o.alternate_block)],
+            None => vec![(None, primary)],
+        }
+    }
+
     /// Assigns each of the stack's units the block its `address` names,
     /// else the block it already holds, else the lowest free one, and frees
-    /// the blocks of units the stack does not list. On failure, nothing
-    /// changes.
+    /// the blocks of units the stack does not list. Overlap services also
+    /// reserve a second alternate block. On failure, nothing changes.
     // [spec:ars:req:stack.address]
+    // [spec:ars:req:stack.deploy.slots]
     pub fn register(&mut self, stack: &Stack, subnet: Subnet) -> Result<()> {
         let previous = self.stacks.get(&stack.name).cloned().unwrap_or_default();
+        let previous_overlap = self.overlap.get(&stack.name).cloned().unwrap_or_default();
         let mut holders: BTreeMap<u32, String> = BTreeMap::new();
         if let Some(block) = self.publish {
             holders.insert(block, "the publish proxy".into());
@@ -114,6 +219,11 @@ impl Assignments {
         for (other, units) in self.stacks.iter().filter(|(s, _)| **s != stack.name) {
             for (unit, &block) in units {
                 holders.insert(block, format!("{other}:{unit}"));
+            }
+        }
+        for (other, units) in self.overlap.iter().filter(|(s, _)| **s != stack.name) {
+            for (unit, state) in units {
+                holders.insert(state.alternate_block, format!("{other}:{unit}:b"));
             }
         }
         let mut wanted = BTreeMap::new();
@@ -138,6 +248,19 @@ impl Assignments {
                 assigned.insert(name.to_string(), held);
             }
         }
+        let mut assigned_overlap: BTreeMap<String, OverlapSlotState> = BTreeMap::new();
+        for (name, _, unit) in stack.units() {
+            if !unit.is_overlap() {
+                continue;
+            }
+            if let Some(prev) = previous_overlap.get(name)
+                && prev.alternate_block < subnet.blocks()
+                && !holders.contains_key(&prev.alternate_block)
+            {
+                holders.insert(prev.alternate_block, format!("{}:{name}:b", stack.name));
+                assigned_overlap.insert(name.to_string(), prev.clone());
+            }
+        }
         for (name, (block, kind)) in &wanted {
             if assigned.contains_key(*name) {
                 continue;
@@ -152,20 +275,49 @@ impl Assignments {
             holders.insert(*block, format!("{}:{name}", stack.name));
             assigned.insert(name.to_string(), *block);
         }
-        let mut free = (0..subnet.blocks()).filter(|b| !holders.contains_key(b));
         for (name, _, _) in stack.units() {
             if assigned.contains_key(name) {
                 continue;
             }
-            let block = free.next().with_context(|| {
-                format!(
-                    "stacks.subnet {subnet} has no free block left for {}:{name}",
-                    stack.name
-                )
-            })?;
+            let block = (0..subnet.blocks())
+                .find(|b| !holders.contains_key(b))
+                .with_context(|| {
+                    format!(
+                        "stacks.subnet {subnet} has no free block left for {}:{name}",
+                        stack.name
+                    )
+                })?;
+            holders.insert(block, format!("{}:{name}", stack.name));
             assigned.insert(name.to_string(), block);
         }
+        for (name, _, unit) in stack.units() {
+            if !unit.is_overlap() || assigned_overlap.contains_key(name) {
+                continue;
+            }
+            let alt = (0..subnet.blocks())
+                .find(|b| !holders.contains_key(b))
+                .with_context(|| {
+                    format!(
+                        "stacks.subnet {subnet} has no free alternate block left for overlap service {}:{name}",
+                        stack.name
+                    )
+                })?;
+            holders.insert(alt, format!("{}:{name}:b", stack.name));
+            assigned_overlap.insert(
+                name.to_string(),
+                OverlapSlotState {
+                    alternate_block: alt,
+                    active: Slot::A,
+                    staging: None,
+                },
+            );
+        }
         self.stacks.insert(stack.name.clone(), assigned);
+        if assigned_overlap.is_empty() {
+            self.overlap.remove(&stack.name);
+        } else {
+            self.overlap.insert(stack.name.clone(), assigned_overlap);
+        }
         Ok(())
     }
 
@@ -173,9 +325,11 @@ impl Assignments {
     /// its members hold; false if it held none.
     // [spec:ars:req:stack.address]
     // [spec:ars:req:network.addressing]
+    // [spec:ars:req:stack.deploy.slots]
     pub fn release(&mut self, stack: &str) -> bool {
         let members = self.members.release(stack);
-        self.stacks.remove(stack).is_some() || members
+        let overlap = self.overlap.remove(stack).is_some();
+        self.stacks.remove(stack).is_some() || overlap || members
     }
 
     pub fn members(&self) -> &MemberAddresses {
@@ -199,6 +353,11 @@ impl Assignments {
             .stacks
             .values()
             .flat_map(|u| u.values().copied())
+            .chain(
+                self.overlap
+                    .values()
+                    .flat_map(|u| u.values().map(|o| o.alternate_block)),
+            )
             .collect();
         let block = (0..subnet.blocks())
             .find(|b| !held.contains(b))
@@ -592,5 +751,81 @@ mod tests {
         assert!(Assignments::load(&lock).is_err());
         drop(lock);
         fs::remove_dir_all(&state).unwrap();
+    }
+
+    // [spec:ars:req:stack.deploy.slots/test]
+    #[test]
+    fn overlap_reserves_alternate_block_and_standby_network_address() -> Result<()> {
+        struct Facts {
+            distinct_primary_and_alt_blocks: bool,
+            publish_and_other_stack_avoid_alt_block: bool,
+            standby_network_addr_distinct: bool,
+            primary_kept_on_switch_to_replace_and_alt_freed: bool,
+        }
+        fn produce() -> Facts {
+            let subnet: Subnet = "172.31.0.0/24".parse().unwrap();
+            let ov = Stack::parse(
+                &format!(
+                    "name = \"app\"\n[services.web]\nimage = \"x@{DIGEST}\"\ndeploy = \"overlap\"\nready = {{ tcp = 8080 }}\nnetworks.net = {{}}\n"
+                ),
+                Path::new("/srv/app.toml"),
+            )
+            .unwrap();
+            let mut a = Assignments::default();
+            a.register(&ov, subnet).unwrap();
+            let b_a = a.slot_block("app", "web", Some(Slot::A)).unwrap();
+            let b_b = a.slot_block("app", "web", Some(Slot::B)).unwrap();
+            let distinct_primary_and_alt_blocks =
+                b_a != b_b && a.active_slot("app", "web") == Some(Slot::A);
+
+            let pub_block = a.register_publish(subnet).unwrap();
+            let other = stack("other", &[("svc", None)]);
+            a.register(&other, subnet).unwrap();
+            let other_b = a.block("other", "svc").unwrap();
+            let publish_and_other_stack_avoid_alt_block =
+                pub_block != b_a && pub_block != b_b && other_b != b_a && other_b != b_b;
+
+            let mut net_blocks = BTreeMap::new();
+            net_blocks.insert("net".to_string(), "10.77.0.0/29".parse().unwrap());
+            a.register_members(&ov, &net_blocks).unwrap();
+            let held = a.members().get("net", "web").unwrap();
+            let standby_network_addr_distinct = held.standby.is_some_and(|s| s != held.address);
+
+            let repl = Stack::parse(
+                &format!(
+                    "name = \"app\"\n[services.web]\nimage = \"x@{DIGEST}\"\nready = {{ tcp = 8080 }}\nnetworks.net = {{}}\n"
+                ),
+                Path::new("/srv/app.toml"),
+            )
+            .unwrap();
+            a.register(&repl, subnet).unwrap();
+            a.register_members(&repl, &net_blocks).unwrap();
+            let primary_kept_on_switch_to_replace_and_alt_freed = a.block("app", "web")
+                == Some(b_a)
+                && a.overlap("app", "web").is_none()
+                && a.members().get("net", "web").unwrap().standby.is_none();
+
+            Facts {
+                distinct_primary_and_alt_blocks,
+                publish_and_other_stack_avoid_alt_block,
+                standby_network_addr_distinct,
+                primary_kept_on_switch_to_replace_and_alt_freed,
+            }
+        }
+        fn check(
+            Facts {
+                distinct_primary_and_alt_blocks,
+                publish_and_other_stack_avoid_alt_block,
+                standby_network_addr_distinct,
+                primary_kept_on_switch_to_replace_and_alt_freed,
+            }: Facts,
+        ) -> Result<()> {
+            anyhow::ensure!(distinct_primary_and_alt_blocks);
+            anyhow::ensure!(publish_and_other_stack_avoid_alt_block);
+            anyhow::ensure!(standby_network_addr_distinct);
+            anyhow::ensure!(primary_kept_on_switch_to_replace_and_alt_freed);
+            Ok(())
+        }
+        check(produce())
     }
 }

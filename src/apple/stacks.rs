@@ -584,6 +584,7 @@ impl MacosStackSupervisor {
             &UnitBoot {
                 stack: &stack,
                 unit: unit_name,
+                slot: None,
                 assignments: &self.assignments,
                 image: &image,
                 kernel: &kernel,

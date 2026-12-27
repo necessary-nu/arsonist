@@ -217,7 +217,13 @@ pub fn run(config_path: &Path, command: StackCommand) -> Result<ExitCode> {
             unit,
             follow,
             since,
-        } => ops::logs(&stack, unit.as_deref(), follow, since.as_deref()),
+        } => ops::logs(
+            config_path,
+            &stack,
+            unit.as_deref(),
+            follow,
+            since.as_deref(),
+        ),
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         StackCommand::Logs {
             stack,

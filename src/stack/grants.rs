@@ -14,6 +14,7 @@ use super::port::Publish;
 /// its grant: unpublished host ports, egress, vCPUs, memory, volume space,
 /// or host paths outside the granted ones.
 // [spec:ars:req:stack.grants]
+// [spec:ars:syn:stack.deploy]
 pub fn check_grant(stack: &Stack, stacks: &Stacks) -> Result<()> {
     let name = &stack.name;
     let grant = stacks.grant(name)?;

@@ -11,7 +11,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-use super::address::{Assignments, unit_address};
+use super::address::{Assignments, Slot, unit_address};
 use super::config::{StackGrant, Stacks};
 use super::file::{NetworkMode, ReadyCheck, Stack, Unit, UnitFile};
 use super::grants::granted_path;
@@ -30,6 +30,7 @@ pub const UNIT_IO_ENGINE: IoEngine = IoEngine::Sync;
 pub struct UnitBoot<'a> {
     pub stack: &'a Stack,
     pub unit: &'a str,
+    pub slot: Option<Slot>,
     pub assignments: &'a Assignments,
     pub image: &'a Version,
     pub kernel: &'a Version,
@@ -67,10 +68,11 @@ pub fn guest_config(config: &Config, boot: &UnitBoot) -> Result<GuestConfig> {
         NetworkMode::None => vec![],
         NetworkMode::Egress => boot.resolvers.to_vec(),
     };
-    let mut guest = unit_guest(
+    let mut guest = unit_guest_for_slot(
         config.stacks()?,
         boot.stack,
         boot.unit,
+        boot.slot,
         boot.assignments,
         boot.networks,
     )?;
@@ -133,10 +135,24 @@ pub fn unit_guest(
     assignments: &Assignments,
     networks: &[NetworkGuest],
 ) -> Result<UnitGuest> {
+    unit_guest_for_slot(stacks, stack, unit, None, assignments, networks)
+}
+
+// [spec:ars:def:stack.identity]
+// [spec:ars:req:network.guest+1]
+// [spec:ars:req:stack.deploy.slots]
+pub fn unit_guest_for_slot(
+    stacks: &Stacks,
+    stack: &Stack,
+    unit: &str,
+    slot: Option<Slot>,
+    assignments: &Assignments,
+    networks: &[NetworkGuest],
+) -> Result<UnitGuest> {
     let (_, definition) = stack
         .unit(unit)
         .with_context(|| format!("stack {} has no unit {unit}", stack.name))?;
-    let address = |name: &str| -> Result<Ipv4Addr> {
+    let primary_address = |name: &str| -> Result<Ipv4Addr> {
         let block = assignments.block(&stack.name, name).with_context(|| {
             format!("{}:{name} has no address; stack up assigns one", stack.name)
         })?;
@@ -158,10 +174,14 @@ pub fn unit_guest(
             .filter(|n| taken.insert(n.to_ascii_lowercase()));
         names.extend(extra.cloned());
         links.push(HostsEntry {
-            address: address(service)?,
+            address: primary_address(service)?,
             names,
         });
     }
+    let own_block = assignments
+        .slot_block(&stack.name, unit, slot)
+        .with_context(|| format!("{}:{unit} has no address; stack up assigns one", stack.name))?;
+    let own_address = unit_address(stacks, own_block)?.link.guest_ip;
     let ready = definition
         .ready
         .as_ref()
@@ -177,7 +197,7 @@ pub fn unit_guest(
     Ok(UnitGuest {
         stack: stack.name.clone(),
         unit: unit.to_string(),
-        address: address(unit)?,
+        address: own_address,
         links,
         ready,
         networks: networks.to_vec(),
@@ -393,6 +413,7 @@ mod tests {
             UnitBoot {
                 stack: &self.stack,
                 unit,
+                slot: None,
                 assignments: &self.assignments,
                 image: &self.image,
                 kernel: &self.kernel,

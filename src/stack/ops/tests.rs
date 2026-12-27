@@ -34,22 +34,23 @@ impl Systemctl for Fake {
         self.calls.push(call);
         let mut named = args
             .iter()
-            .filter_map(|a| parse_instance(a))
-            .map(|(_, u)| u);
+            .filter_map(|a| parse_instance(a).map(|(_, u)| (*a, u)));
         let missing = |unit: &str| self.not_found.iter().any(|n| n == unit);
         Ok(match args[0] {
             "show" => match self.shows.pop_front() {
                 Some(text) => text,
                 None => named
-                    .map(|u| {
+                    .map(|(inst, u)| {
                         let load = if missing(u) { "not-found" } else { "loaded" };
-                        block(u, load, "inactive", "dead")
+                        format!(
+                            "Id={inst}\nLoadState={load}\nActiveState=inactive\nSubState=dead\nResult=success\nJob=\n"
+                        )
                     })
                     .collect::<Vec<_>>()
                     .join("\n"),
             },
             "stop" | "disable" | "reset-failed" => {
-                if let Some(unit) = named.find(|u| missing(u)) {
+                if let Some((_, unit)) = named.find(|(_, u)| missing(u)) {
                     bail!("systemctl {}: {unit} not loaded", args[0]);
                 }
                 String::new()
@@ -602,4 +603,137 @@ fn failed_conversion_leaves_units_written_but_disabled() {
     assert!(files.installed("cicada").unwrap().is_empty());
     assert!(registered(&config).is_empty());
     fs::remove_dir_all(&state).unwrap();
+}
+
+// [spec:ars:req:stack.deploy.slots/test]
+#[test]
+fn overlap_slots_install_act_ps_logs_and_down() -> Result<()> {
+    struct Facts {
+        writes_both_slot_drop_ins_and_enables_active_only: bool,
+        act_start_uses_active_and_stop_stops_both: bool,
+        logs_reads_both_slots: bool,
+        ps_reports_active_and_staging_slot: bool,
+        down_stops_and_removes_both_slots: bool,
+    }
+    fn produce() -> Facts {
+        let state = temp_dir("ops-overlap-slots");
+        let config = host(&state);
+        let ov_stack = Stack::parse(
+            &format!(
+                "name = \"cicada\"\n[services.web]\nimage = \"x@{}\"\ndeploy = \"overlap\"\nready = {{ tcp = 8080 }}\n",
+                crate::stack::testing::DIGEST
+            ),
+            Path::new("/srv/cicada/stack.toml"),
+        )
+        .unwrap();
+        register_at(&config, &ov_stack);
+        let files = unit_files(&state.join("systemd"));
+        let active_b = BTreeMap::from([("web".to_string(), Slot::B)]);
+        let mut sd = Fake::default();
+        install_units_for(
+            &mut sd,
+            &files,
+            Path::new("/usr/local/bin/arsonist"),
+            Path::new("/etc/a.toml"),
+            &ov_stack,
+            &active_b,
+            &mut || Ok(()),
+        )
+        .unwrap();
+        let has_a = files
+            .dir
+            .join("arsonist-stack@cicada:web:a.service.d/stack.conf")
+            .exists();
+        let has_b = files
+            .dir
+            .join("arsonist-stack@cicada:web:b.service.d/stack.conf")
+            .exists();
+        let writes_both_slot_drop_ins_and_enables_active_only = has_a
+            && has_b
+            && sd
+                .calls
+                .iter()
+                .any(|c| c.contains("enable") && c.contains("web:b") && !c.contains("web:a"));
+
+        let mut sd_act = Fake::default();
+        act_on_slots(&mut sd_act, &ov_stack, &[], &active_b, Act::Start).unwrap();
+        act_on_slots(&mut sd_act, &ov_stack, &[], &active_b, Act::Stop).unwrap();
+        let act_start_uses_active_and_stop_stops_both = sd_act.calls.len() == 2
+            && sd_act.calls[0].contains("start --no-block")
+            && sd_act.calls[0].contains("web:b")
+            && !sd_act.calls[0].contains("web:a")
+            && sd_act.calls[1].contains("stop")
+            && sd_act.calls[1].contains("web:a")
+            && sd_act.calls[1].contains("web:b");
+
+        let log_args = logs_args_for("cicada", Some("web"), true, false, None).unwrap();
+        let logs_reads_both_slots = log_args
+            .iter()
+            .any(|a| a == "arsonist-stack@cicada:web:a.service")
+            && log_args
+                .iter()
+                .any(|a| a == "arsonist-stack@cicada:web:b.service");
+
+        let staging_a = BTreeMap::from([("web".to_string(), Slot::A)]);
+        let mut states = BTreeMap::new();
+        states.insert(
+            "arsonist-stack@cicada:web:b.service".to_string(),
+            UnitState {
+                load: "loaded".into(),
+                active: "active".into(),
+                sub: "running".into(),
+                result: "success".into(),
+                queued: false,
+            },
+        );
+        let rows = plan::ps_rows_slots(
+            &ov_stack,
+            &active_b,
+            &staging_a,
+            &BTreeMap::from([("web".to_string(), [172, 31, 0, 6].into())]),
+            &states,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        let formatted = plan::format_ps(&rows);
+        let ps_reports_active_and_staging_slot =
+            formatted.contains("slot b (staging a)") && formatted.contains("172.31.0.6");
+
+        let mut sd_down = Fake::default();
+        take_down(&mut sd_down, &files, &config, "cicada", false, &mut |_| {
+            Ok(())
+        })
+        .unwrap();
+        let down_stops_and_removes_both_slots = sd_down
+            .calls
+            .iter()
+            .any(|c| c.starts_with("stop ") && c.contains("web:a") && c.contains("web:b"))
+            && files.installed("cicada").unwrap().is_empty();
+
+        fs::remove_dir_all(&state).unwrap();
+        Facts {
+            writes_both_slot_drop_ins_and_enables_active_only,
+            act_start_uses_active_and_stop_stops_both,
+            logs_reads_both_slots,
+            ps_reports_active_and_staging_slot,
+            down_stops_and_removes_both_slots,
+        }
+    }
+    fn check(
+        Facts {
+            writes_both_slot_drop_ins_and_enables_active_only,
+            act_start_uses_active_and_stop_stops_both,
+            logs_reads_both_slots,
+            ps_reports_active_and_staging_slot,
+            down_stops_and_removes_both_slots,
+        }: Facts,
+    ) -> Result<()> {
+        ensure!(writes_both_slot_drop_ins_and_enables_active_only);
+        ensure!(act_start_uses_active_and_stop_stops_both);
+        ensure!(logs_reads_both_slots);
+        ensure!(ps_reports_active_and_staging_slot);
+        ensure!(down_stops_and_removes_both_slots);
+        Ok(())
+    }
+    check(produce())
 }
