@@ -845,6 +845,40 @@ refuses only input that cannot be a disk image at all, empty or not whole
 which an image keeps through export and import, so an image restores into
 a volume of the same name.
 
+## Overlap deploys
+
+Stateless services that need zero-downtime updates opt in with
+`deploy = "overlap"` alongside a `ready` check and no `volumes` or pinned
+addresses. Rather than stopping the live VM before booting the new one,
+the service holds two `/30` blocks (and two systemd instances,
+`arsonist-stack@<stack>:<unit>:a.service` and `:b.service`) and swaps
+between them:
+
+1. **Stage.** While the active slot (`a` or `b`) keeps serving, `stack up`
+   boots the alternate slot on its own `/30` block, tap and UID with
+   outbound rules (links, egress, joined networks) so it can warm up and
+   run its `ready` check. If it fails or times out, `stack up` stops and
+   cleans up the alternate slot and leaves the active slot untouched.
+2. **Cutover.** Once the alternate slot is ready, `stack up` replaces
+   `ip arsonist_stacks` and `tls_routes` atomically so new connections
+   reach the new slot:
+   - `publish` TCP/UDP DNAT rules target the new slot's guest IP.
+   - `tls` server-name routes in `arsonist-publish.service` target the new
+     slot's guest IP; open proxy streams stay attached to the old slot.
+   - Same-stack `links` keep resolving the service's stable primary
+     address in callers' `/etc/hosts`; when slot `b` is active, a
+     prerouting DNAT rule on the linked callers' taps translates new
+     connections for the primary address to slot `b`'s guest IP while
+     existing conntrack entries drain on slot `a`.
+   - Network directory announcements and balanced liveness flip to the
+     new slot.
+3. **Drain.** `stack up` stops the old slot with `SIGTERM` (honoring
+   `stop_timeout_secs`), disables its systemd instance, removes its
+   firewall rules, and records the new slot as active.
+
+Host grants check steady-state `vcpus` and `memory` totals, allowing the
+brief overlap peak during cutover.
+
 ## Compared with docker compose
 
 | Compose | Stack file |

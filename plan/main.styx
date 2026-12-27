@@ -4177,6 +4177,49 @@ children (
                     }
                 )
             }
+
+            {
+                id stacks.overlap-spec
+                title "Specify and design opt-in overlap deploys for stateless stack services"
+                kind @docs
+                deps (stacks.spec)
+                sealed true
+                log (
+                    {
+                        at 2026-12-27T22:06:57.191080817Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id stacks.overlap-slots
+                title "Parse deploy = overlap and manage dual slot addresses and systemd units"
+                kind @feat
+                implements {
+                    main ([spec:ars:syn:stack.deploy] [spec:ars:req:stack.deploy.slots])
+                }
+                deps (stacks.overlap-spec stacks.systemd)
+            }
+
+            {
+                id stacks.overlap-cutover
+                title "Stage, cut over and drain overlap deploys across nftables, TLS and networks"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:stack.deploy.cutover])
+                }
+                deps (stacks.overlap-slots)
+            }
+
+            {
+                id stacks.overlap-acceptance
+                title "Verify overlap deploys end to end on local Firecracker"
+                kind @test
+                deps (stacks.overlap-cutover)
+            }
         )
     }
 

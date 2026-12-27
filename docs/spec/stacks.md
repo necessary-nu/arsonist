@@ -370,3 +370,44 @@ The check of a service that a balanced name lists goes on after that
 > through systemd. `stack pull` converts a stack file's images and
 > `stack config` prints its resolved definition. `stack volume ls` MUST
 > list a stack's volumes with their size and whether a boot holds them.
+
+## Overlap deploys
+
+> [spec:ars:syn:stack.deploy]
+> A service MAY set `deploy` to `"replace"` (the default) or `"overlap"`.
+> Jobs MUST NOT set `deploy`. A service with `deploy = "overlap"` MUST set
+> `ready`, MUST NOT set `volumes`, MUST NOT set `address`, and MUST NOT
+> pin a member `address` in `networks`. Host grants (`[stacks.grants]`)
+> MUST validate steady-state `vcpus` and `memory` totals rather than
+> doubling them for overlap windows.
+
+> [spec:ars:req:stack.deploy.slots]
+> An `overlap` service keeps its primary `/30` block (its stable guest
+> address for same-stack links) and MUST reserve a second alternate `/30`
+> block, tap and host UID in `addresses.json`, plus a standby member
+> address in each joined network. Its two slots run as the systemd
+> instances `arsonist-stack@<stack>:<unit>:a.service` and
+> `arsonist-stack@<stack>:<unit>:b.service`, with only the active slot
+> enabled for boot. `stack ps`, `stack logs`, `stack start`, `stack stop`,
+> `stack restart` and `stack down` MUST act on the service transparently
+> across its slots: `stack logs` reads both slots' journals, `stack ps`
+> reports the active slot (and any staging slot), and `stack stop` and
+> `stack down` stop every running slot.
+
+> [spec:ars:req:stack.deploy.cutover]
+> When `stack up` updates a running `overlap` service whose resolved
+> definition changed, it MUST keep the active slot serving while starting
+> the alternate slot with its outbound links, egress and network rules,
+> and waiting for its `ready` check. If the alternate slot fails to start
+> or become ready, `stack up` MUST stop and clean up the alternate slot,
+> leave the active slot running and registered, and fail. Once the
+> alternate slot is ready, `stack up` MUST atomically cut over inbound
+> routing — `publish` TCP and UDP translations, `tls` server-name routes,
+> same-stack `links` translations from the service's stable primary
+> address to the active slot's guest address, and network directory and
+> balanced liveness — so new connections reach the new slot while open
+> connections drain on the old slot through conntrack and open proxy
+> streams. After cutover, `stack up` MUST stop the old slot (respecting
+> `stop_timeout_secs`), disable it, and record the new slot as active. Any
+> leftover inactive or staging slot from an interrupted `stack up` MUST be
+> stopped and cleaned up on the next `stack up` or `stack down`.
