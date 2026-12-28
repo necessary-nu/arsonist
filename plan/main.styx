@@ -7086,6 +7086,22 @@ children (
                     }
                 )
             }
+
+            {
+                id build.guides
+                title "Document arsonist build and overlap deploys in README and guides"
+                kind @docs
+                deps (build.cicada-fixes stacks.overlap-acceptance)
+                sealed true
+                log (
+                    {
+                        at 2026-12-28T00:37:21.210481093Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 )

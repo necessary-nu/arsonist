@@ -73,4 +73,32 @@ reach = ["100.88.89.55", "192.168.1.0/24"]
 
 Connections to them leave by whichever interface the host routes them by, such as `tailscale0`, and are masqueraded there; on macOS the stack router opens them from the host. The host's own addresses, other units and slots stay unreachable, and so do loopback, link-local, multicast and broadcast addresses, which `reach` may not name. `reach` takes addresses, not host names: a name that resolves to a tailnet address works once its address is granted.
 
+## Zero-downtime overlap deploys (`deploy = "overlap"`)
+
+By default (`deploy = "replace"`), `stack up` stops a changed service before starting its replacement. Stateless services can opt into blue-green cutover instead:
+
+```toml
+[services.web]
+image = "ghcr.io/example/web@sha256:…"
+deploy = "overlap"
+publish = ["443:8443/tls"]
+ready = { tcp = 8443 }
+stop_timeout_secs = 30
+```
+
+Requirements (validated at `stack up`):
+- Services only (jobs cannot set `deploy`).
+- Must declare `ready` (`tcp` or `command`).
+- Must not attach `volumes`, pin `address`, or pin a member `address` in `networks`.
+- `[stacks.grants.<stack>]` checks steady-state `vcpus` and `memory` totals (brief overlap peaks are allowed).
+
+Each `overlap` service reserves two `/30` blocks and runs as alternating systemd instances (`arsonist-stack@<stack>:<unit>:a.service` and `:b.service`), with only the active slot enabled for boot. On `stack up`, arsonist:
+
+1. Boots the inactive slot with its outbound links/egress/network rules while the active slot keeps serving.
+2. Waits for the new slot's `ready` check; if it fails, stops the new slot, rolls back the registration, leaves the active slot serving, and fails `stack up`.
+3. Atomically switches `publish` TCP/UDP DNAT, `tls` SNI routes, same-stack `links` DNAT (from the service's stable primary IP, so linked callers like a reverse proxy cut over with zero reload), and network/balanced liveness to the new slot while in-flight connections drain on the old slot via conntrack.
+4. Stops and disables the old slot (respecting `stop_timeout_secs`).
+
+`stack ps`, `stack logs` (merging `:a` and `:b`), `stack start`, `stack stop`, `stack restart`, and `stack down` operate on the service transparently across its slots.
+
 See [`docs/design/stacks.md`](../design/stacks.md), [`docs/design/stack-networks.md`](../design/stack-networks.md), and [`docs/spec/stacks.md`](../spec/stacks.md) for full details.

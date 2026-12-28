@@ -50,6 +50,11 @@ cargo build --release --locked --target x86_64-unknown-linux-musl -p arsonist -p
 # Cicada-shaped stack + builder on real Firecracker (network-namespace confined unless --host)
 sudo scripts/stack-acceptance.sh
 
+# Zero-downtime overlap deploys on real Firecracker (confined netns)
+sudo scripts/overlap-acceptance.sh \
+  --arsonist target/debug/arsonist \
+  --init target/x86_64-unknown-linux-musl/release/arsonist-init
+
 # Stack firewall & publish proxy in unprivileged netns, plus real TLS SNI publishing
 scripts/stack-netns-test.sh
 sudo scripts/tls-publish-acceptance.sh

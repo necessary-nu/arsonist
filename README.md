@@ -10,7 +10,8 @@ Every workload boots a fresh VM with its own kernel, clean copy-on-write root fi
 | --- | --- | --- | --- |
 | **CI pools (slots)** | `systemd` / `launchd` / Windows Services looping one job per boot | Ephemeral CI runners (Buildkite, GitHub Actions, GitLab, custom) | [Operating](docs/guides/operations.md) |
 | **On-demand sandboxes** | `arsonist serve` (Unix socket / named pipe API) or `arsonist run` | Untrusted code execution, multi-tenant workloads, coding agents | [Sandboxes](docs/guides/sandboxes.md) |
-| **Service stacks** | `arsonist stack up` (`systemd` on Linux, stack supervisor on macOS) | Multi-VM application stacks with least-privilege links & TLS SNI | [Stacks](docs/guides/stacks.md) |
+| **Service stacks** | `arsonist stack up` (`systemd` on Linux, stack supervisor on macOS) | Multi-VM application stacks with least-privilege links, TLS SNI & overlap deploys | [Stacks](docs/guides/stacks.md) |
+| **Image builds** | `arsonist build` (`image.styx` + `image.lock.styx`) | Deterministic, VM-isolated OCI builds & Dockerfile import without Docker | [Image Builds](docs/guides/build.md) |
 
 All three modes share the same image pipeline, `/30` per-VM network isolation, persistent named volumes, scoped host bridges, and optional OpenBao SSH signing (`bao-ssh-agent`).
 
@@ -72,13 +73,14 @@ arsonist run \
 
 ### Guides
 - [Platform Setup](docs/guides/platforms.md) — host setup, guest images, `arsonist-init`, Tart/local macOS images, and Windows services
+- [Image Builds](docs/guides/build.md) — `image.styx` recipes, lock files, registry part cache, Dockerfile import, and `build shell`
 - [On-Demand Sandboxes](docs/guides/sandboxes.md) — `[sandbox]` config, `arsonist serve`, peer isolation, and the HTTP API
-- [Service Stacks](docs/guides/stacks.md) — `stack.toml`, grants, `links`, TLS SNI passthrough, Linux & macOS supervision
+- [Service Stacks](docs/guides/stacks.md) — `stack.toml`, grants, `links`, TLS SNI passthrough, zero-downtime `deploy = "overlap"`, Linux & macOS supervision
 - [Operating](docs/guides/operations.md) — `[runner]` pools, OpenBao SSH signing, logs, rollouts, and CLI cheatsheet
 - [Developing](docs/guides/developing.md) — building, cross-compiling, QEMU boots, and live VM / acceptance test suites
 
 ### Architecture & Specifications
-- **Design docs**: [Sandbox](docs/design/sandbox.md) · [Stacks](docs/design/stacks.md) · [Stack Networks](docs/design/stack-networks.md) · [Crabapple](docs/design/crabapple.md) · [Arrowslit](docs/design/arrowslit.md) · [Windows KVM](docs/design/windows-kvm.md)
+- **Design docs**: [Build](docs/design/build.md) · [Sandbox](docs/design/sandbox.md) · [Stacks](docs/design/stacks.md) · [Stack Networks](docs/design/stack-networks.md) · [Crabapple](docs/design/crabapple.md) · [Arrowslit](docs/design/arrowslit.md) · [Windows KVM](docs/design/windows-kvm.md)
 - **Specifications**: [`docs/spec/`](docs/spec) (tracked with `nplan` under namespace `ars`)
 - **Work breakdown**: [`plan/main.styx`](plan/main.styx)
 - **Crates**: [`arsonist-client`](crates/arsonist-client) (daemon client) · [`arsonist-init`](crates/arsonist-init) (static Linux `/init`) · [`bao-ssh-agent`](crates/bao-ssh-agent) (OpenBao SSH signing) · [`crabapple`](crates/crabapple) (macOS VZ executor) · [`arrowslit`](crates/arrowslit) (Windows Hyper-V executor)

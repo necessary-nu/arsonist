@@ -45,3 +45,6 @@ With `[ssh_agent]` configured, guests receive `SSH_AUTH_SOCK` (or `\\.\pipe\open
 | Control stack units | `sudo arsonist stack start\|stop\|restart <stack> [unit...]` |
 | Stack images & config | `sudo arsonist stack pull [-f stack.toml]` / `stack config [-f stack.toml]` |
 | Stack volume cold backups | `sudo arsonist stack volume ls\|export\|import\|rm <stack> ...` |
+| Build OCI images from a Styx recipe | `arsonist build [image.styx] [--plan] [--push] [--load] [--oci FILE] [--files DIR] [--in-place]` |
+| Validate recipe or print Styx schema | `arsonist build check [image.styx]` / `build schema [recipe\|lock]` |
+| Import a Dockerfile or debug a build part | `arsonist build import Dockerfile [-o image.styx]` / `build shell <part>` |
