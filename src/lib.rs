@@ -29,6 +29,7 @@ pub mod mesh;
 pub mod net;
 pub mod protocol;
 pub mod registry;
+pub mod remote;
 pub mod sandbox;
 pub mod signals;
 pub mod slot;

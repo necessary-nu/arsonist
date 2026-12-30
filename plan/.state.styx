@@ -1774,6 +1774,13 @@ impl_evidence (
     ), rule_versions_seen (
         {id ars:def:remote.api, version 0}
     )}
+    {id remote.auth, covered_rules (
+        ars:req:remote.auth
+    ), covered_claims (
+        {impl_name main, rule ars:req:remote.auth}
+    ), rule_versions_seen (
+        {id ars:req:remote.auth, version 0}
+    )}
     {id runner.oci-guest, covered_rules (
         ars:req:runtime.guest.oci-config
     ), covered_claims (

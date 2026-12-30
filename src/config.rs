@@ -75,6 +75,8 @@ pub struct Config {
     #[serde(default)]
     pub sandbox: Option<Sandbox>,
     #[serde(default)]
+    pub remote: Option<crate::remote::RemoteConfig>,
+    #[serde(default)]
     pub stacks: Option<crate::stack::Stacks>,
     /// Unset: the host is on no mesh and carries no stack networks.
     #[serde(default)]
@@ -753,6 +755,9 @@ impl Config {
             if agent.key.is_empty() {
                 bail!("ssh_agent.key: the transit key's name");
             }
+        }
+        if let Some(remote) = &self.remote {
+            remote.validate().context("remote")?;
         }
 
         for (name, pool) in self.pools.iter_mut() {

@@ -302,6 +302,7 @@ elements (
         name "Authenticated remote host control API"
         kind @boundary
         lifecycle @provisional
+        exposes (src/remote/)
         owns (
             [spec:ars:def:remote.api]
             [spec:ars:req:remote.transport.https]

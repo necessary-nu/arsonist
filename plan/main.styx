@@ -7180,6 +7180,14 @@ children (
                     main ([spec:ars:req:remote.auth])
                 }
                 deps (remote.api)
+                log (
+                    {
+                        at 2026-12-30T23:21:57.592708504Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {
