@@ -1788,6 +1788,13 @@ impl_evidence (
     ), rule_versions_seen (
         {id ars:req:remote.transport.https, version 0}
     )}
+    {id remote.iroh, covered_rules (
+        ars:req:remote.transport.iroh
+    ), covered_claims (
+        {impl_name main, rule ars:req:remote.transport.iroh}
+    ), rule_versions_seen (
+        {id ars:req:remote.transport.iroh, version 0}
+    )}
     {id runner.oci-guest, covered_rules (
         ars:req:runtime.guest.oci-config
     ), covered_claims (

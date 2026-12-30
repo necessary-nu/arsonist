@@ -36,6 +36,7 @@ pub struct RemoteHttpsConfig {
 #[serde(deny_unknown_fields, default)]
 pub struct RemoteIrohConfig {
     pub enabled: bool,
+    pub port: Option<u16>,
 }
 
 impl RemoteHttpsConfig {
@@ -347,7 +348,10 @@ mod tests {
                     trusted_tailscale_proxy: true,
                     ..Default::default()
                 }),
-                iroh: Some(RemoteIrohConfig { enabled: true }),
+                iroh: Some(RemoteIrohConfig {
+                    enabled: true,
+                    port: None,
+                }),
                 bearer_tokens: vec!["s3cr3t-token".into()],
                 allowed_users: vec!["brendan@necessary.nu".into()],
                 allowed_endpoints: vec!["node-alpha-01".into()],

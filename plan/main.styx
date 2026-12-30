@@ -7214,6 +7214,14 @@ children (
                     main ([spec:ars:req:remote.transport.iroh])
                 }
                 deps (remote.auth)
+                log (
+                    {
+                        at 2026-12-30T23:37:01.453795358Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

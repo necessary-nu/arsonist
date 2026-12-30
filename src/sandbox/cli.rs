@@ -198,6 +198,8 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
         .map(crate::config::SocketGroup::resolve)
         .transpose()?;
     let remote_cfg = config.remote.clone();
+    #[cfg(target_os = "linux")]
+    let mesh_cfg = config.mesh.clone();
     let manager = Arc::new(SandboxManager::new(config)?);
 
     let signals = Signals::listen(false)?;
@@ -255,6 +257,58 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
         _ => None,
     };
 
+    #[cfg(target_os = "linux")]
+    let remote_iroh_thread = match (&remote_cfg, &mesh_cfg) {
+        (Some(remote), Some(mesh)) if remote.iroh.as_ref().is_some_and(|i| i.enabled) => {
+            let remote_owned = remote.clone();
+            let mesh_owned = mesh.clone();
+            let handler = Arc::new(crate::remote::BackendRemoteHandler {
+                backend: manager.clone(),
+            });
+            let shutdown_iroh = shutdown.clone();
+            Some(
+                thread::Builder::new()
+                    .name("arsonist-remote-iroh".into())
+                    .spawn(move || {
+                        let rt = match tokio::runtime::Builder::new_multi_thread()
+                            .worker_threads(2)
+                            .enable_all()
+                            .build()
+                        {
+                            Ok(rt) => rt,
+                            Err(err) => {
+                                crate::warn!("remote iroh runtime init failed: {err:#}");
+                                return;
+                            }
+                        };
+                        rt.block_on(async move {
+                            match crate::remote::BoundIrohControl::bind_from_config(
+                                &remote_owned,
+                                &mesh_owned,
+                                limits,
+                            )
+                            .await
+                            {
+                                Ok(bound) => {
+                                    if let Err(err) =
+                                        bound.serve_until(handler, shutdown_iroh).await
+                                    {
+                                        crate::warn!(
+                                            "remote iroh control exited with error: {err:#}"
+                                        );
+                                    }
+                                }
+                                Err(err) => {
+                                    crate::warn!("remote iroh control bind failed: {err:#}");
+                                }
+                            }
+                        });
+                    })?,
+            )
+        }
+        _ => None,
+    };
+
     #[cfg(unix)]
     let serve_result = crate::sandbox::daemon::serve_grouped(
         &socket,
@@ -270,6 +324,10 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
 
     shutdown.store(true, Ordering::Release);
     if let Some(handle) = remote_thread {
+        let _ = handle.join();
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(handle) = remote_iroh_thread {
         let _ = handle.join();
     }
     serve_result

@@ -563,7 +563,7 @@ fn head_line(reader: &mut impl BufRead, left: usize) -> Result<String> {
     String::from_utf8(line).context("HTTP head is not UTF-8")
 }
 
-fn read_remote_request(reader: &mut impl BufRead) -> Result<Option<RemoteRequest>> {
+pub(crate) fn read_remote_request(reader: &mut impl BufRead) -> Result<Option<RemoteRequest>> {
     let request_line = head_line(reader, MAX_HEADER_BYTES)?;
     if request_line.is_empty() {
         return Ok(None);

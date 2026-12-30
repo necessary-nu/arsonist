@@ -2,6 +2,8 @@
 
 pub mod auth;
 pub mod https;
+#[cfg(target_os = "linux")]
+pub mod iroh;
 
 pub use auth::{
     AuthRejection, Authenticator, HttpAuthContext, RemoteConfig, RemoteHttpsConfig,
@@ -9,3 +11,5 @@ pub use auth::{
 };
 pub(crate) use https::BackendRemoteHandler;
 pub use https::{BoundHttpsListener, RemoteRequest, build_tls_config};
+#[cfg(target_os = "linux")]
+pub use iroh::BoundIrohControl;
