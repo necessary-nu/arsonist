@@ -297,4 +297,38 @@ elements (
         depends_on ([arch:ars:linux-runtime])
         decisions ([dec:ars:guest-init])
     }
+    {
+        id [arch:ars:remote-control]
+        name "Authenticated remote host control API"
+        kind @boundary
+        lifecycle @provisional
+        owns (
+            [spec:ars:def:remote.api]
+            [spec:ars:req:remote.transport.https]
+            [spec:ars:req:remote.transport.iroh]
+            [spec:ars:req:remote.auth]
+            [spec:ars:req:remote.host]
+            [spec:ars:req:remote.stacks]
+            [spec:ars:req:remote.stacks.secrets-redaction]
+            [spec:ars:req:remote.builds]
+            [spec:ars:req:remote.mesh]
+        )
+        depends_on ([arch:ars:control] [arch:ars:stacks] [arch:ars:build] [arch:ars:mesh] [arch:ars:client])
+        decisions ([dec:ars:remote-control])
+    }
+    {
+        id [arch:ars:proxmox-host]
+        name "Proxmox VE host coexistence and PBS volume backup"
+        kind @module
+        lifecycle @provisional
+        owns (
+            [spec:ars:req:proxmox.firewall.coexistence]
+            [spec:ars:req:proxmox.kvm.coexistence]
+            [spec:ars:req:proxmox.zfs.snapshots]
+            [spec:ars:req:proxmox.pbs.backup]
+            [spec:ars:req:proxmox.pbs.restore]
+        )
+        depends_on ([arch:ars:network] [arch:ars:stacks])
+        decisions ([dec:ars:proxmox-host])
+    }
 )

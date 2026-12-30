@@ -4259,6 +4259,30 @@ children (
                     }
                 )
             }
+
+            {
+                id stacks.releases
+                title "Immutable stack release history, diff, and rollback"
+                implements {
+                    main ([spec:ars:def:stack.release] [spec:ars:req:stack.release.history] [spec:ars:req:stack.release.rollback])
+                }
+            }
+
+            {
+                id stacks.exec
+                title "Host-mediated interactive PTY exec into running stack units"
+                implements {
+                    main ([spec:ars:req:stack.exec.grant] [spec:ars:req:stack.exec.pty] [spec:ars:req:stack.exec.lifecycle])
+                }
+            }
+
+            {
+                id stacks.tailscale
+                title "Declarative tailscale serve and Funnel exposure for stack units"
+                implements {
+                    main ([spec:ars:syn:stack.tailscale] [spec:ars:req:stack.tailscale.serve] [spec:ars:req:stack.tailscale.isolation])
+                }
+            }
         )
     }
 
@@ -7124,6 +7148,125 @@ children (
                         text "Doing → Done (nplan complete)"
                     }
                 )
+            }
+        )
+    }
+
+    {
+        id remote
+        title "Authenticated remote host control API and transport"
+        kind @feat
+        children (
+            {
+                id remote.api
+                title "Versioned remote wire types and transport-neutral client in arsonist-client"
+                implements {
+                    main ([spec:ars:def:remote.api])
+                }
+            }
+
+            {
+                id remote.auth
+                title "Remote authentication for mTLS, bearer token, Tailscale proxy, and iroh EndpointId"
+                implements {
+                    main ([spec:ars:req:remote.auth])
+                }
+                deps (remote.api)
+            }
+
+            {
+                id remote.https
+                title "Rustls aws-lc-rs HTTPS listener with bounded admission"
+                implements {
+                    main ([spec:ars:req:remote.transport.https])
+                }
+                deps (remote.auth)
+            }
+
+            {
+                id remote.iroh
+                title "Authenticated iroh control ALPN listener"
+                implements {
+                    main ([spec:ars:req:remote.transport.iroh])
+                }
+                deps (remote.auth)
+            }
+
+            {
+                id remote.host
+                title "Remote host summary and read-only firewall snapshot endpoint"
+                implements {
+                    main ([spec:ars:req:remote.host])
+                }
+                deps (remote.https)
+            }
+
+            {
+                id remote.stacks
+                title "Remote stack lifecycle, overlap events, log streaming, and secret redaction"
+                implements {
+                    main ([spec:ars:req:remote.stacks] [spec:ars:req:remote.stacks.secrets-redaction])
+                }
+                deps (remote.https stacks.releases stacks.exec)
+            }
+
+            {
+                id remote.builds
+                title "Remote recipe build trigger, status, and streaming step logs"
+                implements {
+                    main ([spec:ars:req:remote.builds])
+                }
+                deps (remote.https)
+            }
+
+            {
+                id remote.mesh
+                title "Remote mesh topology, carriage state, and TLS publish routes snapshot"
+                implements {
+                    main ([spec:ars:req:remote.mesh])
+                }
+                deps (remote.https)
+            }
+        )
+    }
+
+    {
+        id proxmox
+        title "Proxmox VE host coexistence and PBS volume backup"
+        kind @feat
+        children (
+            {
+                id proxmox.firewall
+                title "Isolated nftables coexistence with pve-firewall and vmbr bridges"
+                implements {
+                    main ([spec:ars:req:proxmox.firewall.coexistence])
+                }
+            }
+
+            {
+                id proxmox.zfs
+                title "ZFS dataset backing and atomic snapshots for stack volumes"
+                implements {
+                    main ([spec:ars:req:proxmox.zfs.snapshots])
+                }
+            }
+
+            {
+                id proxmox.host-install
+                title "Proxmox VE detection in host install and doctor"
+                implements {
+                    main ([spec:ars:req:proxmox.kvm.coexistence])
+                }
+                deps (proxmox.firewall)
+            }
+
+            {
+                id proxmox.pbs
+                title "Host-side PBS stack volume backup and atomic restore via proxmox-backup-client"
+                implements {
+                    main ([spec:ars:req:proxmox.pbs.backup] [spec:ars:req:proxmox.pbs.restore])
+                }
+                deps (proxmox.zfs)
             }
         )
     }

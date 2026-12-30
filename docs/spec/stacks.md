@@ -411,3 +411,68 @@ The check of a service that a balanced name lists goes on after that
 > `stop_timeout_secs`), disable it, and record the new slot as active. Any
 > leftover inactive or staging slot from an interrupted `stack up` MUST be
 > stopped and cleaned up on the next `stack up` or `stack down`.
+
+## Releases and rollback
+
+> [spec:ars:def:stack.release]
+> A stack release is an immutable monotonically numbered record stored under
+> the stack's state directory on every successful `stack up`, capturing the
+> timestamp, resolved stack definition (excluding plaintext secret contents),
+> pinned image digests, and deploy strategy.
+
+> [spec:ars:req:stack.release.history]
+> Every successful `stack up` MUST persist a new release record before
+> advancing the stack's active release pointer, retain at least the configured
+> history limit (default 10), and allow listing retained releases and diffing
+> any two releases via `arsonist stack releases`, `arsonist stack diff`, and
+> the remote control API.
+
+> [spec:ars:req:stack.release.rollback]
+> `arsonist stack rollback <stack> [release]` (and `POST
+> /v1/stacks/<name>/rollback`) MUST re-register the target retained release's
+> resolved definition and pinned image digests and apply it through the
+> stack's normal deploy path (including `deploy = "overlap"` when configured),
+> refusing rollback if the target release exceeds current host grants or
+> references an unavailable image digest.
+
+## Interactive guest exec
+
+> [spec:ars:req:stack.exec.grant]
+> Interactive command execution inside a running stack unit MUST be denied by
+> default and permitted ONLY when the host's `[stacks.allow.<name>]` grant
+> sets `allow_exec = true`. Every exec session MUST emit start and end audit
+> records to the host journal carrying caller identity, stack, unit, and
+> command.
+
+> [spec:ars:req:stack.exec.pty]
+> `arsonist stack exec` (and the remote streaming exec endpoint) MUST allocate
+> a PTY inside the running unit's microVM via `arsonist-init` over the
+> boot-private transport (`AF_VSOCK` on Linux, Link on macOS), forwarding
+> bidirectional terminal bytes, window-size updates (`SIGWINCH`), and exit
+> status without interfering with the unit's serial log stream.
+
+> [spec:ars:req:stack.exec.lifecycle]
+> Closing the caller's exec stream MUST deliver `SIGHUP` followed by `SIGTERM`
+> to the exec session's process group without stopping the unit's primary
+> service process. When the unit stops or its old slot drains during an
+> overlap cutover, active exec sessions on that slot MUST be closed cleanly.
+
+## Tailscale exposure
+
+> [spec:ars:syn:stack.tailscale]
+> A host's `[stacks.allow.<name>]` grant MAY declare `tailscale` exposure
+> entries mapping a unit's published local port to a tailnet HTTPS path or TCP
+> port, with an optional `funnel = true` flag (default `false`).
+
+> [spec:ars:req:stack.tailscale.serve]
+> Registering, updating, or tearing down a stack with declared `tailscale`
+> grants MUST reconcile the corresponding `tailscale serve` (or `tailscale
+> funnel` when `funnel = true`) routes on the host and remove them on `stack
+> down`, refusing registration when a declared route conflicts with another
+> stack's route.
+
+> [spec:ars:req:stack.tailscale.isolation]
+> Exposing a unit via `tailscale serve` or Funnel MUST NOT relax the unit's
+> outbound network isolation: the unit's guest tap MUST remain blocked from
+> `100.64.0.0/10` and host tailnet addresses unless explicitly granted by
+> `[spec:ars:req:stack.network.reach]` or `egress-reach`.
