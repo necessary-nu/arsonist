@@ -200,6 +200,7 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
     let remote_cfg = config.remote.clone();
     #[cfg(target_os = "linux")]
     let mesh_cfg = config.mesh.clone();
+    let config_for_remote = config.clone();
     let manager = Arc::new(SandboxManager::new(config)?);
 
     let signals = Signals::listen(false)?;
@@ -215,6 +216,7 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
         Some(ref remote) if remote.https.is_some() => {
             let https = remote.https.as_ref().expect("checked is_some");
             let handler = Arc::new(crate::remote::BackendRemoteHandler {
+                config: config_for_remote.clone(),
                 backend: manager.clone(),
             });
             let shutdown_remote = shutdown.clone();
@@ -263,6 +265,7 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
             let remote_owned = remote.clone();
             let mesh_owned = mesh.clone();
             let handler = Arc::new(crate::remote::BackendRemoteHandler {
+                config: config_for_remote.clone(),
                 backend: manager.clone(),
             });
             let shutdown_iroh = shutdown.clone();

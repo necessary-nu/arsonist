@@ -55,6 +55,7 @@ pub(crate) trait RemoteHandler: Send + Sync + 'static {
 }
 
 pub(crate) struct BackendRemoteHandler<B> {
+    pub(crate) config: Arc<crate::config::Config>,
     pub(crate) backend: Arc<B>,
 }
 
@@ -71,6 +72,12 @@ impl<B: SandboxBackend> RemoteHandler for BackendRemoteHandler<B> {
             ("GET", "/v1/health") => {
                 let health: HealthStatus = self.backend.health(&Scope::All);
                 write_json(&mut writer, 200, "OK", &health)
+            }
+            // [spec:ars:req:remote.host]
+            ("GET", "/v1/host") => {
+                let health = self.backend.health(&Scope::All);
+                let summary = crate::remote::host::build_host_summary(&self.config, &health);
+                write_json(&mut writer, 200, "OK", &summary)
             }
             _ => write_error(&mut writer, 404, "Not Found", "unknown endpoint"),
         }

@@ -1781,6 +1781,13 @@ impl_evidence (
     ), rule_versions_seen (
         {id ars:req:remote.auth, version 0}
     )}
+    {id remote.host, covered_rules (
+        ars:req:remote.host
+    ), covered_claims (
+        {impl_name main, rule ars:req:remote.host}
+    ), rule_versions_seen (
+        {id ars:req:remote.host, version 0}
+    )}
     {id remote.https, covered_rules (
         ars:req:remote.transport.https
     ), covered_claims (
