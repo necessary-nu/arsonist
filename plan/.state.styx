@@ -1767,6 +1767,13 @@ impl_evidence (
         {id ars:req:network.carriage, version 1}
         {id ars:req:network.wireguard, version 0}
     )}
+    {id remote.api, covered_rules (
+        ars:def:remote.api
+    ), covered_claims (
+        {impl_name main, rule ars:def:remote.api}
+    ), rule_versions_seen (
+        {id ars:def:remote.api, version 0}
+    )}
     {id runner.oci-guest, covered_rules (
         ars:req:runtime.guest.oci-config
     ), covered_claims (

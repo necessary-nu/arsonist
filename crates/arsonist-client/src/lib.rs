@@ -17,6 +17,7 @@ mod io;
 mod labels;
 #[cfg(windows)]
 pub mod pipe;
+pub mod remote;
 pub mod transport;
 #[cfg(unix)]
 pub mod unix;

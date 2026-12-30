@@ -7163,6 +7163,14 @@ children (
                 implements {
                     main ([spec:ars:def:remote.api])
                 }
+                log (
+                    {
+                        at 2026-12-30T21:29:33.358844072Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {
