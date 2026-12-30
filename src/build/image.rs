@@ -11,7 +11,7 @@ use std::io::{self, BufWriter, Read, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
 use indexmap::IndexMap;
@@ -1242,6 +1242,33 @@ pub struct BuildRequest {
     pub local_store_dir: Option<PathBuf>,
 }
 
+/// Per-step timing recorded by a recipe build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildStepTiming {
+    pub name: String,
+    pub cached: bool,
+    pub duration_ms: u64,
+    pub ok: bool,
+}
+
+/// Live progress events emitted during [`run_build_observed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuildProgressEvent {
+    StepStarted {
+        step: String,
+    },
+    StepLog {
+        step: String,
+        line: String,
+    },
+    StepFinished {
+        step: String,
+        cached: bool,
+        duration_ms: u64,
+        ok: bool,
+    },
+}
+
 /// Result of executing a [`BuildRequest`].
 #[derive(Debug)]
 pub struct BuildOutcome {
@@ -1249,6 +1276,9 @@ pub struct BuildOutcome {
     pub lock_changes: Vec<String>,
     pub pushed: Vec<PushReport>,
     pub loaded: Vec<Version>,
+    pub steps: Vec<BuildStepTiming>,
+    pub image_digests: IndexMap<String, String>,
+    pub lock_styx: Option<String>,
 }
 
 enum ChosenRunner {
@@ -1800,6 +1830,18 @@ pub fn run_build_with_runner(
     creds: Credentials,
     runner: Option<&dyn StepRunner>,
 ) -> Result<BuildOutcome> {
+    run_build_observed(req, config, creds, runner, None)
+}
+
+/// Execute a full recipe build while forwarding live per-step progress events.
+// [spec:ars:req:remote.builds]
+pub fn run_build_observed(
+    req: &BuildRequest,
+    config: Option<&Config>,
+    creds: Credentials,
+    runner: Option<&dyn StepRunner>,
+    on_event: Option<&(dyn Fn(BuildProgressEvent) + Send + Sync)>,
+) -> Result<BuildOutcome> {
     let report = super::validate::load_recipe(&req.recipe_path).map_err(|diags| {
         let msg = diags
             .iter()
@@ -1929,6 +1971,9 @@ pub fn run_build_with_runner(
             lock_changes: sync.changes,
             pushed: Vec::new(),
             loaded: Vec::new(),
+            steps: Vec::new(),
+            image_digests: IndexMap::new(),
+            lock_styx: Some(sync.lock.render()),
         });
     }
 
@@ -1949,6 +1994,7 @@ pub fn run_build_with_runner(
     let mut planned_map: HashMap<String, (&ResolvedPart, &super::store::PlannedPart)> =
         HashMap::new();
 
+    let recorded_steps = Mutex::new(Vec::<BuildStepTiming>::new());
     for pp in &plan.parts {
         match &pp.action {
             PartAction::Reuse { source, record } => {
@@ -1956,6 +2002,22 @@ pub fn run_build_with_runner(
                     (pp.part.clone(), pp.platform),
                     ((**record).clone(), *source),
                 );
+                let step = format!("{}@{}", pp.part, pp.platform);
+                if let Some(cb) = on_event {
+                    cb(BuildProgressEvent::StepStarted { step: step.clone() });
+                    cb(BuildProgressEvent::StepFinished {
+                        step: step.clone(),
+                        cached: true,
+                        duration_ms: 0,
+                        ok: true,
+                    });
+                }
+                recorded_steps.lock().unwrap().push(BuildStepTiming {
+                    name: step,
+                    cached: true,
+                    duration_ms: 0,
+                    ok: true,
+                });
             }
             PartAction::Make { .. } => {
                 let id = format!("{}@{}", pp.part, pp.platform);
@@ -2021,165 +2083,202 @@ pub fn run_build_with_runner(
         let shared_records = Mutex::new(records.clone());
         let outcome = execute_dag(&to_make, jobs, |id| {
             let (rp, pp) = planned_map[id];
-            let compression = part_compression
-                .get(&(rp.name.clone(), rp.platform))
-                .copied()
-                .unwrap_or(Compression::Gzip);
-            let tree = match &rp.kind {
-                ResolvedPartKind::Files { files, .. } => build_root_files_part(&rp.root, files)?,
-                ResolvedPartKind::Fetch {
-                    from,
-                    files,
-                    unpack,
-                    strip,
-                    sha256,
-                    token,
-                    ..
-                } => match from {
-                    ResolvedFetchSource::Image(img_ref) => {
-                        let mut c =
-                            Client::new(creds.clone(), build_platform_to_registry(rp.platform));
-                        let pinned = resolve_locked_image_ref(img_ref, &sync.lock)?;
-                        let resolved = c.resolve(&pinned)?;
-                        let td = temp_sibling(local.root(), "fetch-img");
-                        fs::create_dir_all(&td)?;
-                        let mut blobs = Vec::new();
-                        for (idx, layer) in resolved.manifest.layers.iter().enumerate() {
-                            let bp = td.join(format!("l{idx}"));
-                            c.blob_to_file(&pinned, layer, &bp)?;
-                            blobs.push(bp);
-                        }
-                        let src = extract_image_layers(&blobs);
-                        let _ = fs::remove_dir_all(&td);
-                        super::files::build_files_tree(&src?, files)?
+            let step_started = Instant::now();
+            if let Some(cb) = on_event {
+                cb(BuildProgressEvent::StepStarted {
+                    step: id.to_owned(),
+                });
+            }
+            let built: Result<PartRecord> = (|| {
+                let compression = part_compression
+                    .get(&(rp.name.clone(), rp.platform))
+                    .copied()
+                    .unwrap_or(Compression::Gzip);
+                let tree = match &rp.kind {
+                    ResolvedPartKind::Files { files, .. } => {
+                        build_root_files_part(&rp.root, files)?
                     }
-                    ResolvedFetchSource::Url(_)
-                    | ResolvedFetchSource::Github { .. }
-                    | ResolvedFetchSource::Git { .. } => {
-                        let locked = sync
-                            .lock
-                            .fetches
-                            .get(&rp.name)
-                            .and_then(|m| m.get(&rp.platform))
-                            .with_context(|| {
-                                format!(
-                                    "missing lock entry for part `{}` ({})",
-                                    rp.name, rp.platform
-                                )
-                            })?;
-                        let submodules = matches!(
-                            from,
-                            ResolvedFetchSource::Git {
-                                submodules: true,
-                                ..
+                    ResolvedPartKind::Fetch {
+                        from,
+                        files,
+                        unpack,
+                        strip,
+                        sha256,
+                        token,
+                        ..
+                    } => match from {
+                        ResolvedFetchSource::Image(img_ref) => {
+                            let mut c =
+                                Client::new(creds.clone(), build_platform_to_registry(rp.platform));
+                            let pinned = resolve_locked_image_ref(img_ref, &sync.lock)?;
+                            let resolved = c.resolve(&pinned)?;
+                            let td = temp_sibling(local.root(), "fetch-img");
+                            fs::create_dir_all(&td)?;
+                            let mut blobs = Vec::new();
+                            for (idx, layer) in resolved.manifest.layers.iter().enumerate() {
+                                let bp = td.join(format!("l{idx}"));
+                                c.blob_to_file(&pinned, layer, &bp)?;
+                                blobs.push(bp);
                             }
-                        );
-                        build_fetch_tree_from_locked(
-                            locked,
-                            FetchOptions {
-                                recipe_sha256: sha256.as_deref(),
-                                token: token.as_deref(),
-                                unpack: *unpack,
-                                strip: *strip,
-                                submodules,
-                                retry: RetryPolicy::default(),
-                            },
-                            files,
+                            let src = extract_image_layers(&blobs);
+                            let _ = fs::remove_dir_all(&td);
+                            super::files::build_files_tree(&src?, files)?
+                        }
+                        ResolvedFetchSource::Url(_)
+                        | ResolvedFetchSource::Github { .. }
+                        | ResolvedFetchSource::Git { .. } => {
+                            let locked = sync
+                                .lock
+                                .fetches
+                                .get(&rp.name)
+                                .and_then(|m| m.get(&rp.platform))
+                                .with_context(|| {
+                                    format!(
+                                        "missing lock entry for part `{}` ({})",
+                                        rp.name, rp.platform
+                                    )
+                                })?;
+                            let submodules = matches!(
+                                from,
+                                ResolvedFetchSource::Git {
+                                    submodules: true,
+                                    ..
+                                }
+                            );
+                            build_fetch_tree_from_locked(
+                                locked,
+                                FetchOptions {
+                                    recipe_sha256: sha256.as_deref(),
+                                    token: token.as_deref(),
+                                    unpack: *unpack,
+                                    strip: *strip,
+                                    submodules,
+                                    retry: RetryPolicy::default(),
+                                },
+                                files,
+                            )?
+                        }
+                    },
+                    ResolvedPartKind::System {
+                        run: None,
+                        files: Some(files),
+                        ..
+                    } => build_root_files_part(&rp.root, files)?,
+                    ResolvedPartKind::Run { step, run, .. } => {
+                        let step_runner = active_runner.context("step runner missing")?;
+                        let rec_snap = shared_records.lock().unwrap().clone();
+                        let cache_keys: Vec<CacheKey> = step
+                            .cache
+                            .iter()
+                            .map(|(_, cname)| CacheKey {
+                                name: cname.clone(),
+                                platform: rp.platform,
+                                store: store_key.clone(),
+                            })
+                            .collect();
+                        let _cache_leases = cache_pool.acquire_all(&cache_keys)?;
+                        let step_secrets =
+                            resolve_step_secrets(&rp.name, &step.secrets, &req.secrets)?;
+                        run_part_step(
+                            rp,
+                            step,
+                            StepKind::Run,
+                            run,
+                            None,
+                            step_secrets,
+                            &needed_parts,
+                            &rec_snap,
+                            &sync.lock,
+                            &local,
+                            store_repo.as_ref(),
+                            &creds,
+                            host_plat,
+                            step_runner,
                         )?
                     }
-                },
-                ResolvedPartKind::System {
-                    run: None,
-                    files: Some(files),
-                    ..
-                } => build_root_files_part(&rp.root, files)?,
-                ResolvedPartKind::Run { step, run, .. } => {
-                    let step_runner = active_runner.context("step runner missing")?;
-                    let rec_snap = shared_records.lock().unwrap().clone();
-                    let cache_keys: Vec<CacheKey> = step
-                        .cache
-                        .iter()
-                        .map(|(_, cname)| CacheKey {
-                            name: cname.clone(),
-                            platform: rp.platform,
-                            store: store_key.clone(),
-                        })
-                        .collect();
-                    let _cache_leases = cache_pool.acquire_all(&cache_keys)?;
-                    let step_secrets = resolve_step_secrets(&rp.name, &step.secrets, &req.secrets)?;
-                    run_part_step(
-                        rp,
-                        step,
-                        StepKind::Run,
-                        run,
-                        None,
-                        step_secrets,
-                        &needed_parts,
-                        &rec_snap,
-                        &sync.lock,
-                        &local,
-                        store_repo.as_ref(),
-                        &creds,
-                        host_plat,
-                        step_runner,
-                    )?
-                }
-                ResolvedPartKind::System { step, run, files } => {
-                    let step_runner = active_runner.context("step runner missing")?;
-                    let sys_files = files
-                        .as_deref()
-                        .map(|f| build_root_files_part(&rp.root, f))
-                        .transpose()?;
-                    let cmd = run
-                        .as_ref()
-                        .cloned()
-                        .unwrap_or_else(|| ResolvedCommand::Script("true".into()));
-                    let rec_snap = shared_records.lock().unwrap().clone();
-                    let cache_keys: Vec<CacheKey> = step
-                        .cache
-                        .iter()
-                        .map(|(_, cname)| CacheKey {
-                            name: cname.clone(),
-                            platform: rp.platform,
-                            store: store_key.clone(),
-                        })
-                        .collect();
-                    let _cache_leases = cache_pool.acquire_all(&cache_keys)?;
-                    let step_secrets = resolve_step_secrets(&rp.name, &step.secrets, &req.secrets)?;
-                    run_part_step(
-                        rp,
-                        step,
-                        StepKind::System,
-                        &cmd,
-                        sys_files,
-                        step_secrets,
-                        &needed_parts,
-                        &rec_snap,
-                        &sync.lock,
-                        &local,
-                        store_repo.as_ref(),
-                        &creds,
-                        host_plat,
-                        step_runner,
-                    )?
-                }
-            };
-            let mut layer_bytes = Vec::new();
-            let written = write_layer_compressed(&tree, compression, &mut layer_bytes)?;
-            let record = PartRecord::from_written(
-                &rp.name,
-                rp.platform,
-                pp.key.clone(),
-                pp.inputs.clone(),
-                written,
-                compression,
-            );
-            local.put_record(&record, &layer_bytes)?;
-            shared_records.lock().unwrap().insert(
-                (rp.name.clone(), rp.platform),
-                (record.clone(), ReuseSource::Local),
-            );
-            Ok(record)
+                    ResolvedPartKind::System { step, run, files } => {
+                        let step_runner = active_runner.context("step runner missing")?;
+                        let sys_files = files
+                            .as_deref()
+                            .map(|f| build_root_files_part(&rp.root, f))
+                            .transpose()?;
+                        let cmd = run
+                            .as_ref()
+                            .cloned()
+                            .unwrap_or_else(|| ResolvedCommand::Script("true".into()));
+                        let rec_snap = shared_records.lock().unwrap().clone();
+                        let cache_keys: Vec<CacheKey> = step
+                            .cache
+                            .iter()
+                            .map(|(_, cname)| CacheKey {
+                                name: cname.clone(),
+                                platform: rp.platform,
+                                store: store_key.clone(),
+                            })
+                            .collect();
+                        let _cache_leases = cache_pool.acquire_all(&cache_keys)?;
+                        let step_secrets =
+                            resolve_step_secrets(&rp.name, &step.secrets, &req.secrets)?;
+                        run_part_step(
+                            rp,
+                            step,
+                            StepKind::System,
+                            &cmd,
+                            sys_files,
+                            step_secrets,
+                            &needed_parts,
+                            &rec_snap,
+                            &sync.lock,
+                            &local,
+                            store_repo.as_ref(),
+                            &creds,
+                            host_plat,
+                            step_runner,
+                        )?
+                    }
+                };
+                let mut layer_bytes = Vec::new();
+                let written = write_layer_compressed(&tree, compression, &mut layer_bytes)?;
+                let record = PartRecord::from_written(
+                    &rp.name,
+                    rp.platform,
+                    pp.key.clone(),
+                    pp.inputs.clone(),
+                    written,
+                    compression,
+                );
+                local.put_record(&record, &layer_bytes)?;
+                shared_records.lock().unwrap().insert(
+                    (rp.name.clone(), rp.platform),
+                    (record.clone(), ReuseSource::Local),
+                );
+                Ok(record)
+            })();
+            let duration_ms = step_started.elapsed().as_millis() as u64;
+            let ok = built.is_ok();
+            if let Some(cb) = on_event {
+                let line = match &built {
+                    Ok(rec) => format!("built {} ({})", id, rec.layer_digest),
+                    Err(err) => format!("failed {id}: {err:#}"),
+                };
+                cb(BuildProgressEvent::StepLog {
+                    step: id.to_owned(),
+                    line,
+                });
+                cb(BuildProgressEvent::StepFinished {
+                    step: id.to_owned(),
+                    cached: false,
+                    duration_ms,
+                    ok,
+                });
+            }
+            recorded_steps.lock().unwrap().push(BuildStepTiming {
+                name: id.to_owned(),
+                cached: false,
+                duration_ms,
+                ok,
+            });
+            built
         })?;
 
         for (id, rec) in outcome.completed {
@@ -2426,6 +2525,7 @@ pub fn run_build_with_runner(
 
     let mut pushed = Vec::new();
     let mut loaded = Vec::new();
+    let mut image_digests = IndexMap::new();
 
     for prep in prepared_images {
         let img_name = prep.name;
@@ -2438,6 +2538,13 @@ pub fn run_build_with_runner(
         } else {
             None
         };
+        if let Some(digest) = index.as_ref().map(|idx| idx.digest.clone()).or_else(|| {
+            assembled_platforms
+                .first()
+                .map(|p| p.manifest_digest.clone())
+        }) {
+            image_digests.insert(img_name.clone(), digest);
+        }
 
         if let Some(oci_path) = &req.oci_out {
             let ref_name = req
@@ -2504,6 +2611,9 @@ pub fn run_build_with_runner(
         lock_changes: sync.changes,
         pushed,
         loaded,
+        steps: recorded_steps.into_inner().unwrap_or_default(),
+        image_digests,
+        lock_styx: Some(sync.lock.render()),
     })
 }
 

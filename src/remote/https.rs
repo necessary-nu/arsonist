@@ -57,6 +57,7 @@ pub(crate) trait RemoteHandler: Send + Sync + 'static {
 pub(crate) struct BackendRemoteHandler<B> {
     pub(crate) config: Arc<crate::config::Config>,
     pub(crate) backend: Arc<B>,
+    pub(crate) builds: Arc<crate::remote::builds::BuildRegistry>,
 }
 
 impl<B: SandboxBackend> RemoteHandler for BackendRemoteHandler<B> {
@@ -65,8 +66,8 @@ impl<B: SandboxBackend> RemoteHandler for BackendRemoteHandler<B> {
         _principal: &RemotePrincipal,
         request: &RemoteRequest,
         mut writer: &mut dyn Write,
-        _admission: &Admission,
-        _admitted: &mut Permit,
+        admission: &Admission,
+        admitted: &mut Permit,
     ) -> Result<()> {
         match (request.method.as_str(), request.path.as_str()) {
             ("GET", "/v1/health") => {
@@ -83,6 +84,42 @@ impl<B: SandboxBackend> RemoteHandler for BackendRemoteHandler<B> {
             ("GET", "/v1/mesh") => {
                 let snapshot = crate::remote::mesh::build_mesh_snapshot(&self.config);
                 write_json(&mut writer, 200, "OK", &snapshot)
+            }
+            // [spec:ars:req:remote.builds]
+            ("POST", "/v1/builds") => {
+                let parsed: arsonist_client::remote::BuildRequest =
+                    match serde_json::from_slice(&request.body) {
+                        Ok(req) => req,
+                        Err(err) => {
+                            return write_error(
+                                &mut writer,
+                                400,
+                                "Bad Request",
+                                &format!("invalid build request: {err}"),
+                            );
+                        }
+                    };
+                match self.builds.start(self.config.clone(), parsed) {
+                    Ok(summary) => write_json(&mut writer, 202, "Accepted", &summary),
+                    Err(err) => write_error(&mut writer, 400, "Bad Request", &format!("{err:#}")),
+                }
+            }
+            // [spec:ars:req:remote.builds]
+            ("GET", "/v1/builds") => {
+                let builds = self.builds.list();
+                write_json(&mut writer, 200, "OK", &builds)
+            }
+            // [spec:ars:req:remote.builds]
+            ("GET", path) if path.starts_with("/v1/builds/") => {
+                let rest = &path["/v1/builds/".len()..];
+                if let Some(id) = rest.strip_suffix("/events") {
+                    self.builds.stream_events(id, writer, admission, admitted)
+                } else {
+                    match self.builds.get(rest) {
+                        Some(detail) => write_json(&mut writer, 200, "OK", &detail),
+                        None => write_error(&mut writer, 404, "Not Found", "unknown build"),
+                    }
+                }
             }
             _ => write_error(&mut writer, 404, "Not Found", "unknown endpoint"),
         }

@@ -262,6 +262,7 @@ memory = "512M"
             let handler = BackendRemoteHandler {
                 config: Arc::new(config),
                 backend: Arc::new(StubBackend(health)),
+                builds: Arc::new(crate::remote::BuildRegistry::new()),
             };
             let admission = Admission::new(Limits {
                 requests: 2,

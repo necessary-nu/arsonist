@@ -211,14 +211,17 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
         shutdown_sig.store(true, Ordering::Release);
     });
 
+    let remote_handler = Arc::new(crate::remote::BackendRemoteHandler {
+        config: config_for_remote.clone(),
+        backend: manager.clone(),
+        builds: Arc::new(crate::remote::BuildRegistry::new()),
+    });
+
     // [spec:ars:req:remote.transport.https]
     let remote_thread = match remote_cfg {
         Some(ref remote) if remote.https.is_some() => {
             let https = remote.https.as_ref().expect("checked is_some");
-            let handler = Arc::new(crate::remote::BackendRemoteHandler {
-                config: config_for_remote.clone(),
-                backend: manager.clone(),
-            });
+            let handler = remote_handler.clone();
             let shutdown_remote = shutdown.clone();
             if https.bind.is_some() {
                 let bound = crate::remote::BoundHttpsListener::bind(remote, limits)?;
@@ -264,10 +267,7 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
         (Some(remote), Some(mesh)) if remote.iroh.as_ref().is_some_and(|i| i.enabled) => {
             let remote_owned = remote.clone();
             let mesh_owned = mesh.clone();
-            let handler = Arc::new(crate::remote::BackendRemoteHandler {
-                config: config_for_remote.clone(),
-                backend: manager.clone(),
-            });
+            let handler = remote_handler.clone();
             let shutdown_iroh = shutdown.clone();
             Some(
                 thread::Builder::new()

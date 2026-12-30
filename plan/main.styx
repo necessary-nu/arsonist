@@ -7257,6 +7257,14 @@ children (
                     main ([spec:ars:req:remote.builds])
                 }
                 deps (remote.https)
+                log (
+                    {
+                        at 2026-12-30T23:48:44.788333384Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {
