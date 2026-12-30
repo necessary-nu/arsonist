@@ -1802,6 +1802,13 @@ impl_evidence (
     ), rule_versions_seen (
         {id ars:req:remote.transport.iroh, version 0}
     )}
+    {id remote.mesh, covered_rules (
+        ars:req:remote.mesh
+    ), covered_claims (
+        {impl_name main, rule ars:req:remote.mesh}
+    ), rule_versions_seen (
+        {id ars:req:remote.mesh, version 0}
+    )}
     {id runner.oci-guest, covered_rules (
         ars:req:runtime.guest.oci-config
     ), covered_claims (

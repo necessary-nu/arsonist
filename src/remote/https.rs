@@ -79,6 +79,11 @@ impl<B: SandboxBackend> RemoteHandler for BackendRemoteHandler<B> {
                 let summary = crate::remote::host::build_host_summary(&self.config, &health);
                 write_json(&mut writer, 200, "OK", &summary)
             }
+            // [spec:ars:req:remote.mesh]
+            ("GET", "/v1/mesh") => {
+                let snapshot = crate::remote::mesh::build_mesh_snapshot(&self.config);
+                write_json(&mut writer, 200, "OK", &snapshot)
+            }
             _ => write_error(&mut writer, 404, "Not Found", "unknown endpoint"),
         }
     }
