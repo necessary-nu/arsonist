@@ -197,6 +197,7 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
         .as_ref()
         .map(crate::config::SocketGroup::resolve)
         .transpose()?;
+    let remote_cfg = config.remote.clone();
     let manager = Arc::new(SandboxManager::new(config)?);
 
     let signals = Signals::listen(false)?;
@@ -207,19 +208,71 @@ pub fn serve(config_path: &Path, socket_override: Option<&Path>) -> Result<()> {
         shutdown_sig.store(true, Ordering::Release);
     });
 
+    // [spec:ars:req:remote.transport.https]
+    let remote_thread = match remote_cfg {
+        Some(ref remote) if remote.https.is_some() => {
+            let https = remote.https.as_ref().expect("checked is_some");
+            let handler = Arc::new(crate::remote::BackendRemoteHandler {
+                backend: manager.clone(),
+            });
+            let shutdown_remote = shutdown.clone();
+            if https.bind.is_some() {
+                let bound = crate::remote::BoundHttpsListener::bind(remote, limits)?;
+                Some(
+                    thread::Builder::new()
+                        .name("arsonist-remote-https-accept".into())
+                        .spawn(move || {
+                            if let Err(err) = bound.serve_until(handler, shutdown_remote) {
+                                crate::warn!("remote HTTPS listener exited with error: {err:#}");
+                            }
+                        })?,
+                )
+            } else {
+                #[cfg(unix)]
+                {
+                    let remote_owned = remote.clone();
+                    Some(
+                        thread::Builder::new()
+                            .name("arsonist-remote-unix-accept".into())
+                            .spawn(move || {
+                                if let Err(err) = crate::remote::https::serve_remote_unix_until(
+                                    &remote_owned,
+                                    limits,
+                                    handler,
+                                    shutdown_remote,
+                                ) {
+                                    crate::warn!("remote Unix listener exited with error: {err:#}");
+                                }
+                            })?,
+                    )
+                }
+                #[cfg(not(unix))]
+                {
+                    bail!("remote.https.unix_socket is supported on Unix only");
+                }
+            }
+        }
+        _ => None,
+    };
+
     #[cfg(unix)]
-    {
-        crate::sandbox::daemon::serve_grouped(
-            &socket,
-            group.as_ref(),
-            manager,
-            access,
-            limits,
-            shutdown,
-        )
-    }
+    let serve_result = crate::sandbox::daemon::serve_grouped(
+        &socket,
+        group.as_ref(),
+        manager,
+        access,
+        limits,
+        shutdown.clone(),
+    );
     #[cfg(not(unix))]
-    crate::sandbox::daemon::serve_until(&socket, manager, access, limits, shutdown)
+    let serve_result =
+        crate::sandbox::daemon::serve_until(&socket, manager, access, limits, shutdown.clone());
+
+    shutdown.store(true, Ordering::Release);
+    if let Some(handle) = remote_thread {
+        let _ = handle.join();
+    }
+    serve_result
 }
 
 /// Coordinates `SIGINT`/`SIGTERM` cancellation with asynchronous run-ID

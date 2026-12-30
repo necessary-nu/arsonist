@@ -91,6 +91,10 @@ impl<R: ReadTimeout> Deadline<R> {
         self.until = None;
         self.inner.set_read_timeout(None)
     }
+
+    pub fn get_mut(&mut self) -> &mut R {
+        &mut self.inner
+    }
 }
 
 impl<R: Read + ReadTimeout> Read for Deadline<R> {

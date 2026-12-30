@@ -226,12 +226,12 @@ pub fn serve_grouped<B: SandboxBackend>(
     Ok(())
 }
 
-mod admission;
+pub(crate) mod admission;
 mod detach;
 #[cfg(all(test, unix))]
 mod detach_tests;
 mod events;
-mod routes;
+pub(crate) mod routes;
 #[cfg(all(test, unix))]
 mod secrets_tests;
 #[cfg(unix)]
