@@ -4,8 +4,8 @@
 pub mod firewall;
 pub mod host;
 pub mod pbs;
-pub mod zfs;
 
+pub use arsonist_vm::zfs;
 pub use firewall::{ARSONIST_NFT_TABLES, detect_proxmox_firewall, teardown_commands};
 pub use host::{
     ProxmoxHostReport, detect_proxmox_host, detect_proxmox_host_from, format_doctor_report,

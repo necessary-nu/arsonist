@@ -230,7 +230,7 @@ elements (
         name "Stack units: service VMs and jobs"
         kind @subsystem
         lifecycle @provisional
-        exposes (src/stack.rs src/stack/)
+        exposes (crates/arsonist-stack/ src/stack.rs src/stack/)
         owns (
             [spec:ars:req:stack.host]
             [spec:ars:req:stack.address]
@@ -276,7 +276,7 @@ elements (
         name "Garage setup and stacks"
         kind @service
         lifecycle @provisional
-        exposes (crates/garage-setup/ .github/workflows/garage-setup.yml stacks/garage/ src/stack/shipped_garage.rs)
+        exposes (crates/garage-setup/ .github/workflows/garage-setup.yml stacks/garage/ crates/arsonist-stack/src/shipped_garage.rs)
         owns (
             [spec:ars:def:garage.setup]
             [spec:ars:req:garage.setup.cluster]
@@ -322,7 +322,7 @@ elements (
         name "Proxmox VE host coexistence and PBS volume backup"
         kind @module
         lifecycle @provisional
-        exposes (src/proxmox/)
+        exposes (src/proxmox/ crates/arsonist-vm/src/zfs.rs)
         owns (
             [spec:ars:req:proxmox.firewall.coexistence]
             [spec:ars:req:proxmox.kvm.coexistence]

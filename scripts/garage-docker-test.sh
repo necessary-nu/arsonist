@@ -14,8 +14,8 @@
 #
 # Everything runs on a Docker network of its own, garage-setup-test-<pid>,
 # and in containers named after it, all removed at the end unless --keep.
-# Nothing here runs arsonist or its stack files; src/stack/shipped_garage.rs
-# reads those.
+# Nothing here runs arsonist or its stack files;
+# crates/arsonist-stack/src/shipped_garage.rs reads those.
 set -euo pipefail
 
 GARAGE="dxflrs/garage:v2.6.0@sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013"

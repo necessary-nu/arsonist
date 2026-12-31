@@ -18,3 +18,4 @@ pub mod run_network;
 pub mod ssh_agent;
 pub mod tools;
 pub mod volumes;
+pub mod zfs;

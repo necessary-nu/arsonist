@@ -1,6 +1,6 @@
 [package]
 name = "arsonist-base"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 build = "src/build_script.rs"
 description = "What every arsonist crate on the host shares: logging, running external tools, signals, private files, and names, ports, networks and times"

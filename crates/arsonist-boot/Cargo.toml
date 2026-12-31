@@ -1,6 +1,6 @@
 [package]
 name = "arsonist-boot"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 description = "The boot protocol arsonist and its Linux guest init share"
 license = "EUPL-1.2"

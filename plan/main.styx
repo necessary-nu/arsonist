@@ -7659,6 +7659,22 @@ children (
                 id crates.stack
                 title "Move stacks into arsonist-stack, leaving the command and its choice of backend to the host"
                 deps (crates.images)
+                sealed true
+                log (
+                    {
+                        at 2026-12-31T12:59:12.139351Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-31T12:59:12.699357Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
         log (

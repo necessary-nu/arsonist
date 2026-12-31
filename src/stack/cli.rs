@@ -608,6 +608,70 @@ mod tests {
     }
 
     #[test]
+    fn volume_commands_parse_their_arguments() {
+        let volume = |args: &[&str]| {
+            let args: Vec<&str> = std::iter::once("volume")
+                .chain(args.iter().copied())
+                .collect();
+            match parse(&args) {
+                StackCommand::Volume(command) => format!("{command:?}"),
+                other => panic!("{other:?}"),
+            }
+        };
+        for (args, parsed) in [
+            (
+                &["export", "cicada", "fdb-data", "-o", "/srv/fdb.img"][..],
+                r#"Export { stack: "cicada", volume: "fdb-data", output: Some("/srv/fdb.img") }"#,
+            ),
+            (
+                &["import", "cicada", "fdb-data"],
+                r#"Import { stack: "cicada", volume: "fdb-data", input: None }"#,
+            ),
+            (
+                &["rm", "cicada", "fdb-data"],
+                r#"Rm { stack: "cicada", volume: "fdb-data" }"#,
+            ),
+            (
+                &["backup", "cicada", "fdb-data", "--namespace", "prod"],
+                r#"Backup { stack: "cicada", volume: "fdb-data", repository: None, namespace: Some("prod"), backup_id: None }"#,
+            ),
+            (
+                &[
+                    "restore",
+                    "cicada",
+                    "fdb-data",
+                    "host/cicada/2026",
+                    "--repository",
+                    "pbs:tank",
+                ],
+                r#"Restore { stack: "cicada", volume: "fdb-data", snapshot: "host/cicada/2026", repository: Some("pbs:tank"), namespace: None }"#,
+            ),
+        ] {
+            assert_eq!(volume(args), parsed);
+        }
+        let without_snapshot = ["stack", "volume", "restore", "cicada", "fdb-data"];
+        assert!(Cli::try_parse_from(without_snapshot).is_err());
+    }
+
+    #[test]
+    fn publish_commands_parse_their_arguments() {
+        let StackCommand::Publish(StackPublishCommand::Wire { pid, host_net }) =
+            parse(&["publish", "wire", "71", "--host-net", "/run/netns/h1"])
+        else {
+            panic!("publish wire");
+        };
+        assert_eq!((pid, host_net.as_path()), (71, Path::new("/run/netns/h1")));
+        assert!(matches!(
+            parse(&["publish", "reload", "71"]),
+            StackCommand::Publish(StackPublishCommand::Reload { pid: 71 })
+        ));
+        assert!(matches!(
+            parse(&["publish", "run"]),
+            StackCommand::Publish(StackPublishCommand::Run { routes: None })
+        ));
+    }
+
+    #[test]
     fn volume_sizes_read_in_mib_or_gib() {
         assert_eq!(size(512 << 20), "512 MiB");
         assert_eq!(size(3 << 29), "1.5 GiB");

@@ -1,6 +1,6 @@
 [package]
 name = "arsonist-images"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 description = "Turning OCI images and guest kernels into what a host boots, and keeping the versions of each"
 license = "EUPL-1.2"
@@ -25,7 +25,6 @@ tar = "0.4.46"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
-nix = { version = "0.32.0", features = ["fs", "user"] }
 
 [lints.rust]
 dead_code = "deny"

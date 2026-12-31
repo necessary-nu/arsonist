@@ -640,6 +640,8 @@ pub fn login(auth_file: &Path, registry: &str, username: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::ensure;
+
     use super::*;
 
     #[test]
@@ -711,5 +713,122 @@ memory = "8G"
         assert!(err.contains("vhost-vsock"), "{err}");
         assert!(err.contains("swtpm"), "{err}");
         assert!(err.contains("mkfs.ntfs"), "{err}");
+    }
+
+    // [spec:ars:req:windows-kvm.host.platform/test]
+    #[test]
+    fn configured_firmware_is_used_or_named_missing() -> Result<()> {
+        struct Found {
+            both: Result<(std::path::PathBuf, std::path::PathBuf)>,
+            without_vars: String,
+            without_code: String,
+            ready: (bool, bool),
+            unready: (bool, bool),
+            dir: arsonist_base::testing::TempDir,
+        }
+        fn produce() -> Found {
+            let dir = arsonist_base::testing::temp_dir("ovmf");
+            let (code, vars) = (dir.join("code.fd"), dir.join("vars.fd"));
+            std::fs::write(&code, b"code").unwrap();
+            std::fs::write(&vars, b"vars").unwrap();
+            let absent = dir.join("absent.fd");
+            let error = |code: &Path, vars: &Path| match resolve_ovmf_pair(Some(code), Some(vars)) {
+                Ok(pair) => format!("found {pair:?}"),
+                Err(e) => e.to_string(),
+            };
+            let prereqs = |vars: &Path| {
+                let mut config = Config::parse("[sandbox]\n", Path::new("config.toml"), 8).unwrap();
+                config.windows_kvm.ovmf_code = Some(code.clone());
+                config.windows_kvm.ovmf_vars = Some(vars.to_path_buf());
+                let found = windows_kvm_prereqs(&config);
+                (found.ovmf_code, found.ovmf_vars)
+            };
+            Found {
+                both: resolve_ovmf_pair(Some(&code), Some(&vars)),
+                without_vars: error(&code, &absent),
+                without_code: error(&absent, &vars),
+                ready: prereqs(&vars),
+                unready: prereqs(&absent),
+                dir,
+            }
+        }
+        fn check(
+            Found {
+                both,
+                without_vars,
+                without_code,
+                ready,
+                unready,
+                dir,
+            }: Found,
+        ) -> Result<()> {
+            ensure!(both? == (dir.join("code.fd"), dir.join("vars.fd")));
+            let absent = dir.join("absent.fd").display().to_string();
+            ensure!(
+                without_vars == format!("windows_kvm.ovmf_vars not found at {absent}"),
+                "{without_vars}"
+            );
+            ensure!(
+                without_code == format!("windows_kvm.ovmf_code not found at {absent}"),
+                "{without_code}"
+            );
+            ensure!(ready == (true, true) && unready == (false, false));
+            Ok(())
+        }
+        check(produce())
+    }
+
+    // [spec:ars:req:sandbox.daemon.readiness/test]
+    #[test]
+    fn status_says_why_the_daemon_is_unusable() -> Result<()> {
+        struct Described {
+            ready: String,
+            unready: String,
+            unsupported: String,
+            stopped: String,
+        }
+        fn produce() -> Described {
+            let health = |ready: bool| -> arsonist_client::HealthStatus {
+                serde_json::from_value(serde_json::json!({
+                    "ok": true, "version": "0.0.9", "api_version": 1, "active_runs": 3, "ready": ready,
+                    "problems": [
+                        { "check": "kernel", "message": "none is installed" },
+                        { "check": "capacity", "message": "every slot is taken" },
+                    ],
+                }))
+                .unwrap()
+            };
+            let old = arsonist_client::UnsupportedDaemon {
+                health: health(true),
+            };
+            Described {
+                ready: describe_daemon(Ok(health(true))),
+                unready: describe_daemon(Ok(health(false))),
+                unsupported: describe_daemon(Err(old.into())),
+                stopped: describe_daemon(Err(anyhow::anyhow!("no such socket"))),
+            }
+        }
+        fn check(
+            Described {
+                ready,
+                unready,
+                unsupported,
+                stopped,
+            }: Described,
+        ) -> Result<()> {
+            ensure!(ready == "running (3 active), ready", "{ready}");
+            let why = "kernel: none is installed; capacity: every slot is taken";
+            ensure!(
+                unready == format!("running (3 active), not ready: {why}"),
+                "{unready}"
+            );
+            ensure!(
+                unsupported.starts_with("running arsonist 0.0.9 with API 1,"),
+                "{unsupported}"
+            );
+            ensure!(stopped == "stopped", "{stopped}");
+            Ok(())
+        }
+        check(produce())
     }
 }

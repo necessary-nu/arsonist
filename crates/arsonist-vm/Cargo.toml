@@ -1,6 +1,6 @@
 [package]
 name = "arsonist-vm"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 build = "src/build_script.rs"
 description = "What booting any guest takes of an arsonist host: machine configurations, jails, the initramfs, disks, volumes and host networking"

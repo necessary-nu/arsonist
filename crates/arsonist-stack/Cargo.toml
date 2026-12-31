@@ -1,0 +1,43 @@
+[package]
+name = "arsonist-stack"
+version.workspace = true
+edition = "2024"
+description = "Stacks: the long-lived service VMs and jobs an application ships in one file, and the networks that join them"
+license = "EUPL-1.2"
+publish = false
+
+[features]
+# The stacks and hosts tests describe, for those of other crates.
+testing = ["arsonist-base/testing"]
+
+[dependencies]
+anyhow = "1.0.104"
+arsonist-base = { path = "../arsonist-base" }
+arsonist-boot = { path = "../arsonist-boot" }
+arsonist-client = { path = "../arsonist-client" }
+arsonist-config = { path = "../arsonist-config" }
+arsonist-images = { path = "../arsonist-images" }
+arsonist-mesh = { path = "../arsonist-mesh" }
+arsonist-oci = { path = "../arsonist-oci" }
+arsonist-vm = { path = "../arsonist-vm" }
+indexmap = { version = "2.14.2", features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+toml = "1.2.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+nix = { version = "0.32.0", features = ["fs", "poll", "process", "signal", "socket", "uio", "user"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "net", "signal"] }
+
+[dev-dependencies]
+arsonist-base = { path = "../arsonist-base", features = ["testing"] }
+arsonist-vm = { path = "../arsonist-vm", features = ["testing"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+
+[lints.rust]
+dead_code = "deny"
+unused_variables = "deny"

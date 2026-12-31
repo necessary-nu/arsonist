@@ -1,6 +1,6 @@
 [package]
 name = "arsonist-client"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 description = "The wire types of arsonist's sandbox daemon, and a client for its Unix socket and Windows named pipe"
 license = "EUPL-1.2"

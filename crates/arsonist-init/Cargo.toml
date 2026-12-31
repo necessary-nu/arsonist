@@ -1,6 +1,6 @@
 [package]
 name = "arsonist-init"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 description = "The init of arsonist's Linux guests, booted as PID 1 from each boot's initramfs"
 license = "EUPL-1.2"

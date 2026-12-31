@@ -1,6 +1,6 @@
 [package]
 name = "arsonist"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 build = "src/build_script.rs"
 description = "Single-use microVMs from OCI images on Linux (Firecracker), macOS (Crabapple), and Windows (Arrowslit)"
@@ -24,6 +24,7 @@ arsonist-config = { path = "crates/arsonist-config" }
 arsonist-images = { path = "crates/arsonist-images" }
 arsonist-mesh = { path = "crates/arsonist-mesh" }
 arsonist-oci = { path = "crates/arsonist-oci" }
+arsonist-stack = { path = "crates/arsonist-stack" }
 arsonist-vm = { path = "crates/arsonist-vm" }
 bao-ssh-agent = { path = "crates/bao-ssh-agent" }
 base64 = "0.23.1"
@@ -41,6 +42,7 @@ toml = "1.2.1"
 [dev-dependencies]
 arsonist-base = { path = "crates/arsonist-base", features = ["testing"] }
 arsonist-mesh = { path = "crates/arsonist-mesh", features = ["testing"] }
+arsonist-stack = { path = "crates/arsonist-stack", features = ["testing"] }
 arsonist-vm = { path = "crates/arsonist-vm", features = ["testing"] }
 styx-embed = { git = "https://github.com/necessary-nu/styx", rev = "cd8a20d765ed2e81c9e6785d16d5d5bf1c22e881" }
 
@@ -82,8 +84,13 @@ strip = true
 dead_code = "deny"
 unused_variables = "deny"
 
+# One version for every arsonist crate: guests, the daemon and registries are
+# told arsonist's, and each crate that tells them reads its own.
+[workspace.package]
+version = "0.1.0"
+
 [workspace]
-members = ["crates/arrowslit", "crates/arsonist-base", "crates/arsonist-boot", "crates/arsonist-build", "crates/arsonist-client", "crates/arsonist-config", "crates/arsonist-images", "crates/arsonist-init", "crates/arsonist-mesh", "crates/arsonist-oci", "crates/arsonist-vm", "crates/bao-ssh-agent", "crates/crabapple"]
+members = ["crates/arrowslit", "crates/arsonist-base", "crates/arsonist-boot", "crates/arsonist-build", "crates/arsonist-client", "crates/arsonist-config", "crates/arsonist-images", "crates/arsonist-init", "crates/arsonist-mesh", "crates/arsonist-oci", "crates/arsonist-stack", "crates/arsonist-vm", "crates/bao-ssh-agent", "crates/crabapple"]
 # garage-setup is a workspace of its own (crates/garage-setup/Cargo.toml).
 exclude = ["crates/garage-setup"]
 

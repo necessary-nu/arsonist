@@ -16,6 +16,7 @@ platforms (
             crates/arsonist-init/src/**/*.rs crates/arsonist-init/tests/**/*.rs
             crates/arsonist-mesh/Cargo.toml crates/arsonist-mesh/src/**/*.rs
             crates/arsonist-oci/Cargo.toml crates/arsonist-oci/src/**/*.rs
+            crates/arsonist-stack/Cargo.toml crates/arsonist-stack/src/**/*.rs
             crates/arsonist-vm/Cargo.toml crates/arsonist-vm/src/**/*.rs
             crates/bao-ssh-agent/Cargo.toml
             crates/crabapple/Cargo.toml crates/crabapple/src/**/*.rs

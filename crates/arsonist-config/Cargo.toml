@@ -1,6 +1,6 @@
 [package]
 name = "arsonist-config"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 description = "The configuration of an arsonist host: its backend, slots, sandboxes, stacks, networks and who may reach them"
 license = "EUPL-1.2"

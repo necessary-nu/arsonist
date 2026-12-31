@@ -1,6 +1,6 @@
 [package]
 name = "arsonist-mesh"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 description = "The data plane of arsonist's host mesh: stack networks carried between hosts over iroh and WireGuard"
 license = "EUPL-1.2"
