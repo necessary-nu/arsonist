@@ -4298,6 +4298,14 @@ children (
                 implements {
                     main ([spec:ars:syn:stack.tailscale] [spec:ars:req:stack.tailscale.serve] [spec:ars:req:stack.tailscale.isolation])
                 }
+                log (
+                    {
+                        at 2026-12-31T00:16:06.82529411Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
         )
     }

@@ -257,12 +257,22 @@ pub fn get_stack_detail(config: &Config, name: &str) -> Result<Option<StackDetai
     }
 
     let (env_refs, resolved_definition) = redact_stack_secrets(&stack)?;
+    let tailscale_routes = crate::stack::tailscale::routes_for_stack(config, &stack)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| arsonist_client::remote::TailscaleRouteInfo {
+            unit: r.unit,
+            local_port: r.local_port,
+            route: r.route,
+            funnel: r.funnel,
+        })
+        .collect();
     Ok(Some(StackDetail {
         name: stack.name,
         active_release,
         units,
         env_refs,
-        tailscale_routes: Vec::new(),
+        tailscale_routes,
         resolved_definition,
     }))
 }

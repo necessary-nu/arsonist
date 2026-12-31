@@ -45,6 +45,7 @@ mod shipped_garage;
 pub mod splice;
 #[cfg(target_os = "linux")]
 pub mod supervisor;
+pub mod tailscale;
 pub mod tls_routes;
 #[cfg(target_os = "linux")]
 pub mod units;

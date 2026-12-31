@@ -448,6 +448,7 @@ fn register(config: &Config, stack: &Stack) -> Result<Option<Stack>> {
     let registered = registration::load_all(&lock)?;
     network::check_published(stack, &registered)?;
     check_member_names(stack, &registered)?;
+    super::tailscale::check_tailscale_grants(config, stack, &registered)?;
     let previous = registered.into_iter().find(|s| s.name == stack.name);
     let before = Assignments::load(&lock)?;
     let mut assignments = before.clone();
@@ -467,6 +468,11 @@ fn register(config: &Config, stack: &Stack) -> Result<Option<Stack>> {
     assignments.save(&lock)?;
     if let Err(e) = network::apply(&lock, config) {
         restore(&lock, &stack.name, previous.as_ref(), &before)?;
+        return Err(e);
+    }
+    if let Err(e) = super::tailscale::reconcile_host(&lock, config) {
+        restore(&lock, &stack.name, previous.as_ref(), &before)?;
+        let _ = network::apply(&lock, config);
         return Err(e);
     }
     Ok(previous)
@@ -837,6 +843,9 @@ fn take_down(
     uninstall_units(sd, files, name, &units)?;
     forget(&lock, config, name)?;
     firewall(&lock)?;
+    if let Err(e) = super::tailscale::reconcile_host(&lock, config) {
+        warn!("stack {name}: removing tailscale routes failed: {e:#}");
+    }
     if volumes {
         remove_volumes(config, name)?;
     }

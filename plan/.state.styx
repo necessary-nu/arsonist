@@ -349,7 +349,7 @@ rule_versions (
     {id ars:syn:security.transit.address, version 1}
     {id ars:syn:stack.deploy, version 0}
     {id ars:syn:stack.file.syntax, version 1}
-    {id ars:syn:stack.tailscale, version 0}
+    {id ars:syn:stack.tailscale, version 1}
 )
 
 derived_priorities (
@@ -2277,6 +2277,19 @@ impl_evidence (
         {id ars:req:stack.cli.down, version 0}
         {id ars:req:stack.cli.ops, version 0}
         {id ars:req:stack.cli.up, version 0}
+    )}
+    {id stacks.tailscale, covered_rules (
+        ars:req:stack.tailscale.isolation
+        ars:req:stack.tailscale.serve
+        ars:syn:stack.tailscale
+    ), covered_claims (
+        {impl_name main, rule ars:req:stack.tailscale.isolation}
+        {impl_name main, rule ars:req:stack.tailscale.serve}
+        {impl_name main, rule ars:syn:stack.tailscale}
+    ), rule_versions_seen (
+        {id ars:req:stack.tailscale.isolation, version 0}
+        {id ars:req:stack.tailscale.serve, version 0}
+        {id ars:syn:stack.tailscale, version 1}
     )}
     {id stacks.tls-publish, covered_rules (
         ars:req:stack.network.publish

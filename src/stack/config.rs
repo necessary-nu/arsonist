@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use indexmap::IndexMap;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::images::check_pinned;
 use super::port::{HostPort, PublishProto};
@@ -95,6 +95,56 @@ pub struct StackGrant {
     // [spec:ars:req:stack.exec.grant+1]
     #[serde(default)]
     pub allow_exec: bool,
+    /// Declarative `tailscale serve` / `tailscale funnel` routes exposing this
+    /// stack's published local ports onto the host's tailnet.
+    // [spec:ars:syn:stack.tailscale+1]
+    #[serde(default)]
+    pub tailscale: Vec<TailscaleExposure>,
+}
+
+/// One declarative `tailscale serve` (or opt-in `funnel`) route on a stack grant.
+// [spec:ars:syn:stack.tailscale+1]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TailscaleExposure {
+    /// Service name within the stack.
+    pub unit: String,
+    /// Host TCP port published by `unit`.
+    pub local_port: u16,
+    /// Either a tailnet HTTPS path starting with `/` (e.g. `/app`) or a TCP
+    /// listener spec `tcp:<port>`.
+    pub route: String,
+    /// Whether to expose publicly via `tailscale funnel` (default `false`).
+    #[serde(default)]
+    pub funnel: bool,
+}
+
+impl TailscaleExposure {
+    pub fn normalized_route(&self) -> Result<String> {
+        let trimmed = self.route.trim();
+        if let Some(port_str) = trimmed.strip_prefix("tcp:") {
+            let port: u16 = port_str
+                .parse()
+                .with_context(|| format!("invalid tailscale TCP port in {:?}", self.route))?;
+            if port == 0 {
+                bail!("tailscale TCP port must be 1..=65535");
+            }
+            return Ok(format!("tcp:{port}"));
+        }
+        if !trimmed.starts_with('/') || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            bail!(
+                "tailscale route {:?} must be an HTTPS path starting with `/` or `tcp:<port>`",
+                self.route
+            );
+        }
+        let cleaned = if trimmed.len() > 1 {
+            trimmed.trim_end_matches('/')
+        } else {
+            trimmed
+        };
+        Ok(cleaned.to_owned())
+    }
 }
 
 impl StackGrant {
@@ -213,6 +263,20 @@ impl Stacks {
                 bail!("stacks.grants.{name}.networks: the host has no [networks.{net}]");
             }
             grant.check_reach(name, &self.given_out(network, networks))?;
+            for entry in &grant.tailscale {
+                if !valid_pool_name(&entry.unit) {
+                    bail!(
+                        "stacks.grants.{name}.tailscale: invalid unit name {:?}",
+                        entry.unit
+                    );
+                }
+                if entry.local_port == 0 {
+                    bail!("stacks.grants.{name}.tailscale: local_port must be 1..=65535");
+                }
+                entry
+                    .normalized_route()
+                    .with_context(|| format!("stacks.grants.{name}.tailscale"))?;
+            }
         }
         if self.release_history == 0 {
             bail!("stacks.release_history: must retain at least 1 release");

@@ -459,8 +459,8 @@ The check of a service that a balanced name lists goes on after that
 
 ## Tailscale exposure
 
-> [spec:ars:syn:stack.tailscale]
-> A host's `[stacks.allow.<name>]` grant MAY declare `tailscale` exposure
+> [spec:ars:syn:stack.tailscale+1]
+> A host's `[stacks.grants.<name>]` grant MAY declare `tailscale` exposure
 > entries mapping a unit's published local port to a tailnet HTTPS path or TCP
 > port, with an optional `funnel = true` flag (default `false`).
 
