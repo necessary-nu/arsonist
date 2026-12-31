@@ -12,9 +12,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-
-use crate::info;
-use crate::registry::sha256_hex;
+use arsonist_base::info;
+use arsonist_oci::registry::sha256_hex;
 
 pub const VERSION: &str = "v1.17.0";
 const SHA256: &str = "06094a1108ae9e82aa4c23a775aa92758f53f1175d422270d9d6162cb9ade558";
@@ -261,7 +260,7 @@ mod tests {
     // [spec:ars:req:runtime.boot.firecracker-release/test]
     #[test]
     fn the_kernel_is_configured_for_the_installed_firecracker() {
-        let dockerfile = include_str!("../kernel/Dockerfile");
+        let dockerfile = include_str!("../../../kernel/Dockerfile");
         let pinned = dockerfile
             .lines()
             .find_map(|l| l.strip_prefix("ARG FIRECRACKER_VERSION="))

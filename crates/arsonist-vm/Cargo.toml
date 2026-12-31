@@ -1,0 +1,43 @@
+[package]
+name = "arsonist-vm"
+version = "0.1.0"
+edition = "2024"
+build = "src/build_script.rs"
+description = "What booting any guest takes of an arsonist host: machine configurations, jails, the initramfs, disks, volumes and host networking"
+license = "EUPL-1.2"
+publish = false
+
+[features]
+# The guest inits tests make, for those of other crates.
+testing = []
+
+[dependencies]
+anyhow = "1.0.104"
+arsonist-base = { path = "../arsonist-base" }
+arsonist-boot = { path = "../arsonist-boot" }
+arsonist-client = { path = "../arsonist-client" }
+arsonist-config = { path = "../arsonist-config" }
+arsonist-mesh = { path = "../arsonist-mesh" }
+arsonist-oci = { path = "../arsonist-oci" }
+bao-ssh-agent = { path = "../bao-ssh-agent" }
+flate2 = "1.1.11"
+indexmap = { version = "2.14.2", features = ["serde"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+tar = "0.4.46"
+ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+nix = { version = "0.32.0", features = ["fs", "hostname", "poll", "socket", "user"] }
+
+[target.'cfg(windows)'.dependencies]
+arrowslit = { path = "../arrowslit" }
+
+[dev-dependencies]
+arsonist-base = { path = "../arsonist-base", features = ["testing"] }
+
+[lints.rust]
+dead_code = "deny"
+unused_variables = "deny"

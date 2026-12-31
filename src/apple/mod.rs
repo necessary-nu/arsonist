@@ -30,9 +30,10 @@ use nix::{
 
 use crate::{
     config::{Config, HostEndpoint, Slot},
-    error, images, info,
+    error, images, info, jail,
     sandbox::io::{StdioFrame, read_frame, write_frame},
-    slot::{self, SshAgents, supervisor},
+    slot::{self, supervisor},
+    ssh_agent::{self, SshAgents},
     vm, warn,
 };
 
@@ -159,7 +160,7 @@ impl supervisor::Runtime for AppleRuntime {
 
             let ssh_agent = match self.ssh_agents.agent(config, slot)? {
                 Some((background, agent)) => {
-                    let socket = slot::ssh_agent_socket(config, &slot.name);
+                    let socket = ssh_agent::ssh_agent_socket(config, &slot.name);
                     let listener = bind_agent_socket(&socket)?;
                     Some((background.serve(listener, agent)?, socket))
                 }
@@ -171,7 +172,7 @@ impl supervisor::Runtime for AppleRuntime {
                 dns,
                 ssh_agent.as_ref().map(|(_, socket)| socket.clone()),
             )?;
-            let hostname = vm::guest_hostname(&slot::host_name(), &slot.name);
+            let hostname = vm::guest_hostname(&vm::host_name(), &slot.name);
             let mode = if snap.is_some() { "warm" } else { "cold" };
             info!(
                 "booting {} ({mode}) as {hostname}: {}",
@@ -251,7 +252,7 @@ fn job(
         volumes: vec![],
         info: Some(crate::protocol::VmInfo {
             slot: slot.name.clone(),
-            host: slot::host_name(),
+            host: vm::host_name(),
             image: image.meta.image.clone(),
             kernel: "darwin".into(),
             arsonist: env!("CARGO_PKG_VERSION").into(),
@@ -268,7 +269,7 @@ fn job(
 pub fn cache_disk_bytes(config: &Config, slot: &Slot) -> Option<u64> {
     let user = User::from_uid(Uid::from_raw(config.slot_uid(slot))).ok()??;
     let file = if config.pool_platform(config.pool(slot)).is_linux() {
-        vm::jail::CACHE
+        jail::CACHE
     } else {
         cache::DISK
     };
@@ -287,7 +288,7 @@ pub fn cache_disk_bytes(config: &Config, slot: &Slot) -> Option<u64> {
 pub fn reset_cache(config: &Config, slot: &Slot) -> Result<()> {
     let user = SlotUser::for_uid(config.slot_uid(slot), &slot.name)?;
     let file = if config.pool_platform(config.pool(slot)).is_linux() {
-        vm::jail::CACHE
+        jail::CACHE
     } else {
         cache::DISK
     };

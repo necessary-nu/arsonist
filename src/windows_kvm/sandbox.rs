@@ -148,7 +148,7 @@ pub fn plan_kvm_sandbox(
         volumes: guest_volumes,
         info: Some(VmInfo {
             slot: slot.name.clone(),
-            host: crate::slot::host_name(),
+            host: crate::vm::host_name(),
             image: image.meta.image.clone(),
             kernel: "windows-kvm".into(),
             arsonist: env!("CARGO_PKG_VERSION").into(),

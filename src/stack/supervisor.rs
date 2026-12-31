@@ -50,12 +50,13 @@ use crate::backend::Backend;
 use crate::config::{Config, valid_pool_name};
 use crate::images::{KERNEL_FILE, ROOTFS_FILE, Version};
 use crate::initramfs::ResolvedFiles;
+use crate::jail;
 use crate::protocol::{CLOCK_VSOCK_PORT, GuestConfig, READY_VSOCK_PORT};
 use crate::sandbox::io::STDIO_VSOCK_PORT;
 use crate::signals::{ControlEvent, Signals};
 use crate::stack::Stack;
-use crate::vm::{self, jail};
-use crate::{elf, error, firecracker, info, initramfs, slot, warn};
+use crate::vm;
+use crate::{disks, elf, error, firecracker, info, initramfs, warn};
 
 /// The exit status of a service stopped because it was not ready within
 /// its `ready.timeout_secs`: sysexits' "service unavailable".
@@ -392,7 +393,7 @@ fn unit_guest(
         volumes: &guest_volumes,
         env_files: &env_files,
         resolvers: &resolvers,
-        host: &slot::host_name(),
+        host: &vm::host_name(),
         networks: &networks,
         keep_checking: live::listed(config, stack, &pinned.unit_name),
     };
@@ -434,7 +435,7 @@ fn lay_out_jail(
         scratch_bytes: pinned.unit.scratch.0,
         machine: &machine,
     };
-    build_jail(&spec, slot::make_ext4, |out| {
+    build_jail(&spec, disks::make_ext4, |out| {
         initramfs::write(out, init, guest, &files.sources())
     })?;
     let relinked = (unit_image(config, &pinned.unit)?, stack_kernel(config)?);
@@ -496,8 +497,8 @@ fn prepare(config: &Config, mut pinned: Pinned, init: &[u8]) -> Result<Prepared>
     let volumes = std::mem::take(&mut pinned.volumes);
     let key = slot_unit_key(&pinned.unit_name, pinned.slot);
     let base = jail_base(&config.state_dir, &pinned.stack.name);
-    let jail = slot::jail_paths_under(base, config, &key);
-    let jailer_args = slot::jailer_args(config, &key, addr.uid, &jail);
+    let jail = jail::jail_paths_under(base, config, &key);
+    let jailer_args = jail::jailer_args(config, &key, addr.uid, &jail);
     let record_path = pinned.run_lock.record_path();
     let mut boot = Boot::new(name, jail, addr.link.clone(), record_path, volumes);
     lay_out_jail(config, &boot, &pinned, &addr, &guest, &files, init)?;
@@ -864,7 +865,7 @@ mod tests {
         let run_lock = UnitLock::try_acquire(&lock, "accx", "holder").unwrap();
         let first = volumes.attach(holder, run_lock.boot()).unwrap();
         let config = unit_config();
-        let jail = slot::jail_paths_under(jail_base(&state, "accx"), &config, "holder");
+        let jail = jail::jail_paths_under(jail_base(&state, "accx"), &config, "holder");
         let link = unit_address(config.stacks().unwrap(), 1).unwrap().link;
         let record = run_lock.record_path();
         let mut boot = Boot::new("accx:holder".into(), jail, link, record, vec![]);
@@ -960,12 +961,12 @@ mod tests {
         .unwrap();
         let addr = unit_address(config.stacks().unwrap(), 2).unwrap();
         let base = jail_base(&config.state_dir, "cicada");
-        let jail = slot::jail_paths_under(base, &config, "server");
+        let jail = jail::jail_paths_under(base, &config, "server");
         assert_eq!(
             jail.root,
             Path::new("/var/lib/arsonist/stacks/cicada/jail/firecracker/server/root")
         );
-        let args = slot::jailer_args(&config, "server", addr.uid, &jail);
+        let args = jail::jailer_args(&config, "server", addr.uid, &jail);
         let value = |flag: &str| {
             let at = args.iter().position(|a| a == flag).unwrap();
             args[at + 1].clone()

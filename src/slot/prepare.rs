@@ -53,7 +53,7 @@ pub fn resolve(
     hostname: &str,
 ) -> Result<ResolvedRunner> {
     let pool = config.pool(slot);
-    let host = super::host_name();
+    let host = crate::vm::host_name();
     let mut env = image.meta.env.clone();
     env.push(("ARSONIST_HOST".into(), host.clone()));
     env.push(("ARSONIST_SLOT".into(), slot.name.clone()));

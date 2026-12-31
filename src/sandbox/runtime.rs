@@ -51,14 +51,14 @@ use crate::{
 #[cfg(unix)]
 use crate::{
     config::IoEngine,
-    console, elf, firecracker,
+    console, disks, elf, firecracker,
     images::{KERNEL_FILE, ROOTFS_FILE},
-    info, initramfs,
+    info, initramfs, jail,
     net::{self, SlotAddress},
     protocol::{GuestConfig, GuestFile, SCRATCH_LABEL, SSH_AGENT_PORT, SSH_AUTH_SOCK, VmInfo},
     sandbox::network::ResolvedNetwork,
-    signals, slot,
-    vm::{self, MachineSpec, jail},
+    signals, ssh_agent,
+    vm::{self, MachineSpec},
 };
 
 #[cfg(unix)]
@@ -128,8 +128,8 @@ fn lease_root(config: &Config) -> PathBuf {
 impl SlotLease {
     // [spec:ars:req:sandbox.jails]
     #[cfg(unix)]
-    pub(crate) fn jail(&self, config: &Config) -> slot::JailPaths {
-        slot::jail_paths_under(lease_root(config).join("jail"), config, &self.name)
+    pub(crate) fn jail(&self, config: &Config) -> jail::JailPaths {
+        jail::jail_paths_under(lease_root(config).join("jail"), config, &self.name)
     }
 
     /// The run's boot directory on the Windows backends.
@@ -269,7 +269,7 @@ pub struct SandboxManager {
     #[cfg(unix)]
     linux_init: Mutex<Option<Arc<Vec<u8>>>>,
     #[cfg(unix)]
-    ssh_agents: Mutex<slot::SshAgents>,
+    ssh_agents: Mutex<ssh_agent::SshAgents>,
     next_id: AtomicU64,
 }
 
@@ -310,7 +310,7 @@ impl SandboxManager {
             #[cfg(unix)]
             linux_init: Mutex::new(None),
             #[cfg(unix)]
-            ssh_agents: Mutex::new(slot::SshAgents::default()),
+            ssh_agents: Mutex::new(ssh_agent::SshAgents::default()),
             next_id: AtomicU64::new(1),
         })
     }
@@ -650,7 +650,7 @@ fn run_firecracker(
     validated: &ValidatedRun,
     volumes: &[(VolumeLease, String)],
     init: &[u8],
-    ssh_agents: &Mutex<slot::SshAgents>,
+    ssh_agents: &Mutex<ssh_agent::SshAgents>,
     mut io: RunIo,
     cancel: &CancelToken,
 ) -> Result<RunOutcome> {
@@ -676,7 +676,7 @@ fn run_firecracker(
 
     let uid = config.uid_base + slot.index;
     let addr = config.network.subnet.slot(slot.index)?;
-    let hostname = vm::guest_hostname(&slot::host_name(), &slot.name);
+    let hostname = vm::guest_hostname(&vm::host_name(), &slot.name);
     let jail = slot.jail(config);
 
     let mut cleanup = FirecrackerCleanup {
@@ -706,7 +706,7 @@ fn run_firecracker(
     link(kernel.dir.join(KERNEL_FILE), in_jail(jail::KERNEL))?;
     link(image.dir.join(ROOTFS_FILE), in_jail(jail::ROOTFS))?;
 
-    slot::make_ext4(
+    disks::make_ext4(
         &in_jail(jail::SCRATCH),
         validated.scratch_bytes,
         SCRATCH_LABEL,
@@ -781,7 +781,7 @@ fn run_firecracker(
         volumes: guest_volumes,
         info: VmInfo {
             slot: slot.name.clone(),
-            host: slot::host_name(),
+            host: vm::host_name(),
             image: image.meta.image.clone(),
             kernel: kernel.meta.image.clone(),
             arsonist: env!("CARGO_PKG_VERSION").into(),
@@ -926,7 +926,7 @@ fn run_firecracker(
         drop(stdin_handle);
     });
 
-    let args = slot::jailer_args(config, &slot.name, uid, &jail);
+    let args = jail::jailer_args(config, &slot.name, uid, &jail);
     // Standard output is the guest's console, which a run does not keep.
     let mut child = signals::unblocked(&mut Command::new(&config.firecracker.jailer))
         .args(args)
@@ -1143,7 +1143,7 @@ memory = "2G"
             for lease in &leases {
                 #[cfg(unix)]
                 {
-                    let slot_jail = slot::jail_paths_for_name(&cfg, &slot.name);
+                    let slot_jail = jail::jail_paths_for_name(&cfg, &slot.name);
                     let lease_jail = lease.jail(&cfg);
                     apart(&slot_jail.id_dir, &lease_jail.id_dir);
                     apart(&slot_jail.base, &lease_jail.base);
@@ -1157,7 +1157,7 @@ memory = "2G"
                     &lease.boot_dir(&cfg),
                 );
                 apart(
-                    &crate::slot::ssh_agent_socket(&cfg, &slot.name),
+                    &crate::ssh_agent::ssh_agent_socket(&cfg, &slot.name),
                     &lease.ssh_agent_socket(&cfg),
                 );
             }

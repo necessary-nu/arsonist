@@ -102,7 +102,7 @@ impl StackVolumes {
     // [spec:ars:req:stack.volumes]
     // [spec:ars:req:stack.volumes.lock-lifetime]
     pub fn attach(&self, unit: &Unit, boot: &BootRef) -> Result<Vec<AttachedVolume>> {
-        self.attach_with(unit, boot, crate::slot::make_ext4)
+        self.attach_with(unit, boot, crate::disks::make_ext4)
     }
 
     fn attach_with(

@@ -107,6 +107,8 @@ impl fmt::Display for Ipv4Cidr {
 
 /// Every slot's tap is this plus the slot index; the firewall matches on it.
 pub const TAP_PREFIX: &str = "arsonist";
+/// The taps of stacks' units, apart from the slots' and sandbox runs'.
+pub const STACK_TAP_PREFIX: &str = "arsvc";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Subnet {

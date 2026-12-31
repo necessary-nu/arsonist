@@ -23,18 +23,16 @@ use anyhow::{Result, ensure};
 
 use crate::config::Config;
 use crate::info;
+#[cfg(target_os = "linux")]
+use crate::jail;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 use crate::protocol::EXEC_VSOCK_PORT;
 #[cfg(target_os = "linux")]
 use crate::protocol::{ExecStart, ExecWireFrame, read_exec_frame, write_exec_frame};
 #[cfg(target_os = "linux")]
-use crate::slot;
-#[cfg(target_os = "linux")]
 use crate::stack::supervisor::{RunningRecord, jail_base};
 #[cfg(target_os = "linux")]
 use crate::stack::{Assignments, Slot, StacksLock, registration, slot_unit_key};
-#[cfg(target_os = "linux")]
-use crate::vm::jail;
 
 /// Structured audit metadata emitted at the start and end of every exec session.
 // [spec:ars:req:stack.exec.grant+1]
@@ -135,7 +133,7 @@ pub fn resolve_unit_vsock_path(config: &Config, stack: &str, unit: &str) -> Resu
         live.is_some(),
         "unit {stack}:{unit} is not currently running"
     );
-    let jail_paths = slot::jail_paths_under(jail_base(&config.state_dir, stack), config, &key);
+    let jail_paths = jail::jail_paths_under(jail_base(&config.state_dir, stack), config, &key);
     Ok(jail_paths.root.join(jail::VSOCK))
 }
 

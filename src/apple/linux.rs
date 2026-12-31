@@ -45,7 +45,7 @@ use crate::{
         self, KERNEL_FILE_ARM64, ROOTFS_FILE,
         tools::{self, HostTool},
     },
-    info, initramfs, log,
+    info, initramfs, jail, log,
     net::SlotAddress,
     registry::Platform,
     sandbox::{
@@ -56,7 +56,8 @@ use crate::{
         },
         volumes::VolumeLease,
     },
-    slot::{self, SshAgents},
+    slot,
+    ssh_agent::{self, SshAgents},
     vm, warn,
 };
 
@@ -661,7 +662,7 @@ pub(crate) fn stage_linux_boot(
     stage_readonly_file(kernel_src, &kernel, user)?;
     stage_readonly_file(rootfs_src, &rootfs, user)?;
 
-    let scratch = dir.join(vm::jail::SCRATCH);
+    let scratch = dir.join(jail::SCRATCH);
     tools::prepare_scratch_ext4(
         &config.state_dir,
         &config.tools,
@@ -672,7 +673,7 @@ pub(crate) fn stage_linux_boot(
     fs::set_permissions(&scratch, fs::Permissions::from_mode(0o600))?;
     user.own(&scratch)?;
 
-    let initrd_path = dir.join(vm::jail::INITRD);
+    let initrd_path = dir.join(jail::INITRD);
     // [spec:ars:req:sandbox.run.secrets-at-rest+1]
     initramfs::write_private(&initrd_path, user.uid(), |out| {
         initramfs::write(out, init, guest, file_sources)
@@ -828,7 +829,7 @@ pub(crate) fn run_sandbox(
     };
 
     let address = config.network.subnet.slot(slot.index)?;
-    let hostname = vm::guest_hostname(&slot::host_name(), &slot.name);
+    let hostname = vm::guest_hostname(&vm::host_name(), &slot.name);
 
     // Omit both NIC and Link completely when `network = "none"`.
     let (nic_addr, dns, link_pair) = match &validated.network {
@@ -858,7 +859,7 @@ pub(crate) fn run_sandbox(
         let mut agents = ssh_agents.lock().unwrap_or_else(|e| e.into_inner());
         match agents.agent_for_name(config, &slot.name)? {
             Some((background, agent)) => {
-                let socket = slot::ssh_agent_socket(config, &slot.name);
+                let socket = ssh_agent::ssh_agent_socket(config, &slot.name);
                 let listener = bind_agent_socket(&socket)?;
                 Some((background.serve(listener, agent)?, socket))
             }
@@ -922,7 +923,7 @@ pub(crate) fn run_sandbox(
         volumes: guest_volumes,
         info: VmInfo {
             slot: slot.name.clone(),
-            host: slot::host_name(),
+            host: vm::host_name(),
             image: image.meta.image.clone(),
             kernel: kernel.meta.image.clone(),
             arsonist: env!("CARGO_PKG_VERSION").into(),
@@ -951,7 +952,7 @@ pub(crate) fn run_sandbox(
     let rootfs_path = dir.join(ROOTFS_FILE);
     stage_readonly_file(&kernel.dir.join(KERNEL_FILE_ARM64), &kernel_path, &user)?;
     stage_readonly_file(&image.dir.join(ROOTFS_FILE), &rootfs_path, &user)?;
-    let scratch_path = dir.join(vm::jail::SCRATCH);
+    let scratch_path = dir.join(jail::SCRATCH);
     tools::prepare_scratch_ext4(
         &config.state_dir,
         &config.tools,
@@ -962,7 +963,7 @@ pub(crate) fn run_sandbox(
     fs::set_permissions(&scratch_path, fs::Permissions::from_mode(0o600))?;
     user.own(&scratch_path)?;
 
-    let initrd_path = dir.join(vm::jail::INITRD);
+    let initrd_path = dir.join(jail::INITRD);
     // [spec:ars:req:sandbox.run.secrets-at-rest+1]
     initramfs::write_private(&initrd_path, user.uid(), |out| {
         initramfs::write(out, init, &guest, &file_sources)
@@ -1133,7 +1134,7 @@ fn prepare_linux_slot_cache(
     if config.cache.paths.is_empty() {
         return Ok(None);
     }
-    let disk = data.join(vm::jail::CACHE);
+    let disk = data.join(jail::CACHE);
     let marker = data.join("cache.image");
     let policy = slot::cache::Policy::new(config, slot, &image.meta.image);
     let existing_bytes = fs::metadata(&disk).ok().map(|m| m.len());
@@ -1224,11 +1225,11 @@ impl LinuxSlotBoot {
             let address = config.network.subnet.slot(slot.index)?;
             let uplink = network::Uplink::new(&config.network)?;
             let dns = uplink.resolvers(&config.network.dns)?;
-            let hostname = vm::guest_hostname(&slot::host_name(), &slot.name);
+            let hostname = vm::guest_hostname(&vm::host_name(), &slot.name);
 
             let ssh_agent = match ssh_agents.agent(config, slot)? {
                 Some((background, agent)) => {
-                    let socket = slot::ssh_agent_socket(config, &slot.name);
+                    let socket = ssh_agent::ssh_agent_socket(config, &slot.name);
                     let listener = bind_agent_socket(&socket)?;
                     Some((background.serve(listener, agent)?, socket))
                 }
@@ -1269,7 +1270,7 @@ impl LinuxSlotBoot {
                 volumes: vec![],
                 info: VmInfo {
                     slot: slot.name.clone(),
-                    host: slot::host_name(),
+                    host: vm::host_name(),
                     image: image.meta.image.clone(),
                     kernel: kernel.meta.image.clone(),
                     arsonist: env!("CARGO_PKG_VERSION").into(),

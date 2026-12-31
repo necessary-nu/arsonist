@@ -199,7 +199,7 @@ pub(crate) fn run(
     validated: &ValidatedRun,
     volumes: &[(VolumeLease, String)],
     init: Option<&[u8]>,
-    ssh_agents: &Mutex<crate::slot::SshAgents>,
+    ssh_agents: &Mutex<crate::ssh_agent::SshAgents>,
     mut io: RunIo,
     cancel: &CancelToken,
 ) -> Result<RunOutcome> {
@@ -338,7 +338,7 @@ fn run_once(
     command: &[String],
     validated: &ValidatedRun,
     volumes: &[(VolumeLease, String)],
-    ssh_agents: &Mutex<crate::slot::SshAgents>,
+    ssh_agents: &Mutex<crate::ssh_agent::SshAgents>,
     io: &mut RunIo,
     cancel: &CancelToken,
     snap: Option<&snapshot::Snapshot>,
@@ -400,7 +400,7 @@ fn run_once(
         staged.guest_volumes,
         Some(crate::protocol::VmInfo {
             slot: slot.name.clone(),
-            host: crate::slot::host_name(),
+            host: crate::vm::host_name(),
             image: image.meta.image.clone(),
             kernel: "darwin".into(),
             arsonist: env!("CARGO_PKG_VERSION").into(),
@@ -675,7 +675,7 @@ fn spawn_stdio_relay(
 fn serve_ssh_agent(
     config: &Config,
     slot: &SlotLease,
-    ssh_agents: &Mutex<crate::slot::SshAgents>,
+    ssh_agents: &Mutex<crate::ssh_agent::SshAgents>,
 ) -> Result<Option<(Serving, PathBuf)>> {
     let mut agents = ssh_agents.lock().unwrap_or_else(|e| e.into_inner());
     let Some((background, agent)) = agents.agent_for_name(config, &slot.name)? else {

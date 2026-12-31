@@ -13,17 +13,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 #[cfg(unix)]
 use std::process::{Child, Stdio};
-use std::sync::Arc;
 
 use anyhow::{Context, Result};
 #[cfg(unix)]
-use bao_ssh_agent::Serving;
-use bao_ssh_agent::{Agent, Background, KeyStore, Transit};
+use bao_ssh_agent::{Agent, Background, Serving};
 
+#[cfg(unix)]
 use crate::cmd::Cmd;
 #[cfg(unix)]
 use crate::config::IoEngine;
-use crate::config::{Config, Slot, SshAgent};
+use crate::config::{Config, Slot};
 #[cfg(unix)]
 use crate::console;
 #[cfg(any(unix, test))]
@@ -31,6 +30,8 @@ use crate::images::Version;
 #[cfg(unix)]
 use crate::images::{self, KERNEL_FILE, ROOTFS_FILE};
 use crate::info;
+#[cfg(unix)]
+use crate::jail;
 #[cfg(unix)]
 use crate::net::{self, SlotAddress};
 #[cfg(unix)]
@@ -40,9 +41,9 @@ use crate::protocol::{
 #[cfg(unix)]
 use crate::signals;
 #[cfg(unix)]
-use crate::vm::{self, jail};
+use crate::vm;
 #[cfg(unix)]
-use crate::{elf, firecracker, initramfs};
+use crate::{disks, elf, firecracker, initramfs};
 
 pub mod cache;
 pub(crate) mod executable;
@@ -61,110 +62,6 @@ pub fn cache_paths(config: &Config, slot: &Slot) -> CachePaths {
         disk: dir.join(format!("{}.ext4", slot.name)),
         marker: dir.join(format!("{}.image", slot.name)),
     }
-}
-
-/// `<chroot-base>/<exec-file-name>/<id>/root`, as the jailer lays it out.
-#[cfg(unix)]
-pub(crate) struct JailPaths {
-    pub(crate) base: PathBuf,
-    pub(crate) id_dir: PathBuf,
-    pub(crate) root: PathBuf,
-}
-
-/// Slots only: a sandbox lease can carry a slot's name, so it takes
-/// `SlotLease::jail` instead.
-#[cfg(unix)]
-pub(crate) fn jail_paths_for_name(config: &Config, name: &str) -> JailPaths {
-    jail_paths_under(config.state_dir.join("jail"), config, name)
-}
-
-#[cfg(unix)]
-pub(crate) fn jail_paths_under(base: PathBuf, config: &Config, name: &str) -> JailPaths {
-    let exec_name = config
-        .firecracker
-        .firecracker
-        .file_name()
-        .expect("the firecracker path names a file");
-    let id_dir = base.join(exec_name).join(name);
-    JailPaths {
-        root: id_dir.join("root"),
-        id_dir,
-        base,
-    }
-}
-
-/// Slots only: a sandbox lease can carry a slot's name, so it takes
-/// `SlotLease::ssh_agent_socket` instead.
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
-pub(crate) fn ssh_agent_socket(config: &Config, name: &str) -> PathBuf {
-    config
-        .state_dir
-        .join("run")
-        .join(format!("{name}.ssh-agent.sock"))
-}
-
-/// Runs Firecracker as `uid` and its gid, chrooted at `jail`, booting the
-/// machine from the jail's config.
-// [spec:ars:req:runtime.slots.jail]
-// [spec:ars:req:stack.lifecycle]
-#[cfg(unix)]
-pub(crate) fn jailer_args(config: &Config, id: &str, uid: u32, jail: &JailPaths) -> Vec<String> {
-    // cgroup v2 and no --cgroup: the jailer leaves Firecracker in this
-    // unit's cgroup rather than making one outside it.
-    [
-        "--id",
-        id,
-        "--exec-file",
-        &config.firecracker.firecracker.to_string_lossy(),
-        "--uid",
-        &uid.to_string(),
-        "--gid",
-        &uid.to_string(),
-        "--chroot-base-dir",
-        &jail.base.to_string_lossy(),
-        "--cgroup-version",
-        "2",
-        "--",
-        "--level",
-        "Warning",
-        "--config-file",
-        &format!("/{}", jail::VM_CONFIG),
-        "--api-sock",
-        &format!("/{}", jail::API_SOCKET),
-    ]
-    .map(String::from)
-    .to_vec()
-}
-
-#[cfg(unix)]
-pub(crate) fn make_ext4(file: &Path, bytes: u64, label: &str) -> Result<()> {
-    let mkfs = crate::images::tools::HostTool::MkfsExt4.resolve(&crate::config::Tools::default())?;
-    let f = File::create(file).with_context(|| format!("{}", file.display()))?;
-    f.set_len(bytes)?;
-    drop(f);
-    Cmd::new(mkfs)
-        .args(["-q", "-F", "-m", "0", "-L", label])
-        .args(["-E", "lazy_itable_init=1,lazy_journal_init=1,nodiscard"])
-        .arg(file)
-        .run()?;
-    Ok(())
-}
-
-/// How full an ext4 image is, from its superblock.
-pub fn ext4_usage(file: &Path) -> Result<(u64, u64)> {
-    let dumpe2fs =
-        crate::images::tools::HostTool::Dumpe2fs.resolve(&crate::config::Tools::default())?;
-    let out = Cmd::new(dumpe2fs).arg("-h").arg(file).run()?.stdout;
-    let field = |name: &str| -> Result<u64> {
-        out.lines()
-            .find_map(|l| l.strip_prefix(name)?.strip_prefix(':').map(str::trim))
-            .and_then(|v| v.parse().ok())
-            .with_context(|| format!("dumpe2fs -h {} has no {name:?}", file.display()))
-    };
-    let block_size = field("Block size")?;
-    let total = field("Block count")?;
-    let free = field("Free blocks")?;
-    Ok(((total - free) * block_size, total * block_size))
 }
 
 /// Why the slot's cache disk has to be made afresh, or None to keep it.
@@ -195,7 +92,7 @@ fn cache_reset_reason(config: &Config, slot: &Slot, image: &Version) -> Result<O
             fsck.stdout.trim()
         )));
     }
-    let (used, total) = ext4_usage(&paths.disk)?;
+    let (used, total) = crate::disks::ext4_usage(&paths.disk)?;
     Ok(policy.usage(used, total))
 }
 
@@ -301,71 +198,16 @@ pub fn logs(config: &Config, slot: &Slot, follow: bool, last: &str) -> Result<()
     Ok(())
 }
 
-pub fn host_name() -> String {
-    #[cfg(unix)]
-    {
-        nix::unistd::gethostname()
-            .map(|h| h.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| "localhost".into())
-    }
-    #[cfg(windows)]
-    {
-        std::env::var("COMPUTERNAME")
-            .ok()
-            .filter(|h| !h.is_empty())
-            .unwrap_or_else(|| "localhost".into())
-    }
-}
-
 #[cfg(unix)]
 struct Boot {
     addr: SlotAddress,
-    jail: JailPaths,
+    jail: jail::JailPaths,
     args: Vec<String>,
     jailer: PathBuf,
     child: Option<Child>,
     console: Vec<std::thread::JoinHandle<()>>,
     /// Answering until the boot is over.
     ssh_agent: Option<Serving>,
-}
-
-/// The host's side of the guests' ssh agent, kept from boot to boot, with
-/// its OpenBao login, while the config asks for the same key.
-#[derive(Default)]
-pub struct SshAgents {
-    transit: Option<(SshAgent, Arc<Transit>)>,
-    background: Option<Background>,
-}
-
-impl SshAgents {
-    /// The agent for a named slot's next boot, if the config wants one.
-    pub fn agent_for_name(
-        &mut self,
-        config: &Config,
-        slot_name: &str,
-    ) -> Result<Option<(&Background, Agent)>> {
-        self.transit = match (&config.ssh_agent, self.transit.take()) {
-            (Some(wanted), Some((had, kept))) if had == *wanted => Some((had, kept)),
-            (Some(wanted), _) => Some((wanted.clone(), Arc::new(wanted.transit()?))),
-            (None, _) => None,
-        };
-        if self.transit.is_some() && self.background.is_none() {
-            self.background = Some(Background::new().context("starting the ssh agent")?);
-        }
-        Ok(self
-            .transit
-            .as_ref()
-            .zip(self.background.as_ref())
-            .map(|((_, transit), background)| {
-                let store: Arc<dyn KeyStore> = transit.clone();
-                (background, Agent::new(store, slot_name))
-            }))
-    }
-
-    /// The agent for the slot's next boot, if the config wants one.
-    pub fn agent(&mut self, config: &Config, slot: &Slot) -> Result<Option<(&Background, Agent)>> {
-        self.agent_for_name(config, &slot.name)
-    }
 }
 
 // [spec:ars:req:runtime.slots+1]
@@ -412,7 +254,7 @@ fn guest_config(
         volumes: vec![],
         info: VmInfo {
             slot: slot.name.clone(),
-            host: host_name(),
+            host: vm::host_name(),
             image: image.meta.image.clone(),
             kernel: kernel.meta.image.clone(),
             arsonist: env!("CARGO_PKG_VERSION").into(),
@@ -436,9 +278,9 @@ fn prepare_boot(
 ) -> Result<Boot> {
     let pool = config.pool(slot);
     let uid = config.slot_uid(slot);
-    let jail = jail_paths_for_name(config, &slot.name);
+    let jail = jail::jail_paths_for_name(config, &slot.name);
     let addr = config.network.subnet.slot(slot.index)?;
-    let hostname = vm::guest_hostname(&host_name(), &slot.name);
+    let hostname = vm::guest_hostname(&vm::host_name(), &slot.name);
     let guest = guest_config(config, slot, image, kernel, &hostname)?;
 
     let _ = fs::remove_dir_all(&jail.id_dir);
@@ -457,7 +299,7 @@ fn prepare_boot(
     link(kernel.dir.join(KERNEL_FILE), in_jail(jail::KERNEL))?;
     link(image.dir.join(ROOTFS_FILE), in_jail(jail::ROOTFS))?;
 
-    make_ext4(&in_jail(jail::SCRATCH), pool.scratch.0, SCRATCH_LABEL)?;
+    disks::make_ext4(&in_jail(jail::SCRATCH), pool.scratch.0, SCRATCH_LABEL)?;
     chown(in_jail(jail::SCRATCH), Some(uid), Some(uid))?;
 
     prepare_cache(config, slot, image)?;
@@ -508,7 +350,7 @@ fn prepare_boot(
 
     net::tap_up(&addr, uid)?;
 
-    let args = jailer_args(config, &slot.name, uid, &jail);
+    let args = jail::jailer_args(config, &slot.name, uid, &jail);
     info!(
         "booting {} as {hostname}: {}, kernel {}",
         slot.name, image.meta.image, kernel.meta.image
@@ -546,7 +388,7 @@ pub fn run(config_path: &Path, slot_name: &str) -> Result<supervisor::Exit> {
     )?;
     let mut runtime = LinuxRuntime {
         init,
-        ssh_agents: SshAgents::default(),
+        ssh_agents: crate::ssh_agent::SshAgents::default(),
     };
     supervisor::run(config_path, slot_name, &mut runtime)
 }
@@ -567,7 +409,7 @@ pub fn run(config_path: &Path, slot_name: &str) -> Result<supervisor::Exit> {
 #[cfg(unix)]
 struct LinuxRuntime {
     init: Vec<u8>,
-    ssh_agents: SshAgents,
+    ssh_agents: crate::ssh_agent::SshAgents,
 }
 
 #[cfg(unix)]
@@ -586,7 +428,7 @@ impl supervisor::Runtime for LinuxRuntime {
         match prepare_boot(config, slot, &kernel, &image, &self.init, ssh_agent) {
             Ok(boot) => Ok(Some(boot)),
             Err(error) => {
-                let _ = fs::remove_dir_all(&jail_paths_for_name(config, &slot.name).id_dir);
+                let _ = fs::remove_dir_all(&jail::jail_paths_for_name(config, &slot.name).id_dir);
                 net::tap_down(&config.network.subnet.slot(slot.index)?)?;
                 Err(error)
             }

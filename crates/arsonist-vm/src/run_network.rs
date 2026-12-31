@@ -5,7 +5,9 @@ use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::cmd::Cmd;
+use arsonist_base::cmd::Cmd;
+use arsonist_config::backend::Backend;
+
 use crate::net::ALLOWED_MARK;
 
 pub use arsonist_base::net::Ipv4Cidr;
@@ -34,7 +36,7 @@ impl ResolvedNetwork {
         })
     }
 
-    pub(crate) fn resolve_with(
+    pub fn resolve_with(
         mode: &NetworkMode,
         mut resolve_host: impl FnMut(&str) -> Result<Vec<Ipv4Addr>>,
     ) -> Result<Self> {
@@ -130,7 +132,7 @@ table ip {table} {{
 
 // [spec:ars:req:sandbox.network]
 pub fn apply_slot_allowlist(tap: &str, allowed: &[Ipv4Cidr], dns: &[Ipv4Addr]) -> Result<()> {
-    crate::backend::Backend::Firecracker.check_host()?;
+    Backend::Firecracker.check_host()?;
     Cmd::new("nft")
         .args(["-f", "-"])
         .stdin(slot_allowlist_ruleset(tap, allowed, dns))
@@ -140,7 +142,7 @@ pub fn apply_slot_allowlist(tap: &str, allowed: &[Ipv4Cidr], dns: &[Ipv4Addr]) -
 
 // [spec:ars:req:sandbox.network]
 pub fn remove_slot_allowlist(tap: &str) -> Result<()> {
-    crate::backend::Backend::Firecracker.check_host()?;
+    Backend::Firecracker.check_host()?;
     Cmd::new("nft")
         .args(["delete", "table", "ip", &slot_table_name(tap)])
         .ok_codes(&[1])

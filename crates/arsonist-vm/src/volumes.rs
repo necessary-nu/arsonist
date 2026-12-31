@@ -19,11 +19,14 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use arsonist_oci::registry::Platform;
 use sha2::{Digest, Sha256};
 
-use crate::sandbox::trust::Tenant;
+use crate::disks;
+
 pub use arsonist_boot::GuestVolume;
 
+use arsonist_client::Tenant;
 pub use arsonist_client::{VolumeInfo, VolumeMount, validate_volume_name as validate_name};
 
 /// Deterministic 16-byte filesystem label valid for both ext4 and APFS.
@@ -158,7 +161,7 @@ impl VolumeStore {
             .context("volume size overflows u64")?;
         let label = volume_label(name);
         self.acquire_with(name, &label, |path| {
-            crate::windows_kvm::cache::create_ntfs_image(mkfs_ntfs, path, bytes, &label)
+            disks::create_ntfs_image(mkfs_ntfs, path, bytes, &label)
         })
     }
 
@@ -166,7 +169,7 @@ impl VolumeStore {
     // [spec:ars:req:macos-linux.platform.validation]
     pub fn acquire_for(
         &self,
-        platform: crate::registry::Platform,
+        platform: Platform,
         name: &str,
         size_mib: u64,
         mkfs_ntfs: &Path,
@@ -180,11 +183,11 @@ impl VolumeStore {
             .context("volume size overflows u64")?;
         let label = volume_label(name);
         self.acquire_with(name, &label, |path| match platform {
-            crate::registry::Platform::LinuxAmd64 | crate::registry::Platform::LinuxArm64 => {
+            Platform::LinuxAmd64 | Platform::LinuxArm64 => {
                 #[cfg(unix)]
                 {
-                    crate::images::tools::format_ext4(
-                        &crate::config::Tools::default(),
+                    crate::tools::format_ext4(
+                        &arsonist_config::Tools::default(),
                         path,
                         bytes,
                         &label,
@@ -196,10 +199,10 @@ impl VolumeStore {
                     bail!("Linux ext4 volumes require a Unix host")
                 }
             }
-            crate::registry::Platform::MacosArm64 => {
+            Platform::MacosArm64 => {
                 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
                 {
-                    crate::apple::cache::create_apfs(path, bytes, &label)
+                    disks::apfs::create(path, bytes, &label)
                 }
                 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
                 {
@@ -207,7 +210,7 @@ impl VolumeStore {
                     bail!("macOS APFS volumes require an Apple silicon macOS host")
                 }
             }
-            crate::registry::Platform::WindowsAmd64 => {
+            Platform::WindowsAmd64 => {
                 #[cfg(windows)]
                 {
                     let _ = mkfs_ntfs;
@@ -216,13 +219,13 @@ impl VolumeStore {
                 }
                 #[cfg(not(windows))]
                 {
-                    crate::windows_kvm::cache::create_ntfs_image(mkfs_ntfs, path, bytes, &label)
+                    disks::create_ntfs_image(mkfs_ntfs, path, bytes, &label)
                 }
             }
         })
     }
 
-    pub(crate) fn acquire_with(
+    pub fn acquire_with(
         &self,
         name: &str,
         label: &str,

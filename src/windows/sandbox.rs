@@ -178,7 +178,7 @@ pub fn build_sandbox_plan(
         volumes: guest_volumes,
         info: Some(VmInfo {
             slot: slot.name.clone(),
-            host: crate::slot::host_name(),
+            host: crate::vm::host_name(),
             image: image.meta.image.clone(),
             kernel: match config.backend {
                 Backend::WindowsContainer => "windows-container".into(),

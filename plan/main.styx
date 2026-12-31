@@ -7615,6 +7615,22 @@ children (
                 id crates.vm
                 title "Move what every guest's boot needs into arsonist-vm: machine configurations, jails, initramfs, host networking, bridges and volumes"
                 deps (crates.config)
+                sealed true
+                log (
+                    {
+                        at 2026-12-31T12:29:18.95675Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-31T12:29:30.078799Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

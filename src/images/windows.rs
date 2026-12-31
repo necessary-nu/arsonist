@@ -48,3 +48,44 @@ pub struct Metadata {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // [spec:ars:req:arrowslit.images.vm/test]
+    #[test]
+    fn vm_metadata_defaults_to_display_without_tpm() -> anyhow::Result<()> {
+        struct Read {
+            bare: serde_json::Result<Metadata>,
+            full: serde_json::Result<Metadata>,
+            unknown: serde_json::Result<Metadata>,
+        }
+        fn produce() -> Read {
+            Read {
+                bare: serde_json::from_str::<Metadata>("{}"),
+                full: serde_json::from_str::<Metadata>(
+                    r#"{"secure_boot_template":"1734c6e8","enable_vtpm":true,"enable_ui":false,"os_build":26100}"#,
+                ),
+                unknown: serde_json::from_str::<Metadata>(r#"{"enable_tpm":true}"#),
+            }
+        }
+        fn check(
+            Read {
+                bare,
+                full,
+                unknown,
+            }: Read,
+        ) -> anyhow::Result<()> {
+            let (bare, full) = (bare?, full?);
+            anyhow::ensure!(bare.enable_ui && !bare.enable_vtpm, "{bare:?}");
+            anyhow::ensure!(bare.secure_boot_template.is_none() && bare.os_build.is_none());
+            anyhow::ensure!(!full.enable_ui && full.enable_vtpm, "{full:?}");
+            anyhow::ensure!(full.secure_boot_template.as_deref() == Some("1734c6e8"));
+            anyhow::ensure!(full.os_build == Some(26100));
+            anyhow::ensure!(unknown.is_err(), "a misspelt field was taken");
+            Ok(())
+        }
+        check(produce())
+    }
+}

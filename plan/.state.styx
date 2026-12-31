@@ -711,6 +711,7 @@ assertions (
     {id crates.config, kind @complete, author "brendan@necessary.nu", at 2026-12-31T12:07:10.121632Z}
     {id crates.mesh, kind @complete, author "brendan@necessary.nu", at 2026-12-31T04:55:25.304979Z}
     {id crates.oci, kind @complete, author "brendan@necessary.nu", at 2026-12-31T04:27:39.613457Z}
+    {id crates.vm, kind @complete, author "brendan@necessary.nu", at 2026-12-31T12:29:30.078799Z}
     {id garage.stack-boot, kind @complete, author "brendan@necessary.nu", at 2026-12-21T22:36:14.112315957Z}
     {id guest-init.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-10T17:54:00.334085623Z}
     {id guest-init.protocol, kind @complete, author "brendan@necessary.nu", at 2026-12-10T16:54:46.440097827Z}

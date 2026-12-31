@@ -13,11 +13,12 @@ use crate::cmd::Cmd;
 use crate::config::Config;
 #[cfg(unix)]
 use crate::config::DEFAULT_CONFIG_PATH;
+use crate::disks::ext4_usage;
 use crate::elf;
 #[cfg(target_os = "linux")]
 use crate::firecracker;
 use crate::registry::{Credential, Credentials};
-use crate::slot::{cache_paths, ext4_usage};
+use crate::slot::cache_paths;
 use crate::{images, info, systemd, warn};
 
 #[cfg(target_os = "linux")]

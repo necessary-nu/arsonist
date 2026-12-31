@@ -38,7 +38,7 @@ pub use arsonist_boot::{
 
 pub use arsonist_client::BridgeSpec;
 
-use crate::config::HostEndpoint;
+use arsonist_config::HostEndpoint;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedBridge {
@@ -326,7 +326,7 @@ mod tests {
     use std::io::{Read, Write};
 
     use super::*;
-    use crate::config::validate_host_endpoint;
+    use arsonist_config::validate_host_endpoint;
 
     // [spec:ars:req:sandbox.bridges+1/test]
     #[test]

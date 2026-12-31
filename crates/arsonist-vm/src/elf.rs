@@ -11,8 +11,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use arsonist_boot::{BOOT_PROTOCOL_VERSION, boot_protocol_of};
-
-use crate::registry::Platform;
+use arsonist_oci::registry::Platform;
 
 /// The init's file name, which the host looks for beside its own executable.
 pub const INIT_NAME: &str = "arsonist-init";
@@ -172,8 +171,8 @@ pub fn describe_init(path: &Path) -> String {
 
 /// A minimal 64-bit little-endian ELF executable with `machine`, one program
 /// header of `kind`, and when `boot_protocol` is set, a `PT_NOTE` naming it.
-#[cfg(test)]
-pub(crate) fn test_elf_for(kind: u32, boot_protocol: Option<u32>, machine: u16) -> Vec<u8> {
+#[cfg(any(test, feature = "testing"))]
+pub fn test_elf_for(kind: u32, boot_protocol: Option<u32>, machine: u16) -> Vec<u8> {
     let phnum: u16 = if boot_protocol.is_some() { 2 } else { 1 };
     let notes_at = 64 + 56 * u64::from(phnum);
     let mut elf = vec![0u8; notes_at as usize];
@@ -197,8 +196,8 @@ pub(crate) fn test_elf_for(kind: u32, boot_protocol: Option<u32>, machine: u16) 
     elf
 }
 
-#[cfg(test)]
-pub(crate) fn test_elf(kind: u32, boot_protocol: Option<u32>) -> Vec<u8> {
+#[cfg(any(test, feature = "testing"))]
+pub fn test_elf(kind: u32, boot_protocol: Option<u32>) -> Vec<u8> {
     test_elf_for(
         kind,
         boot_protocol,
@@ -374,7 +373,7 @@ mod tests {
                     "{:#}",
                     check_init(&dyn_arm64, Platform::LinuxArm64).unwrap_err()
                 ),
-                release_workflow: include_str!("../.github/workflows/release.yml"),
+                release_workflow: include_str!("../../../.github/workflows/release.yml"),
             }
         }
         fn check(

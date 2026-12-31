@@ -28,10 +28,6 @@ pub const STDIO_PORT: u16 = 27224;
 pub const BRIDGE_PORT: u16 = 27225;
 /// The cache disk's APFS volume, as the guest finds it mounted.
 pub const CACHE_VOLUME: &str = "arsonist-cache";
-/// The directory on the cache volume the guest user can write.
-pub const CACHE_DATA: &str = "data";
-/// Marker file at an APFS volume root that tells Spotlight (`mds`) not to index it.
-pub const SPOTLIGHT_OPT_OUT: &str = ".metadata_never_index";
 const ENTROPY_SEED_BYTES: usize = 64;
 
 /// Read fresh cryptographic bytes from the host for reseeding a restored guest.

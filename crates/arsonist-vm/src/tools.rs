@@ -9,8 +9,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-
-use crate::{cmd::Cmd, config::Tools};
+use arsonist_base::cmd::Cmd;
+use arsonist_config::Tools;
 
 #[cfg(target_os = "macos")]
 const FALLBACK_DIRS: &[&str] = &["/opt/homebrew/bin", "/opt/homebrew/opt/e2fsprogs/sbin"];
@@ -74,7 +74,7 @@ impl HostTool {
     }
 
     // [spec:ars:req:macos-linux.images.host-tools]
-    pub(crate) fn resolve_in(
+    pub fn resolve_in(
         self,
         override_path: Option<&Path>,
         path_env: Option<&OsStr>,
@@ -164,7 +164,7 @@ pub fn prepare_scratch_ext4(
     })
 }
 
-pub(crate) fn prepare_scratch_ext4_with(
+pub fn prepare_scratch_ext4_with(
     state_dir: &Path,
     dest: &Path,
     bytes: u64,

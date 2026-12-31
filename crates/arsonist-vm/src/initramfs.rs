@@ -149,7 +149,7 @@ impl<W: Write> Cpio<W> {
             let data = std::fs::read(host).with_context(|| format!("{}", host.display()))?;
             self.entry(name, S_IFREG | perm, mtime, (0, 0), &data)?;
         } else {
-            crate::warn!(
+            arsonist_base::warn!(
                 "{}: not a file, directory or symlink; left out of the guest",
                 host.display()
             );

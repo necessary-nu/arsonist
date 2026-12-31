@@ -35,7 +35,7 @@ use crate::{
     info, initramfs,
     protocol::CLOCK_VSOCK_PORT,
     registry::Platform,
-    signals, slot,
+    signals,
     stack::{
         Assignments, Stack, StackVolumes, StacksLock,
         address::unit_address,
@@ -50,7 +50,7 @@ use crate::{
         tls_routes::{Routes, routes_dir},
         volumes::AttachedVolume,
     },
-    warn,
+    vm, warn,
 };
 
 const SUPERVISOR_SOCK: &str = "supervisor.sock";
@@ -606,7 +606,7 @@ impl MacosStackSupervisor {
                 volumes: &guest_volumes,
                 env_files: &env_files,
                 resolvers: &dns,
-                host: &slot::host_name(),
+                host: &vm::host_name(),
                 networks: &[],
                 keep_checking: false,
             },
@@ -644,7 +644,7 @@ impl MacosStackSupervisor {
                 user.own(to)?;
             }
         }
-        let scratch_path = boot_dir.join(crate::vm::jail::SCRATCH);
+        let scratch_path = boot_dir.join(crate::jail::SCRATCH);
         crate::images::tools::prepare_scratch_ext4(
             &self.config.state_dir,
             &self.config.tools,
@@ -655,7 +655,7 @@ impl MacosStackSupervisor {
         fs::set_permissions(&scratch_path, fs::Permissions::from_mode(0o600))?;
         user.own(&scratch_path)?;
 
-        let initrd_path = boot_dir.join(crate::vm::jail::INITRD);
+        let initrd_path = boot_dir.join(crate::jail::INITRD);
         let file_sources = resolved_files.sources();
         initramfs::write_private(&initrd_path, user.uid(), |out| {
             initramfs::write(out, &init, &guest, &file_sources)

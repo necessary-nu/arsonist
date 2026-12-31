@@ -18,11 +18,11 @@ use serde_json::Value;
 use super::output::{Sink, copy_console};
 use super::record::RunningRecord;
 use crate::cmd::Cmd;
+use crate::jail::{self, JailPaths};
 use crate::net::{self, SlotAddress};
 use crate::protocol::SCRATCH_LABEL;
-use crate::slot::JailPaths;
 use crate::stack::{AttachedVolume, Unit};
-use crate::vm::{self, jail};
+use crate::vm;
 use crate::{error, signals};
 
 /// What goes into a fresh jail root.

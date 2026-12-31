@@ -12,19 +12,19 @@ use anyhow::{Context, Result, ensure};
 use arrowslit::{Config as ArrowslitConfig, ContainerStorage, Mode};
 
 use crate::config::Config;
+use crate::disks;
 use crate::host::resolve_ovmf_pair;
 use crate::images::{self, Version, windows as win_images};
 use crate::sandbox::volumes::GuestVolume;
 use crate::windows::protocol::{Job, build_hcs_process_params, fresh_entropy_seed};
 use crate::windows::runtime::fresh_vm_uuid;
+#[cfg(target_os = "linux")]
+use crate::windows_kvm::{qmp::QmpClient, vm::QemuInstance};
 use crate::windows_kvm::{
-    cache,
     runtime::{copy_ovmf_vars, now_utc_unix_secs},
     vm::{QemuConfig, ScsiDisk},
     vsock,
 };
-#[cfg(target_os = "linux")]
-use crate::windows_kvm::{qmp::QmpClient, vm::QemuInstance};
 
 pub const LAYERS_DISK_FILE: &str = "layers.ntfs.img";
 pub const SANDBOX_DISK_FILE: &str = "sandbox.ntfs.img";
@@ -357,7 +357,7 @@ pub fn ensure_uvm_layer_disk(
     }
     let partial = plan.layer_disk.with_extension("ntfs.partial");
     let _ = fs::remove_file(&partial);
-    cache::create_ntfs_image(
+    disks::create_ntfs_image(
         &config.windows_kvm.mkfs_ntfs,
         &partial,
         plan.layer_disk_bytes,
@@ -492,7 +492,7 @@ fn run_uvm_prep_boot(
 
 /// Prepare the per-boot writable NTFS sandbox disk (`<boot_dir>/sandbox.ntfs.img`).
 pub fn prepare_sandbox_disk(config: &Config, plan: &UvmContainerPlan) -> Result<PathBuf> {
-    cache::create_ntfs_image(
+    disks::create_ntfs_image(
         &config.windows_kvm.mkfs_ntfs,
         &plan.sandbox_disk,
         plan.sandbox_disk_bytes,

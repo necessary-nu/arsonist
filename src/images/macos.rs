@@ -49,3 +49,48 @@ impl Metadata {
         Ok(metadata)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // [spec:ars:req:crabapple.images.bundle/test]
+    #[test]
+    fn metadata_names_a_hardware_model_crabapple_can_read() -> Result<()> {
+        struct Read {
+            good: Result<Metadata>,
+            refused: Vec<(&'static str, Result<Metadata>)>,
+        }
+        fn produce() -> Read {
+            let padded = r#"{"hardware_model":"AAEC"}"#.to_owned() + &" ".repeat(METADATA_LIMIT);
+            Read {
+                good: Metadata::parse(br#"{"hardware_model":"AAEC"}"#),
+                refused: vec![
+                    ("exceeds 64 KiB", Metadata::parse(padded.as_bytes())),
+                    ("invalid macos.json", Metadata::parse(b"{}")),
+                    (
+                        "invalid macos.json",
+                        Metadata::parse(br#"{"hardware_model":"AAEC","cpus":4}"#),
+                    ),
+                    (
+                        "has no hardware_model",
+                        Metadata::parse(br#"{"hardware_model":""}"#),
+                    ),
+                    (
+                        "is not base64",
+                        Metadata::parse(br#"{"hardware_model":"?"}"#),
+                    ),
+                ],
+            }
+        }
+        fn check(Read { good, refused }: Read) -> Result<()> {
+            ensure!(good?.hardware_model == "AAEC");
+            for (why, read) in refused {
+                let error = read.err().with_context(|| format!("read, though {why}"))?;
+                ensure!(format!("{error:#}").contains(why), "{why}: {error:#}");
+            }
+            Ok(())
+        }
+        check(produce())
+    }
+}

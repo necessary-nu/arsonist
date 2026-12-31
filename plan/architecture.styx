@@ -46,7 +46,7 @@ elements (
         name "Linux slot networking"
         kind @boundary
         lifecycle @active
-        exposes (src/net.rs crates/arsonist-base/src/net.rs crates/arsonist-base/src/port.rs)
+        exposes (crates/arsonist-vm/src/net.rs crates/arsonist-vm/src/run_network.rs crates/arsonist-base/src/net.rs crates/arsonist-base/src/port.rs)
         owns ([spec:ars:req:host.network] [spec:ars:req:host.network.destination-isolation])
     }
     {
@@ -66,7 +66,7 @@ elements (
         name "Linux boot and guest execution"
         kind @subsystem
         lifecycle @active
-        exposes (src/vm.rs src/firecracker.rs src/initramfs.rs src/elf.rs src/protocol.rs crates/arsonist-base/src/signals.rs crates/arsonist-boot/)
+        exposes (crates/arsonist-vm/src/machine.rs crates/arsonist-vm/src/jail.rs crates/arsonist-vm/src/disks.rs crates/arsonist-vm/src/tools.rs crates/arsonist-vm/src/firecracker.rs crates/arsonist-vm/src/initramfs.rs crates/arsonist-vm/src/elf.rs crates/arsonist-vm/src/protocol.rs crates/arsonist-base/src/signals.rs crates/arsonist-boot/)
         owns ([spec:ars:req:runtime.boot])
         depends_on ([arch:ars:configuration] [arch:ars:network])
     }
@@ -86,11 +86,11 @@ elements (
             src/sandbox/daemon/detach.rs
             src/sandbox/health.rs
             src/sandbox/images.rs
-            src/sandbox/io.rs
+            crates/arsonist-vm/src/io.rs
             src/sandbox/request.rs
-            src/sandbox/network.rs
             src/sandbox/runtime.rs
-            src/sandbox/volumes.rs
+            crates/arsonist-vm/src/volumes.rs
+            crates/arsonist-vm/src/ssh_agent.rs
             src/host.rs
             src/systemd.rs
             src/main.rs

@@ -50,7 +50,7 @@ use crate::{
         self, KERNEL_FILE_ARM64, ROOTFS_FILE,
         tools::{self, HostTool},
     },
-    initramfs, layers,
+    initramfs, jail, layers,
     net::SlotAddress,
     registry::Platform,
     sandbox::{
@@ -58,7 +58,7 @@ use crate::{
         runtime::{CancelToken, StdinInput, StopAction, StopController},
         trust::Peer,
     },
-    slot, vm, warn,
+    vm, warn,
 };
 
 const DRAIN_GRACE: Duration = Duration::from_secs(10);
@@ -351,7 +351,7 @@ impl CrabappleBuildRunner {
         stage_readonly_file(&self.kernel_path, &kernel_path, &user)?;
         let rootfs_path = self.stage_rootfs(spec, &boot_dir, &work_dir, &user)?;
 
-        let scratch_path = boot_dir.join(vm::jail::SCRATCH);
+        let scratch_path = boot_dir.join(jail::SCRATCH);
         tools::prepare_scratch_ext4(
             &self.state_dir,
             &self.tools,
@@ -417,7 +417,7 @@ impl CrabappleBuildRunner {
             })
         };
 
-        let hostname = vm::guest_hostname(&slot::host_name(), &run_id);
+        let hostname = vm::guest_hostname(&vm::host_name(), &run_id);
         let guest = GuestConfig {
             hostname: hostname.clone(),
             dns: step_net.dns.clone(),
@@ -435,7 +435,7 @@ impl CrabappleBuildRunner {
             volumes: caches.guest_volumes,
             info: VmInfo {
                 slot: run_id.clone(),
-                host: slot::host_name(),
+                host: vm::host_name(),
                 image: format!("build-step:{}", spec.part_name),
                 kernel: self.kernel_image.clone(),
                 arsonist: env!("CARGO_PKG_VERSION").into(),
@@ -445,7 +445,7 @@ impl CrabappleBuildRunner {
             step_capture,
         };
 
-        let initrd_path = boot_dir.join(vm::jail::INITRD);
+        let initrd_path = boot_dir.join(jail::INITRD);
         initramfs::write_private(&initrd_path, user.uid(), |out| {
             initramfs::write(out, &self.init_bytes, &guest, &file_sources)
         })?;

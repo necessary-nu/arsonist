@@ -228,8 +228,8 @@ install_binaries() {
     install -m 0755 "$src" "$bin"
     install -m 0755 "$init_from" "$init_bin"
     local version sha tgz dir
-    version=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' "$repo/src/firecracker.rs")
-    sha=$(sed -n 's/^const SHA256: &str = "\(.*\)";/\1/p' "$repo/src/firecracker.rs")
+    version=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' "$repo/crates/arsonist-vm/src/firecracker.rs")
+    sha=$(sed -n 's/^const SHA256: &str = "\(.*\)";/\1/p' "$repo/crates/arsonist-vm/src/firecracker.rs")
     tgz=$ACC_ROOT/download/firecracker-$version-x86_64.tgz
     if [ ! -f "$tgz" ] || ! echo "$sha  $tgz" | sha256sum -c --quiet - 2>/dev/null; then
         curl -fsSL -o "$tgz" \

@@ -347,8 +347,8 @@ install_binaries() {
     fi
     install -m 0755 "$relay" "$ACC_ROOT/bin/iroh-relay"
     cp "$(dirname "$relay")/iroh-relay.rev" "$ACC_ROOT/bin/iroh-relay.rev" 2>/dev/null || true
-    version=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' "$repo/src/firecracker.rs")
-    sha=$(sed -n 's/^const SHA256: &str = "\(.*\)";/\1/p' "$repo/src/firecracker.rs")
+    version=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' "$repo/crates/arsonist-vm/src/firecracker.rs")
+    sha=$(sed -n 's/^const SHA256: &str = "\(.*\)";/\1/p' "$repo/crates/arsonist-vm/src/firecracker.rs")
     fetch "https://github.com/firecracker-microvm/firecracker/releases/download/$version/firecracker-$version-x86_64.tgz" \
         "$sha" "$ACC_ROOT/download/firecracker.tgz"
     dir=release-$version-x86_64

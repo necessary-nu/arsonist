@@ -100,8 +100,8 @@ chmod 0755 "$OV_ROOT"
 install -m 0755 "$arsonist_src" "$bin"
 install -m 0755 "$init_src" "$init_bin"
 
-version=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' "$repo/src/firecracker.rs")
-sha=$(sed -n 's/^const SHA256: &str = "\(.*\)";/\1/p' "$repo/src/firecracker.rs")
+version=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' "$repo/crates/arsonist-vm/src/firecracker.rs")
+sha=$(sed -n 's/^const SHA256: &str = "\(.*\)";/\1/p' "$repo/crates/arsonist-vm/src/firecracker.rs")
 tgz=$OV_ROOT/download/firecracker-$version-x86_64.tgz
 if [ ! -f "$tgz" ] || ! echo "$sha  $tgz" | sha256sum -c --quiet - 2>/dev/null; then
     curl -fsSL -o "$tgz" \

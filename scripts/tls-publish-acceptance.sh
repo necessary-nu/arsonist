@@ -216,8 +216,8 @@ install_binaries() {
     install -m 0755 "$src" "$bin"
     install -m 0755 "$(find_upgrade "$src")" "$ACC_ROOT/bin/arsonist-upgrade"
     install -m 0755 "$init" "$ACC_ROOT/bin/arsonist-init"
-    version=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' "$repo/src/firecracker.rs")
-    sha=$(sed -n 's/^const SHA256: &str = "\(.*\)";/\1/p' "$repo/src/firecracker.rs")
+    version=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' "$repo/crates/arsonist-vm/src/firecracker.rs")
+    sha=$(sed -n 's/^const SHA256: &str = "\(.*\)";/\1/p' "$repo/crates/arsonist-vm/src/firecracker.rs")
     fetch "https://github.com/firecracker-microvm/firecracker/releases/download/$version/firecracker-$version-x86_64.tgz" \
         "$sha" "$ACC_ROOT/download/firecracker.tgz"
     dir=release-$version-x86_64

@@ -96,7 +96,7 @@ fn live_kvm_ovmf_swtpm_and_scsi_hot_attach() {
     let ovmf_vars = copy_ovmf_vars(&ovmf_vars_tpl, &boot_dir).unwrap();
 
     let vol_path = boot_dir.join("vol0.ntfs.img");
-    cache::create_ntfs_image(&mkfs_ntfs, &vol_path, 16 << 20, "av-testvol0").unwrap();
+    crate::disks::create_ntfs_image(&mkfs_ntfs, &vol_path, 16 << 20, "av-testvol0").unwrap();
 
     let qcfg = QemuConfig {
         qemu_bin,
@@ -246,7 +246,7 @@ fn live_kvm_map_private_snapshot_and_fallback() {
             .unwrap()
             .expect("valid snapshot restores");
         let vol = bdir.join(format!("vol-{idx}.ntfs.img"));
-        cache::create_ntfs_image(&mkfs_ntfs, &vol, 16 << 20, &format!("av-r{idx}")).unwrap();
+        crate::disks::create_ntfs_image(&mkfs_ntfs, &vol, 16 << 20, &format!("av-r{idx}")).unwrap();
 
         let cold_cfg = QemuConfig {
             qemu_bin: qemu_bin.clone(),

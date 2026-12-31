@@ -180,12 +180,12 @@ dependencies = [
  "arsonist-config",
  "arsonist-mesh",
  "arsonist-oci",
+ "arsonist-vm",
  "bao-ssh-agent",
  "base64 0.23.1",
  "bytes",
  "clap",
  "crabapple",
- "flate2",
  "indexmap",
  "iroh",
  "libc",
@@ -202,7 +202,6 @@ dependencies = [
  "tar",
  "tokio",
  "toml",
- "ureq",
  "windows-sys 0.61.2",
 ]
 
@@ -330,6 +329,30 @@ dependencies = [
  "rustls",
  "ruzstd",
  "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "ureq",
+]
+
+[[package]]
+name = "arsonist-vm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arrowslit",
+ "arsonist-base",
+ "arsonist-boot",
+ "arsonist-client",
+ "arsonist-config",
+ "arsonist-mesh",
+ "arsonist-oci",
+ "bao-ssh-agent",
+ "flate2",
+ "indexmap",
+ "libc",
+ "nix",
+ "rustls",
  "serde_json",
  "sha2",
  "tar",

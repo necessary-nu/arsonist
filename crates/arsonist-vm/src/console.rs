@@ -14,7 +14,7 @@ use std::thread::{self, JoinHandle};
 /// Well below journald's default `LineMax` of 48 KiB.
 const MAX_LINE: usize = 16 << 10;
 /// journald's info level, as systemd gives a service's output by default.
-pub(crate) const JOURNAL_PREFIX: &[u8] = b"<6>";
+pub const JOURNAL_PREFIX: &[u8] = b"<6>";
 
 /// The prefix for each line: none outside the journal, as on a terminal.
 pub fn line_prefix() -> &'static [u8] {

@@ -15,7 +15,7 @@ use crate::config::Stacks;
 use crate::net::{SlotAddress, Subnet};
 
 /// Every unit's tap is this plus its block; the stack firewall matches on it.
-pub const TAP_PREFIX: &str = "arsvc";
+pub use arsonist_base::net::STACK_TAP_PREFIX as TAP_PREFIX;
 
 pub const ADDRESSES_FILE: &str = "addresses.json";
 

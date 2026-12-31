@@ -260,7 +260,9 @@ impl VmStepRunner {
         };
         use crate::sandbox::runtime::{CancelToken, StopAction, StopController};
         use crate::sandbox::trust::Peer;
-        use crate::{console, firecracker, images, initramfs, layers, net, signals, slot, vm};
+        use crate::{
+            console, disks, firecracker, images, initramfs, jail, layers, net, signals, vm,
+        };
         use arsonist_build::layer::write_layer_tar;
         use arsonist_build::step::{CacheKey, CachePool, StepKind, resolve_builder_ssh_agent};
 
@@ -331,7 +333,7 @@ impl VmStepRunner {
 
         let in_jail = |name: &str| jail_root.join(name);
 
-        let kernel_dst = in_jail(vm::jail::KERNEL);
+        let kernel_dst = in_jail(jail::KERNEL);
         if fs::hard_link(&self.kernel_path, &kernel_dst).is_err() {
             fs::copy(&self.kernel_path, &kernel_dst).with_context(|| {
                 format!(
@@ -354,12 +356,12 @@ impl VmStepRunner {
             all_layers.push(sys_tar_path);
         }
         let plan = layers::plan(&all_layers)?;
-        let rootfs_path = in_jail(vm::jail::ROOTFS);
+        let rootfs_path = in_jail(jail::ROOTFS);
         images::make_erofs(&all_layers, &plan, &rootfs_path, "none", &self.tools)?;
 
         // Create writable ext4 scratch drive (backs overlay upperdir and `/out`).
-        let scratch_path = in_jail(vm::jail::SCRATCH);
-        slot::make_ext4(&scratch_path, limits.scratch_bytes, SCRATCH_LABEL)?;
+        let scratch_path = in_jail(jail::SCRATCH);
+        disks::make_ext4(&scratch_path, limits.scratch_bytes, SCRATCH_LABEL)?;
         if use_jailer {
             chown(&scratch_path, Some(uid), Some(uid))?;
         }
@@ -379,7 +381,7 @@ impl VmStepRunner {
             let vol_img = cache_dir.join("cache.ext4");
             let label = format!("bc{i:02}");
             if !vol_img.exists() {
-                slot::make_ext4(&vol_img, 2 << 30, &label)?;
+                disks::make_ext4(&vol_img, 2 << 30, &label)?;
             }
             let jail_name = format!("vol-{i:02}.img");
             let jail_vol = in_jail(&jail_name);
@@ -464,7 +466,7 @@ impl VmStepRunner {
             })
         };
 
-        let hostname = vm::guest_hostname(&slot::host_name(), &run_id);
+        let hostname = vm::guest_hostname(&vm::host_name(), &run_id);
         let guest = GuestConfig {
             hostname: hostname.clone(),
             dns: dns.clone(),
@@ -482,7 +484,7 @@ impl VmStepRunner {
             volumes: guest_volumes,
             info: VmInfo {
                 slot: run_id.clone(),
-                host: slot::host_name(),
+                host: vm::host_name(),
                 image: format!("build-step:{}", spec.part_name),
                 kernel: self.kernel_image.clone(),
                 arsonist: env!("CARGO_PKG_VERSION").into(),
@@ -492,7 +494,7 @@ impl VmStepRunner {
             step_capture,
         };
 
-        let initrd_path = in_jail(vm::jail::INITRD);
+        let initrd_path = in_jail(jail::INITRD);
         initramfs::write_private(&initrd_path, uid, |out| {
             initramfs::write(out, &self.init_bytes, &guest, &file_sources)
         })?;
@@ -511,9 +513,8 @@ impl VmStepRunner {
         if !use_jailer {
             let prefix = jail_root.to_string_lossy().into_owned();
             if let Some(bs) = vm_config.get_mut("boot-source") {
-                bs["kernel_image_path"] =
-                    serde_json::json!(format!("{prefix}/{}", vm::jail::KERNEL));
-                bs["initrd_path"] = serde_json::json!(format!("{prefix}/{}", vm::jail::INITRD));
+                bs["kernel_image_path"] = serde_json::json!(format!("{prefix}/{}", jail::KERNEL));
+                bs["initrd_path"] = serde_json::json!(format!("{prefix}/{}", jail::INITRD));
             }
             if let Some(drives) = vm_config.get_mut("drives").and_then(|d| d.as_array_mut()) {
                 for drv in drives {
@@ -524,14 +525,14 @@ impl VmStepRunner {
                 }
             }
             if let Some(vsock) = vm_config.get_mut("vsock") {
-                vsock["uds_path"] = serde_json::json!(format!("{prefix}/{}", vm::jail::VSOCK));
+                vsock["uds_path"] = serde_json::json!(format!("{prefix}/{}", jail::VSOCK));
             }
         }
-        let vm_config_path = in_jail(vm::jail::VM_CONFIG);
+        let vm_config_path = in_jail(jail::VM_CONFIG);
         fs::write(&vm_config_path, serde_json::to_vec_pretty(&vm_config)?)?;
 
         let bind_vsock = |port: u32| -> Result<UnixListener> {
-            let p = in_jail(&vm::jail::vsock_listener(port));
+            let p = in_jail(&jail::vsock_listener(port));
             let _ = fs::remove_file(&p);
             let l =
                 UnixListener::bind(&p).with_context(|| format!("listening at {}", p.display()))?;
@@ -718,9 +719,9 @@ impl VmStepRunner {
                 "--level".to_owned(),
                 "Warning".to_owned(),
                 "--config-file".to_owned(),
-                format!("/{}", vm::jail::VM_CONFIG),
+                format!("/{}", jail::VM_CONFIG),
                 "--api-sock".to_owned(),
-                format!("/{}", vm::jail::API_SOCKET),
+                format!("/{}", jail::API_SOCKET),
             ];
             signals::unblocked(&mut Command::new(&self.jailer_bin))
                 .args(jailer_args)
@@ -730,7 +731,7 @@ impl VmStepRunner {
                 .spawn()
                 .with_context(|| format!("starting {}", self.jailer_bin.display()))?
         } else {
-            let api_sock = in_jail(vm::jail::API_SOCKET);
+            let api_sock = in_jail(jail::API_SOCKET);
             let _ = fs::remove_file(&api_sock);
             signals::unblocked(&mut Command::new(&self.firecracker_bin))
                 .args([
@@ -750,7 +751,7 @@ impl VmStepRunner {
         let stderr_tail = child.stderr.take().map(console::tail);
         cleanup.child = Some(child);
 
-        let api_sock = in_jail(vm::jail::API_SOCKET);
+        let api_sock = in_jail(jail::API_SOCKET);
         let cancel = CancelToken::default();
         let mut stop_ctrl =
             StopController::new(Instant::now() + limits.timeout, Duration::from_secs(10));

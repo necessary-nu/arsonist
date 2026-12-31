@@ -4,15 +4,13 @@
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
-
-use crate::cmd::Cmd;
-use crate::info;
-use crate::stack::address::TAP_PREFIX as STACK_TAP_PREFIX;
-use crate::stack::host::{MESH_DEVICES, is_mesh_device};
-
+use anyhow::{Context, Result, bail, ensure};
+use arsonist_base::cmd::Cmd;
+use arsonist_base::info;
 use arsonist_base::net::{Ipv4Cidr, PRIVATE_DESTINATIONS, SPECIAL_DESTINATIONS};
-pub use arsonist_base::net::{SlotAddress, Subnet, TAP_PREFIX};
+pub use arsonist_base::net::{STACK_TAP_PREFIX, SlotAddress, Subnet, TAP_PREFIX};
+use arsonist_config::backend::Backend;
+use arsonist_mesh::device::{MESH_DEVICE, MESH_DEVICES, WIREGUARD_DEVICE, is_mesh_device};
 
 pub const NFT_TABLE: &str = "arsonist";
 
@@ -154,14 +152,14 @@ fn destination_rules(subnet: Subnet, uplink_networks: &[Ipv4Cidr]) -> String {
 /// subnet; `private` holds private and shared address space and the
 /// uplink's directly connected networks.
 // [spec:ars:req:host.network.destination-isolation]
-pub(crate) struct DeniedDestinations {
+pub struct DeniedDestinations {
     pub special: String,
     pub private: String,
 }
 
 impl DeniedDestinations {
     // [spec:ars:req:host.network.destination-isolation]
-    pub(crate) fn new(guest_subnet: Subnet, uplink_networks: &[Ipv4Cidr]) -> DeniedDestinations {
+    pub fn new(guest_subnet: Subnet, uplink_networks: &[Ipv4Cidr]) -> DeniedDestinations {
         let set = |cidrs: Vec<Ipv4Cidr>| {
             let listed: Vec<String> = disjoint(cidrs).iter().map(ToString::to_string).collect();
             listed.join(", ")
@@ -179,7 +177,7 @@ impl DeniedDestinations {
 
 /// `cidrs` less every entry another one covers: nft releases differ on
 /// whether they merge overlapping intervals in one set or reject them.
-pub(crate) fn disjoint(mut cidrs: Vec<Ipv4Cidr>) -> Vec<Ipv4Cidr> {
+pub fn disjoint(mut cidrs: Vec<Ipv4Cidr>) -> Vec<Ipv4Cidr> {
     cidrs.sort_by_key(Ipv4Cidr::prefix);
     let mut kept: Vec<Ipv4Cidr> = Vec::with_capacity(cidrs.len());
     for cidr in cidrs {
@@ -204,7 +202,7 @@ pub fn nft_ipv6_ruleset() -> String {
 /// The `ip6` table `table`, dropping all IPv6 into the host from the
 /// interfaces `devices` match and all IPv6 forwarded from or to them.
 // [spec:ars:req:host.network.destination-isolation]
-pub(crate) fn ipv6_drop_ruleset(table: &str, devices: &[&str]) -> String {
+pub fn ipv6_drop_ruleset(table: &str, devices: &[&str]) -> String {
     let (mut input, mut forward) = (String::new(), String::new());
     for device in devices {
         input += &format!("    iifname \"{device}\" drop\n");
@@ -238,7 +236,7 @@ fn link_networks(routes: &str) -> Vec<Ipv4Cidr> {
 }
 
 // [spec:ars:req:host.network.destination-isolation]
-pub(crate) fn uplink_networks(uplink: &str) -> Result<Vec<Ipv4Cidr>> {
+pub fn uplink_networks(uplink: &str) -> Result<Vec<Ipv4Cidr>> {
     let routes = Cmd::new("ip")
         .args(["-4", "route", "show", "dev", uplink, "scope", "link"])
         .run()?
@@ -248,7 +246,7 @@ pub(crate) fn uplink_networks(uplink: &str) -> Result<Vec<Ipv4Cidr>> {
 
 /// Whether the host has an IPv6 stack; booted with `ipv6.disable=1`, it
 /// has none to filter.
-pub(crate) fn host_has_ipv6() -> bool {
+pub fn host_has_ipv6() -> bool {
     Path::new("/proc/sys/net/ipv6").exists()
 }
 
@@ -311,17 +309,17 @@ pub fn network_up(
     configured_uplink: Option<&str>,
     networks: &[Subnet],
 ) -> Result<()> {
-    crate::backend::Backend::Firecracker.check_host()?;
+    Backend::Firecracker.check_host()?;
     let uplink = uplink(configured_uplink)?;
     if is_mesh_device(&uplink) {
         bail!("the uplink cannot be the mesh's device {uplink}");
     }
     enable_ipv4_forwarding()?;
     let mut rules = nft_ruleset(subnet, &uplink, &uplink_networks(&uplink)?, networks);
-    crate::proxmox::verify_nft_coexistence(&rules, "ip", NFT_TABLE)?;
+    verify_nft_coexistence(&rules, "ip", NFT_TABLE)?;
     if host_has_ipv6() {
         let v6 = nft_ipv6_ruleset();
-        crate::proxmox::verify_nft_coexistence(&v6, "ip6", NFT_TABLE)?;
+        verify_nft_coexistence(&v6, "ip6", NFT_TABLE)?;
         rules.push_str(&v6);
     }
     Cmd::new("nft").args(["-f", "-"]).stdin(rules).run()?;
@@ -345,13 +343,13 @@ pub fn network_up(
 }
 
 // [spec:ars:req:host.network.rule-lifecycle]
-pub(crate) fn enable_ipv4_forwarding() -> Result<()> {
+pub fn enable_ipv4_forwarding() -> Result<()> {
     std::fs::write("/proc/sys/net/ipv4/ip_forward", "1\n").context("enabling IPv4 forwarding")
 }
 
 // [spec:ars:req:host.network.rule-lifecycle]
 pub fn network_down() -> Result<()> {
-    crate::backend::Backend::Firecracker.check_host()?;
+    Backend::Firecracker.check_host()?;
     for family in ["ip", "ip6"] {
         Cmd::new("nft")
             .args(["delete", "table", family, NFT_TABLE])
@@ -378,7 +376,7 @@ pub fn network_down() -> Result<()> {
 /// Recreate the slot's tap, owned by its jail uid so Firecracker can open it.
 // [spec:ars:req:host.network]
 pub fn tap_up(addr: &SlotAddress, uid: u32) -> Result<()> {
-    crate::backend::Backend::Firecracker.check_host()?;
+    Backend::Firecracker.check_host()?;
     tap_down(addr)?;
     Cmd::new("ip")
         .args(["tuntap", "add", "dev", &addr.tap, "mode", "tap", "user"])
@@ -403,7 +401,7 @@ pub fn tap_up(addr: &SlotAddress, uid: u32) -> Result<()> {
 /// Done before the link comes up, so the host side never gets a link-local
 /// address a guest could reach the host through.
 // [spec:ars:req:host.network.destination-isolation]
-pub(crate) fn disable_ipv6(tap: &str) -> Result<()> {
+pub fn disable_ipv6(tap: &str) -> Result<()> {
     if !host_has_ipv6() {
         return Ok(());
     }
@@ -413,7 +411,7 @@ pub(crate) fn disable_ipv6(tap: &str) -> Result<()> {
 
 // [spec:ars:req:host.network]
 pub fn tap_down(addr: &SlotAddress) -> Result<()> {
-    crate::backend::Backend::Firecracker.check_host()?;
+    Backend::Firecracker.check_host()?;
     if Cmd::new("ip").args(["link", "show", &addr.tap]).succeeds() {
         Cmd::new("ip").args(["link", "del", &addr.tap]).run()?;
     }
@@ -456,6 +454,74 @@ pub fn host_resolvers() -> Result<Vec<Ipv4Addr>> {
         }
     }
     bail!("the host has no nameserver a guest could reach through the uplink; set network.dns")
+}
+
+/// Verifies that an nftables script generated by Arsonist is strictly confined
+/// to `(expected_family, expected_table)` so it can safely coexist with
+/// `pve-firewall`, `proxmox-firewall`, and `vmbr*`/SDN bridges:
+/// - never emits `flush ruleset` or touches any other table,
+/// - uses `policy accept;` on every base hook chain so non-Arsonist traffic
+///   (including `vmbr*`/SDN forwarding) is never shadowed,
+/// - scopes every `drop` rule to Arsonist taps, mesh devices, or subnets.
+// [spec:ars:req:proxmox.firewall.coexistence]
+pub fn verify_nft_coexistence(
+    ruleset: &str,
+    expected_family: &str,
+    expected_table: &str,
+) -> Result<()> {
+    let expected_decl = format!("table {expected_family} {expected_table}");
+    let expected_delete = format!("delete table {expected_family} {expected_table}");
+    let mut saw_table = false;
+
+    for raw in ruleset.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with("flush ") {
+            bail!("nftables script must never flush host rulesets or foreign tables: {line:?}");
+        }
+        if line.starts_with("delete table ") {
+            ensure!(
+                line == expected_delete,
+                "nftables script deletes foreign table {line:?} (expected {expected_delete:?})"
+            );
+            continue;
+        }
+        if line.starts_with("table ") {
+            ensure!(
+                line == expected_decl || line == format!("{expected_decl} {{"),
+                "nftables script declares foreign table {line:?} (expected {expected_decl:?})"
+            );
+            saw_table = true;
+            continue;
+        }
+        if line.contains(" hook ") {
+            ensure!(
+                line.contains("policy accept;"),
+                "base chain must use `policy accept;` so vmbr*/SDN and Proxmox chains are never shadowed: {line:?}"
+            );
+        }
+        if line.ends_with(" drop") || line == "drop" {
+            let scoped = line.contains(TAP_PREFIX)
+                || line.contains(STACK_TAP_PREFIX)
+                || line.contains(MESH_DEVICE)
+                || line.contains(WIREGUARD_DEVICE)
+                || line.contains("ip saddr ")
+                || line.contains("ip daddr ")
+                || line.contains("meta mark");
+            ensure!(
+                scoped,
+                "unscoped drop rule could interfere with vmbr*/SDN traffic: {line:?}"
+            );
+        }
+    }
+
+    ensure!(
+        saw_table,
+        "nftables script did not declare {expected_decl:?}"
+    );
+    Ok(())
 }
 
 #[cfg(test)]

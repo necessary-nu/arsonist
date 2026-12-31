@@ -174,7 +174,7 @@ pub fn build_kvm_slot_job(
         volumes: Vec::new(),
         info: Some(VmInfo {
             slot: slot.name.clone(),
-            host: crate::slot::host_name(),
+            host: crate::vm::host_name(),
             image: image.meta.image.clone(),
             kernel: "windows-kvm".into(),
             arsonist: env!("CARGO_PKG_VERSION").into(),

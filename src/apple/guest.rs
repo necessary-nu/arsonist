@@ -28,11 +28,12 @@ use nix::{
 };
 
 use super::protocol::{
-    BRIDGE_PORT, CACHE_DATA, CACHE_VOLUME, CONTROL_PORT, Cache, Job, SPOTLIGHT_OPT_OUT,
-    SSH_AGENT_PORT, STDIO_PORT, ToGuest, ToHost,
+    BRIDGE_PORT, CACHE_VOLUME, CONTROL_PORT, Cache, Job, SSH_AGENT_PORT, STDIO_PORT, ToGuest,
+    ToHost,
 };
 use crate::{
     cmd::Cmd,
+    disks::apfs,
     info,
     protocol::cache_subdir,
     sandbox::{
@@ -240,14 +241,14 @@ fn within<T>(limit: Duration, what: &str, mut attempt: impl FnMut() -> Option<T>
 // [spec:ars:sem:runtime.slots.cache]
 fn mount_cache(cache: &Cache) -> Result<()> {
     let volume = Path::new("/Volumes").join(CACHE_VOLUME);
-    let data = volume.join(CACHE_DATA);
+    let data = volume.join(apfs::DATA);
     within(Duration::from_secs(60), "cache volume", || {
         data.is_dir().then_some(())
     })?;
     let _ = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(volume.join(SPOTLIGHT_OPT_OUT));
+        .open(volume.join(apfs::SPOTLIGHT_OPT_OUT));
     let stat = nix::sys::statvfs::statvfs(&volume)?;
     let total = stat.blocks() as f64;
     let used = total - stat.blocks_available() as f64;
@@ -286,7 +287,7 @@ fn mount_cache(cache: &Cache) -> Result<()> {
 fn mount_volumes(volumes: &[GuestVolume]) -> Result<()> {
     for vol in volumes {
         let volume = Path::new("/Volumes").join(&vol.label);
-        let data = volume.join(CACHE_DATA);
+        let data = volume.join(apfs::DATA);
         within(
             Duration::from_secs(60),
             &format!("volume {}", vol.label),
@@ -295,7 +296,7 @@ fn mount_volumes(volumes: &[GuestVolume]) -> Result<()> {
         let _ = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(volume.join(SPOTLIGHT_OPT_OUT));
+            .open(volume.join(apfs::SPOTLIGHT_OPT_OUT));
         let link = Path::new(&vol.guest_path);
         match fs::symlink_metadata(link) {
             Ok(meta) if meta.is_dir() => fs::remove_dir_all(link)?,

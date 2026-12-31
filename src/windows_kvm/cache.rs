@@ -1,12 +1,12 @@
 //! NTFS cache and volume disk creation on Linux via `mkfs.ntfs` for `windows-kvm`.
 
-use std::fs::{self, OpenOptions};
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::fs;
+use std::path::PathBuf;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 
 use crate::config::{Config, Slot};
+use crate::disks::create_ntfs_image;
 use crate::info;
 use crate::slot::cache::Policy;
 use crate::windows::protocol::CACHE_LABEL;
@@ -28,40 +28,6 @@ pub fn cache_disk_bytes(config: &Config, slot: &Slot) -> Option<u64> {
     fs::metadata(cache_paths(config, slot).disk)
         .ok()
         .map(|m| m.len())
-}
-
-/// Create a sparse raw disk image of `bytes` and format it as NTFS with `label`.
-// [spec:ars:req:windows-kvm.lifecycle]
-pub fn create_ntfs_image(mkfs_ntfs: &Path, path: &Path, bytes: u64, label: &str) -> Result<()> {
-    ensure!(bytes >= (4 << 20), "NTFS disk must be at least 4 MiB");
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("ntfs.new");
-    let _ = fs::remove_file(&tmp);
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .with_context(|| format!("creating {}", tmp.display()))?;
-    file.set_len(bytes)?;
-    drop(file);
-
-    let out = Command::new(mkfs_ntfs)
-        .args(["-F", "-Q", "-L", label])
-        .arg(&tmp)
-        .output()
-        .with_context(|| format!("running {}", mkfs_ntfs.display()))?;
-    if !out.status.success() {
-        let _ = fs::remove_file(&tmp);
-        anyhow::bail!(
-            "mkfs.ntfs failed ({}): {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    fs::rename(&tmp, path)?;
-    Ok(())
 }
 
 /// Prepare or reset the per-slot NTFS cache disk according to Arsonist's
@@ -123,6 +89,8 @@ pub fn reset_cache(config: &Config, slot: &Slot) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     // [spec:ars:req:windows-kvm.lifecycle/test]

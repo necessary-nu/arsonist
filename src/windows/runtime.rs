@@ -27,9 +27,10 @@ use crate::{
     info,
     protocol::VmInfo,
     slot::{
-        SshAgents, prepare,
+        prepare,
         supervisor::{Boot as SupervisorBoot, Runtime as SupervisorRuntime},
     },
+    ssh_agent::SshAgents,
     warn,
     windows::{
         cache,
@@ -478,7 +479,7 @@ pub fn build_slot_job(
         volumes: Vec::new(),
         info: Some(VmInfo {
             slot: slot.name.clone(),
-            host: crate::slot::host_name(),
+            host: crate::vm::host_name(),
             image: image.meta.image.clone(),
             kernel: match config.backend {
                 Backend::WindowsContainer => "windows-container".into(),
@@ -620,7 +621,7 @@ impl SupervisorRuntime for WindowsRuntime {
         let vm_id = fresh_vm_uuid()?;
         reset_boot_dir(&boot_dir, &vm_id)?;
 
-        let hostname = crate::vm::guest_hostname(&crate::slot::host_name(), &slot.name);
+        let hostname = crate::vm::guest_hostname(&crate::vm::host_name(), &slot.name);
         let resolved = prepare::resolve(config, slot, &image, &hostname)?;
         let files_tar = pack_files_tar(&read_shared_files(&config.files)?)?;
         let ssh = self.ssh_agents.agent(config, slot)?;

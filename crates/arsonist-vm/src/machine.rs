@@ -2,34 +2,33 @@
 
 use std::net::Ipv4Addr;
 
+use arsonist_base::net::SlotAddress;
+use arsonist_config::IoEngine;
 use serde_json::{Value, json};
 
-use crate::config::IoEngine;
-use crate::net::SlotAddress;
-
-/// Paths as the jailed Firecracker sees them, inside its chroot.
-pub mod jail {
-    pub const KERNEL: &str = "vmlinux";
-    pub const INITRD: &str = "initrd.cpio";
-    pub const ROOTFS: &str = "rootfs.erofs";
-    pub const SCRATCH: &str = "scratch.ext4";
-    pub const CACHE: &str = "cache.ext4";
-    pub const VM_CONFIG: &str = "vm.json";
-    pub const API_SOCKET: &str = "firecracker.socket";
-    pub const VSOCK: &str = "v.sock";
-
-    /// Where Firecracker connects a guest's connections to vsock port
-    /// `port`: someone on the host has to be listening there.
-    pub fn vsock_listener(port: u32) -> String {
-        format!("{VSOCK}_{port}")
-    }
-}
+use crate::jail;
 
 /// The guest's vsock address; the device is the VM's own, so every guest
 /// can have the same one.
 const GUEST_CID: u32 = 3;
 
 const HOSTNAME_MAX: usize = 63;
+
+pub fn host_name() -> String {
+    #[cfg(unix)]
+    {
+        nix::unistd::gethostname()
+            .map(|h| h.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| "localhost".into())
+    }
+    #[cfg(windows)]
+    {
+        std::env::var("COMPUTERNAME")
+            .ok()
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "localhost".into())
+    }
+}
 
 /// `<host>-<slot>`, shared by the guest hostname and runner identity.
 // [spec:ars:sem:runtime.slots.hostname+1]
@@ -171,7 +170,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::config::Config;
+    use arsonist_config::Config;
 
     fn config() -> Config {
         Config::parse(

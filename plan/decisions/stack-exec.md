@@ -18,7 +18,7 @@ edges {
 }
 alternatives (
     {option "Run sshd inside every service microVM for operator shell access.", rejected_because "Minimal OCI service images do not ship an SSH daemon, adding one widens guest attack surface, and distributing host/user SSH keys into images duplicates what the host already controls."}
-    {option "Multiplex interactive terminal input onto the VM's serial console.", rejected_because "The serial console is a unidirectional line-framed feed into journald (`src/console.rs`); sharing it with interactive input breaks log framing, cannot carry terminal resize signals, and cannot isolate concurrent exec sessions."}
+    {option "Multiplex interactive terminal input onto the VM's serial console.", rejected_because "The serial console is a unidirectional line-framed feed into journald (`crates/arsonist-vm/src/console.rs`); sharing it with interactive input breaks log framing, cannot carry terminal resize signals, and cannot isolate concurrent exec sessions."}
 )
 consequences {
     accepted (
