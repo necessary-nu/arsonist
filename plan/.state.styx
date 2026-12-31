@@ -694,6 +694,7 @@ assertions (
     {id ci.mesh-linux-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-17T08:17:17.882639648Z}
     {id ci.musl-ioctl, kind @complete, author "brendan@necessary.nu", at 2026-12-17T07:58:46.422249952Z}
     {id ci.stale-rule-sites, kind @complete, author "brendan@necessary.nu", at 2026-12-19T02:20:01.081285822Z}
+    {id ci.windows-checks, kind @complete, author "brendan@necessary.nu", at 2026-12-31T11:45:24.417848Z}
     {id ci.windows-tests, kind @complete, author "brendan@necessary.nu", at 2026-12-17T07:59:57.621813732Z}
     {id crabapple.confinement-design, kind @complete, author "brendan@necessary.nu", at 2026-12-01T21:52:43.214672Z}
     {id crabapple.prepare-posix-guest-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-09T15:07:46.902032932Z}

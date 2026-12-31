@@ -1035,6 +1035,7 @@ fn apply_unix_metadata(
     }
 }
 
+#[cfg(unix)]
 struct ExtractedDirMeta {
     path: PathBuf,
     mode: u32,
@@ -1046,8 +1047,7 @@ struct ExtractedDirMeta {
 fn extract_tar_stream<R: Read>(reader: R, stage: &Path) -> Result<()> {
     let mut archive = tar::Archive::new(reader);
     #[cfg(unix)]
-    let is_root = nix::unistd::geteuid().is_root();
-    let mut dir_metas: Vec<ExtractedDirMeta> = Vec::new();
+    let (is_root, mut dir_metas) = (nix::unistd::geteuid().is_root(), Vec::new());
     for entry in archive.entries()? {
         let mut entry = entry?;
         let raw_path = entry.path()?.into_owned();
@@ -1063,6 +1063,7 @@ fn extract_tar_stream<R: Read>(reader: R, stage: &Path) -> Result<()> {
         match etype {
             tar::EntryType::Directory => {
                 fs::create_dir_all(&target)?;
+                #[cfg(unix)]
                 dir_metas.push(ExtractedDirMeta {
                     path: target,
                     mode,
@@ -1131,8 +1132,6 @@ fn extract_tar_stream<R: Read>(reader: R, stage: &Path) -> Result<()> {
     for d in dir_metas.into_iter().rev() {
         apply_unix_metadata(&d.path, Some(d.mode), d.uid, d.gid, d.mtime, is_root);
     }
-    #[cfg(not(unix))]
-    let _ = dir_metas;
     Ok(())
 }
 

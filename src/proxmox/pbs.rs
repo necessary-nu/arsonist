@@ -2,24 +2,34 @@
 //! `proxmox-backup-client`, keeping all token secrets, fingerprints, and
 //! encryption keys off the command line and out of logs.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
-#[cfg(unix)]
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(unix)]
+use std::{
+    fs::{self, File, OpenOptions},
+    io::Write,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-use anyhow::{Context, Result, bail, ensure};
+#[cfg(unix)]
+use anyhow::ensure;
+use anyhow::{Context, Result, bail};
+#[cfg(unix)]
 use arsonist_base::time::utc_now;
+#[cfg(unix)]
 use arsonist_client::remote::{VolumeBackupRequest, VolumeBackupResult, VolumeRestoreRequest};
 
-use super::zfs::{ZfsCli, with_volume_snapshot};
-use crate::config::{Config, PbsConfig};
 #[cfg(unix)]
-use crate::stack::StackVolumes;
+use super::zfs::{ZfsCli, with_volume_snapshot};
+#[cfg(unix)]
+use crate::{
+    config::{Config, PbsConfig},
+    stack::StackVolumes,
+};
 
+#[cfg(unix)]
 static EPHEMERAL_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// One `proxmox-backup-client` execution request. Secrets MUST live only in
@@ -62,10 +72,12 @@ impl PbsClient for HostPbsClient {
 /// Mode-`0600` ephemeral file for an AES-256-GCM encryption key passed to
 /// `proxmox-backup-client --keyfile`, zeroed and unlinked on Drop.
 // [spec:ars:req:proxmox.pbs.backup]
+#[cfg(unix)]
 struct EphemeralKeyFile {
     path: PathBuf,
 }
 
+#[cfg(unix)]
 impl EphemeralKeyFile {
     fn create(dir: &Path, key_bytes: &[u8]) -> Result<Self> {
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -77,12 +89,10 @@ impl EphemeralKeyFile {
         let path = dir.join(format!(".pbs-key-{}-{nanos}-{seq}", std::process::id()));
         let mut open = OpenOptions::new();
         open.write(true).create_new(true);
-        #[cfg(unix)]
         open.mode(0o600);
         let mut file = open
             .open(&path)
             .with_context(|| format!("creating ephemeral key file {}", path.display()))?;
-        #[cfg(unix)]
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         file.write_all(key_bytes)?;
         file.sync_all()?;
@@ -94,6 +104,7 @@ impl EphemeralKeyFile {
     }
 }
 
+#[cfg(unix)]
 impl Drop for EphemeralKeyFile {
     fn drop(&mut self) {
         if let Ok(meta) = fs::metadata(&self.path) {
@@ -107,11 +118,13 @@ impl Drop for EphemeralKeyFile {
     }
 }
 
+#[cfg(unix)]
 struct PbsSecrets {
     env: Vec<(String, String)>,
     keyfile: Option<EphemeralKeyFile>,
 }
 
+#[cfg(unix)]
 fn prepare_pbs_env_and_key(pbs: Option<&PbsConfig>, key_dir: &Path) -> Result<PbsSecrets> {
     let mut env = Vec::new();
     let mut keyfile = None;
@@ -139,6 +152,7 @@ fn prepare_pbs_env_and_key(pbs: Option<&PbsConfig>, key_dir: &Path) -> Result<Pb
     Ok(PbsSecrets { env, keyfile })
 }
 
+#[cfg(unix)]
 fn validate_staged_image(path: &Path) -> Result<u64> {
     let meta = fs::metadata(path)
         .with_context(|| format!("reading restored staging image {}", path.display()))?;
@@ -295,7 +309,6 @@ pub fn restore_stack_volume<P: PbsClient>(
 
     let outcome = (|| -> Result<u64> {
         pbs_client.run(&PbsInvocation { args, env })?;
-        #[cfg(unix)]
         if staging.exists() {
             fs::set_permissions(&staging, fs::Permissions::from_mode(0o600))?;
         }

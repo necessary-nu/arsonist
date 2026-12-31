@@ -234,6 +234,7 @@ mod tests {
             system_uid: 0,
             #[cfg(unix)]
             ssh_agent_peers: vec![],
+            #[cfg(unix)]
             build_peers: vec![],
             #[cfg(not(unix))]
             allowed_sids: vec!["BU".into()],

@@ -6113,7 +6113,23 @@ children (
             {
                 id ci.windows-checks
                 title "Compile and lint the tests on Windows again: build_peers in the pipe test, and code only Unix or Linux calls"
-                kind @fix
+                kind @build
+                sealed true
+                log (
+                    {
+                        at 2026-12-31T11:39:01.050241Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-31T11:45:24.417848Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
         )
     }

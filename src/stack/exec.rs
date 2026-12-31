@@ -4,22 +4,26 @@
 
 #[cfg(target_os = "linux")]
 use std::io::{self, Read};
-use std::io::{BufRead, BufReader, Write};
-#[cfg(unix)]
-use std::os::unix::net::UnixStream;
-use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 use std::thread;
+#[cfg(unix)]
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    path::Path,
+};
 
+#[cfg(unix)]
+use anyhow::Context;
 #[cfg(target_os = "linux")]
 use anyhow::bail;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 
 use crate::config::Config;
 use crate::info;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 use crate::protocol::EXEC_VSOCK_PORT;
 #[cfg(target_os = "linux")]
 use crate::protocol::{ExecStart, ExecWireFrame, read_exec_frame, write_exec_frame};
@@ -249,12 +253,13 @@ pub fn run_cli(config_path: &Path, stack: &str, unit: &str, command: Vec<String>
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     #[cfg(unix)]
-    use std::os::unix::net::UnixListener;
+    use std::{fs, os::unix::net::UnixListener};
 
     use super::*;
-    use crate::stack::testing::{DIGEST, temp_dir};
+    use crate::stack::testing::DIGEST;
+    #[cfg(unix)]
+    use crate::stack::testing::temp_dir;
 
     // [spec:ars:req:stack.exec.grant+1/test]
     #[test]
@@ -280,7 +285,7 @@ memory = "1G"
 allow_exec = true
 "#
             );
-            let cfg = Config::parse(&text, Path::new("c.toml"), 4).unwrap();
+            let cfg = Config::parse(&text, "c.toml".as_ref(), 4).unwrap();
             let default_denied = check_exec_grant(&cfg, "locked").is_err();
             let granted_allowed = check_exec_grant(&cfg, "open").is_ok();
 
