@@ -347,6 +347,18 @@ pub fn run(config_path: &Path, args: BuildArgs) -> Result<ExitCode> {
     for line in &outcome.plan_lines {
         println!("{line}");
     }
+    for loaded in &outcome.loaded {
+        let name = loaded
+            .meta
+            .reference
+            .as_deref()
+            .unwrap_or(&loaded.meta.image);
+        if let Some((_, hex)) = loaded.meta.image.rsplit_once("@import:") {
+            println!("loaded {name} ({name}@sha256:{hex})");
+        } else {
+            println!("loaded {name} ({})", loaded.meta.image);
+        }
+    }
     Ok(ExitCode::SUCCESS)
 }
 

@@ -288,6 +288,19 @@ publishes and the links other units declare. The
 > digest and the kernel digest name, and the store MUST keep exactly the
 > generations that registered units and the kernel pin name.
 
+> [spec:ars:req:stack.images.local]
+> A unit's `image` MAY also name a locally loaded image published on the
+> host by `arsonist build --load`, as `local/<name>[:<tag>]` or pinned to
+> a built manifest digest as `local/<name>[:<tag>]@sha256:<64 hex>`.
+> Registry images and `stacks.kernel` MUST still name a `sha256` digest.
+> `stack up` and `stack pull` MUST resolve an unpinned `local/` reference
+> to the host's current locally loaded generation for the stack's Linux
+> platform, pin the registered unit to its `sha256` digest so subsequent
+> `arsonist build --load` generations trigger restarts and overlap
+> cutovers, and stage its verified Linux rootfs into the stacks store
+> without contacting any registry. A local image missing for the stack's
+> platform or lacking a Linux root filesystem MUST be refused.
+
 ## Lifecycle
 
 > [spec:ars:def:stack.units]

@@ -69,7 +69,10 @@ pub use file::{
 };
 pub use grants::{check_grant, granted_path};
 pub use host::check_subnet_unused;
-pub use images::{StoreLock, check_pinned, prune_store, pull_stack, stack_kernel, unit_image};
+pub use images::{
+    StoreLock, check_pinned, check_unit_image, prune_store, pull_stack, resolve_local_images,
+    stack_kernel, unit_image,
+};
 pub use member_address::{HeldAddress, MemberAddresses};
 pub use members::{
     Joined, LinkTarget, MemberName, Membership, Target, check_member_names, check_network_grant,

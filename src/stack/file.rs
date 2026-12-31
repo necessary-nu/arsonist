@@ -17,7 +17,7 @@ use crate::config::{
 use crate::protocol::FileOwner;
 use crate::registry::Platform;
 
-use super::images::check_pinned;
+use super::images::check_unit_image;
 use super::members::Membership;
 use super::port::{PortProto, Publish};
 
@@ -473,8 +473,9 @@ impl Stack {
     }
 
     // [spec:ars:req:stack.images]
+    // [spec:ars:req:stack.images.local]
     fn validate_unit(&self, name: &str, kind: UnitKind, unit: &Unit, field: &str) -> Result<()> {
-        check_pinned(&unit.image).with_context(|| format!("{field}.image"))?;
+        check_unit_image(&unit.image).with_context(|| format!("{field}.image"))?;
         validate_vm_vcpus(
             Backend::Firecracker,
             Platform::LinuxAmd64,

@@ -25,7 +25,7 @@ use super::units::{UnitFiles, instance, slot_instance, stop_waves};
 use super::{
     Assignments, Slot, Stack, StackVolumes, StacksLock, check_grant, check_member_names,
     check_network_grant, check_subnet_unused, network, prune_store, pull_stack, registration,
-    slot_unit_key, unit_address,
+    resolve_local_images, slot_unit_key, unit_address,
 };
 use crate::backend::Backend;
 use crate::cmd::Cmd;
@@ -527,10 +527,12 @@ fn report(stack: &str, plan: &UpPlan) {
 }
 
 // [spec:ars:req:stack.cli.up]
+// [spec:ars:req:stack.images.local]
 pub fn up(config_path: &Path, file: &Path, wait: bool, units: &[String]) -> Result<()> {
     Backend::Firecracker.check_host()?;
     let config = Config::load(config_path)?;
-    let stack = Stack::load(file)?;
+    let mut stack = Stack::load(file)?;
+    resolve_local_images(&config, &mut stack)?;
     up_stack(&config, &stack, wait, units)?;
     Ok(())
 }
@@ -561,6 +563,9 @@ pub fn up_stack_observed(
     units: &[String],
     on_event: &mut dyn FnMut(arsonist_client::remote::StackUpEvent),
 ) -> Result<super::releases::StackRelease> {
+    let mut resolved = stack.clone();
+    resolve_local_images(config, &mut resolved)?;
+    let stack = &resolved;
     let selected = plan::select(stack, units)?;
     let previous = register(config, stack)?;
     let (sd, files) = (&mut HostSystemctl, UnitFiles::host());
@@ -994,9 +999,12 @@ pub fn logs(
 }
 
 // [spec:ars:req:stack.cli.ops]
+// [spec:ars:req:stack.images.local]
 pub fn pull(config_path: &Path, file: &Path) -> Result<()> {
     let config = Config::load(config_path)?;
-    pull_stack(&config, &Stack::load(file)?)
+    let mut stack = Stack::load(file)?;
+    resolve_local_images(&config, &mut stack)?;
+    pull_stack(&config, &stack)
 }
 
 #[cfg(test)]

@@ -388,6 +388,37 @@ pub fn current_image(config: &Config, image: &str, platform: Platform) -> Result
     Ok(Some(version))
 }
 
+/// Look up a specific generation `hex` of a locally published image `local_ref`
+/// for `platform`, verifying its identity and platform match.
+// [spec:ars:req:stack.images.local]
+pub fn local_image_generation(
+    config: &Config,
+    local_ref: &str,
+    hex: &str,
+    platform: Platform,
+) -> Result<Option<Version>> {
+    check_local(local_ref)?;
+    let dir = image_dir(config, local_ref, platform).join(hex);
+    let meta_path = dir.join(META);
+    let bytes = match fs::read(&meta_path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", meta_path.display())),
+    };
+    let meta: Meta =
+        serde_json::from_slice(&bytes).with_context(|| format!("{}", meta_path.display()))?;
+    verify(&meta, local_ref).with_context(|| format!("{}", meta_path.display()))?;
+    verify_platform(&meta, platform).with_context(|| format!("{}", meta_path.display()))?;
+    let expected = format!("{local_ref}@import:{hex}");
+    ensure!(
+        meta.image == expected,
+        "{} records {}, not {expected}",
+        meta_path.display(),
+        meta.image
+    );
+    Ok(Some(Version { dir, meta }))
+}
+
 /// The current kernel for `platform`, refused unless it is a conversion of the
 /// configured kernel image and platform.
 // [spec:ars:req:images.versions.identity]
@@ -1048,13 +1079,16 @@ pub fn publish_built_local(
     publish(&dir, hex, &pinned, &local_ref, &mut |partial| {
         if !layer_blobs.is_empty() && platform.is_linux() {
             let plan = layers::plan(layer_blobs)?;
+            let rootfs = partial.join(ROOTFS_FILE);
             make_erofs(
                 layer_blobs,
                 &plan,
-                &partial.join(ROOTFS_FILE),
+                &rootfs,
                 &config.images.compression,
                 &config.tools,
             )?;
+            #[cfg(unix)]
+            fs::set_permissions(&rootfs, fs::Permissions::from_mode(0o644))?;
         }
         Ok(meta.clone())
     })?;

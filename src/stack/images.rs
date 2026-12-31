@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail, ensure};
 use super::{Stack, StacksLock, Unit, lock_file, registration, stacks_dir};
 use crate::config::Config;
 use crate::images::{self, META, Meta, ROOTFS_FILE, Version};
-use crate::registry::{Client, Credentials, Platform, Reference};
+use crate::registry::{Client, Credentials, Platform, Reference, valid_digest};
 use crate::{error, info, warn};
 
 /// The dot puts this name outside the stack-name syntax, so no stack's own
@@ -47,12 +47,38 @@ impl StoreLock {
     }
 }
 
-/// Refuses an image a stack would boot unless it names a `sha256` digest,
-/// so that it changes only when its pin does, and unless it comes from a
-/// registry: local images are macOS pool images.
+/// Refuses a registry image unless it names a `sha256` digest, and refuses
+/// `local/` references (used for `stacks.kernel` and remote unit images).
 // [spec:ars:req:stack.images]
 pub fn check_pinned(image: &str) -> Result<()> {
     pinned_digest(image).map(drop)
+}
+
+/// Validates a stack unit's `image`: either a digest-pinned registry image or a
+/// locally loaded image (`local/<name>[:<tag>]`, optionally pinned with
+/// `@sha256:<64 hex>`).
+// [spec:ars:req:stack.images]
+// [spec:ars:req:stack.images.local]
+pub fn check_unit_image(image: &str) -> Result<()> {
+    if images::is_local(image) {
+        parse_local_image(image).map(drop)
+    } else {
+        check_pinned(image)
+    }
+}
+
+fn parse_local_image(image: &str) -> Result<(&str, Option<&str>)> {
+    if let Some((name, digest)) = image.split_once('@') {
+        images::check_local(name)?;
+        ensure!(
+            valid_digest(digest),
+            "{image}: the digest must be sha256:<64 hex digits>"
+        );
+        Ok((name, Some(&digest["sha256:".len()..])))
+    } else {
+        images::check_local(image)?;
+        Ok((image, None))
+    }
 }
 
 fn pinned_digest(image: &str) -> Result<String> {
@@ -86,6 +112,12 @@ impl Payload {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PinSource {
+    Registry,
+    Local { local_ref: String },
+}
+
 /// A digest-pinned image and the generation that holds its conversion.
 #[derive(Debug, Clone)]
 struct Pin {
@@ -97,12 +129,30 @@ struct Pin {
     hex: String,
     payload: Payload,
     platform: Platform,
+    source: PinSource,
 }
 
 impl Pin {
     // [spec:ars:req:stack.images]
+    // [spec:ars:req:stack.images.local]
     // [spec:ars:req:macos-linux.images.store-keying]
     fn new(image: &str, payload: Payload, platform: Platform) -> Result<Pin> {
+        if payload == Payload::Rootfs && images::is_local(image) {
+            let (local_ref, hex) = parse_local_image(image)?;
+            let hex = hex.with_context(|| {
+                format!("{image} must be resolved to a sha256 digest before staging")
+            })?;
+            return Ok(Pin {
+                image: image.to_string(),
+                canonical: format!("{local_ref}@sha256:{hex}"),
+                hex: hex.to_string(),
+                payload,
+                platform,
+                source: PinSource::Local {
+                    local_ref: local_ref.to_string(),
+                },
+            });
+        }
         let digest = pinned_digest(image)?;
         Ok(Pin {
             image: image.to_string(),
@@ -110,6 +160,7 @@ impl Pin {
             hex: digest["sha256:".len()..].to_string(),
             payload,
             platform,
+            source: PinSource::Registry,
         })
     }
 
@@ -131,6 +182,7 @@ impl Pin {
 /// of exactly its canonical reference, digest, and platform holding what it
 /// boots; none while it is not converted yet.
 // [spec:ars:req:stack.images]
+// [spec:ars:req:stack.images.local]
 // [spec:ars:req:macos-linux.images.store-keying]
 fn lookup(store: &Path, pin: &Pin) -> Result<Option<Version>> {
     let dir = pin.dir(store);
@@ -150,7 +202,21 @@ fn lookup(store: &Path, pin: &Pin) -> Result<Option<Version>> {
         path.display(),
         pin.canonical
     );
-    images::verify(&meta, &pin.canonical).with_context(|| format!("{}", path.display()))?;
+    match &pin.source {
+        PinSource::Registry => {
+            images::verify(&meta, &pin.canonical).with_context(|| format!("{}", path.display()))?;
+        }
+        PinSource::Local { local_ref } => {
+            let expected = format!("{local_ref}@import:{}", pin.hex);
+            ensure!(
+                meta.local.is_some() && meta.image == expected,
+                "{}: generation recorded as {} is not local pin {}",
+                path.display(),
+                meta.image,
+                pin.canonical
+            );
+        }
+    }
     images::verify_platform(&meta, pin.platform).with_context(|| format!("{}", path.display()))?;
     let payload_file = pin.payload.file(pin.platform);
     let payload = dir.join(payload_file);
@@ -170,11 +236,87 @@ fn stacks_platform(config: &Config) -> Result<Platform> {
         .context("stacks are not supported on this backend")
 }
 
+fn local_current_hex(config: &Config, local_ref: &str, platform: Platform) -> Result<String> {
+    let version = images::current_image(config, local_ref, platform)?.with_context(|| {
+        format!(
+            "{local_ref}: not installed for {platform}; build and load it with `arsonist build --load`"
+        )
+    })?;
+    ensure!(
+        fs::symlink_metadata(version.dir.join(ROOTFS_FILE)).is_ok_and(|m| m.is_file()),
+        "{local_ref}: installed local image has no {ROOTFS_FILE} for {platform}"
+    );
+    let prefix = format!("{local_ref}@import:");
+    let hex = version
+        .meta
+        .image
+        .strip_prefix(&prefix)
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .with_context(|| {
+            format!(
+                "{local_ref}: local generation {} does not carry a 64-hex sha256 digest",
+                version.meta.image
+            )
+        })?;
+    Ok(hex.to_string())
+}
+
+/// Resolves any unpinned `local/<name>[:<tag>]` unit image in `stack` to the
+/// host's current loaded generation (`local/<name>[:<tag>]@sha256:<hex>`) for
+/// the stack's Linux platform so registration records an immutable digest.
+// [spec:ars:req:stack.images.local]
+pub fn resolve_local_images(config: &Config, stack: &mut Stack) -> Result<()> {
+    let platform = stacks_platform(config)?;
+    for (name, unit) in stack.services.iter_mut() {
+        if images::is_local(&unit.image) {
+            let (local_ref, opt_hex) =
+                parse_local_image(&unit.image).with_context(|| format!("services.{name}.image"))?;
+            if opt_hex.is_none() {
+                let hex = local_current_hex(config, local_ref, platform)
+                    .with_context(|| format!("services.{name}.image"))?;
+                unit.image = format!("{local_ref}@sha256:{hex}");
+            }
+        }
+    }
+    for (name, unit) in stack.jobs.iter_mut() {
+        if images::is_local(&unit.image) {
+            let (local_ref, opt_hex) =
+                parse_local_image(&unit.image).with_context(|| format!("jobs.{name}.image"))?;
+            if opt_hex.is_none() {
+                let hex = local_current_hex(config, local_ref, platform)
+                    .with_context(|| format!("jobs.{name}.image"))?;
+                unit.image = format!("{local_ref}@sha256:{hex}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The generation `unit` boots: the conversion of the digest its image
 /// names, and no other. None until it is converted.
 // [spec:ars:req:stack.images]
+// [spec:ars:req:stack.images.local]
 pub fn unit_image(config: &Config, unit: &Unit) -> Result<Option<Version>> {
-    let pin = Pin::new(&unit.image, Payload::Rootfs, stacks_platform(config)?)?;
+    let platform = stacks_platform(config)?;
+    let image = if images::is_local(&unit.image) {
+        let (local_ref, opt_hex) = parse_local_image(&unit.image)?;
+        match opt_hex {
+            Some(_) => unit.image.clone(),
+            None => match images::current_image(config, local_ref, platform)? {
+                Some(v) => {
+                    let prefix = format!("{local_ref}@import:");
+                    let Some(hex) = v.meta.image.strip_prefix(&prefix) else {
+                        return Ok(None);
+                    };
+                    format!("{local_ref}@sha256:{hex}")
+                }
+                None => return Ok(None),
+            },
+        }
+    } else {
+        unit.image.clone()
+    };
+    let pin = Pin::new(&image, Payload::Rootfs, platform)?;
     lookup(&store_dir(&config.state_dir), &pin)
 }
 
@@ -292,23 +434,68 @@ fn convert(
     Ok(())
 }
 
+// [spec:ars:req:stack.images.local]
+fn stage_local(config: &Config, local_ref: &str, pin: &Pin, dir: &Path) -> Result<()> {
+    let source = images::local_image_generation(config, local_ref, &pin.hex, pin.platform)?
+        .with_context(|| {
+            format!(
+                "{}: local image generation not found for {}; run `arsonist build --load` first",
+                pin.image, pin.platform
+            )
+        })?;
+    let src_rootfs = source.dir.join(ROOTFS_FILE);
+    ensure!(
+        fs::symlink_metadata(&src_rootfs).is_ok_and(|m| m.is_file()),
+        "{}: local image has no {ROOTFS_FILE} for {}",
+        pin.image,
+        pin.platform
+    );
+    images::complete(
+        dir,
+        &pin.hex,
+        &source.meta.image,
+        &pin.canonical,
+        &mut |staging| {
+            let dst = staging.join(ROOTFS_FILE);
+            if fs::hard_link(&src_rootfs, &dst).is_err() {
+                fs::copy(&src_rootfs, &dst).with_context(|| {
+                    format!("copying {} to {}", src_rootfs.display(), dst.display())
+                })?;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&dst, fs::Permissions::from_mode(0o644))?;
+            }
+            Ok(source.meta.clone())
+        },
+    )?;
+    Ok(())
+}
+
 /// Converts the `stacks.kernel` digest and each digest `stack` pins that
-/// has no completed generation, pulling with the credentials in
-/// `images.auth_file`. Every image is tried even after another fails; the
-/// pull then fails naming each that did.
+/// has no completed generation, pulling registry images with the credentials
+/// in `images.auth_file` and staging `local/` images directly from the host's
+/// local image store. Every image is tried even after another fails; the pull
+/// then fails naming each that did.
 // [spec:ars:req:stack.images]
+// [spec:ars:req:stack.images.local]
 pub fn pull_stack(config: &Config, stack: &Stack) -> Result<()> {
     let platform = stacks_platform(config)?;
-    let (pins, mut failures) = stack_pins(&config.stacks()?.kernel, stack, platform);
+    let mut resolved = stack.clone();
+    resolve_local_images(config, &mut resolved)?;
+    let (pins, mut failures) = stack_pins(&config.stacks()?.kernel, &resolved, platform);
     let _lock = StoreLock::acquire(&config.state_dir)?;
     let credentials = Credentials::load(&config.images.auth_file)?;
     let mut client = Client::new(credentials, platform);
     let compression = &config.images.compression;
     let host_tools = &config.tools;
-    let mut convert =
-        |pin: &Pin, dir: &Path| convert(&mut client, compression, host_tools, pin, dir);
+    let mut convert_pin = |pin: &Pin, dir: &Path| match &pin.source {
+        PinSource::Local { local_ref } => stage_local(config, local_ref, pin, dir),
+        PinSource::Registry => convert(&mut client, compression, host_tools, pin, dir),
+    };
     let store = store_dir(&config.state_dir);
-    failures.extend(convert_missing(&store, &pins, &mut convert));
+    failures.extend(convert_missing(&store, &pins, &mut convert_pin));
     if !failures.is_empty() {
         bail!(
             "stack {}: could not convert {}",
@@ -817,5 +1004,128 @@ mod tests {
         assert_eq!(fs::read(&jailed).unwrap(), images[1].as_bytes());
         assert!(stack_kernel(&config).unwrap().is_some());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    // [spec:ars:req:stack.images.local/test]
+    #[test]
+    fn stacks_resolve_stage_and_prune_local_images() -> Result<()> {
+        struct Facts {
+            accepts_unpinned_and_pinned_local: bool,
+            rejects_bad_local_and_unpinned_remote: bool,
+            resolves_to_new_digest_on_rebuild: bool,
+            stages_without_registry_and_preserves_meta: bool,
+            prunes_superseded_local_generation: bool,
+            refuses_missing_or_non_linux_local: bool,
+        }
+
+        fn produce() -> Facts {
+            let root = temp_dir("store-local");
+            let config = config_in(&root);
+            let store = store_dir(&config.state_dir);
+            let platform = stacks_platform(&config).unwrap();
+
+            let hex1 = "1111111111111111111111111111111111111111111111111111111111111111";
+            let hex2 = "2222222222222222222222222222222222222222222222222222222222222222";
+            let kpin = Pin::new(&kernel(), Payload::Kernel, platform).unwrap();
+            plant(&store, &kpin);
+
+            let accepts_unpinned_and_pinned_local = check_unit_image("local/kahvi-server").is_ok()
+                && check_unit_image("local/kahvi-server:dev").is_ok()
+                && check_unit_image(&format!("local/kahvi-server@sha256:{hex1}")).is_ok();
+            let rejects_bad_local_and_unpinned_remote = check_unit_image("local/").is_err()
+                && check_unit_image("local/kahvi-server@sha256:abc").is_err()
+                && check_unit_image("ghcr.io/a/b:latest").is_err()
+                && check_pinned("local/kahvi-server").is_err();
+
+            let stack_toml = "name = \"dev\"\n[services.app]\nimage = \"local/kahvi-server\"\n";
+            let mut s1 = Stack::parse(stack_toml, Path::new("/dev/stack.toml")).unwrap();
+            let missing_err = resolve_local_images(&config, &mut s1).is_err();
+
+            let publish_fake = |hex: &str, rootfs_bytes: Option<&[u8]>, ver_env: &str| {
+                let local_ref = "local/kahvi-server";
+                let pinned = format!("{local_ref}@import:{hex}");
+                let dir = images::image_dir(&config, local_ref, platform);
+                images::publish(&dir, hex, &pinned, local_ref, &mut |staging| {
+                    if let Some(bytes) = rootfs_bytes {
+                        fs::write(staging.join(ROOTFS_FILE), bytes)?;
+                    }
+                    Ok(Meta {
+                        image: pinned.clone(),
+                        reference: Some(local_ref.into()),
+                        platform: Some(platform),
+                        env: vec![("VER".into(), ver_env.into())],
+                        entrypoint: vec!["/usr/local/bin/kahvi-server".into()],
+                        user: Some("10001:10001".into()),
+                        working_dir: Some("/var/lib/kahvi".into()),
+                        local: Some(images::Local {
+                            source: PathBuf::from("/src/image.styx"),
+                            imported_at: 1,
+                        }),
+                        ..Default::default()
+                    })
+                })
+                .unwrap();
+            };
+
+            publish_fake(hex1, None, "0");
+            let no_rootfs_err = resolve_local_images(&config, &mut s1).is_err();
+            let refuses_missing_or_non_linux_local = missing_err && no_rootfs_err;
+
+            fs::remove_dir_all(images::image_dir(&config, "local/kahvi-server", platform)).unwrap();
+            publish_fake(hex1, Some(b"EROFS-V1"), "v1");
+            resolve_local_images(&config, &mut s1).unwrap();
+            let pinned1 = format!("local/kahvi-server@sha256:{hex1}");
+            pull_stack(&config, &s1).unwrap();
+            let loaded1 = unit_image(&config, &s1.services["app"])
+                .unwrap()
+                .expect("staged v1");
+            let stages_without_registry_and_preserves_meta = s1.services["app"].image == pinned1
+                && fs::read(loaded1.dir.join(ROOTFS_FILE)).unwrap() == b"EROFS-V1"
+                && loaded1.meta.user.as_deref() == Some("10001:10001")
+                && loaded1.meta.env.contains(&("VER".into(), "v1".into()));
+
+            publish_fake(hex2, Some(b"EROFS-V2"), "v2");
+            let mut s2 = Stack::parse(stack_toml, Path::new("/dev/stack.toml")).unwrap();
+            resolve_local_images(&config, &mut s2).unwrap();
+            let pinned2 = format!("local/kahvi-server@sha256:{hex2}");
+            let resolves_to_new_digest_on_rebuild =
+                s2.services["app"].image == pinned2 && s1.services["app"].image != pinned2;
+            pull_stack(&config, &s2).unwrap();
+            keep_only(&config, [pinned2.as_str()]).unwrap();
+            let prunes_superseded_local_generation =
+                unit_image(&config, &s1.services["app"]).unwrap().is_none()
+                    && unit_image(&config, &s2.services["app"]).unwrap().is_some();
+
+            fs::remove_dir_all(root).unwrap();
+            Facts {
+                accepts_unpinned_and_pinned_local,
+                rejects_bad_local_and_unpinned_remote,
+                resolves_to_new_digest_on_rebuild,
+                stages_without_registry_and_preserves_meta,
+                prunes_superseded_local_generation,
+                refuses_missing_or_non_linux_local,
+            }
+        }
+
+        fn check(
+            Facts {
+                accepts_unpinned_and_pinned_local,
+                rejects_bad_local_and_unpinned_remote,
+                resolves_to_new_digest_on_rebuild,
+                stages_without_registry_and_preserves_meta,
+                prunes_superseded_local_generation,
+                refuses_missing_or_non_linux_local,
+            }: Facts,
+        ) -> Result<()> {
+            ensure!(accepts_unpinned_and_pinned_local);
+            ensure!(rejects_bad_local_and_unpinned_remote);
+            ensure!(resolves_to_new_digest_on_rebuild);
+            ensure!(stages_without_registry_and_preserves_meta);
+            ensure!(prunes_superseded_local_generation);
+            ensure!(refuses_missing_or_non_linux_local);
+            Ok(())
+        }
+
+        check(produce())
     }
 }

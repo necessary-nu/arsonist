@@ -374,6 +374,7 @@ impl MacosStackSupervisor {
 
         let mut next_stacks = BTreeMap::new();
         let mut present_keys = HashSet::new();
+        let mut to_restart = Vec::new();
         for stack in registered {
             for (uname, kind, unit) in stack.units() {
                 let key = (stack.name.clone(), uname.to_string());
@@ -386,12 +387,15 @@ impl MacosStackSupervisor {
                     && (target_units.is_empty() || target_units.iter().any(|u| u == uname));
                 match self.units.get_mut(&key) {
                     Some(existing) => {
+                        let changed = existing.unit != *unit;
                         existing.unit = unit.clone();
                         existing.kind = kind;
                         existing.ip = ip;
                         if select_start {
                             existing.desired_up = true;
-                            if matches!(
+                            if changed && existing.running.is_some() && kind == UnitKind::Service {
+                                to_restart.push(key.clone());
+                            } else if matches!(
                                 existing.phase,
                                 UnitPhase::Stopped | UnitPhase::Failed | UnitPhase::Succeeded
                             ) {
@@ -427,6 +431,16 @@ impl MacosStackSupervisor {
                 }
             }
             next_stacks.insert(stack.name.clone(), stack);
+        }
+
+        for key in to_restart {
+            self.stop_unit_now(&key);
+            if let Some(u) = self.units.get_mut(&key) {
+                u.desired_up = true;
+                u.phase = UnitPhase::WaitingDeps;
+                u.retry_after = None;
+                u.backoff.reset();
+            }
         }
 
         // Stop and remove any units no longer registered.
@@ -1124,17 +1138,20 @@ fn run_supervisor_with_bind(
 }
 
 // [spec:ars:req:macos-linux.stacks.supervisor]
+// [spec:ars:req:stack.images.local]
 pub fn pull(config_path: &Path, file: &Path) -> Result<()> {
     let config = Config::load(config_path)?;
-    let stack = Stack::load(file)?;
+    let mut stack = Stack::load(file)?;
+    stack_images::resolve_local_images(&config, &mut stack)?;
     stack_images::pull_stack(&config, &stack)
 }
 
 // [spec:ars:req:macos-linux.stacks.supervisor]
+// [spec:ars:req:stack.images.local]
 pub fn up(config_path: &Path, file: &Path, wait: bool, units: &[String]) -> Result<()> {
     let config = Config::load(config_path)?;
     let stacks_cfg = config.stacks()?;
-    let stack = Stack::load(file)?;
+    let mut stack = Stack::load(file)?;
     check_grant(&stack, stacks_cfg)?;
     for name in units {
         ensure!(
@@ -1143,6 +1160,7 @@ pub fn up(config_path: &Path, file: &Path, wait: bool, units: &[String]) -> Resu
             stack.name
         );
     }
+    stack_images::resolve_local_images(&config, &mut stack)?;
     stack_images::pull_stack(&config, &stack)?;
 
     {
@@ -1154,6 +1172,7 @@ pub fn up(config_path: &Path, file: &Path, wait: bool, units: &[String]) -> Resu
         registration::save(&lock, &stack)?;
         assignments.save(&lock)?;
     }
+    stack_images::prune_store(&config)?;
 
     ensure_supervisor_running(config_path, &config.state_dir)?;
     match send_request(
