@@ -13,7 +13,7 @@ pub use host::{
     ProxmoxHostReport, detect_proxmox_host, detect_proxmox_host_from, format_doctor_report,
     parse_meminfo_mib,
 };
-pub use pbs::{HostPbsClient, PbsClient, PbsConfig, PbsInvocation, ProxmoxConfig};
+pub use pbs::{HostPbsClient, PbsClient, PbsInvocation};
 #[cfg(unix)]
 pub use pbs::{backup_stack_volume, restore_stack_volume};
 pub use zfs::{

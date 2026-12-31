@@ -7478,6 +7478,38 @@ children (
                     }
                 )
             }
+
+            {
+                id crates.config
+                title "Move the host configuration into arsonist-config, with the sections of the features it configures"
+                deps (crates.mesh)
+                log (
+                    {
+                        at 2026-12-31T11:59:47.977868Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
+            }
+
+            {
+                id crates.vm
+                title "Move what every guest's boot needs into arsonist-vm: machine configurations, jails, initramfs, host networking, bridges and volumes"
+                deps (crates.config)
+            }
+
+            {
+                id crates.images
+                title "Move converting and publishing images into arsonist-images"
+                deps (crates.vm)
+            }
+
+            {
+                id crates.stack
+                title "Move stacks into arsonist-stack, leaving the command and its choice of backend to the host"
+                deps (crates.images)
+            }
         )
         log (
             {
@@ -7485,6 +7517,13 @@ children (
                 author "brendan@necessary.nu"
                 kind @decision
                 text "Split approved by Brendan (2026-12-31), once nplan began to judge src/build and the crate read 70,680 lines: arsonist-oci, arsonist-build and arsonist-mesh leave it, over an arsonist-base crate for what they share. Stacks, sandboxes, slots and the Apple and Windows backends stay, since they depend on each other both ways. A module that leaves whole keeps its path in the arsonist crate through a re-export at its root; one that leaves in part keeps there what only the host can do."
+            }
+
+            {
+                at 2026-12-31T11:50:15.812638Z
+                author "brendan@necessary.nu"
+                kind @decision
+                text "Further split approved by Brendan (2026-12-31): the configuration, what every guest's boot needs, image conversion and stacks leave too. Stacks, sandboxes, slots and backends were held to depend on each other both ways; measured by symbol, 80 files form one loop, but only through about 40 shared types and helpers that sit in the wrong module, so those move down first. Sandboxes and the Apple and Windows backends could follow (arsonist-sandbox, arsonist-windows, arsonist-apple), leaving the choice of backend in arsonist with no new trait; that waits for VM test runs on Windows and Apple hosts."
             }
         )
     }

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cmd::Cmd;
 use crate::config::Config;
+use crate::image_name::{LOCAL_PREFIX, canonical_reference, check_local, is_local};
 use crate::layers;
 use crate::registry::{Client, Credentials, Platform, Reference, Resolved};
 use crate::{error, info};
@@ -90,51 +91,12 @@ pub struct Version {
     pub meta: Meta,
 }
 
-pub const LOCAL_PREFIX: &str = "local/";
-
-// [spec:ars:sem:images.local.reference]
-pub fn is_local(image: &str) -> bool {
-    image.starts_with(LOCAL_PREFIX)
-}
-
-/// Refuse anything but `local/NAME[:TAG]`, whose name and tag follow the
-/// registry reference syntax.
-// [spec:ars:sem:images.local.reference]
-pub fn check_local(image: &str) -> Result<()> {
-    ensure!(
-        is_local(image),
-        "{image} is not a local image; local images are named {LOCAL_PREFIX}NAME[:TAG]"
-    );
-    let reference = Reference::parse(image)?;
-    ensure!(
-        reference.digest.is_none(),
-        "{image}: a local image has no digest"
-    );
-    Ok(())
-}
-
 // [spec:ars:req:macos-linux.images.store-keying]
 pub fn kernel_dir(config: &Config, platform: Platform) -> PathBuf {
     match platform {
         Platform::LinuxArm64 => config.state_dir.join("kernel-arm64"),
         _ => config.state_dir.join("kernel"),
     }
-}
-
-/// A registry image with its registry and repository spelled out, `latest`
-/// when it names neither tag nor digest, and its digest kept; a local image
-/// as written.
-// [spec:ars:def:images.versions.directory+3]
-pub fn canonical_reference(image: &str) -> Result<String> {
-    if is_local(image) {
-        check_local(image)?;
-        return Ok(image.to_string());
-    }
-    let mut reference = Reference::parse(image)?;
-    if reference.tag.is_none() && reference.digest.is_none() {
-        reference.tag = Some("latest".into());
-    }
-    Ok(reference.to_string())
 }
 
 /// The directories named before keys were hashed never contain it, so a
@@ -812,7 +774,7 @@ fn build_for_platform(
 fn acquire_images_lock(config: &Config) -> Result<File> {
     config.backend.check_host()?;
     #[cfg(windows)]
-    crate::windows::service::check_host_dirs(config)?;
+    crate::config::check_host_dirs(config)?;
     fs::create_dir_all(&config.state_dir)?;
     #[cfg(unix)]
     fs::set_permissions(&config.state_dir, fs::Permissions::from_mode(0o711))?;

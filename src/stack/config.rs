@@ -5,16 +5,15 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
+use arsonist_base::net::{Ipv4Cidr, Subnet, special_overlap};
+use arsonist_oci::image_name::check_pinned;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use super::images::check_pinned;
 use super::port::{HostPort, PublishProto};
 use super::server_name::ServerName;
 use crate::backend::Backend;
 use crate::config::{MAX_POOL_NAME, NetworkDefinition, Size, valid_pool_name};
-use crate::net::{self, Subnet};
-use crate::sandbox::network::Ipv4Cidr;
 
 /// Long-lived service VMs from stack files.
 // [spec:ars:req:stack.host+1]
@@ -40,7 +39,7 @@ pub struct Stacks {
 }
 
 fn default_release_history() -> usize {
-    super::releases::DEFAULT_RELEASE_HISTORY
+    10
 }
 
 fn default_stacks_subnet() -> Subnet {
@@ -157,7 +156,7 @@ impl StackGrant {
             bail!("{field}: only egress units reach further, and the grant has no egress = true");
         }
         for cidr in &self.reach {
-            if let Some(special) = net::special_overlap(cidr) {
+            if let Some(special) = special_overlap(cidr) {
                 bail!("{field}: {cidr} overlaps {special}, which no guest may reach");
             }
             if let Some((other, subnet)) = given_out.iter().find(|(_, s)| s.overlaps(cidr)) {
@@ -210,7 +209,7 @@ impl Stacks {
     // [spec:ars:req:stack.grants]
     // [spec:ars:req:stack.images]
     // [spec:ars:req:network.grant]
-    pub(crate) fn validate(
+    pub fn validate(
         &self,
         backend: Backend,
         network: Subnet,
@@ -358,6 +357,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use anyhow::ensure;
+    use arsonist_base::testing::Rng;
 
     fn parse(text: &str) -> Result<Config> {
         Config::parse(text, Path::new("c.toml"), 16)
@@ -597,7 +597,7 @@ volumes = "400G"
     // [spec:ars:req:stack.host+1/test]
     #[test]
     fn stack_uids_never_overlap_slot_and_sandbox_uids() {
-        let mut rng = crate::stack::testing::Rng::new(13);
+        let mut rng = Rng::new(13);
         for _ in 0..500 {
             let slot_base = rng.below(2_000_000) as u32;
             let pools = rng.below(3);

@@ -328,7 +328,7 @@ fn spawn_hv_bridges(
     use std::io;
     use std::net::{Shutdown, TcpStream};
 
-    use crate::sandbox::io::HostEndpoint;
+    use crate::config::HostEndpoint;
     use crate::windows::hv_socket::{HvAddr, HvListener};
 
     let mut handles = Vec::with_capacity(bindings.len());
@@ -781,8 +781,9 @@ mod tests {
 
     use super::*;
     use crate::{
+        config::HostEndpoint,
         images::{Meta, windows::Metadata as WinMeta},
-        sandbox::{io::HostEndpoint, network::ResolvedNetwork, runtime::SlotAllocator},
+        sandbox::{network::ResolvedNetwork, runtime::SlotAllocator},
     };
 
     // [spec:ars:req:arrowslit.sandbox.io/test]

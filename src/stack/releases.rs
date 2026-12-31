@@ -23,7 +23,6 @@ use super::{
 };
 use crate::config::Config;
 
-pub const DEFAULT_RELEASE_HISTORY: usize = 10;
 const RELEASES_DIR: &str = "releases";
 const STATE_FILE: &str = "state.json";
 

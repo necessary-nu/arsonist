@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+pub const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
 /// xorshift64*: deterministic, so a failing case reproduces.
 pub struct Rng(u64);
 

@@ -71,8 +71,8 @@ pub use file::{
 pub use grants::{check_grant, granted_path};
 pub use host::check_subnet_unused;
 pub use images::{
-    StoreLock, check_pinned, check_unit_image, prune_store, pull_stack, resolve_local_images,
-    stack_kernel, unit_image,
+    StoreLock, check_unit_image, prune_store, pull_stack, resolve_local_images, stack_kernel,
+    unit_image,
 };
 pub use member_address::{HeldAddress, MemberAddresses};
 pub use members::{
@@ -152,7 +152,7 @@ pub(crate) fn read_replaced<T: DeserializeOwned + Default>(path: &Path) -> Resul
 
 #[cfg(test)]
 pub(crate) mod testing {
-    pub use arsonist_base::testing::{Rng, temp_dir};
+    pub use arsonist_base::testing::{DIGEST, Rng, temp_dir};
 
     /// The rules of the chain `name` in an nft ruleset, trimmed, without
     /// its type line.
@@ -167,9 +167,6 @@ pub(crate) mod testing {
             .filter(|line| !line.is_empty() && !line.starts_with("type "))
             .collect()
     }
-
-    pub const DIGEST: &str =
-        "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     /// The design's cicada control plane, with a job added.
     pub fn cicada() -> String {

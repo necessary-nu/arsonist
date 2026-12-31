@@ -8,10 +8,7 @@ use anyhow::Result;
 use arrowslit::host_dir::Entry;
 use serde::Serialize;
 
-use crate::{
-    config::{Config, DEFAULT_CONFIG_PATH},
-    windows::protocol::format_windows_command_line,
-};
+use crate::{config::Config, windows::protocol::format_windows_command_line};
 
 pub const SERVICE_PREFIX: &str = "ArsonistSlot-";
 pub const IMAGES_SERVICE: &str = "ArsonistImages";
@@ -267,26 +264,6 @@ pub fn check_setup_prerequisites(config: Option<&Config>) -> Result<()> {
     Ok(())
 }
 
-/// Whether `dir` is the default configuration file's directory, which
-/// Arsonist owns as it owns its state directory. A configuration elsewhere
-/// may sit in a directory that holds anything.
-pub fn is_default_config_dir(dir: &Path) -> bool {
-    Path::new(DEFAULT_CONFIG_PATH)
-        .parent()
-        .is_some_and(|default| {
-            default
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&dir.to_string_lossy())
-        })
-}
-
-#[cfg(any(windows, test))]
-fn default_config_dir(config_path: &Path) -> Option<&Path> {
-    config_path
-        .parent()
-        .filter(|dir| is_default_config_dir(dir))
-}
-
 /// Where an entry of a host directory sits.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Place {
@@ -368,7 +345,7 @@ pub fn secure_host_dirs(config_path: &Path, state_dir: Option<&Path>) -> Result<
     // directory above it stops there.
     let dirs: Vec<&Path> = state_dir
         .into_iter()
-        .chain(default_config_dir(config_path))
+        .chain(crate::config::default_config_dir(config_path))
         .collect();
     let mut exposed = Vec::new();
     let mut ids = Vec::new();
@@ -422,7 +399,7 @@ pub fn secure_host_dirs(config_path: &Path, state_dir: Option<&Path>) -> Result<
                 dir.display()
             );
         } else {
-            ensure_host_dir(dir)?;
+            crate::config::ensure_host_dir(dir)?;
         }
     }
     Ok(())
@@ -490,63 +467,10 @@ fn owner_label(sid: &str) -> String {
     }
 }
 
-/// Refuse to run from host directories that let accounts other than SYSTEM
-/// and Administrators in: the state directory, and the configuration
-/// directory when it is the default one. A missing state directory is made
-/// with [`arrowslit::host_dir::HOST_DIR_SDDL`].
-// [spec:ars:req:arrowslit.confinement.identity+1]
-#[cfg(windows)]
-pub fn check_host_dirs(config: &Config) -> Result<()> {
-    if let Some(dir) = default_config_dir(&config.path) {
-        ensure_host_dir(dir)?;
-    }
-    ensure_host_dir(&config.state_dir)
-}
-
-/// Make the host directory `dir` if it is missing, as only SYSTEM and
-/// Administrators may enter it, or refuse it if it lets anyone else in.
-// [spec:ars:req:arrowslit.confinement.identity+1]
-#[cfg(windows)]
-pub fn ensure_host_dir(dir: &Path) -> Result<()> {
-    use std::io::ErrorKind;
-
-    use anyhow::{Context, bail};
-    use arrowslit::host_dir;
-
-    let entry = match host_dir::inspect(dir) {
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            if let Some(parent) = dir.parent() {
-                std::fs::create_dir_all(parent)
-                    .with_context(|| format!("creating {}", parent.display()))?;
-            }
-            match host_dir::create(dir) {
-                Ok(()) => return Ok(()),
-                // Another of Arsonist's services made it first.
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => host_dir::inspect(dir),
-                Err(e) => Err(e),
-            }
-        }
-        other => other,
-    }
-    .with_context(|| format!("{}", dir.display()))?;
-    if entry.link {
-        bail!(
-            "{} is a link; configure the directory it leads to",
-            dir.display()
-        );
-    }
-    if let Some(why) = entry.host_dir_exposure() {
-        bail!(
-            "{} lets accounts other than SYSTEM and Administrators in: {why}. Run `arsonist setup` or `arsonist install` from an elevated prompt to secure it",
-            dir.display()
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{DEFAULT_CONFIG_PATH, default_config_dir, is_default_config_dir};
 
     // [spec:ars:req:arrowslit.host.service/test]
     #[test]

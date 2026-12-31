@@ -395,7 +395,7 @@ fn host_dirs_are_secured_only_once_audited() {
     std::fs::write(state.join("images.lock"), b"").unwrap();
     let config = top.join("config.toml");
     assert!(inspect(&state).unwrap().host_dir_exposure().is_some());
-    assert!(service::ensure_host_dir(&state).is_err());
+    assert!(crate::config::ensure_host_dir(&state).is_err());
 
     let junction = |link: &std::path::Path| {
         let made = Command::new("cmd")
@@ -423,7 +423,7 @@ fn host_dirs_are_secured_only_once_audited() {
         Ace::Allow(ADMINISTRATORS_SID.into()),
     ]);
     assert_eq!(inspect(&state.join("images.lock")).unwrap().dacl, ours);
-    service::ensure_host_dir(&state).unwrap();
+    crate::config::ensure_host_dir(&state).unwrap();
 
     let linked = top.join("linked");
     std::fs::create_dir(&linked).unwrap();
@@ -434,7 +434,7 @@ fn host_dirs_are_secured_only_once_audited() {
     std::fs::remove_dir(linked.join("j")).unwrap();
 
     let fresh = top.join("fresh");
-    service::ensure_host_dir(&fresh).unwrap();
+    crate::config::ensure_host_dir(&fresh).unwrap();
     assert_eq!(inspect(&fresh).unwrap().host_dir_exposure(), None);
     std::fs::remove_dir_all(&top).unwrap();
 }

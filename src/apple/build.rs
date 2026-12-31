@@ -930,7 +930,7 @@ kernel = "{stack_kernel_ref}"
             CrabappleBuildRunner::try_from_config(&cfg, "local".into(), root.clone()).is_none()
         );
 
-        let canonical = images::canonical_reference(&stack_kernel_ref).unwrap();
+        let canonical = crate::image_name::canonical_reference(&stack_kernel_ref).unwrap();
         let stack_kdir = state
             .join("stacks/images.store")
             .join(images::ref_key(&canonical, Platform::LinuxArm64))
@@ -958,7 +958,7 @@ kernel = "{stack_kernel_ref}"
         assert_eq!(runner.host_platform(), BuildPlatform::LinuxArm64);
 
         let pool_hex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let pool_canon = images::canonical_reference(&cfg.kernel.image).unwrap();
+        let pool_canon = crate::image_name::canonical_reference(&cfg.kernel.image).unwrap();
         let pool_pinned = format!(
             "{}@sha256:{pool_hex}",
             pool_canon.rsplit_once(':').unwrap().0

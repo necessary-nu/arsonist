@@ -1,9 +1,8 @@
 use std::path::PathBuf;
 
 use anyhow::{Result, ensure};
+use arsonist_oci::registry::Platform;
 use serde::Deserialize;
-
-use crate::registry::Platform;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]

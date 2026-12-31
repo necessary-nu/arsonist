@@ -218,6 +218,55 @@ impl Subnet {
     }
 }
 
+/// Never reachable from a guest in any mode: "this network", loopback,
+/// link-local, IETF protocol assignments, the documentation networks, the
+/// 6to4 relay anycast block, benchmarking, multicast, and the reserved
+/// block that holds the limited broadcast address.
+pub const SPECIAL_DESTINATIONS: [Ipv4Cidr; 11] = [
+    Ipv4Cidr::new(Ipv4Addr::new(0, 0, 0, 0), 8),
+    Ipv4Cidr::new(Ipv4Addr::new(127, 0, 0, 0), 8),
+    Ipv4Cidr::new(Ipv4Addr::new(169, 254, 0, 0), 16),
+    Ipv4Cidr::new(Ipv4Addr::new(192, 0, 0, 0), 24),
+    Ipv4Cidr::new(Ipv4Addr::new(192, 0, 2, 0), 24),
+    Ipv4Cidr::new(Ipv4Addr::new(192, 88, 99, 0), 24),
+    Ipv4Cidr::new(Ipv4Addr::new(198, 18, 0, 0), 15),
+    Ipv4Cidr::new(Ipv4Addr::new(198, 51, 100, 0), 24),
+    Ipv4Cidr::new(Ipv4Addr::new(203, 0, 113, 0), 24),
+    Ipv4Cidr::new(Ipv4Addr::new(224, 0, 0, 0), 4),
+    Ipv4Cidr::new(Ipv4Addr::new(240, 0, 0, 0), 4),
+];
+
+/// Private and shared address space, which only an allowlist run that
+/// names a destination in it may reach.
+pub const PRIVATE_DESTINATIONS: [Ipv4Cidr; 4] = [
+    Ipv4Cidr::new(Ipv4Addr::new(10, 0, 0, 0), 8),
+    Ipv4Cidr::new(Ipv4Addr::new(100, 64, 0, 0), 10),
+    Ipv4Cidr::new(Ipv4Addr::new(172, 16, 0, 0), 12),
+    Ipv4Cidr::new(Ipv4Addr::new(192, 168, 0, 0), 16),
+];
+
+// [spec:ars:req:host.network.destination-isolation]
+// [spec:ars:req:macos-linux.link.destination-isolation]
+pub fn is_special_destination(ip: Ipv4Addr) -> bool {
+    SPECIAL_DESTINATIONS.iter().any(|cidr| cidr.contains(ip))
+}
+
+// [spec:ars:req:host.network.destination-isolation]
+// [spec:ars:req:macos-linux.link.destination-isolation]
+pub fn is_private_destination(ip: Ipv4Addr) -> bool {
+    PRIVATE_DESTINATIONS.iter().any(|cidr| cidr.contains(ip))
+}
+
+/// The destination no guest may reach in any mode that `cidr` overlaps,
+/// if any.
+// [spec:ars:req:stack.network.reach]
+pub fn special_overlap(cidr: &Ipv4Cidr) -> Option<Ipv4Cidr> {
+    SPECIAL_DESTINATIONS
+        .iter()
+        .copied()
+        .find(|special| special.overlaps(cidr))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

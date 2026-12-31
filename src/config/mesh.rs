@@ -3,8 +3,9 @@
 
 use std::collections::BTreeMap;
 
+use arsonist_base::net::Subnet;
+
 use super::Config;
-use crate::net::Subnet;
 
 impl Config {
     /// Every network's subnet, whether or not the network lists this host:
@@ -33,10 +34,10 @@ mod tests {
     use std::path::Path;
 
     use anyhow::Result;
+    use arsonist_base::testing::DIGEST;
 
     use super::*;
     use crate::config::{EndpointId, Transport};
-    use crate::stack::testing::DIGEST;
 
     const ARSON_2: &str = "b21a4c9e0f6d3a7b8c1e2d4f5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d69d";
     const ARSON_3: &str = "c4e1d2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f90a1b202";

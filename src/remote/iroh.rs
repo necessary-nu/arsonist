@@ -18,8 +18,8 @@ use iroh::endpoint::{
 };
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 
-use crate::config::Mesh;
-use crate::remote::auth::{Authenticator, RemoteConfig};
+use crate::config::{Mesh, RemoteConfig};
+use crate::remote::auth::Authenticator;
 use crate::remote::https::{RemoteHandler, read_remote_request};
 use crate::sandbox::daemon::admission::{Admission, Limits};
 use crate::sandbox::daemon::routes::write_error;
@@ -310,7 +310,8 @@ mod tests {
     use arsonist_client::HealthStatus;
 
     use super::*;
-    use crate::remote::auth::{RemoteConfig, RemoteIrohConfig, RemotePrincipal};
+    use crate::config::RemoteIrohConfig;
+    use crate::remote::auth::RemotePrincipal;
     use crate::remote::https::RemoteRequest;
     use crate::sandbox::daemon::routes::write_json;
 

@@ -1041,6 +1041,47 @@ memory = "2G"
         .unwrap()
     }
 
+    // [spec:ars:req:host.config.uid-accounts/test]
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn managers_refuse_host_account_uids() -> Result<(), String> {
+        struct Managers {
+            on_an_account: Result<(), String>,
+            on_free_uids: Result<(), String>,
+        }
+        fn manager(uid_base: u32) -> Result<(), String> {
+            let mut config = sample_config();
+            config.uid_base = uid_base;
+            SandboxManager::new(Arc::new(config))
+                .map(drop)
+                .map_err(|e| format!("{e:#}"))
+        }
+        fn produce(account: u32) -> Managers {
+            Managers {
+                on_an_account: manager(account),
+                on_free_uids: manager(900_000),
+            }
+        }
+        fn check(
+            Managers {
+                on_an_account,
+                on_free_uids,
+            }: Managers,
+        ) -> Result<(), String> {
+            on_free_uids?;
+            match on_an_account {
+                Err(e) if e.contains("host account") => Ok(()),
+                other => Err(format!("on an account's uid: {other:?}")),
+            }
+        }
+        let uid = nix::unistd::getuid();
+        if uid.is_root() || nix::unistd::User::from_uid(uid).ok().flatten().is_none() {
+            // No named account other than root to collide with.
+            return Ok(());
+        }
+        check(produce(uid.as_raw()))
+    }
+
     // [spec:ars:req:sandbox.run/test]
     #[test]
     fn slot_allocator_isolates_and_reuses_slots() {

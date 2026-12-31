@@ -4,11 +4,12 @@
 
 use std::fmt;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use arsonist_client::{ImageInfo, PulledImage};
 
 use crate::{
     config::Config,
+    image_name,
     images::{self, Version},
     sandbox::{
         runtime::SandboxManager,
@@ -28,19 +29,6 @@ impl fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
-
-/// Patterns are canonical references in which `*` stands for any run of
-/// characters, `/` and `:` included.
-// [spec:ars:req:sandbox.daemon.images]
-pub fn validate_patterns(patterns: &[String]) -> Result<()> {
-    for pattern in patterns {
-        ensure!(
-            !pattern.is_empty() && !pattern.chars().any(|c| c.is_control() || c.is_whitespace()),
-            "sandbox.images: {pattern:?} is not a reference pattern"
-        );
-    }
-    Ok(())
-}
 
 /// Whether `pattern` matches all of `text`, `*` matching any run of
 /// characters.
@@ -71,7 +59,7 @@ pub fn check_admitted(config: &Config, image: &str) -> Result<()> {
     if patterns.is_empty() {
         return Ok(());
     }
-    let canonical = images::canonical_reference(image)?;
+    let canonical = image_name::canonical_reference(image)?;
     if patterns.iter().any(|p| matches(p, &canonical)) {
         return Ok(());
     }
@@ -119,7 +107,7 @@ impl SandboxManager {
             return Err(Refused(why.into()).into());
         }
         check_admitted(config, reference)?;
-        let canonical = images::canonical_reference(reference)?;
+        let canonical = image_name::canonical_reference(reference)?;
         let platform = config.sandbox_platform();
         let changed = images::pull_one(config, reference, platform)?;
         let (version, kernel) = resolve(config, reference, platform)?;
@@ -156,7 +144,7 @@ impl SandboxManager {
 /// `dir`, as a pull would, and return its pinned reference.
 #[cfg(test)]
 pub(crate) fn plant(dir: &std::path::Path, reference: &str, hex: &str) -> String {
-    let canonical = images::canonical_reference(reference).unwrap();
+    let canonical = image_name::canonical_reference(reference).unwrap();
     let repository = canonical.rsplit_once(':').unwrap().0;
     let pinned = format!("{repository}@sha256:{hex}");
     let meta = images::Meta {
@@ -192,6 +180,7 @@ mod tests {
     use arsonist_client::{RunIo, RunRequest, Tenant};
 
     use super::*;
+    use crate::config::validate_patterns;
 
     const HEX_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const HEX_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

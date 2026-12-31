@@ -8,10 +8,10 @@ use anyhow::{Context, Result, bail};
 
 use crate::cmd::Cmd;
 use crate::info;
-use crate::sandbox::network::Ipv4Cidr;
 use crate::stack::address::TAP_PREFIX as STACK_TAP_PREFIX;
 use crate::stack::host::{MESH_DEVICES, is_mesh_device};
 
+use arsonist_base::net::{Ipv4Cidr, PRIVATE_DESTINATIONS, SPECIAL_DESTINATIONS};
 pub use arsonist_base::net::{SlotAddress, Subnet, TAP_PREFIX};
 
 pub const NFT_TABLE: &str = "arsonist";
@@ -127,47 +127,6 @@ fn stack_tap_rules() -> String {
 /// tap as it arrives, so a mark set before routing cannot stand in for it.
 pub const ALLOWED_MARK: u32 = 0x1000_0000;
 
-/// Never reachable from a guest in any mode: "this network", loopback,
-/// link-local, IETF protocol assignments, the documentation networks, the
-/// 6to4 relay anycast block, benchmarking, multicast, and the reserved
-/// block that holds the limited broadcast address.
-const SPECIAL_DESTINATIONS: [Ipv4Cidr; 11] = [
-    Ipv4Cidr::new(Ipv4Addr::new(0, 0, 0, 0), 8),
-    Ipv4Cidr::new(Ipv4Addr::new(127, 0, 0, 0), 8),
-    Ipv4Cidr::new(Ipv4Addr::new(169, 254, 0, 0), 16),
-    Ipv4Cidr::new(Ipv4Addr::new(192, 0, 0, 0), 24),
-    Ipv4Cidr::new(Ipv4Addr::new(192, 0, 2, 0), 24),
-    Ipv4Cidr::new(Ipv4Addr::new(192, 88, 99, 0), 24),
-    Ipv4Cidr::new(Ipv4Addr::new(198, 18, 0, 0), 15),
-    Ipv4Cidr::new(Ipv4Addr::new(198, 51, 100, 0), 24),
-    Ipv4Cidr::new(Ipv4Addr::new(203, 0, 113, 0), 24),
-    Ipv4Cidr::new(Ipv4Addr::new(224, 0, 0, 0), 4),
-    Ipv4Cidr::new(Ipv4Addr::new(240, 0, 0, 0), 4),
-];
-
-/// Private and shared address space, which only an allowlist run that
-/// names a destination in it may reach.
-const PRIVATE_DESTINATIONS: [Ipv4Cidr; 4] = [
-    Ipv4Cidr::new(Ipv4Addr::new(10, 0, 0, 0), 8),
-    Ipv4Cidr::new(Ipv4Addr::new(100, 64, 0, 0), 10),
-    Ipv4Cidr::new(Ipv4Addr::new(172, 16, 0, 0), 12),
-    Ipv4Cidr::new(Ipv4Addr::new(192, 168, 0, 0), 16),
-];
-
-// [spec:ars:req:host.network.destination-isolation]
-// [spec:ars:req:macos-linux.link.destination-isolation]
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
-pub(crate) fn is_special_destination(ip: Ipv4Addr) -> bool {
-    SPECIAL_DESTINATIONS.iter().any(|cidr| cidr.contains(ip))
-}
-
-// [spec:ars:req:host.network.destination-isolation]
-// [spec:ars:req:macos-linux.link.destination-isolation]
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
-pub(crate) fn is_private_destination(ip: Ipv4Addr) -> bool {
-    PRIVATE_DESTINATIONS.iter().any(|cidr| cidr.contains(ip))
-}
-
 // [spec:ars:req:host.network.destination-isolation]
 fn allowed_mark_reset() -> String {
     format!(
@@ -216,16 +175,6 @@ impl DeniedDestinations {
             private: set(private),
         }
     }
-}
-
-/// The destination no guest may reach in any mode that `cidr` overlaps,
-/// if any.
-// [spec:ars:req:stack.network.reach]
-pub(crate) fn special_overlap(cidr: &Ipv4Cidr) -> Option<Ipv4Cidr> {
-    SPECIAL_DESTINATIONS
-        .iter()
-        .copied()
-        .find(|special| special.overlaps(cidr))
 }
 
 /// `cidrs` less every entry another one covers: nft releases differ on
@@ -511,6 +460,8 @@ pub fn host_resolvers() -> Result<Vec<Ipv4Addr>> {
 
 #[cfg(test)]
 mod tests {
+    use arsonist_base::net::{is_private_destination, is_special_destination};
+
     use super::*;
 
     // [spec:ars:def:host.network.slot-link/test]

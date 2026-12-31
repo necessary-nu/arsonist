@@ -4,21 +4,30 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
+use arsonist_base::net::Subnet;
+use arsonist_oci::registry::Platform;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::backend::{Arrowslit, Backend, WindowsKvm};
-use crate::net::Subnet;
-use crate::registry::Platform;
 
+mod bridge;
+mod host_dirs;
 pub mod mesh;
+mod proxmox;
+mod remote;
 mod socket_group;
 mod uids;
 
+pub use arsonist_base::names::{MAX_POOL_NAME, valid_pool_name};
 pub use arsonist_mesh::config::{EndpointId, Mesh, Named, NetworkDefinition, RelayUrl, Transport};
+pub use bridge::{HostEndpoint, validate_host_endpoint};
+#[cfg(windows)]
+pub use host_dirs::{check_host_dirs, ensure_host_dir};
+pub use host_dirs::{default_config_dir, is_default_config_dir};
+pub use proxmox::{PbsConfig, ProxmoxConfig};
+pub use remote::{RemoteConfig, RemoteHttpsConfig, RemoteIrohConfig};
 pub use socket_group::SocketGroup;
-
-pub(crate) use arsonist_base::names::{MAX_POOL_NAME, valid_pool_name};
 
 #[cfg(unix)]
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/arsonist/config.toml";
@@ -76,9 +85,9 @@ pub struct Config {
     #[serde(default)]
     pub sandbox: Option<Sandbox>,
     #[serde(default)]
-    pub remote: Option<crate::remote::RemoteConfig>,
+    pub remote: Option<RemoteConfig>,
     #[serde(default)]
-    pub proxmox: Option<crate::proxmox::ProxmoxConfig>,
+    pub proxmox: Option<ProxmoxConfig>,
     #[serde(default)]
     pub stacks: Option<crate::stack::Stacks>,
     /// Unset: the host is on no mesh and carries no stack networks.
@@ -370,7 +379,7 @@ pub struct Sandbox {
     /// Allowed client Windows SIDs (for example `S-1-5-21-...` or `BA`) on the
     /// named-pipe listener.
     pub allowed_sids: Vec<String>,
-    pub bridges: IndexMap<String, crate::sandbox::io::HostEndpoint>,
+    pub bridges: IndexMap<String, HostEndpoint>,
     /// A run's vCPUs and memory unless it asks for others.
     pub vcpus: Option<u32>,
     pub memory: Option<Size>,
@@ -422,6 +431,19 @@ impl Default for Sandbox {
             trust: DaemonTrust::PerPeer,
         }
     }
+}
+
+/// Patterns are canonical references in which `*` stands for any run of
+/// characters, `/` and `:` included.
+// [spec:ars:req:sandbox.daemon.images]
+pub fn validate_patterns(patterns: &[String]) -> Result<()> {
+    for pattern in patterns {
+        ensure!(
+            !pattern.is_empty() && !pattern.chars().any(|c| c.is_control() || c.is_whitespace()),
+            "sandbox.images: {pattern:?} is not a reference pattern"
+        );
+    }
+    Ok(())
 }
 
 impl Sandbox {
@@ -570,7 +592,7 @@ pub fn default_vcpus(host_cpus: u32) -> u32 {
 // [spec:ars:syn:host.config.guest-path]
 // [spec:ars:req:windows-kvm.host.platform]
 // [spec:ars:req:macos-linux.platform.validation]
-pub(crate) fn check_guest_path(platform: Platform, path: &str, what: &str) -> Result<()> {
+pub fn check_guest_path(platform: Platform, path: &str, what: &str) -> Result<()> {
     if !platform.is_windows() {
         if !path.starts_with('/') || path == "/" || path.split('/').any(|c| c == ".." || c == ".") {
             bail!("{what}: {path:?} must be an absolute path below /, without . or ..");
@@ -594,7 +616,7 @@ pub(crate) fn check_guest_path(platform: Platform, path: &str, what: &str) -> Re
 }
 
 // [spec:ars:req:macos-linux.platform.validation]
-pub(crate) fn validate_vm_vcpus(
+pub fn validate_vm_vcpus(
     backend: Backend,
     platform: Platform,
     vcpus: Option<u32>,
@@ -648,7 +670,7 @@ pub(crate) fn validate_vm_vcpus(
 }
 
 // [spec:ars:req:macos-linux.platform.validation]
-pub(crate) fn validate_vm_memory_mib(
+pub fn validate_vm_memory_mib(
     backend: Backend,
     platform: Platform,
     memory_mib: u64,
@@ -873,9 +895,9 @@ impl Config {
             );
             sandbox.max_memory = Some(max_memory);
             for (name, endpoint) in &sandbox.bridges {
-                crate::sandbox::io::validate_host_endpoint(name, endpoint)?;
+                validate_host_endpoint(name, endpoint)?;
             }
-            crate::sandbox::images::validate_patterns(&sandbox.images)?;
+            validate_patterns(&sandbox.images)?;
         }
 
         let sandbox_slots = self.sandbox.as_ref().map_or(0, |s| s.max_concurrent);

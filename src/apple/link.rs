@@ -29,7 +29,7 @@ use super::{
     network::Uplink,
     protocol::{BRIDGE_PORT, CONTROL_PORT, SSH_AGENT_PORT, STDIO_PORT},
 };
-use crate::{net::SlotAddress, sandbox::io::HostEndpoint};
+use crate::{config::HostEndpoint, net::SlotAddress};
 
 mod datagrams;
 mod device;

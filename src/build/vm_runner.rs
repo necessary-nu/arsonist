@@ -943,7 +943,7 @@ max_concurrent = 1
         assert!(VmStepRunner::try_from_config(Some(&cfg), "local".into(), root.clone()).is_none());
 
         let hex = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        let canon = crate::images::canonical_reference(&cfg.kernel.image).unwrap();
+        let canon = crate::image_name::canonical_reference(&cfg.kernel.image).unwrap();
         let pinned = format!("{}@sha256:{hex}", canon.rsplit_once(':').unwrap().0);
         let kdir = crate::images::kernel_dir(&cfg, crate::registry::Platform::LinuxArm64);
         crate::images::publish(&kdir, hex, &pinned, &canon, &mut |staging| {

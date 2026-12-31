@@ -21,9 +21,8 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 
-use crate::remote::auth::{
-    Authenticator, HttpAuthContext, RemoteConfig, RemoteHttpsConfig, RemotePrincipal,
-};
+use crate::config::{RemoteConfig, RemoteHttpsConfig};
+use crate::remote::auth::{Authenticator, HttpAuthContext, RemotePrincipal};
 use crate::sandbox::daemon::admission::{Admission, Limits, Permit, is_timeout, request_deadline};
 use crate::sandbox::daemon::routes::{write_error, write_json};
 use crate::sandbox::daemon::{ReadTimeout, SandboxBackend};
@@ -691,7 +690,6 @@ mod tests {
     use rustls::{ClientConfig, ClientConnection};
 
     use super::*;
-    use crate::remote::auth::RemoteHttpsConfig;
 
     struct StaticHealthHandler;
 

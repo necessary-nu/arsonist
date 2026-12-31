@@ -172,8 +172,9 @@ serde_via_str!(HostPort, Publish);
 
 #[cfg(test)]
 mod tests {
+    use arsonist_base::testing::Rng;
+
     use super::*;
-    use crate::stack::testing::Rng;
 
     // [spec:ars:syn:stack.file.syntax+1/test]
     // [spec:ars:req:stack.network.publish+1/test]

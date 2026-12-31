@@ -9,10 +9,7 @@ pub mod iroh;
 pub mod mesh;
 pub mod stacks;
 
-pub use auth::{
-    AuthRejection, Authenticator, HttpAuthContext, RemoteConfig, RemoteHttpsConfig,
-    RemoteIrohConfig, RemotePrincipal,
-};
+pub use auth::{AuthRejection, Authenticator, HttpAuthContext, RemotePrincipal};
 pub use builds::BuildRegistry;
 pub use host::{build_host_summary, parse_nft_rules};
 pub(crate) use https::BackendRemoteHandler;

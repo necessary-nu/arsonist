@@ -500,7 +500,7 @@ fn relay_framed_vsock_stdio(stream: vsock::VsockStream, mut io: RunIo) -> Option
 fn spawn_vsock_bridge_relay(
     expected_cid: u32,
     port: u32,
-    target: crate::sandbox::io::HostEndpoint,
+    target: crate::config::HostEndpoint,
     stop: Arc<AtomicBool>,
 ) -> Result<std::thread::JoinHandle<()>> {
     use std::io;
@@ -519,7 +519,7 @@ fn spawn_vsock_bridge_relay(
                     }
                     let target = target.clone();
                     std::thread::spawn(move || match target {
-                        crate::sandbox::io::HostEndpoint::Tcp { port } => {
+                        crate::config::HostEndpoint::Tcp { port } => {
                             let Ok(mut host) = TcpStream::connect(("127.0.0.1", port)) else {
                                 guest.shutdown_both();
                                 return;
@@ -536,7 +536,7 @@ fn spawn_vsock_bridge_relay(
                             guest.shutdown_write();
                             let _ = up.join();
                         }
-                        crate::sandbox::io::HostEndpoint::Unix { path } => {
+                        crate::config::HostEndpoint::Unix { path } => {
                             let Ok(mut host) = UnixStream::connect(&path) else {
                                 guest.shutdown_both();
                                 return;
@@ -567,8 +567,9 @@ fn spawn_vsock_bridge_relay(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::HostEndpoint;
     use crate::images;
-    use crate::sandbox::io::{HostEndpoint, ResolvedBridge};
+    use crate::sandbox::io::ResolvedBridge;
     use crate::sandbox::runtime::SlotAllocator;
     use crate::sandbox::volumes::VolumeStore;
 

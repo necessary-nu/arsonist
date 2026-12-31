@@ -15,6 +15,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use super::{Stack, StacksLock, Unit, lock_file, registration, stacks_dir};
 use crate::config::Config;
+use crate::image_name::{canonical_reference, check_local, check_pinned, is_local, pinned_digest};
 use crate::images::{self, META, Meta, ROOTFS_FILE, Version};
 use crate::registry::{Client, Credentials, Platform, Reference, valid_digest};
 use crate::{error, info, warn};
@@ -47,20 +48,13 @@ impl StoreLock {
     }
 }
 
-/// Refuses a registry image unless it names a `sha256` digest, and refuses
-/// `local/` references (used for `stacks.kernel` and remote unit images).
-// [spec:ars:req:stack.images]
-pub fn check_pinned(image: &str) -> Result<()> {
-    pinned_digest(image).map(drop)
-}
-
 /// Validates a stack unit's `image`: either a digest-pinned registry image or a
 /// locally loaded image (`local/<name>[:<tag>]`, optionally pinned with
 /// `@sha256:<64 hex>`).
 // [spec:ars:req:stack.images]
 // [spec:ars:req:stack.images.local]
 pub fn check_unit_image(image: &str) -> Result<()> {
-    if images::is_local(image) {
+    if is_local(image) {
         parse_local_image(image).map(drop)
     } else {
         check_pinned(image)
@@ -69,31 +63,16 @@ pub fn check_unit_image(image: &str) -> Result<()> {
 
 fn parse_local_image(image: &str) -> Result<(&str, Option<&str>)> {
     if let Some((name, digest)) = image.split_once('@') {
-        images::check_local(name)?;
+        check_local(name)?;
         ensure!(
             valid_digest(digest),
             "{image}: the digest must be sha256:<64 hex digits>"
         );
         Ok((name, Some(&digest["sha256:".len()..])))
     } else {
-        images::check_local(image)?;
+        check_local(image)?;
         Ok((image, None))
     }
-}
-
-fn pinned_digest(image: &str) -> Result<String> {
-    ensure!(
-        !images::is_local(image),
-        "{image} is a local image; stacks pull every image from a registry by digest"
-    );
-    let reference = Reference::parse(image)?;
-    let Some(digest) = reference.digest else {
-        bail!(
-            "{image} must name the image by digest, as in {}@sha256:<64 hex digits>",
-            reference.name()
-        );
-    };
-    Ok(digest)
 }
 
 /// What a generation must hold for a unit to boot it.
@@ -137,7 +116,7 @@ impl Pin {
     // [spec:ars:req:stack.images.local]
     // [spec:ars:req:macos-linux.images.store-keying]
     fn new(image: &str, payload: Payload, platform: Platform) -> Result<Pin> {
-        if payload == Payload::Rootfs && images::is_local(image) {
+        if payload == Payload::Rootfs && is_local(image) {
             let (local_ref, hex) = parse_local_image(image)?;
             let hex = hex.with_context(|| {
                 format!("{image} must be resolved to a sha256 digest before staging")
@@ -156,7 +135,7 @@ impl Pin {
         let digest = pinned_digest(image)?;
         Ok(Pin {
             image: image.to_string(),
-            canonical: images::canonical_reference(image)?,
+            canonical: canonical_reference(image)?,
             hex: digest["sha256:".len()..].to_string(),
             payload,
             platform,
@@ -268,7 +247,7 @@ fn local_current_hex(config: &Config, local_ref: &str, platform: Platform) -> Re
 pub fn resolve_local_images(config: &Config, stack: &mut Stack) -> Result<()> {
     let platform = stacks_platform(config)?;
     for (name, unit) in stack.services.iter_mut() {
-        if images::is_local(&unit.image) {
+        if is_local(&unit.image) {
             let (local_ref, opt_hex) =
                 parse_local_image(&unit.image).with_context(|| format!("services.{name}.image"))?;
             if opt_hex.is_none() {
@@ -279,7 +258,7 @@ pub fn resolve_local_images(config: &Config, stack: &mut Stack) -> Result<()> {
         }
     }
     for (name, unit) in stack.jobs.iter_mut() {
-        if images::is_local(&unit.image) {
+        if is_local(&unit.image) {
             let (local_ref, opt_hex) =
                 parse_local_image(&unit.image).with_context(|| format!("jobs.{name}.image"))?;
             if opt_hex.is_none() {
@@ -298,7 +277,7 @@ pub fn resolve_local_images(config: &Config, stack: &mut Stack) -> Result<()> {
 // [spec:ars:req:stack.images.local]
 pub fn unit_image(config: &Config, unit: &Unit) -> Result<Option<Version>> {
     let platform = stacks_platform(config)?;
-    let image = if images::is_local(&unit.image) {
+    let image = if is_local(&unit.image) {
         let (local_ref, opt_hex) = parse_local_image(&unit.image)?;
         match opt_hex {
             Some(_) => unit.image.clone(),

@@ -212,7 +212,7 @@ impl Uplink {
 impl Addresses {
     // [spec:ars:req:macos-linux.link.destination-isolation]
     fn permits(&self, subnet: Subnet, destination: Ipv4Addr, allow_private: bool) -> bool {
-        if crate::net::is_special_destination(destination)
+        if arsonist_base::net::is_special_destination(destination)
             || subnet.contains(destination)
             || self.host.contains(&destination)
             || self.broadcast.contains(&destination)
@@ -220,7 +220,7 @@ impl Addresses {
             return false;
         }
         if !allow_private
-            && (crate::net::is_private_destination(destination)
+            && (arsonist_base::net::is_private_destination(destination)
                 || self
                     .uplink_networks
                     .iter()

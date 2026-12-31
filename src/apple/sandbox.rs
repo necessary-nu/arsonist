@@ -27,10 +27,10 @@ use super::{
     remove, snapshot, terminate,
 };
 use crate::{
-    config::{Config, SharedFile},
+    config::{Config, HostEndpoint, SharedFile},
     images, info,
     sandbox::{
-        io::{HostEndpoint, StdioFrame, read_frame, write_frame},
+        io::{StdioFrame, read_frame, write_frame},
         network::ResolvedNetwork,
         runtime::{
             CancelToken, DecodedFile, RunIo, RunOutcome, SlotLease, StdinInput, StopAction,

@@ -152,7 +152,8 @@ mod tests {
     use arsonist_client::{API_VERSION, Capacity, MIN_CLIENT_API_VERSION};
 
     use super::*;
-    use crate::remote::auth::{RemoteConfig, RemotePrincipal};
+    use crate::config::RemoteConfig;
+    use crate::remote::auth::RemotePrincipal;
     use crate::remote::https::{BackendRemoteHandler, RemoteHandler, RemoteRequest};
     use crate::sandbox::daemon::SandboxBackend;
     use crate::sandbox::daemon::admission::{Admission, Limits};

@@ -614,8 +614,8 @@ pub fn login(auth_file: &Path, registry: &str, username: &str) -> Result<()> {
     );
     if let Some(dir) = auth_file.parent() {
         #[cfg(windows)]
-        if crate::windows::service::is_default_config_dir(dir) {
-            crate::windows::service::ensure_host_dir(dir)?;
+        if crate::config::is_default_config_dir(dir) {
+            crate::config::ensure_host_dir(dir)?;
         }
         fs::create_dir_all(dir)?;
     }

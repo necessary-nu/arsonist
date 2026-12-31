@@ -20,10 +20,8 @@ use super::{
 use crate::{
     backend::Backend,
     config::Config,
-    images::{
-        Local, Meta, Version, acquire_images_lock, canonical_reference, check_local,
-        current_version, image_dir, publish,
-    },
+    image_name::{canonical_reference, check_local},
+    images::{Local, Meta, Version, acquire_images_lock, current_version, image_dir, publish},
 };
 
 /// Publish `source`'s `disk.img`, `nvram.bin` and `macos.json` as the new

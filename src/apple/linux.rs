@@ -39,7 +39,7 @@ use crate::{
         network, remove, terminate,
     },
     cmd::Cmd,
-    config::{Config, Slot},
+    config::{Config, HostEndpoint, Slot},
     console, elf, error,
     images::{
         self, KERNEL_FILE_ARM64, ROOTFS_FILE,
@@ -49,7 +49,6 @@ use crate::{
     net::SlotAddress,
     registry::Platform,
     sandbox::{
-        io::HostEndpoint,
         network::ResolvedNetwork,
         request::ValidatedRun,
         runtime::{

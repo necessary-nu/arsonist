@@ -436,8 +436,12 @@ derived_priorities (
     {id crabapple.start-failure-reason, priority 0, derived_at 2026-12-10T12:57:47.937449665Z}
     {id crabapple.worker, priority 3, derived_at 2026-12-02T23:44:38.88504Z}
     {id crates.build, priority 1, derived_at 2026-12-31T04:27:18.580264Z}
+    {id crates.config, priority 3, derived_at 2026-12-31T12:00:57.268755Z}
+    {id crates.images, priority 5, derived_at 2026-12-31T12:00:57.268755Z}
     {id crates.mesh, priority 2, derived_at 2026-12-31T04:27:18.580264Z}
     {id crates.oci, priority 0, derived_at 2026-12-31T04:27:18.580264Z}
+    {id crates.stack, priority 6, derived_at 2026-12-31T12:00:57.268755Z}
+    {id crates.vm, priority 4, derived_at 2026-12-31T12:00:57.268755Z}
     {id daemon-api.client, priority 3, derived_at 2026-12-10T17:06:16.748620824Z}
     {id daemon-api.detach, priority 7, derived_at 2026-12-10T17:06:16.748620824Z}
     {id daemon-api.health, priority 4, derived_at 2026-12-10T17:06:16.748620824Z}
@@ -773,6 +777,7 @@ assertions (
     {id crates.oci, kind @complete, author "brendan@necessary.nu", at 2026-12-31T04:27:39.613457Z}
     {id crates.build, kind @complete, author "brendan@necessary.nu", at 2026-12-31T04:36:29.16138Z}
     {id crates.mesh, kind @complete, author "brendan@necessary.nu", at 2026-12-31T04:55:25.304979Z}
+    {id crates.config, kind @doing, author "brendan@necessary.nu", at 2026-12-31T11:59:47.977868Z}
 )
 
 impl_evidence (

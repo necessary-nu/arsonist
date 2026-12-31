@@ -29,9 +29,9 @@ use nix::{
 };
 
 use crate::{
-    config::{Config, Slot},
+    config::{Config, HostEndpoint, Slot},
     error, images, info,
-    sandbox::io::{HostEndpoint, StdioFrame, read_frame, write_frame},
+    sandbox::io::{StdioFrame, read_frame, write_frame},
     slot::{self, SshAgents, supervisor},
     vm, warn,
 };

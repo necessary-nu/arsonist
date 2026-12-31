@@ -336,7 +336,7 @@ fn pull_image<B: SandboxBackend>(
             return write_error(&mut writer, 400, "Bad Request", &message);
         }
     };
-    if let Err(e) = crate::images::canonical_reference(&pull.reference) {
+    if let Err(e) = crate::image_name::canonical_reference(&pull.reference) {
         return write_error(&mut writer, 400, "Bad Request", &format!("{e:#}"));
     }
     if !admitted.exchange(&admission.streams) {
