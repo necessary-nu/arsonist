@@ -60,7 +60,7 @@ Both Windows backends share one host foundation:
 
 Windows OCI container layers carry NTFS-specific PAX metadata that plain tar
 extraction discards. `crates/arrowslit/src/layer.rs` and
-`src/images/windows/bundle.rs` extract layers using `\\?\` extended-length
+`crates/arsonist-images/src/windows/bundle.rs` extract layers using `\\?\` extended-length
 paths (avoiding `MAX_PATH` failures on WinSxS paths), enable
 `SeBackupPrivilege`, `SeRestorePrivilege`, and `SeSecurityPrivilege`, and apply
 `BackupWrite` streams for:
@@ -76,7 +76,7 @@ its permanent `version_dir`, Arsonist finalizes the base layer with
 `ProcessBaseImage` + `ProcessUtilityImage` (producing `<base>\UtilityVM`) and
 each child layer with `ImportLayer` at its permanent path so the layer chain
 stays intact. A child layer's archive waits in the layers directory until then
-and is written (`src/images/windows/child.rs`) into the transport layout
+and is written (`crates/arsonist-images/src/windows/child.rs`) into the transport layout
 `ImportLayer` reads, as hcsshim's legacy layer writer does: a
 `<dir>.$wcidirs$` file describes each directory, each file under `Files\`
 holds its Win32 attributes and backup stream, and hive deltas are plain files.
@@ -87,7 +87,7 @@ child layer entry must appear in the archive before it, since import makes
 only the directories it is told about. HCS boots a Hyper-V container's
 utility VM from one folder, so a child layer that changes the utility VM,
 as Server Core's update layers do, gets a whole one, as hcsshim's legacy
-writer makes it (`src/images/windows/uvm.rs`). Before the layer's first
+writer makes it (`crates/arsonist-images/src/windows/uvm.rs`). Before the layer's first
 utility VM entry, the `UtilityVM\Files` of the topmost parent that has a
 utility VM is cloned into the layer's own folder. Each regular file is
 hard-linked except the BCD files `ProcessUtilityImage` rewrites, which are
@@ -194,7 +194,7 @@ ones; nothing is deleted.
     `state.vmrs` copies.
   - `vm_tests.rs`: Live Hyper-V and container integration tests gated behind
     `--features windows-vm-tests`.
-- `src/images/windows/bundle.rs`: Windows OCI image pulling, PAX layer
+- `crates/arsonist-images/src/windows/bundle.rs`: Windows OCI image pulling, PAX layer
   extraction, permanent-path finalization, and `disk.vhdx` extraction.
 - `src/sandbox/daemon/windows.rs`: Overlapped named-pipe HTTP/NDJSON and
   upgraded full-duplex framed-stdio daemon loop.

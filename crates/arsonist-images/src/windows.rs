@@ -18,9 +18,7 @@ pub use bundle::{
 };
 #[cfg(windows)]
 pub use bundle::{build_container_layers_in_place, finalize_container_layers};
-pub(crate) use names::check_layer_names;
-#[cfg(test)]
-pub(crate) use names::layer_names;
+pub use names::{check_layer_names, layer_names};
 
 fn default_true() -> bool {
     true

@@ -1126,7 +1126,7 @@ write_windows_json() {
     vtpm_bool="true"
   fi
 
-  # Matches `src/images/windows.rs::Metadata` (`#[serde(deny_unknown_fields)]`).
+  # Matches `crates/arsonist-images/src/windows.rs::Metadata` (`#[serde(deny_unknown_fields)]`).
   if [[ "${OVMF_SECBOOT}" -eq 1 ]]; then
     cat >"${dest}" <<EOF
 {

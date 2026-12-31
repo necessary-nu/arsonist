@@ -12,17 +12,16 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use arsonist_config::Config;
+use arsonist_config::backend::Backend;
+use arsonist_oci::image_name::{canonical_reference, check_local};
+use arsonist_oci::registry::Platform;
 use sha2::{Digest, Sha256};
 
 use super::{
     DISK_FILE, METADATA_FILE, METADATA_LIMIT, Metadata, NVRAM_FILE, bundle::sparse::Sparse,
 };
-use crate::{
-    backend::Backend,
-    config::Config,
-    image_name::{canonical_reference, check_local},
-    images::{Local, Meta, Version, acquire_images_lock, current_version, image_dir, publish},
-};
+use crate::{Local, Meta, Version, acquire_images_lock, current_version, image_dir, publish};
 
 /// Publish `source`'s `disk.img`, `nvram.bin` and `macos.json` as the new
 /// current generation of the local image `image`.
@@ -35,7 +34,7 @@ pub fn import(config: &Config, image: &str, source: &Path) -> Result<Version> {
     );
     let _lock = acquire_images_lock(config)?;
     publish_import(
-        &image_dir(config, image, crate::registry::Platform::MacosArm64),
+        &image_dir(config, image, Platform::MacosArm64),
         image,
         source,
         SystemTime::now(),
@@ -108,7 +107,7 @@ fn generation(image: &str, metadata: &[u8], nanos: u128) -> String {
 
 // [spec:ars:req:images.local.import]
 // [spec:ars:def:images.local.version]
-pub(in crate::images) fn publish_import(
+pub(crate) fn publish_import(
     dir: &Path,
     image: &str,
     source: &Path,
@@ -122,7 +121,7 @@ pub(in crate::images) fn publish_import(
     let pinned = format!("{image}@import:{name}");
     let meta = Meta {
         image: pinned.clone(),
-        platform: Some(crate::registry::Platform::MacosArm64),
+        platform: Some(Platform::MacosArm64),
         macos: Some(input.metadata.clone()),
         local: Some(Local {
             source: input.source.clone(),
@@ -235,7 +234,6 @@ mod tests {
     use anyhow::bail;
 
     use super::*;
-    use crate::images;
 
     struct Fixture(PathBuf);
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
@@ -305,18 +303,14 @@ mod tests {
         let source = fixture.source("vm");
         // Where a slot or sandbox booting the pool's image looks for it.
         let pool = config.pools.values().next().unwrap();
-        let dir = images::image_dir(&config, &pool.image, crate::registry::Platform::MacosArm64);
+        let dir = image_dir(&config, &pool.image, Platform::MacosArm64);
         assert_eq!(
             dir,
-            images::image_dir(
-                &config,
-                "local/xcode:16",
-                crate::registry::Platform::MacosArm64
-            )
+            image_dir(&config, "local/xcode:16", Platform::MacosArm64)
         );
 
         let first = publish_import(&dir, "local/xcode:16", &source, at(1_796_810_400)).unwrap();
-        let current = images::current_version(&dir).unwrap().unwrap();
+        let current = current_version(&dir).unwrap().unwrap();
         assert_eq!(current.dir, first.dir);
         let name = current.dir.file_name().unwrap().to_str().unwrap();
         assert_eq!(name.len(), 64);
@@ -368,10 +362,7 @@ mod tests {
         let second = publish_import(&dir, "local/xcode:16", &source, at(1_796_810_401)).unwrap();
         assert_ne!(second.dir, first.dir);
         let third = publish_import(&dir, "local/xcode:16", &source, at(1_796_810_402)).unwrap();
-        assert_eq!(
-            images::current_version(&dir).unwrap().unwrap().dir,
-            third.dir
-        );
+        assert_eq!(current_version(&dir).unwrap().unwrap().dir, third.dir);
         let mut kept = vec![
             second
                 .dir
@@ -396,11 +387,7 @@ mod tests {
     fn bad_imports_leave_current_and_no_staging() {
         let fixture = Fixture::new();
         let config = fixture.config();
-        let dir = images::image_dir(
-            &config,
-            "local/xcode:16",
-            crate::registry::Platform::MacosArm64,
-        );
+        let dir = image_dir(&config, "local/xcode:16", Platform::MacosArm64);
         let good = fixture.source("good");
         let published = publish_import(&dir, "local/xcode:16", &good, at(1)).unwrap();
         let before = entries(&dir);
@@ -456,16 +443,13 @@ mod tests {
                 "{image} from {} was published",
                 source.display()
             );
-            assert_eq!(
-                images::current_version(&dir).unwrap().unwrap().dir,
-                published.dir
-            );
+            assert_eq!(current_version(&dir).unwrap().unwrap().dir, published.dir);
             assert_eq!(entries(&dir), before);
         }
 
         // A failure while staging leaves the same.
         assert!(
-            images::publish(
+            publish(
                 &dir,
                 &"f".repeat(64),
                 "failing",
@@ -477,10 +461,7 @@ mod tests {
             )
             .is_err()
         );
-        assert_eq!(
-            images::current_version(&dir).unwrap().unwrap().dir,
-            published.dir
-        );
+        assert_eq!(current_version(&dir).unwrap().unwrap().dir, published.dir);
         assert_eq!(entries(&dir), before);
     }
 

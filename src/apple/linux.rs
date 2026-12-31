@@ -41,10 +41,7 @@ use crate::{
     cmd::Cmd,
     config::{Config, HostEndpoint, Slot},
     console, elf, error,
-    images::{
-        self, KERNEL_FILE_ARM64, ROOTFS_FILE,
-        tools::{self, HostTool},
-    },
+    images::{self, KERNEL_FILE_ARM64, ROOTFS_FILE},
     info, initramfs, jail, log,
     net::SlotAddress,
     registry::Platform,
@@ -58,6 +55,7 @@ use crate::{
     },
     slot,
     ssh_agent::{self, SshAgents},
+    tools::{self, HostTool},
     vm, warn,
 };
 

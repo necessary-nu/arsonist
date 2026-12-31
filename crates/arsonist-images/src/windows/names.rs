@@ -1,8 +1,7 @@
 //! The folders a container image's layers are stored in.
 
 use anyhow::{Result, ensure};
-
-use crate::registry::{sha256_hex, valid_digest};
+use arsonist_oci::registry::{sha256_hex, valid_digest};
 
 /// Hex digits in a layer folder's name: 128 bits.
 const LAYER_NAME_LEN: usize = 32;
@@ -15,7 +14,7 @@ const LAYER_NAME_LEN: usize = 32;
 /// name only when they hold the same content over the same parents. The
 /// digests, unlike the config's diff IDs, are checked on download.
 // [spec:ars:req:arrowslit.images.windows-paths]
-pub(crate) fn layer_names<'a>(digests: impl IntoIterator<Item = &'a str>) -> Result<Vec<String>> {
+pub fn layer_names<'a>(digests: impl IntoIterator<Item = &'a str>) -> Result<Vec<String>> {
     let mut chain = String::new();
     digests
         .into_iter()
@@ -37,7 +36,7 @@ pub(crate) fn layer_names<'a>(digests: impl IntoIterator<Item = &'a str>) -> Res
 /// Refuses layer folder names that are not plain, distinct names: the
 /// windows-kvm prep boot takes them on its command line, and images staged
 /// before names followed content call their layers `layer-NNN`.
-pub(crate) fn check_layer_names(names: &[String]) -> Result<()> {
+pub fn check_layer_names(names: &[String]) -> Result<()> {
     for (idx, name) in names.iter().enumerate() {
         ensure!(
             !name.is_empty()
@@ -111,7 +110,9 @@ mod tests {
     // [spec:ars:req:arrowslit.images.windows-paths/test]
     #[test]
     fn windows_layer_paths_fit_in_max_path() {
-        use crate::images::{KeyForm, READABLE_KEY, WINDOWS_KEY};
+        use arsonist_oci::registry::Platform;
+
+        use crate::{KeyForm, READABLE_KEY, WINDOWS_KEY};
         const STATE_DIR: &str = r"C:\ProgramData\arsonist\state";
         // The longest files outside the Files folders of the layers
         // nanoserver ltsc2025 and the .NET runtime image over it finalize
@@ -130,7 +131,7 @@ mod tests {
         let deepest = |form: KeyForm, layer: &str| {
             let layer = format!(
                 r"{STATE_DIR}\images\{}\{version}\layers\{layer}",
-                form.key(&image, crate::registry::Platform::WindowsAmd64)
+                form.key(&image, Platform::WindowsAmd64)
             );
             OPENED
                 .iter()
@@ -152,17 +153,17 @@ mod tests {
 
         #[cfg(windows)]
         {
-            let config = crate::config::Config::parse(
+            let config = arsonist_config::Config::parse(
                 "[pools.a]\nimage = \"x\"\ncount = 0\nmemory = \"1G\"\n",
                 Path::new("config.toml"),
                 8,
             )
             .unwrap();
             assert_eq!(
-                crate::images::image_dir(&config, &image, crate::registry::Platform::WindowsAmd64,),
+                crate::image_dir(&config, &image, Platform::WindowsAmd64,),
                 Path::new(STATE_DIR)
                     .join("images")
-                    .join(WINDOWS_KEY.key(&image, crate::registry::Platform::WindowsAmd64))
+                    .join(WINDOWS_KEY.key(&image, Platform::WindowsAmd64))
             );
         }
     }

@@ -22,10 +22,10 @@ use arrowslit::layer::{
     encode_backup_stream, encode_ea_buffer, encode_link_reparse,
 };
 use arrowslit::staging::{self, EntryKind, StagingTree};
+use arsonist_oci::layers;
 
 use super::bundle::{WinEntryMeta, parse_win_pax_meta, utf8_name};
 use super::uvm::{self, UtilityVm};
-use crate::layers;
 
 const FILES: &str = "Files";
 const HIVES: &str = "Hives";

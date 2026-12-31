@@ -7,18 +7,16 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
+use arsonist_oci::layers;
+use arsonist_oci::registry::{Client, Platform, Reference, Resolved};
 
 use super::{DISK_FILE, METADATA_FILE, METADATA_LIMIT, Metadata, NVRAM_FILE};
-use crate::{
-    images::{Meta, download_layers, parse_env},
-    layers,
-    registry::{Client, Platform, Reference, Resolved},
-};
+use crate::{Meta, download_layers, parse_env};
 
 pub(super) mod sparse;
 
 // [spec:ars:req:crabapple.images.bundle]
-pub(in crate::images) fn build(
+pub(crate) fn build(
     client: &mut Client,
     reference: &Reference,
     resolved: &Resolved,
@@ -31,7 +29,7 @@ pub(in crate::images) fn build(
     fs::remove_dir_all(directory.join("blobs"))?;
     Ok(Meta {
         image: reference.pinned(&resolved.digest),
-        platform: Some(crate::registry::Platform::MacosArm64),
+        platform: Some(Platform::MacosArm64),
         env: parse_env(config.config.env.as_deref().unwrap_or_default()),
         macos: Some(metadata),
         ..Default::default()

@@ -7,17 +7,19 @@ pub use arsonist_boot;
 pub use arsonist_client;
 pub use arsonist_config as config;
 pub use arsonist_config::backend;
+pub use arsonist_images as images;
 pub use arsonist_oci::{image_name, layers, registry, tarball};
 #[cfg(unix)]
 pub use arsonist_vm::{console, initramfs};
-pub use arsonist_vm::{disks, elf, firecracker, jail, machine as vm, net, protocol, ssh_agent};
+pub use arsonist_vm::{
+    disks, elf, firecracker, jail, machine as vm, net, protocol, ssh_agent, tools,
+};
 pub use bao_ssh_agent;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod apple;
 pub mod build;
 pub mod host;
-pub mod images;
 #[cfg(target_os = "macos")]
 pub mod launchd;
 #[cfg(target_os = "linux")]

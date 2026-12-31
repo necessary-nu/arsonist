@@ -6,17 +6,15 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use arrowslit::staging::{self, EntryKind, StagingTree};
+use arsonist_config::backend::Backend;
+use arsonist_oci::layers;
+use arsonist_oci::registry::{Client, Platform, Reference, Resolved};
 
 use super::{
     Metadata,
     names::{check_layer_names, layer_names},
 };
-use crate::{
-    backend::Backend,
-    images::{Meta, download_layers, parse_env},
-    layers,
-    registry::{Client, Platform, Reference, Resolved},
-};
+use crate::{Meta, download_layers, parse_env};
 
 pub const DISK_FILE: &str = "disk.vhdx";
 pub const DISK_QCOW2_FILE: &str = "disk.qcow2";
@@ -75,7 +73,7 @@ pub fn build_vm(
     Ok(Meta {
         image: reference.pinned(&resolved.digest),
         reference: None,
-        platform: Some(crate::registry::Platform::WindowsAmd64),
+        platform: Some(Platform::WindowsAmd64),
         env: parse_env(config.config.env.as_deref().unwrap_or_default()),
         entrypoint: config.config.entrypoint.unwrap_or_default(),
         cmd: config.config.cmd.unwrap_or_default(),
@@ -103,7 +101,7 @@ pub fn build_container(
     Ok(Meta {
         image: reference.pinned(&resolved.digest),
         reference: None,
-        platform: Some(crate::registry::Platform::WindowsAmd64),
+        platform: Some(Platform::WindowsAmd64),
         env: parse_env(config.config.env.as_deref().unwrap_or_default()),
         entrypoint: config.config.entrypoint.unwrap_or_default(),
         cmd: config.config.cmd.unwrap_or_default(),
@@ -139,7 +137,7 @@ pub fn build_kvm(
     Ok(Meta {
         image: reference.pinned(&resolved.digest),
         reference: None,
-        platform: Some(crate::registry::Platform::WindowsAmd64),
+        platform: Some(Platform::WindowsAmd64),
         env: parse_env(config.config.env.as_deref().unwrap_or_default()),
         entrypoint: config.config.entrypoint.unwrap_or_default(),
         cmd: config.config.cmd.unwrap_or_default(),
@@ -1315,7 +1313,7 @@ mod tests {
 
     /// Live NTFS checks: links, junctions and reparse data are really created
     /// here, so these need a privileged Windows host
-    /// (`cargo test --features windows-vm-tests images::windows`).
+    /// (`cargo test -p arsonist-images --features windows-vm-tests windows::`).
     #[cfg(all(windows, feature = "windows-vm-tests"))]
     mod ntfs {
         use super::*;

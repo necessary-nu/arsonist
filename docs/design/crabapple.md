@@ -120,7 +120,7 @@ sparse.
 
 A guest image needs `arsonist` installed and run by a launch agent at login,
 with the user logging in automatically. `arsonist images prepare-macos`
-makes one from a stopped Tart VM (`src/images/macos/prepare.rs`); the test
+makes one from a stopped Tart VM (`crates/arsonist-images/src/macos/prepare.rs`); the test
 fixture (`examples/macos_guest_fixture.rs`) is the same with a fake
 `buildkite-agent` added:
 

@@ -3,7 +3,7 @@ use std::{
     io::{self, Seek, SeekFrom, Write},
 };
 
-pub(in crate::images::macos) struct Sparse {
+pub(in crate::macos) struct Sparse {
     file: File,
     length: u64,
 }

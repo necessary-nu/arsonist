@@ -178,6 +178,7 @@ dependencies = [
  "arsonist-build",
  "arsonist-client",
  "arsonist-config",
+ "arsonist-images",
  "arsonist-mesh",
  "arsonist-oci",
  "arsonist-vm",
@@ -283,6 +284,25 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "arsonist-images"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arrowslit",
+ "arsonist-base",
+ "arsonist-config",
+ "arsonist-oci",
+ "arsonist-vm",
+ "base64 0.23.1",
+ "libc",
+ "nix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
 ]
 
 [[package]]

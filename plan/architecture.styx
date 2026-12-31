@@ -23,7 +23,7 @@ elements (
         name "Image distribution and publication"
         kind @subsystem
         lifecycle @active
-        exposes (crates/arsonist-oci/ src/images.rs src/images/)
+        exposes (crates/arsonist-oci/ crates/arsonist-images/)
         owns (
             [spec:ars:req:images.registry]
             [spec:ars:req:images.layers]

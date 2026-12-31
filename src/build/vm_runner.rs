@@ -148,12 +148,10 @@ fn linux_local_prereqs(cfg: &Config) -> bool {
     cfg.backend == crate::backend::Backend::Firecracker
         && std::path::Path::new("/dev/kvm").exists()
         && cfg.firecracker.firecracker.exists()
-        && crate::images::tools::HostTool::MkfsErofs
+        && crate::tools::HostTool::MkfsErofs
             .resolve(&cfg.tools)
             .is_ok()
-        && crate::images::tools::HostTool::MkfsExt4
-            .resolve(&cfg.tools)
-            .is_ok()
+        && crate::tools::HostTool::MkfsExt4.resolve(&cfg.tools).is_ok()
 }
 
 #[cfg(target_os = "linux")]

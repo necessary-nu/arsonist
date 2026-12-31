@@ -7637,6 +7637,22 @@ children (
                 id crates.images
                 title "Move converting and publishing images into arsonist-images"
                 deps (crates.vm)
+                sealed true
+                log (
+                    {
+                        at 2026-12-31T12:50:13.746747Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-31T12:51:10.888925Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

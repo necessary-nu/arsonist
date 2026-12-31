@@ -1,0 +1,32 @@
+[package]
+name = "arsonist-images"
+version = "0.1.0"
+edition = "2024"
+description = "Turning OCI images and guest kernels into what a host boots, and keeping the versions of each"
+license = "EUPL-1.2"
+publish = false
+
+[features]
+# Tests of layers on a real NTFS, which need a privileged Windows host.
+windows-vm-tests = []
+
+[dependencies]
+anyhow = "1.0.104"
+arrowslit = { path = "../arrowslit" }
+arsonist-base = { path = "../arsonist-base" }
+arsonist-config = { path = "../arsonist-config" }
+arsonist-oci = { path = "../arsonist-oci" }
+arsonist-vm = { path = "../arsonist-vm" }
+base64 = "0.23.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+tar = "0.4.46"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+nix = { version = "0.32.0", features = ["fs", "user"] }
+
+[lints.rust]
+dead_code = "deny"
+unused_variables = "deny"

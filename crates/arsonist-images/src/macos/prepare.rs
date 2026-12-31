@@ -286,11 +286,9 @@ mod mac {
     };
 
     use super::*;
-    use crate::{
-        cmd::Cmd,
-        images::macos::{DISK_FILE, METADATA_FILE, NVRAM_FILE, import::clone_or_copy},
-        info, warn,
-    };
+    use crate::macos::{DISK_FILE, METADATA_FILE, NVRAM_FILE, import::clone_or_copy};
+    use arsonist_base::cmd::Cmd;
+    use arsonist_base::{info, warn};
 
     /// Make `prepare.out` from `prepare.tart_vm`, removing it again if
     /// that fails while the disk is not attached.

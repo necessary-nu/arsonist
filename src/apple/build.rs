@@ -46,10 +46,7 @@ use crate::{
     build::limits::authorize_build_step,
     config::{Config, Network, Sandbox, Tools},
     console, elf,
-    images::{
-        self, KERNEL_FILE_ARM64, ROOTFS_FILE,
-        tools::{self, HostTool},
-    },
+    images::{self, KERNEL_FILE_ARM64, ROOTFS_FILE},
     initramfs, jail, layers,
     net::SlotAddress,
     registry::Platform,
@@ -58,6 +55,7 @@ use crate::{
         runtime::{CancelToken, StdinInput, StopAction, StopController},
         trust::Peer,
     },
+    tools::{self, HostTool},
     vm, warn,
 };
 

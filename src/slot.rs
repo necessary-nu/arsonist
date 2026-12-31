@@ -79,7 +79,7 @@ fn cache_reset_reason(config: &Config, slot: &Slot, image: &Version) -> Result<O
     if let Some(reason) = policy.identity(existing_bytes, &made_for) {
         return Ok(Some(reason));
     }
-    let e2fsck = crate::images::tools::HostTool::E2fsck.resolve(&config.tools)?;
+    let e2fsck = crate::tools::HostTool::E2fsck.resolve(&config.tools)?;
     // 1 and 2 mean e2fsck repaired the filesystem.
     let fsck = Cmd::new(e2fsck)
         .arg("-p")
@@ -103,7 +103,7 @@ fn prepare_cache(config: &Config, slot: &Slot, image: &Version) -> Result<()> {
     if let Some(reason) = cache_reset_reason(config, slot, image)? {
         info!("making a new cache disk for {}: {reason}", slot.name);
         let _ = fs::remove_file(&paths.disk);
-        crate::images::tools::format_ext4(
+        crate::tools::format_ext4(
             &config.tools,
             &paths.disk,
             config.pool(slot).cache.0,

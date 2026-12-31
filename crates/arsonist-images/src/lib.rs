@@ -11,21 +11,21 @@ use std::process::{Command, Stdio};
 use std::time::{Instant, SystemTime};
 
 use anyhow::{Context, Result, bail, ensure};
+use arsonist_base::cmd::Cmd;
+use arsonist_base::{error, info};
+use arsonist_config::Config;
+use arsonist_config::backend::Backend;
+use arsonist_oci::image_name::{LOCAL_PREFIX, canonical_reference, check_local, is_local};
+use arsonist_oci::layers;
+use arsonist_oci::registry::{Client, Credentials, Platform, Reference, Resolved};
+use arsonist_vm::tools;
 use serde::{Deserialize, Serialize};
-
-use crate::cmd::Cmd;
-use crate::config::Config;
-use crate::image_name::{LOCAL_PREFIX, canonical_reference, check_local, is_local};
-use crate::layers;
-use crate::registry::{Client, Credentials, Platform, Reference, Resolved};
-use crate::{error, info};
 
 /// The current version and the one before it.
 const VERSIONS_KEPT: usize = 2;
-pub(crate) const META: &str = "image.json";
+pub const META: &str = "image.json";
 pub mod macos;
 pub mod windows;
-pub use arsonist_vm::tools;
 pub use macos::import;
 pub const KERNEL_FILE: &str = "vmlinux";
 pub const KERNEL_FILE_ARM64: &str = "Image";
@@ -156,7 +156,7 @@ impl KeyForm {
             Platform::LinuxArm64 => format!("{canonical}#{}", platform.as_str()),
             _ => canonical,
         };
-        let hash = crate::registry::sha256_hex(hash_input.as_bytes());
+        let hash = arsonist_oci::registry::sha256_hex(hash_input.as_bytes());
         format!("{hint}{KEY_SEPARATOR}{}", &hash[..self.hash])
     }
 
@@ -176,7 +176,7 @@ impl KeyForm {
 // [spec:ars:req:images.versions.identity]
 // [spec:ars:req:stack.images]
 // [spec:ars:req:macos-linux.images.store-keying]
-pub(crate) fn ref_key(image: &str, platform: Platform) -> String {
+pub fn ref_key(image: &str, platform: Platform) -> String {
     KEY.key(image, platform)
 }
 
@@ -408,7 +408,7 @@ fn write_meta(version_dir: &Path, meta: &Meta) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn set_current(dir: &Path, name: &str) -> Result<()> {
+pub fn set_current(dir: &Path, name: &str) -> Result<()> {
     let next = dir.join("current.next");
     let _ = fs::remove_file(&next);
     #[cfg(unix)]
@@ -488,7 +488,7 @@ fn update(client: &mut Client, dir: &Path, image: &str, build: Build) -> Result<
 /// `current` moved.
 // [spec:ars:req:images.versions]
 // [spec:ars:req:images.versions.identity]
-pub(crate) fn publish(
+pub fn publish(
     dir: &Path,
     name: &str,
     pinned: &str,
@@ -513,7 +513,7 @@ pub(crate) fn publish(
 // [spec:ars:req:images.versions]
 // [spec:ars:req:images.versions.identity]
 // [spec:ars:req:stack.images]
-pub(crate) fn complete(
+pub fn complete(
     dir: &Path,
     name: &str,
     pinned: &str,
@@ -599,7 +599,7 @@ pub fn parse_env(entries: &[String]) -> Vec<(String, String)> {
 
 // [spec:ars:req:images.versions.kernel+1]
 // [spec:ars:req:macos-linux.images.store-keying]
-pub(crate) fn build_kernel(
+pub fn build_kernel(
     client: &mut Client,
     r: &Reference,
     resolved: &Resolved,
@@ -656,7 +656,7 @@ pub fn make_erofs(
     plan: &layers::Plan,
     dest: &Path,
     compression: &str,
-    host_tools: &crate::config::Tools,
+    host_tools: &arsonist_config::Tools,
 ) -> Result<()> {
     let mkfs = tools::HostTool::MkfsErofs.resolve(host_tools)?;
     let mut cmd = Command::new(&mkfs);
@@ -686,13 +686,13 @@ pub fn make_erofs(
 // [spec:ars:req:images.versions.rootfs+2]
 // [spec:ars:req:macos-linux.images.store-keying]
 // [spec:ars:req:macos-linux.images.host-tools]
-pub(crate) fn build_image(
+pub fn build_image(
     client: &mut Client,
     r: &Reference,
     resolved: &Resolved,
     dir: &Path,
     compression: &str,
-    host_tools: &crate::config::Tools,
+    host_tools: &arsonist_config::Tools,
 ) -> Result<Meta> {
     let image_config = client.image_config(r, &resolved.manifest)?;
     client
@@ -752,16 +752,14 @@ fn build_for_platform(
             &config.images.compression,
             &config.tools,
         ),
-        (crate::backend::Backend::Crabapple, Platform::MacosArm64) => {
-            macos::build(client, r, resolved, dir)
-        }
-        (crate::backend::Backend::WindowsContainer, Platform::WindowsAmd64) => {
+        (Backend::Crabapple, Platform::MacosArm64) => macos::build(client, r, resolved, dir),
+        (Backend::WindowsContainer, Platform::WindowsAmd64) => {
             windows::build_container(client, r, resolved, dir)
         }
-        (crate::backend::Backend::WindowsHyperv, Platform::WindowsAmd64) => {
+        (Backend::WindowsHyperv, Platform::WindowsAmd64) => {
             windows::build_vm(client, r, resolved, dir)
         }
-        (crate::backend::Backend::WindowsKvm, Platform::WindowsAmd64) => {
+        (Backend::WindowsKvm, Platform::WindowsAmd64) => {
             windows::build_kvm(client, r, resolved, dir)
         }
         _ => bail!(
@@ -774,7 +772,7 @@ fn build_for_platform(
 fn acquire_images_lock(config: &Config) -> Result<File> {
     config.backend.check_host()?;
     #[cfg(windows)]
-    crate::config::check_host_dirs(config)?;
+    arsonist_config::check_host_dirs(config)?;
     fs::create_dir_all(&config.state_dir)?;
     #[cfg(unix)]
     fs::set_permissions(&config.state_dir, fs::Permissions::from_mode(0o711))?;
@@ -900,7 +898,7 @@ pub fn update_all(config: &Config) -> Result<()> {
             }
         }
     }
-    if config.backend == crate::backend::Backend::WindowsKvm
+    if config.backend == Backend::WindowsKvm
         && let Some(uvm_image) = &config.windows_kvm.uvm_image
     {
         let mut client = Client::new(
@@ -1196,7 +1194,7 @@ mod tests {
         assert!(canonical_reference("local/Xcode").is_err());
 
         let pinned = format!("ghcr.io/divvun/divvun-actions:ubuntu-latest@{DA}");
-        let hash = crate::registry::sha256_hex(pinned.as_bytes());
+        let hash = arsonist_oci::registry::sha256_hex(pinned.as_bytes());
         assert_eq!(
             dir(&pinned),
             config
@@ -1565,19 +1563,16 @@ mod tests {
     #[test]
     fn backend_platform_and_list_installed_work() {
         assert_eq!(
-            crate::backend::Backend::Firecracker.default_platform(),
+            Backend::Firecracker.default_platform(),
             Platform::LinuxAmd64
         );
+        assert_eq!(Backend::Crabapple.default_platform(), Platform::MacosArm64);
         assert_eq!(
-            crate::backend::Backend::Crabapple.default_platform(),
-            Platform::MacosArm64
-        );
-        assert_eq!(
-            crate::backend::Backend::WindowsContainer.default_platform(),
+            Backend::WindowsContainer.default_platform(),
             Platform::WindowsAmd64
         );
         assert_eq!(
-            crate::backend::Backend::WindowsHyperv.default_platform(),
+            Backend::WindowsHyperv.default_platform(),
             Platform::WindowsAmd64
         );
         let dir = std::env::temp_dir().join(format!("arsonist-img-list-{}", std::process::id()));
@@ -1653,11 +1648,11 @@ mod tests {
             Observed {
                 amd64_file: kernel_file_for(Platform::LinuxAmd64),
                 arm64_file: kernel_file_for(Platform::LinuxArm64),
-                dockerfile: include_str!("../kernel/Dockerfile"),
-                workflow: include_str!("../.github/workflows/kernel.yml"),
-                common_cfg: include_str!("../kernel/arsonist.config"),
-                x86_cfg: include_str!("../kernel/arsonist-x86_64.config"),
-                arm64_cfg: include_str!("../kernel/arsonist-arm64.config"),
+                dockerfile: include_str!("../../../kernel/Dockerfile"),
+                workflow: include_str!("../../../.github/workflows/kernel.yml"),
+                common_cfg: include_str!("../../../kernel/arsonist.config"),
+                x86_cfg: include_str!("../../../kernel/arsonist-x86_64.config"),
+                arm64_cfg: include_str!("../../../kernel/arsonist-arm64.config"),
             }
         }
         fn check(

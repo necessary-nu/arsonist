@@ -645,7 +645,7 @@ impl MacosStackSupervisor {
             }
         }
         let scratch_path = boot_dir.join(crate::jail::SCRATCH);
-        crate::images::tools::prepare_scratch_ext4(
+        crate::tools::prepare_scratch_ext4(
             &self.config.state_dir,
             &self.config.tools,
             &scratch_path,

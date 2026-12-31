@@ -10,7 +10,7 @@ publish = false
 
 [features]
 macos-vm-tests = []
-windows-vm-tests = []
+windows-vm-tests = ["arsonist-images/windows-vm-tests"]
 windows-kvm-tests = []
 
 [dependencies]
@@ -21,6 +21,7 @@ arsonist-client = { path = "crates/arsonist-client" }
 arsonist-boot = { path = "crates/arsonist-boot" }
 arsonist-build = { path = "crates/arsonist-build" }
 arsonist-config = { path = "crates/arsonist-config" }
+arsonist-images = { path = "crates/arsonist-images" }
 arsonist-mesh = { path = "crates/arsonist-mesh" }
 arsonist-oci = { path = "crates/arsonist-oci" }
 arsonist-vm = { path = "crates/arsonist-vm" }
@@ -82,7 +83,7 @@ dead_code = "deny"
 unused_variables = "deny"
 
 [workspace]
-members = ["crates/arrowslit", "crates/arsonist-base", "crates/arsonist-boot", "crates/arsonist-build", "crates/arsonist-client", "crates/arsonist-config", "crates/arsonist-init", "crates/arsonist-mesh", "crates/arsonist-oci", "crates/arsonist-vm", "crates/bao-ssh-agent", "crates/crabapple"]
+members = ["crates/arrowslit", "crates/arsonist-base", "crates/arsonist-boot", "crates/arsonist-build", "crates/arsonist-client", "crates/arsonist-config", "crates/arsonist-images", "crates/arsonist-init", "crates/arsonist-mesh", "crates/arsonist-oci", "crates/arsonist-vm", "crates/bao-ssh-agent", "crates/crabapple"]
 # garage-setup is a workspace of its own (crates/garage-setup/Cargo.toml).
 exclude = ["crates/garage-setup"]
 
