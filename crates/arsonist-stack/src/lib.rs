@@ -110,7 +110,7 @@ impl StacksLock {
 /// An exclusive `flock` that ends when this is dropped. Closing the file is
 /// not enough: a child spawned on another thread holds a copy of the
 /// descriptor until it execs, and the lock lasts while any copy is open.
-pub(crate) struct HeldLock(fs::File);
+pub struct HeldLock(fs::File);
 
 impl Drop for HeldLock {
     fn drop(&mut self) {

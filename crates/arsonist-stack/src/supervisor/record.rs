@@ -4,28 +4,20 @@
 //! `stack ps` which image each runs. Beside it, `run.lock` is held by the
 //! one supervisor a unit may have and by the Firecracker it starts, as
 //! [`crate::boots`] describes.
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::ErrorKind;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::thread::sleep;
-use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use arsonist_oci::registry::sha256_hex;
 use serde::{Deserialize, Serialize};
 
 pub use crate::boots::unit_dir;
-use crate::boots::{BOOT_ID, BootRef, RUN_LOCK, held};
+use crate::boots::{BOOT_ID, BootRef, RUN_LOCK, held, take_run_lock};
 use crate::live::{LIVE_FILE, clear};
 use crate::{HeldLock, StacksLock, Unit, UnitKind, create_private_dir, write_private_file};
 
 pub const RUNNING_FILE: &str = "running.json";
-/// How often, and how far apart, a run lock is tried before it counts as
-/// another's. A volume command probes it from outside the stacks lock,
-/// holding it shared for a moment.
-const ACQUIRE_TRIES: u32 = 5;
-const ACQUIRE_PAUSE: Duration = Duration::from_millis(10);
 
 // [spec:ars:req:stack.lifecycle]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,26 +96,11 @@ impl UnitLock {
         for d in [stack_dir.clone(), stack_dir.join("units"), dir.clone()] {
             create_private_dir(&d)?;
         }
-        let path = dir.join(RUN_LOCK);
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .mode(0o600)
-            .open(&path)
-            .with_context(|| format!("opening {}", path.display()))?;
-        let mut tries = 0;
-        while file.try_lock().is_err() {
-            tries += 1;
-            if tries == ACQUIRE_TRIES {
-                bail!(
-                    "another `stack run {stack}:{unit}` supervises this unit, or the VM of an earlier one still runs"
-                );
-            }
-            sleep(ACQUIRE_PAUSE);
-        }
-        let lock = HeldLock(file);
+        let Some(lock) = take_run_lock(&dir.join(RUN_LOCK))? else {
+            bail!(
+                "another `stack run {stack}:{unit}` supervises this unit, or the VM of an earlier one still runs"
+            );
+        };
         let boot = BootRef {
             unit: unit.to_string(),
             id: new_boot_id()?,

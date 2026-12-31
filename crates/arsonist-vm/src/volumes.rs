@@ -5,17 +5,18 @@
 //! by an exclusive `flock(2)` lock file so concurrent runs cannot corrupt the
 //! same block device and active volumes cannot be deleted.
 
+#[cfg(unix)]
+use std::fs::TryLockError;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
-#[cfg(unix)]
-use std::os::{
-    fd::AsRawFd,
-    unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-};
 use std::{
     fs::{self, File, OpenOptions},
     io,
     path::{Path, PathBuf},
+    thread,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -101,10 +102,7 @@ impl VolumeLease {
 impl Drop for VolumeLease {
     fn drop(&mut self) {
         #[cfg(unix)]
-        // SAFETY: `self._lock` is a valid open file descriptor owned by this lease.
-        unsafe {
-            libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN);
-        }
+        let _ = self._lock.unlock();
     }
 }
 
@@ -321,43 +319,58 @@ impl VolumeStore {
     }
 }
 
-/// [`VolumeLease::delete`] unlinks a lock file while holding it, so a lock
-/// taken on a file that has left `lock_path` guards nothing: retry on the
-/// file at the path.
-#[cfg(unix)]
+/// How often, and how far apart, a lock that only a look or a deletion kept
+/// from being taken is tried again.
+const LOCK_TRIES: u32 = 500;
+const LOCK_PAUSE: Duration = Duration::from_millis(2);
+
+/// Takes a volume's lock, or refuses while a run holds it. [`is_locked`]
+/// takes the lock too, for a moment and shared, so being refused is not
+/// enough to tell: only a run keeps such a look out as well.
 fn open_lock(lock_path: &Path, name: &str) -> Result<File> {
-    for _ in 0..8 {
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(lock_path)
-            .with_context(|| format!("opening volume lock {}", lock_path.display()))?;
-        // SAFETY: `file` is a valid open descriptor; LOCK_EX | LOCK_NB is non-blocking.
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc != 0 {
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::WouldBlock {
-                bail!("volume {name:?} is currently in use by an active run");
-            }
-            return Err(err).with_context(|| format!("locking volume {name:?}"));
+    for _ in 0..LOCK_TRIES {
+        let taken = try_open_lock(lock_path)
+            .with_context(|| format!("locking volume {name:?} at {}", lock_path.display()))?;
+        if let Some(file) = taken {
+            return Ok(file);
         }
-        let held = file.metadata()?;
-        match fs::metadata(lock_path) {
-            Ok(now) if (now.dev(), now.ino()) == (held.dev(), held.ino()) => return Ok(file),
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e).with_context(|| format!("{}", lock_path.display())),
+        if is_locked(lock_path) {
+            bail!("volume {name:?} is currently in use by an active run");
         }
+        thread::sleep(LOCK_PAUSE);
     }
-    bail!("volume {name:?} kept being deleted while it was being locked")
+    bail!("volume {name:?} kept being looked at or deleted while it was being locked")
+}
+
+/// [`VolumeLease::delete`] unlinks a lock file while holding it, so a lock
+/// taken on a file that has left `lock_path` guards nothing, and counts as
+/// not taken.
+#[cfg(unix)]
+fn try_open_lock(lock_path: &Path) -> io::Result<Option<File>> {
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(lock_path)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Ok(None),
+        Err(TryLockError::Error(e)) => return Err(e),
+    }
+    let held = file.metadata()?;
+    match fs::metadata(lock_path) {
+        Ok(now) if (now.dev(), now.ino()) == (held.dev(), held.ino()) => Ok(Some(file)),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 // [spec:ars:req:arrowslit.sandbox.io]
 #[cfg(windows)]
-fn open_lock(lock_path: &Path, name: &str) -> Result<File> {
+fn try_open_lock(lock_path: &Path) -> io::Result<Option<File>> {
     match OpenOptions::new()
         .create(true)
         .read(true)
@@ -366,49 +379,47 @@ fn open_lock(lock_path: &Path, name: &str) -> Result<File> {
         .share_mode(0)
         .open(lock_path)
     {
-        Ok(file) => Ok(file),
-        Err(err) if err.raw_os_error() == Some(32) || err.raw_os_error() == Some(33) => {
-            bail!("volume {name:?} is currently in use by an active run")
-        }
-        Err(err) => Err(err).with_context(|| format!("locking volume {name:?}")),
+        Ok(file) => Ok(Some(file)),
+        Err(e) if is_sharing_violation(&e) => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
+/// Whether a run holds the lock at `lock_path`. Looks do not keep each
+/// other out.
 #[cfg(unix)]
 fn is_locked(lock_path: &Path) -> bool {
-    let Ok(file) = OpenOptions::new().read(true).write(true).open(lock_path) else {
+    let Ok(file) = File::open(lock_path) else {
         return false;
     };
-    // SAFETY: probing with a fresh open file description detects active flock holders.
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if rc == 0 {
-        unsafe {
-            libc::flock(file.as_raw_fd(), libc::LOCK_UN);
+    match file.try_lock_shared() {
+        // Before the descriptor closes, since a child another thread is
+        // starting has a copy that would keep the lock.
+        Ok(()) => {
+            let _ = file.unlock();
+            false
         }
-        false
-    } else {
-        io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock
+        Err(e) => matches!(e, TryLockError::WouldBlock),
     }
 }
 
+/// Whether a run holds the lock at `lock_path`, opened to share it with
+/// other looks.
 #[cfg(windows)]
 fn is_locked(lock_path: &Path) -> bool {
-    if !lock_path.exists() {
-        return false;
-    }
-    match OpenOptions::new()
-        .read(true)
-        .write(true)
-        .share_mode(0)
-        .open(lock_path)
-    {
-        Ok(_) => false,
-        Err(err) => err.raw_os_error() == Some(32) || err.raw_os_error() == Some(33),
-    }
+    File::open(lock_path).is_err_and(|e| is_sharing_violation(&e))
+}
+
+/// `ERROR_SHARING_VIOLATION` or `ERROR_LOCK_VIOLATION`.
+#[cfg(windows)]
+fn is_sharing_violation(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(32 | 33))
 }
 
 #[cfg(test)]
 mod tests {
+    use arsonist_base::testing::temp_dir;
+
     use super::*;
 
     // [spec:ars:req:sandbox.volumes+1/test]
@@ -460,5 +471,62 @@ mod tests {
         assert!(!store.delete("user_a").unwrap());
         assert!(store.list().unwrap().is_empty());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    // [spec:ars:req:sandbox.volumes+1/test]
+    #[test]
+    fn looking_at_a_volume_refuses_no_run() -> Result<(), String> {
+        struct Volume {
+            listed_while_looked_at: bool,
+            taken_while_looked_at: Result<(), String>,
+            listed_while_held: bool,
+            taken_while_held: Result<(), String>,
+        }
+        fn produce() -> Volume {
+            let dir = temp_dir("volume-looks");
+            let store = VolumeStore::new(&dir);
+            let take = || {
+                store
+                    .acquire_with("data", "av-test", |p| Ok(fs::write(p, b"disk")?))
+                    .map_err(|e| format!("{e:#}"))
+            };
+            drop(take().unwrap());
+            let listed = || store.list().unwrap()[0].locked;
+
+            let look = File::open(store.lock_path("data")).unwrap();
+            #[cfg(unix)]
+            look.try_lock_shared().unwrap();
+            let listed_while_looked_at = listed();
+            let over = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let _ = look.unlock();
+            });
+            let lease = take();
+            over.join().unwrap();
+            Volume {
+                listed_while_looked_at,
+                listed_while_held: listed(),
+                taken_while_held: take().map(drop),
+                taken_while_looked_at: lease.map(drop),
+            }
+        }
+        fn check(
+            Volume {
+                listed_while_looked_at,
+                taken_while_looked_at,
+                listed_while_held,
+                taken_while_held,
+            }: Volume,
+        ) -> Result<(), String> {
+            taken_while_looked_at?;
+            if listed_while_looked_at {
+                return Err("one look took another for a run".into());
+            }
+            match taken_while_held {
+                Err(e) if e.contains("in use by an active run") && listed_while_held => Ok(()),
+                other => Err(format!("held, listed {listed_while_held}: {other:?}")),
+            }
+        }
+        check(produce())
     }
 }

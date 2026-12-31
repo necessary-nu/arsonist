@@ -1803,6 +1803,28 @@ children (
                     }
                 )
             }
+
+            {
+                id sandbox.volume-lock-looks
+                title "Never refuse a run its volume, or a stack unit its run lock, because a listing is looking at it"
+                kind @fix
+                sealed true
+                log (
+                    {
+                        at 2026-12-31T13:27:26.798281Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-31T13:31:16.50722Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 

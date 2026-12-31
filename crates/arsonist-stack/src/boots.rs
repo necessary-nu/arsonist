@@ -11,15 +11,26 @@
 //! `/dev/null`. Each supervisor writes a fresh id
 //! to `units/<unit>/boot.id` as soon as it holds the lock, and a volume's
 //! lock file records the unit and id of the boot that attached it last.
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use arsonist_config::valid_pool_name;
 
+use crate::HeldLock;
+
 pub const RUN_LOCK: &str = "run.lock";
 pub const BOOT_ID: &str = "boot.id";
+/// How often a boot must find another holding its run lock before it gives
+/// up, since the VM of the last one may be exiting, and how far apart.
+const HELD_TRIES: u32 = 5;
+const TRY_PAUSE: Duration = Duration::from_millis(10);
+/// How often it tries when only looks at the lock are in its way.
+const LOOKED_AT_TRIES: u32 = 500;
 
 pub fn unit_dir(stacks_dir: &Path, stack: &str, unit: &str) -> PathBuf {
     stacks_dir.join(stack).join("units").join(unit)
@@ -53,6 +64,36 @@ impl BootRef {
     pub fn record(&self) -> String {
         format!("{} {}\n", self.unit, self.id)
     }
+}
+
+/// Takes the run lock at `path`, making its file if need be, or None while
+/// another boot holds it. A volume command looks at it through [`held`] from
+/// outside the stacks lock, which keeps a boot out only for that moment.
+// [spec:ars:req:stack.lifecycle]
+// [spec:ars:req:stack.volumes.lock-lifetime]
+pub fn take_run_lock(path: &Path) -> Result<Option<HeldLock>> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    let mut refusals = 0;
+    for _ in 0..LOOKED_AT_TRIES {
+        if file.try_lock().is_ok() {
+            return Ok(Some(HeldLock(file)));
+        }
+        if held(path)? {
+            refusals += 1;
+            if refusals == HELD_TRIES {
+                break;
+            }
+        }
+        sleep(TRY_PAUSE);
+    }
+    Ok(None)
 }
 
 /// Whether anything holds the run lock at `path`. A lock file that is not
@@ -93,7 +134,6 @@ pub fn running(stacks_dir: &Path, stack: &str, boot: &BootRef) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::HeldLock;
     use crate::testing::temp_dir;
 
     fn boot(unit: &str, id: &str) -> BootRef {
@@ -158,5 +198,34 @@ mod tests {
         drop(lock);
         assert!(!running(&stacks, "accx", &boot("holder", "2222")).unwrap());
         fs::remove_dir_all(&stacks).unwrap();
+    }
+
+    // [spec:ars:req:stack.volumes.lock-lifetime/test]
+    #[test]
+    fn looking_at_a_run_lock_refuses_no_boot() -> Result<()> {
+        struct Boots {
+            first: Result<Option<HeldLock>>,
+            second: Result<Option<HeldLock>>,
+        }
+        fn produce() -> Boots {
+            let dir = temp_dir("run-lock-looks");
+            let path = dir.join(RUN_LOCK);
+            let look = File::create(&path).unwrap();
+            look.try_lock_shared().unwrap();
+            let over = std::thread::spawn(move || {
+                sleep(2 * HELD_TRIES * TRY_PAUSE);
+                look.unlock().unwrap();
+            });
+            let first = take_run_lock(&path);
+            over.join().unwrap();
+            let second = take_run_lock(&path);
+            Boots { first, second }
+        }
+        fn check(Boots { first, second }: Boots) -> Result<()> {
+            anyhow::ensure!(second?.is_none(), "two boots took one run lock");
+            anyhow::ensure!(first?.is_some(), "a look kept a boot out");
+            Ok(())
+        }
+        check(produce())
     }
 }

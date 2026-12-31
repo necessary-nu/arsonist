@@ -37,9 +37,9 @@ use crate::{
     registry::Platform,
     signals,
     stack::{
-        Assignments, Stack, StackVolumes, StacksLock,
+        Assignments, HeldLock, Stack, StackVolumes, StacksLock,
         address::unit_address,
-        boots::{BOOT_ID, BootRef, RUN_LOCK, unit_dir},
+        boots::{BOOT_ID, BootRef, RUN_LOCK, take_run_lock, unit_dir},
         file::{NetworkMode, ReadyCheck, Unit, UnitKind},
         grants::check_grant,
         guest::{UnitBoot, guest_config, read_env_files, resolve_unit_files},
@@ -264,7 +264,7 @@ struct RunningUnit {
     console_thread: JoinHandle<()>,
     boot_dir: PathBuf,
     guest_ip: Ipv4Addr,
-    _run_lock: File,
+    _run_lock: HeldLock,
     _volumes: Vec<AttachedVolume>,
     started_at: Instant,
     ready_at: Option<Instant>,
@@ -548,15 +548,7 @@ impl MacosStackSupervisor {
         // Acquire per-unit run.lock and record fresh boot.id before attaching volumes.
         let udir = unit_dir(&stacks_dir(&self.config.state_dir), stack_name, unit_name);
         fs::create_dir_all(&udir)?;
-        let run_lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .mode(0o600)
-            .open(udir.join(RUN_LOCK))?;
-        run_lock
-            .try_lock()
+        let run_lock = take_run_lock(&udir.join(RUN_LOCK))?
             .with_context(|| format!("{label}: another boot still holds run.lock"))?;
         self.boot_seq += 1;
         let boot_id = format!("{}-{}", std::process::id(), self.boot_seq);
