@@ -17,7 +17,7 @@ use crate::stack::host::{MESH_DEVICES, is_mesh_device};
 
 /// Every slot's tap is this plus the slot index; the firewall matches on it.
 pub const TAP_PREFIX: &str = "arsonist";
-const NFT_TABLE: &str = "arsonist";
+pub const NFT_TABLE: &str = "arsonist";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Subnet {
@@ -482,8 +482,11 @@ pub fn network_up(
     }
     enable_ipv4_forwarding()?;
     let mut rules = nft_ruleset(subnet, &uplink, &uplink_networks(&uplink)?, networks);
+    crate::proxmox::verify_nft_coexistence(&rules, "ip", NFT_TABLE)?;
     if host_has_ipv6() {
-        rules.push_str(&nft_ipv6_ruleset());
+        let v6 = nft_ipv6_ruleset();
+        crate::proxmox::verify_nft_coexistence(&v6, "ip6", NFT_TABLE)?;
+        rules.push_str(&v6);
     }
     Cmd::new("nft").args(["-f", "-"]).stdin(rules).run()?;
     if has_docker_user_chain() {

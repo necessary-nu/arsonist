@@ -28,6 +28,7 @@ pub mod log;
 pub mod mesh;
 pub mod net;
 pub mod protocol;
+pub mod proxmox;
 pub mod registry;
 pub mod remote;
 pub mod sandbox;

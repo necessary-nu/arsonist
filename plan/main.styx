@@ -7329,6 +7329,14 @@ children (
                 implements {
                     main ([spec:ars:req:proxmox.firewall.coexistence])
                 }
+                log (
+                    {
+                        at 2026-12-31T00:21:20.359508327Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

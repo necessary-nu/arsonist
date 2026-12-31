@@ -1767,6 +1767,13 @@ impl_evidence (
         {id ars:req:network.carriage, version 1}
         {id ars:req:network.wireguard, version 0}
     )}
+    {id proxmox.firewall, covered_rules (
+        ars:req:proxmox.firewall.coexistence
+    ), covered_claims (
+        {impl_name main, rule ars:req:proxmox.firewall.coexistence}
+    ), rule_versions_seen (
+        {id ars:req:proxmox.firewall.coexistence, version 0}
+    )}
     {id remote.api, covered_rules (
         ars:def:remote.api
     ), covered_claims (

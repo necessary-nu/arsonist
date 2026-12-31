@@ -322,6 +322,7 @@ elements (
         name "Proxmox VE host coexistence and PBS volume backup"
         kind @module
         lifecycle @provisional
+        exposes (src/proxmox/)
         owns (
             [spec:ars:req:proxmox.firewall.coexistence]
             [spec:ars:req:proxmox.kvm.coexistence]
