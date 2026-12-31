@@ -16,8 +16,10 @@ windows-kvm-tests = []
 [dependencies]
 anyhow = "1.0.104"
 arrowslit = { path = "crates/arrowslit" }
+arsonist-base = { path = "crates/arsonist-base" }
 arsonist-client = { path = "crates/arsonist-client" }
 arsonist-boot = { path = "crates/arsonist-boot" }
+arsonist-oci = { path = "crates/arsonist-oci" }
 bao-ssh-agent = { path = "crates/bao-ssh-agent" }
 base64 = "0.23.1"
 bzip2-rs = "0.1.2"
@@ -36,11 +38,10 @@ styx-parse = { git = "https://github.com/necessary-nu/styx", rev = "cd8a20d765ed
 styx-tree = { git = "https://github.com/necessary-nu/styx", rev = "cd8a20d765ed2e81c9e6785d16d5d5bf1c22e881" }
 tar = "0.4.46"
 toml = "1.2.1"
-# No gzip: a Content-Encoding header must never get a layer decompressed
-# behind the digest check's back.
 ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 [dev-dependencies]
+arsonist-base = { path = "crates/arsonist-base", features = ["testing"] }
 facet-styx = { git = "https://github.com/necessary-nu/styx", rev = "cd8a20d765ed2e81c9e6785d16d5d5bf1c22e881" }
 styx-embed = { git = "https://github.com/necessary-nu/styx", rev = "cd8a20d765ed2e81c9e6785d16d5d5bf1c22e881" }
 
@@ -84,7 +85,7 @@ dead_code = "deny"
 unused_variables = "deny"
 
 [workspace]
-members = ["crates/arrowslit", "crates/arsonist-boot", "crates/arsonist-client", "crates/arsonist-init", "crates/bao-ssh-agent", "crates/crabapple"]
+members = ["crates/arrowslit", "crates/arsonist-base", "crates/arsonist-boot", "crates/arsonist-client", "crates/arsonist-init", "crates/arsonist-oci", "crates/bao-ssh-agent", "crates/crabapple"]
 # garage-setup is a workspace of its own (crates/garage-setup/Cargo.toml).
 exclude = ["crates/garage-setup"]
 

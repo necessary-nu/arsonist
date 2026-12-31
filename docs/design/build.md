@@ -278,8 +278,8 @@ examples through both.
 | `src/build/step.rs` | steps through the daemon and in place |
 | `src/build/image.rs`, `cli.rs` | configuration, manifests, output, the command |
 | `src/build/import.rs` | converting Dockerfiles |
-| `src/registry/` | gains uploads, which it has none of, and credentials for them |
-| `src/layers.rs` | reads layers and knows their marks for deleted files already |
+| `crates/arsonist-oci/src/registry/` | gains uploads, which it has none of, and credentials for them |
+| `crates/arsonist-oci/src/layers.rs` | reads layers and knows their marks for deleted files already |
 | `crates/arsonist-init` | sends a step's changes, and gives guests a folder for steps in place |
 | `src/sandbox/` | a request for a step, for peers that may build |
 

@@ -23,7 +23,7 @@ elements (
         name "Image distribution and publication"
         kind @subsystem
         lifecycle @active
-        exposes (src/registry/ src/layers.rs src/tarball.rs src/images.rs src/images/)
+        exposes (crates/arsonist-oci/ src/images.rs src/images/)
         owns (
             [spec:ars:req:images.registry]
             [spec:ars:req:images.layers]
@@ -66,7 +66,7 @@ elements (
         name "Linux boot and guest execution"
         kind @subsystem
         lifecycle @active
-        exposes (src/vm.rs src/firecracker.rs src/initramfs.rs src/elf.rs src/protocol.rs src/signals.rs crates/arsonist-boot/)
+        exposes (src/vm.rs src/firecracker.rs src/initramfs.rs src/elf.rs src/protocol.rs crates/arsonist-base/src/signals.rs crates/arsonist-boot/)
         owns ([spec:ars:req:runtime.boot])
         depends_on ([arch:ars:configuration] [arch:ars:network])
     }
@@ -127,7 +127,7 @@ elements (
         name "Arsonist macOS platform adapters"
         kind @subsystem
         lifecycle @provisional
-        exposes (src/apple/mod.rs src/apple/cache.rs src/apple/link.rs src/apple/link/ src/apple/network.rs src/apple/network/ src/apple/tests.rs src/apple/vm_tests.rs src/launchd.rs src/signals/macos.rs)
+        exposes (src/apple/mod.rs src/apple/cache.rs src/apple/link.rs src/apple/link/ src/apple/network.rs src/apple/network/ src/apple/tests.rs src/apple/vm_tests.rs src/launchd.rs crates/arsonist-base/src/signals/macos.rs)
         owns (
             [spec:ars:req:crabapple.boundary]
             [spec:ars:req:crabapple.host.platform]

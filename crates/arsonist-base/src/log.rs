@@ -126,13 +126,13 @@ impl ::log::Log for Bridge {
 
 /// Every line written while tests run, for tests that check what a log
 /// line must never hold.
-#[cfg(test)]
-pub(crate) static WRITTEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+#[cfg(feature = "testing")]
+pub static WRITTEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 #[doc(hidden)]
 pub fn write(priority: u8, args: fmt::Arguments) {
     let message = args.to_string();
-    #[cfg(test)]
+    #[cfg(feature = "testing")]
     WRITTEN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -194,6 +194,15 @@ macro_rules! info {
     ($($t:tt)*) => { $crate::log::write(6, format_args!($($t)*)) };
 }
 
+/// Logs once before a test forks. On macOS a child forked while another
+/// thread makes the process's first use of `os_log` is killed before it
+/// execs.
+#[cfg(all(test, unix))]
+pub(crate) fn before_forking() {
+    static LOGGED: std::sync::Once = std::sync::Once::new();
+    LOGGED.call_once(|| write(6, format_args!("testing")));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,5 +218,25 @@ mod tests {
         set_category("test.unit");
         write_guest_line(false, "guest-stdout-test");
         write_guest_line(true, "guest-stderr-test");
+    }
+
+    #[cfg(feature = "testing")]
+    #[test]
+    fn written_lines_are_kept_for_tests() {
+        crate::warn!("kept {}", "whole");
+        let written = WRITTEN.lock().unwrap();
+        assert!(written.iter().any(|line| line == "kept whole"));
+    }
+
+    #[test]
+    fn only_the_ssh_agents_own_lines_are_bridged() {
+        let bridged = |target| {
+            let metadata = ::log::Metadata::builder().target(target).build();
+            ::log::Log::enabled(&Bridge, &metadata)
+        };
+        assert!(bridged("bao_ssh_agent"));
+        assert!(bridged("bao_ssh_agent::agent"));
+        assert!(!bridged("ssh_agent_lib::agent"));
+        assert!(!bridged("ureq"));
     }
 }

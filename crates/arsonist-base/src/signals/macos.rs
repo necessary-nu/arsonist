@@ -120,3 +120,40 @@ impl Signals {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use nix::{sys::signal::SigHandler, unistd::Pid};
+
+    use super::*;
+
+    /// Ignored, since the test runner's other threads do not block it and
+    /// it would end the process: the queue counts it all the same.
+    fn raise_ignored(signal: Signal) {
+        // SAFETY: ignoring a signal installs no handler.
+        unsafe { nix::sys::signal::signal(signal, SigHandler::SigIgn) }.unwrap();
+        nix::sys::signal::kill(Pid::this(), signal).unwrap();
+    }
+
+    #[test]
+    fn repeated_signals_are_each_delivered() {
+        let signals = Signals::block(&[Signal::SIGUSR2]).unwrap();
+        for _ in 0..3 {
+            raise_ignored(Signal::SIGUSR2);
+        }
+        let short = Some(Duration::from_millis(50));
+        for _ in 0..3 {
+            assert_eq!(signals.wait(short).unwrap(), Some(Signal::SIGUSR2));
+        }
+        assert_eq!(signals.wait(short).unwrap(), None);
+    }
+
+    #[test]
+    fn waits_end_at_their_timeout() {
+        let signals = Signals::block(&[Signal::SIGUSR1]).unwrap();
+        let started = Instant::now();
+        let timeout = Duration::from_millis(30);
+        assert_eq!(signals.wait(Some(timeout)).unwrap(), None);
+        assert!(started.elapsed() >= timeout);
+    }
+}

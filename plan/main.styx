@@ -7408,4 +7408,44 @@ children (
             }
         )
     }
+
+    {
+        id crates
+        title "Split the arsonist crate, 70,680 lines of code, to bring it under the 50,000 a crate may have"
+        kind @refactor
+        children (
+            {
+                id crates.oci
+                title "Move the registry client, layers and tar archives into arsonist-oci, over an arsonist-base crate that holds logging, external commands and signals"
+                log (
+                    {
+                        at 2026-12-31T04:15:52.536456Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
+            }
+
+            {
+                id crates.build
+                title "Move image builds into arsonist-build, leaving the step VMs, the daemon's limits and the local image store to the host"
+                deps (crates.oci)
+            }
+
+            {
+                id crates.mesh
+                title "Move the mesh's data plane into arsonist-mesh, leaving what reads and writes stack state to the host"
+                deps (crates.build)
+            }
+        )
+        log (
+            {
+                at 2026-12-31T04:15:59.582036Z
+                author "brendan@necessary.nu"
+                kind @decision
+                text "Split approved by Brendan (2026-12-31), once nplan began to judge src/build and the crate read 70,680 lines: arsonist-oci, arsonist-build and arsonist-mesh leave it, over an arsonist-base crate for what they share. Stacks, sandboxes, slots and the Apple and Windows backends stay, since they depend on each other both ways. A module that leaves whole keeps its path in the arsonist crate through a re-export at its root; one that leaves in part keeps there what only the host can do."
+            }
+        )
+    }
 )

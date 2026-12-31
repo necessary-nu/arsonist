@@ -1,0 +1,31 @@
+[package]
+name = "arsonist-base"
+version = "0.1.0"
+edition = "2024"
+build = "src/build_script.rs"
+description = "What every arsonist crate on the host shares: logging, running external tools and signals"
+license = "EUPL-1.2"
+publish = false
+
+[features]
+# Keeps every line logged, for tests that check what a log line never holds.
+testing = []
+
+[dependencies]
+anyhow = "1.0.104"
+log = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+nix = { version = "0.32.0", features = ["signal", "process", "poll"] }
+
+[target.'cfg(windows)'.dependencies]
+arrowslit = { path = "../arrowslit" }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+] }
+
+[lints.rust]
+dead_code = "deny"
+unused_variables = "deny"

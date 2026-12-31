@@ -110,3 +110,68 @@ impl Cmd {
             .is_ok_and(|s| s.success())
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn sh(script: &str) -> Cmd {
+        crate::log::before_forking();
+        Cmd::new("sh").args(["-c", script])
+    }
+
+    fn error(cmd: Cmd) -> String {
+        match cmd.run() {
+            Ok(out) => panic!("it exited with {}", out.code),
+            Err(e) => format!("{e:#}"),
+        }
+    }
+
+    #[test]
+    fn output_and_code_are_returned() {
+        let out = sh("echo out; echo err >&2").run().unwrap();
+        assert_eq!((out.code, out.stdout.as_str()), (0, "out\n"));
+    }
+
+    #[test]
+    fn arguments_are_passed_unsplit() {
+        crate::log::before_forking();
+        let printf = Cmd::new("printf").arg("%s|").args(["a b", "", "$c"]);
+        assert_eq!(printf.display, "printf %s| a b  $c");
+        assert_eq!(printf.run().unwrap().stdout, "a b||$c|");
+    }
+
+    #[test]
+    fn standard_input_reaches_the_command_whole() {
+        let sent = "a line\n".repeat(20_000);
+        let out = sh("wc -l").stdin(sent).run().unwrap();
+        assert_eq!(out.stdout.trim(), "20000");
+        let out = sh("cat").run().unwrap();
+        assert_eq!(out.stdout, "", "with none given it reads nothing");
+    }
+
+    #[test]
+    fn failures_name_the_command_and_what_it_said() {
+        let e = error(sh("echo out; echo why >&2; exit 3"));
+        assert!(e.starts_with("sh -c echo out;"), "{e}");
+        assert!(e.contains('3') && e.ends_with(": why"), "{e}");
+        let e = error(sh("echo only out; exit 1"));
+        assert!(e.ends_with(": only out"), "{e}");
+        let e = error(Cmd::new("arsonist-no-such-program"));
+        assert!(e.contains("could not run arsonist-no-such-program"), "{e}");
+    }
+
+    #[test]
+    fn listed_codes_are_not_failures() {
+        let out = sh("exit 2").ok_codes(&[1, 2]).run().unwrap();
+        assert_eq!(out.code, 2);
+        assert!(sh("exit 3").ok_codes(&[1, 2]).run().is_err());
+    }
+
+    #[test]
+    fn success_is_exiting_with_zero() {
+        assert!(sh("exit 0").succeeds());
+        assert!(!sh("exit 2").ok_codes(&[2]).succeeds());
+        assert!(!Cmd::new("arsonist-no-such-program").succeeds());
+    }
+}

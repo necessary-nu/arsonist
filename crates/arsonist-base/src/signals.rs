@@ -246,3 +246,51 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use std::os::unix::process::ExitStatusExt;
+
+    use super::*;
+
+    #[test]
+    fn stops_and_child_exits_are_told_apart() {
+        for signal in [Signal::SIGTERM, Signal::SIGINT] {
+            assert_eq!(ControlEvent::from_signal(signal), Some(ControlEvent::Stop));
+        }
+        let child = ControlEvent::from_signal(Signal::SIGCHLD);
+        assert_eq!(child, Some(ControlEvent::ChildExit));
+        assert_eq!(ControlEvent::from_signal(Signal::SIGUSR1), None);
+    }
+
+    #[test]
+    fn nothing_to_control_is_none_at_the_timeout() {
+        let signals = Signals::listen(false).unwrap();
+        let waited = signals.wait_control(Some(Duration::from_millis(20)));
+        assert_eq!(waited.unwrap(), None);
+    }
+
+    fn ended_by_term(child: &mut Command) -> bool {
+        crate::log::before_forking();
+        let mut child = child.arg("60").spawn().unwrap();
+        let pid = nix::unistd::Pid::from_raw(child.id() as i32);
+        nix::sys::signal::kill(pid, Signal::SIGTERM).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let ended = child.try_wait().unwrap();
+        if ended.is_none() {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        ended.is_some_and(|status| status.signal() == Some(Signal::SIGTERM as i32))
+    }
+
+    #[test]
+    fn unblocked_children_end_at_a_blocked_signal() {
+        let _signals = Signals::block(&[Signal::SIGTERM]).unwrap();
+        assert!(ended_by_term(unblocked(&mut Command::new("sleep"))));
+        assert!(
+            !ended_by_term(&mut Command::new("sleep")),
+            "std's Command now resets the mask itself; unblocked() can go"
+        );
+    }
+}

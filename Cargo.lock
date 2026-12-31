@@ -173,8 +173,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arrowslit",
+ "arsonist-base",
  "arsonist-boot",
  "arsonist-client",
+ "arsonist-oci",
  "bao-ssh-agent",
  "base64 0.23.1",
  "bytes",
@@ -205,6 +207,18 @@ dependencies = [
  "tokio",
  "toml",
  "ureq",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "arsonist-base"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arrowslit",
+ "libc",
+ "log",
+ "nix",
  "windows-sys 0.61.2",
 ]
 
@@ -240,6 +254,24 @@ dependencies = [
  "nix",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "arsonist-oci"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arsonist-base",
+ "base64 0.23.1",
+ "clap",
+ "flate2",
+ "rustls",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "ureq",
 ]
 
 [[package]]

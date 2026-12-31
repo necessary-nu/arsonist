@@ -114,7 +114,7 @@ fn check_digest(what: &str, expected: &str, actual_hex: &str) -> Result<()> {
 }
 
 pub struct Client {
-    pub(crate) platform: Platform,
+    pub platform: Platform,
     agent: ureq::Agent,
     creds: Credentials,
     /// `Authorization` values by `host/repository`.
