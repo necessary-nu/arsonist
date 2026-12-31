@@ -1272,8 +1272,35 @@ fn choose_default_runner(
     store_key: &str,
     cache_root: &Path,
 ) -> Result<ChosenRunner> {
-    let vm = VmStepRunner::try_from_config(config, store_key.to_owned(), cache_root.to_path_buf());
-    let mode = select_step_mode(vm.is_some(), in_place, in_arsonist_guest(), step_names)?;
+    let mut vm =
+        VmStepRunner::try_from_config(config, store_key.to_owned(), cache_root.to_path_buf());
+    let mut kernel_pull_err: Option<anyhow::Error> = None;
+    if vm.is_none()
+        && !in_place
+        && !in_arsonist_guest()
+        && let Some(cfg) = config
+        && VmStepRunner::can_pull_kernel(cfg)
+    {
+        let reg_platform = build_platform_to_registry(host_build_platform());
+        match crate::images::ensure_kernel(cfg, reg_platform) {
+            Ok(_) => {
+                vm = VmStepRunner::try_from_config(
+                    Some(cfg),
+                    store_key.to_owned(),
+                    cache_root.to_path_buf(),
+                );
+            }
+            Err(err) => kernel_pull_err = Some(err),
+        }
+    }
+    let mode = select_step_mode(vm.is_some(), in_place, in_arsonist_guest(), step_names).map_err(
+        |err| match kernel_pull_err {
+            Some(pull_err) => err.context(format!(
+                "pulling Linux kernel for build VM failed: {pull_err:#}"
+            )),
+            None => err,
+        },
+    )?;
     match mode {
         StepMode::Vm => Ok(ChosenRunner::Vm(Box::new(
             vm.expect("select_step_mode returned Vm only when vm.is_some()"),
@@ -3445,9 +3472,14 @@ images {
         fn produce() -> Facts {
             let td = TestDir::new("load");
             let state_dir = td.path().join("state");
+            let backend_cfg = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                "backend = \"crabapple\"\nplatform = \"linux/arm64\"\n"
+            } else {
+                ""
+            };
             let config = Config::parse(
                 &format!(
-                    "state_dir = '{}'\n[pools.a]\nimage = \"x\"\ncount = 0\nmemory = \"1G\"\n",
+                    "{backend_cfg}state_dir = '{}'\n[pools.a]\nimage = \"x\"\ncount = 0\nmemory = \"1G\"\n",
                     state_dir.display()
                 ),
                 Path::new("config.toml"),

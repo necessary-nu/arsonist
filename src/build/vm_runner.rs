@@ -1,7 +1,7 @@
-//! Live Firecracker microVM [`StepRunner`] for `arsonist build` steps and
-//! interactive `arsonist build shell` sessions
-//! ([spec:ars:req:build.step.isolation], [spec:ars:req:build.step.network],
-//! [spec:ars:req:build.step.failure]).
+//! Live Firecracker (Linux) and Crabapple (Apple silicon macOS) microVM
+//! [`StepRunner`] for `arsonist build` steps and interactive
+//! `arsonist build shell` sessions ([spec:ars:req:build.step.isolation],
+//! [spec:ars:req:build.step.network], [spec:ars:req:build.step.failure]).
 
 #[cfg(target_os = "linux")]
 use std::net::Ipv4Addr;
@@ -18,8 +18,9 @@ use super::model::BuildPlatform;
 use super::step::{StepRunResult, StepRunner, StepSpec};
 use crate::config::Config;
 
-/// Executes `@run` and `@system` build steps inside ephemeral Firecracker
-/// microVMs and streams `/out` or overlayfs upperdir captures over vsock.
+/// Executes `@run` and `@system` build steps inside ephemeral Firecracker or
+/// Crabapple microVMs and streams `/out` or overlayfs upperdir captures over
+/// vsock.
 #[derive(Debug)]
 pub struct VmStepRunner {
     #[cfg(target_os = "linux")]
@@ -54,15 +55,17 @@ pub struct VmStepRunner {
     host_platform: BuildPlatform,
     #[cfg(target_os = "linux")]
     next_slot: AtomicU32,
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    crabapple: crate::apple::build::CrabappleBuildRunner,
+    #[cfg(not(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64"))))]
     _phantom: std::marker::PhantomData<()>,
 }
 
 impl VmStepRunner {
-    /// Detect whether this host can boot Firecracker microVMs for build steps
-    /// using `config` (checking `/dev/kvm`, Firecracker, host tools, kernel,
-    /// and `arsonist-init`). Returns `None` when any prerequisite is absent so
-    /// the caller can fall back to `--in-place` or report a clear error.
+    /// Detect whether this host can boot Linux microVMs for build steps using
+    /// `config` (checking hypervisor backend, host tools, kernel, and
+    /// `arsonist-init`). Returns `None` when any prerequisite is absent so the
+    /// caller can fall back to `--in-place` or report a clear error.
     pub fn try_from_config(
         config: Option<&Config>,
         store_key: String,
@@ -71,33 +74,12 @@ impl VmStepRunner {
         #[cfg(target_os = "linux")]
         {
             let cfg = config?;
-            if cfg.backend != crate::backend::Backend::Firecracker {
-                return None;
-            }
-            if !std::path::Path::new("/dev/kvm").exists() {
-                return None;
-            }
-            if !cfg.firecracker.firecracker.exists() {
-                return None;
-            }
-            if crate::images::tools::HostTool::MkfsErofs
-                .resolve(&cfg.tools)
-                .is_err()
-                || crate::images::tools::HostTool::MkfsExt4
-                    .resolve(&cfg.tools)
-                    .is_err()
-            {
+            if !linux_local_prereqs(cfg) {
                 return None;
             }
             let host_platform = super::image::host_build_platform();
             let reg_platform = super::image::build_platform_to_registry(host_platform);
-            let kernel = crate::images::current_kernel(cfg, reg_platform).ok()??;
-            let kernel_path = kernel
-                .dir
-                .join(crate::images::kernel_file_for(reg_platform));
-            if !kernel_path.exists() {
-                return None;
-            }
+            let (kernel_path, kernel_image) = resolve_linux_kernel(cfg, reg_platform)?;
             let init_bytes = crate::elf::load_init(cfg.linux_init_path(), reg_platform).ok()?;
             let sandbox = cfg.sandbox.clone().unwrap_or_default();
             let base_slot = (cfg.slots.len() as u32)
@@ -115,19 +97,86 @@ impl VmStepRunner {
                 tools: cfg.tools.clone(),
                 init_bytes: Arc::new(init_bytes),
                 kernel_path,
-                kernel_image: kernel.meta.image,
+                kernel_image,
                 store_key,
                 cache_root,
                 host_platform,
                 next_slot: AtomicU32::new(base_slot),
             })
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            let cfg = config?;
+            let crabapple = crate::apple::build::CrabappleBuildRunner::try_from_config(
+                cfg, store_key, cache_root,
+            )?;
+            Some(Self { crabapple })
+        }
+        #[cfg(not(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64"))))]
         {
             let _ = (config, store_key, cache_root);
             None
         }
     }
+
+    /// True when every local prerequisite (backend, hypervisor binary,
+    /// `mkfs.erofs`, `mkfs.ext4`, and `arsonist-init`) is available so pulling
+    /// the Linux kernel image once will make [`Self::try_from_config`] succeed.
+    pub(crate) fn can_pull_kernel(config: &Config) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let reg_platform =
+                super::image::build_platform_to_registry(super::image::host_build_platform());
+            linux_local_prereqs(config)
+                && crate::elf::load_init(config.linux_init_path(), reg_platform).is_ok()
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            crate::apple::build::has_local_prereqs(config)
+        }
+        #[cfg(not(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64"))))]
+        {
+            let _ = config;
+            false
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_local_prereqs(cfg: &Config) -> bool {
+    cfg.backend == crate::backend::Backend::Firecracker
+        && std::path::Path::new("/dev/kvm").exists()
+        && cfg.firecracker.firecracker.exists()
+        && crate::images::tools::HostTool::MkfsErofs
+            .resolve(&cfg.tools)
+            .is_ok()
+        && crate::images::tools::HostTool::MkfsExt4
+            .resolve(&cfg.tools)
+            .is_ok()
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_linux_kernel(
+    cfg: &Config,
+    reg_platform: crate::registry::Platform,
+) -> Option<(PathBuf, String)> {
+    let file = crate::images::kernel_file_for(reg_platform);
+    if let Ok(Some(kernel)) = crate::images::current_kernel(cfg, reg_platform) {
+        let path = kernel.dir.join(file);
+        if path.exists() {
+            return Some((path, kernel.meta.image));
+        }
+    }
+    if cfg.stacks.is_some()
+        && cfg.backend.stacks_platform() == Some(reg_platform)
+        && let Ok(Some(kernel)) = crate::stack::stack_kernel(cfg)
+    {
+        let path = kernel.dir.join(file);
+        if path.exists() {
+            return Some((path, kernel.meta.image));
+        }
+    }
+    None
 }
 
 impl StepRunner for VmStepRunner {
@@ -136,7 +185,11 @@ impl StepRunner for VmStepRunner {
         {
             vec![self.host_platform]
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            vec![self.crabapple.host_platform()]
+        }
+        #[cfg(not(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64"))))]
         {
             Vec::new()
         }
@@ -147,10 +200,14 @@ impl StepRunner for VmStepRunner {
         {
             self.run_vm(spec)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            self.crabapple.run_vm(spec)
+        }
+        #[cfg(not(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64"))))]
         {
             let _ = spec;
-            anyhow::bail!("Firecracker VM step execution is supported only on Linux")
+            anyhow::bail!("VM step execution is supported only on Linux and Apple silicon macOS")
         }
     }
 
@@ -162,10 +219,17 @@ impl StepRunner for VmStepRunner {
             let res = self.run_vm(&shell_spec)?;
             Ok(res.exit_code)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            let mut shell_spec = spec.clone();
+            shell_spec.interactive_shell = true;
+            let res = self.crabapple.run_vm(&shell_spec)?;
+            Ok(res.exit_code)
+        }
+        #[cfg(not(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64"))))]
         {
             let _ = spec;
-            anyhow::bail!("Firecracker VM step shell is supported only on Linux")
+            anyhow::bail!("VM step shell is supported only on Linux and Apple silicon macOS")
         }
     }
 }
@@ -809,5 +873,93 @@ mod tests {
             VmStepRunner::try_from_config(Some(&cfg), "local".into(), PathBuf::from("/tmp"))
                 .is_none()
         );
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn vm_runner_detects_crabapple_config_with_installed_kernel() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "arsonist-vm-runner-crabapple-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let make_exec = |name: &str| {
+            let p = root.join(name);
+            fs::write(&p, b"#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let crab = make_exec("crabapple");
+        let erofs = make_exec("mkfs.erofs");
+        let ext4 = make_exec("mkfs.ext4");
+
+        let init = root.join("arsonist-init");
+        let elf_bytes = crate::elf::test_elf_for(
+            1,
+            Some(arsonist_boot::BOOT_PROTOCOL_VERSION),
+            crate::elf::EM_AARCH64,
+        );
+        fs::write(&init, &elf_bytes).unwrap();
+        fs::set_permissions(&init, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let state = root.join("state");
+        let cfg = Config::parse(
+            &format!(
+                r#"
+backend = "crabapple"
+platform = "linux/arm64"
+state_dir = "{state}"
+
+[crabapple]
+executable = "{crab}"
+
+[kernel]
+init = "{init}"
+
+[tools]
+mkfs_erofs = "{erofs}"
+mkfs_ext4 = "{ext4}"
+
+[sandbox]
+max_concurrent = 1
+"#,
+                state = state.display(),
+                crab = crab.display(),
+                init = init.display(),
+                erofs = erofs.display(),
+                ext4 = ext4.display(),
+            ),
+            std::path::Path::new("c.toml"),
+            8,
+        )
+        .unwrap();
+
+        assert!(VmStepRunner::can_pull_kernel(&cfg));
+        assert!(VmStepRunner::try_from_config(Some(&cfg), "local".into(), root.clone()).is_none());
+
+        let hex = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let canon = crate::images::canonical_reference(&cfg.kernel.image).unwrap();
+        let pinned = format!("{}@sha256:{hex}", canon.rsplit_once(':').unwrap().0);
+        let kdir = crate::images::kernel_dir(&cfg, crate::registry::Platform::LinuxArm64);
+        crate::images::publish(&kdir, hex, &pinned, &canon, &mut |staging| {
+            fs::write(staging.join(crate::images::KERNEL_FILE_ARM64), b"ARM64")?;
+            Ok(crate::images::Meta {
+                image: pinned.clone(),
+                platform: Some(crate::registry::Platform::LinuxArm64),
+                ..Default::default()
+            })
+        })
+        .unwrap();
+
+        let runner = VmStepRunner::try_from_config(Some(&cfg), "local".into(), root.clone())
+            .expect("Crabapple VmStepRunner should initialize with installed kernel");
+        assert_eq!(runner.runnable_platforms(), vec![BuildPlatform::LinuxArm64]);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

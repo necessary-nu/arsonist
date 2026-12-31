@@ -667,7 +667,9 @@ pub fn make_erofs(
 ) -> Result<()> {
     let mkfs = tools::HostTool::MkfsErofs.resolve(host_tools)?;
     let mut cmd = Command::new(&mkfs);
-    cmd.arg("--tar=f").arg("--quiet");
+    // Pin 4 KiB blocks so Apple silicon hosts (16 KiB page size) emit EROFS
+    // images mountable by 4 KiB-page Linux guest kernels.
+    cmd.arg("-b4096").arg("--tar=f").arg("--quiet");
     if compression != "none" {
         cmd.arg(format!("-z{compression}"));
     }
@@ -823,6 +825,37 @@ pub fn pull_one(config: &Config, image: &str, platform: Platform) -> Result<bool
         info!("{image}: up to date");
     }
     Ok(moved)
+}
+
+/// Ensure the configured Linux kernel image is installed for `platform`,
+/// pulling and converting it once if absent.
+// [spec:ars:req:images.versions]
+// [spec:ars:req:macos-linux.images.store-keying]
+pub fn ensure_kernel(config: &Config, platform: Platform) -> Result<Version> {
+    ensure!(
+        platform.is_linux(),
+        "{platform} does not use a Linux kernel"
+    );
+    if let Ok(Some(version)) = current_kernel(config, platform) {
+        return Ok(version);
+    }
+    let _lock = acquire_images_lock(config)?;
+    if let Ok(Some(version)) = current_kernel(config, platform) {
+        return Ok(version);
+    }
+    let mut client = Client::new(Credentials::load(&config.images.auth_file)?, platform);
+    update(
+        &mut client,
+        &kernel_dir(config, platform),
+        &config.kernel.image,
+        &mut build_kernel,
+    )?;
+    current_kernel(config, platform)?.with_context(|| {
+        format!(
+            "kernel {} was not installed for {platform}",
+            config.kernel.image
+        )
+    })
 }
 
 /// All locally converted images under `<state_dir>/images/`, by directory

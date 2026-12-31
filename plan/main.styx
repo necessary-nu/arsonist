@@ -7102,6 +7102,29 @@ children (
                     }
                 )
             }
+
+            {
+                id build.crabapple-vm-runner
+                title "Run build steps inside Crabapple Linux microVMs on Apple silicon"
+                kind @feat
+                deps (build.vm-runner)
+                sealed true
+                log (
+                    {
+                        at 2026-12-31T00:10:43.940203Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-31T00:48:35.177232Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 )

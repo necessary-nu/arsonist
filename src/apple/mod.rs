@@ -36,6 +36,7 @@ use crate::{
     vm, warn,
 };
 
+pub(crate) mod build;
 pub(crate) mod cache;
 pub mod guest;
 pub(crate) mod link;

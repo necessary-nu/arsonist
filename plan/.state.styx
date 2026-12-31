@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-26T23:22:22.440377974Z
+last_sync_at 2026-12-31T00:48:39.168081Z
 
 rule_versions (
     {id ars:def:build.key, version 0}
@@ -366,6 +366,7 @@ derived_priorities (
     {id arrowslit.windows-paths, priority 0, derived_at 2026-12-10T13:25:31.998458706Z}
     {id build.check, priority 7, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.cicada-fixes, priority 10, derived_at 2026-12-26T23:22:22.440377974Z}
+    {id build.crabapple-vm-runner, priority 9, derived_at 2026-12-31T00:48:39.168081Z}
     {id build.docker-acceptance, priority 6, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.extract-metadata-stream, priority 12, derived_at 2026-12-26T23:43:22.822279194Z}
     {id build.fetch, priority 3, derived_at 2026-12-25T11:55:41.711359518Z}
@@ -725,6 +726,7 @@ assertions (
     {id stacks.overlap-spec, kind @complete, author "brendan@necessary.nu", at 2026-12-27T22:06:57.191080817Z}
     {id stacks.overlap-acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-27T23:09:02.289551672Z}
     {id build.guides, kind @complete, author "brendan@necessary.nu", at 2026-12-28T00:37:21.210481093Z}
+    {id build.crabapple-vm-runner, kind @complete, author "brendan@necessary.nu", at 2026-12-31T00:48:35.177232Z}
 )
 
 impl_evidence (

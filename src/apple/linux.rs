@@ -27,9 +27,9 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use arsonist_boot::{
-    BRIDGE_VSOCK_BASE, CACHE_LABEL, CLOCK_VSOCK_PORT, DRAIN_VSOCK_PORT, GuestConfig, GuestFile,
-    GuestVolume, READY_VSOCK_PORT, SCRATCH_LABEL, SSH_AGENT_PORT, SSH_AUTH_SOCK, STDIO_VSOCK_PORT,
-    StdioFrame, VmInfo, answer_clock, read_frame, write_frame,
+    BRIDGE_VSOCK_BASE, BUILD_OUTPUT_VSOCK_PORT, CACHE_LABEL, CLOCK_VSOCK_PORT, DRAIN_VSOCK_PORT,
+    GuestConfig, GuestFile, GuestVolume, READY_VSOCK_PORT, SCRATCH_LABEL, SSH_AGENT_PORT,
+    SSH_AUTH_SOCK, STDIO_VSOCK_PORT, StdioFrame, VmInfo, answer_clock, read_frame, write_frame,
 };
 use bao_ssh_agent::Serving;
 
@@ -180,7 +180,7 @@ pub(crate) fn spawn_linux_crabapple(
 
 /// Hard-link `from` into the Crabapple sandbox container, falling back to an
 /// APFS clone/copy when cross-filesystem.
-fn stage_readonly_file(from: &Path, to: &Path, user: &SlotUser) -> Result<()> {
+pub(crate) fn stage_readonly_file(from: &Path, to: &Path, user: &SlotUser) -> Result<()> {
     if fs::hard_link(from, to).is_ok() {
         return Ok(());
     }
@@ -242,18 +242,21 @@ pub(crate) enum StdioHandler {
     LineSink(LineCallback),
 }
 
+pub(crate) type BuildOutputHandler = Box<dyn FnOnce(File) + Send>;
+
 pub(crate) struct VsockRelayConfig {
     pub(crate) initrd_path: Option<PathBuf>,
     pub(crate) stdio: Option<StdioHandler>,
     pub(crate) ssh_agent_socket: Option<PathBuf>,
     pub(crate) bridges: Vec<HostEndpoint>,
     pub(crate) on_ready: Option<Box<dyn FnMut() + Send>>,
+    pub(crate) build_output: Option<BuildOutputHandler>,
 }
 
 /// Host side of Crabapple's `VSOCK_FD` (fd 4) channel: unlinks `initrd.cpio`
 /// on `Started`, dispatches accepted vsock fds to stdio / SSH agent / bridges /
-/// readiness / the clock, and sends host-initiated drain requests on
-/// `DRAIN_VSOCK_PORT`.
+/// build capture / readiness / the clock, and sends host-initiated drain
+/// requests on `DRAIN_VSOCK_PORT`.
 // [spec:ars:req:macos-linux.runtime.boot]
 // [spec:ars:req:sandbox.run.secrets-at-rest+1]
 // [spec:ars:req:sandbox.stdio+1]
@@ -267,6 +270,8 @@ pub(crate) struct VsockRelay {
     started: Arc<AtomicBool>,
     revoked: Arc<AtomicBool>,
     stdio_done: Arc<AtomicBool>,
+    capture_done: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
     exit_code: Arc<Mutex<Option<i32>>>,
     active_fds: Arc<Mutex<Vec<File>>>,
     thread: Option<JoinHandle<()>>,
@@ -281,6 +286,9 @@ impl VsockRelay {
         let revoked = Arc::new(AtomicBool::new(false));
         let has_stdio = cfg.stdio.is_some();
         let stdio_done = Arc::new(AtomicBool::new(!has_stdio));
+        let has_capture = cfg.build_output.is_some();
+        let capture_done = Arc::new(AtomicBool::new(!has_capture));
+        let finished = Arc::new(AtomicBool::new(false));
         let exit_code = Arc::new(Mutex::new(None::<i32>));
         let active_fds: Arc<Mutex<Vec<File>>> = Arc::new(Mutex::new(Vec::new()));
         let ctrl_sends = Arc::new(Mutex::new(()));
@@ -289,6 +297,8 @@ impl VsockRelay {
         let started_bg = started.clone();
         let revoked_bg = revoked.clone();
         let stdio_done_bg = stdio_done.clone();
+        let capture_done_bg = capture_done.clone();
+        let finished_bg = finished.clone();
         let exit_code_bg = exit_code.clone();
         let active_fds_bg = active_fds.clone();
 
@@ -296,6 +306,7 @@ impl VsockRelay {
             let mut initrd_path = cfg.initrd_path;
             let mut stdio_handler = cfg.stdio;
             let mut on_ready = cfg.on_ready;
+            let mut build_output = cfg.build_output;
             let mut sub_threads: Vec<JoinHandle<()>> = Vec::new();
 
             loop {
@@ -339,6 +350,16 @@ impl VsockRelay {
                                     run_stdio_connection(stream, handler, &exit_bg, &done_bg);
                                 }));
                             }
+                        } else if port == BUILD_OUTPUT_VSOCK_PORT
+                            && let Some(sink) = build_output.take()
+                        {
+                            let done_bg = capture_done_bg.clone();
+                            let stream = File::from(fd);
+                            track_fd(&active_fds_bg, &stream);
+                            sub_threads.push(thread::spawn(move || {
+                                sink(stream);
+                                done_bg.store(true, Ordering::Release);
+                            }));
                         } else if port == SSH_AGENT_PORT {
                             if let Some(ref agent_sock) = cfg.ssh_agent_socket {
                                 let sock = agent_sock.clone();
@@ -380,6 +401,7 @@ impl VsockRelay {
             for handle in sub_threads {
                 let _ = handle.join();
             }
+            finished_bg.store(true, Ordering::Release);
         });
 
         Ok(Self {
@@ -388,6 +410,8 @@ impl VsockRelay {
             started,
             revoked,
             stdio_done,
+            capture_done,
+            finished,
             exit_code,
             active_fds,
             thread: Some(thread),
@@ -400,6 +424,14 @@ impl VsockRelay {
 
     pub(crate) fn stdio_done(&self) -> bool {
         self.stdio_done.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn capture_done(&self) -> bool {
+        self.capture_done.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        self.finished.load(Ordering::Acquire)
     }
 
     pub(crate) fn exit_code(&self) -> Option<i32> {
@@ -981,6 +1013,7 @@ pub(crate) fn run_sandbox(
             ssh_agent_socket,
             bridges: host_bridges,
             on_ready: None,
+            build_output: None,
         },
     )?;
     cleanup.relay = Some(relay);
@@ -1317,6 +1350,7 @@ impl LinuxSlotBoot {
                 ssh_agent_socket,
                 bridges: vec![],
                 on_ready: None,
+                build_output: None,
             },
         )?;
         self.child = Some(spawned.child);
@@ -1562,6 +1596,7 @@ mod tests {
                     ssh_agent_socket: Some(agent_sock),
                     bridges: vec![HostEndpoint::Tcp { port: tcp_port }],
                     on_ready: None,
+                    build_output: None,
                 },
             )
             .unwrap();

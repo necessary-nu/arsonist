@@ -724,6 +724,7 @@ impl MacosStackSupervisor {
                 on_ready: Some(Box::new(move || {
                     cmd_ready_cb.store(true, Ordering::Release);
                 })),
+                build_output: None,
             },
         )?;
 

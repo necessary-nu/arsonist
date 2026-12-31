@@ -152,7 +152,7 @@ pub struct Runner {
     pub prepare: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Network {
     pub subnet: Subnet,

@@ -1226,6 +1226,7 @@ mod tests {
                 tls: vec![],
                 links: vec![LinkRules {
                     tap: addr_b.tap.clone(),
+                    primary_guest: addr_b.guest_ip,
                     guest: addr_b.guest_ip,
                     ports: vec![PortProto {
                         port: 8080,
