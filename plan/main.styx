@@ -7417,12 +7417,20 @@ children (
             {
                 id crates.oci
                 title "Move the registry client, layers and tar archives into arsonist-oci, over an arsonist-base crate that holds logging, external commands and signals"
+                sealed true
                 log (
                     {
                         at 2026-12-31T04:15:52.536456Z
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-31T04:27:39.613457Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }
