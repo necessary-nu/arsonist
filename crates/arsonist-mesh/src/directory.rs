@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::announce::{Announcement, Announcer, Members, States};
 use super::table::Table;
-use crate::mesh::member::RemoteMembers;
+use crate::member::RemoteMembers;
 
 pub fn directory_file(state_dir: &Path) -> PathBuf {
     state_dir.join("mesh").join("directory.json")

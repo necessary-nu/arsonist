@@ -25,8 +25,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use arsonist_base::{info, warn};
 
-use crate::mesh::device::{MESH_DEVICE, WIREGUARD_DEVICE};
-use crate::mesh::device::{MESH_SYSCTL, SYSCTL_DIR};
+use crate::device::{MESH_DEVICE, WIREGUARD_DEVICE};
+use crate::device::{MESH_SYSCTL, SYSCTL_DIR};
 
 /// Where the kernel keeps each device's IPv4 settings, and `all`'s.
 const CONF: &str = "/proc/sys/net/ipv4/conf";

@@ -75,8 +75,8 @@ fn views_follow_link_changes_only_when_they_happen() {
 }
 
 async fn loopback(key: iroh::SecretKey, member: iroh::EndpointId) -> iroh::Endpoint {
-    use crate::mesh::endpoint::{Membership, Options, bind};
-    use crate::mesh::transport::{config, max_udp_payload};
+    use crate::endpoint::{Membership, Options, bind};
+    use crate::transport::{config, max_udp_payload};
     let at = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
     let options = Options {
         key,
@@ -105,7 +105,7 @@ async fn drops_from_a_full_send_buffer_are_counted() {
         }
     });
     let to_b = iroh::EndpointAddr::new(b.public()).with_ip_addr(eb.bound_sockets()[0]);
-    let conn = ea.connect(to_b, crate::mesh::endpoint::ALPN).await.unwrap();
+    let conn = ea.connect(to_b, crate::endpoint::ALPN).await.unwrap();
     let tally = Arc::new(Tally::default());
     let link = IrohLink::new(conn.clone(), vec![true], tally.clone());
     let size = link.max_packet().unwrap().min(1000);

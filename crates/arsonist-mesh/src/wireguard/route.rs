@@ -12,7 +12,7 @@ use arsonist_base::net::Subnet;
 
 use super::DEVICE;
 use super::netlink::{Msg, Socket};
-use crate::mesh::device::WIREGUARD_ROUTE_METRIC;
+use crate::device::WIREGUARD_ROUTE_METRIC;
 
 const RTM_NEWROUTE: u16 = 24;
 const RTM_DELROUTE: u16 = 25;
@@ -152,7 +152,7 @@ mod tests {
     use anyhow::ensure;
 
     use super::*;
-    use crate::mesh::wireguard::netlink::attrs;
+    use crate::wireguard::netlink::attrs;
 
     /// A finished request: its netlink header's type, flags and sequence
     /// number, its `struct rtmsg`, and its attributes.

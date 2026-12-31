@@ -51,6 +51,3 @@ pub mod transport;
 pub mod tun;
 #[cfg(target_os = "linux")]
 pub mod wireguard;
-
-#[cfg(target_os = "linux")]
-use crate as mesh;

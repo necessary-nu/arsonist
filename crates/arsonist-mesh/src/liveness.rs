@@ -765,7 +765,7 @@ mod tests {
 
     #[test]
     fn the_bounds_sit_inside_the_passive_one() {
-        use crate::mesh::switch::{KEEPALIVE, SILENCE};
+        use crate::switch::{KEEPALIVE, SILENCE};
         // At rest, asked only once held back past two keepalives; however
         // slowly the peer says it answered, unproven before SILENCE; busy,
         // before a pair at rest would be asked at all.

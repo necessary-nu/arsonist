@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use super::state::{Action, Direct, Heard, State, Told, Why, held, left};
 use super::{SILENCE, STALE};
-use crate::mesh::liveness::{CHATTER, Probe, RECENT, Step, answers_every};
+use crate::liveness::{CHATTER, Probe, RECENT, Step, answers_every};
 
 /// The fields of [`State::Carrying`].
 #[derive(Clone, Copy)]
@@ -124,7 +124,7 @@ mod tests {
     use super::super::testing::{OLDER, PEER, carrying, direct, heard, probed, told};
     use super::super::{RETRY, TICK, next};
     use super::*;
-    use crate::mesh::wireguard::KEEPALIVE_TIMEOUT;
+    use crate::wireguard::KEEPALIVE_TIMEOUT;
 
     // [spec:ars:req:network.wireguard/test]
     #[test]
@@ -360,10 +360,7 @@ mod tests {
                 done.iter().all(|(_, a)| matches!(a, Action::Ask(_))),
                 "{done:?}"
             );
-            ensure!(
-                done[0].0 == crate::mesh::liveness::AT_REST.quiet,
-                "{done:?}"
-            );
+            ensure!(done[0].0 == crate::liveness::AT_REST.quiet, "{done:?}");
             let paced = done
                 .windows(2)
                 .all(|w| w[1].0 - w[0].0 == Duration::from_millis(3100));
@@ -494,7 +491,7 @@ mod tests {
             let least = gaps.min().context("fewer than two requests")?;
             ensure!(least >= Duration::from_millis(300), "{least:?}");
             ensure!(
-                keepalives[0].0 == crate::mesh::liveness::AT_REST.quiet,
+                keepalives[0].0 == crate::liveness::AT_REST.quiet,
                 "{keepalives:?}"
             );
             ensure!(keepalives.len() == 19, "{}", keepalives.len());

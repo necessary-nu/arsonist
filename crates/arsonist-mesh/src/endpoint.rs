@@ -18,7 +18,7 @@ use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, Se
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
 
-use crate::mesh::config;
+use crate::config;
 
 /// The protocol the mesh speaks on its connections.
 pub const ALPN: &[u8] = b"arsonist/mesh/1";

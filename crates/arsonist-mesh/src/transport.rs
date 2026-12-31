@@ -8,7 +8,7 @@ use std::time::Duration;
 use iroh::endpoint::{IdleTimeout, MtuDiscoveryConfig, QuicTransportConfig, VarInt};
 
 use super::cc::PermissiveConfig;
-use crate::mesh::mtu::UDP_OVERHEAD;
+use crate::mtu::UDP_OVERHEAD;
 
 /// QUIC's smallest UDP payload, which every path carries.
 const QUIC_MIN_UDP_PAYLOAD: u32 = 1200;
@@ -137,11 +137,11 @@ mod tests {
     fn discovery_stops_where_the_route_mtu_assumes() {
         assert_eq!(udp_ceiling(1500), 1452);
         // What one datagram then carries is the network route's MTU.
-        let datagram_overhead = crate::mesh::mtu::DATAGRAM_OVERHEAD as u16;
+        let datagram_overhead = crate::mtu::DATAGRAM_OVERHEAD as u16;
         for uplink in [1500, 9000] {
             assert_eq!(
                 u32::from(udp_ceiling(uplink) - datagram_overhead),
-                crate::mesh::mtu::network_mtu(uplink)
+                crate::mtu::network_mtu(uplink)
             );
         }
         assert_eq!(udp_ceiling(1280), 1232);

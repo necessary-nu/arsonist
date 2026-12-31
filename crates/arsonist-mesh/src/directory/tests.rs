@@ -4,9 +4,9 @@ use anyhow::ensure;
 use arsonist_base::testing::temp_dir;
 
 use super::*;
-use crate::mesh::announce::Entry;
-use crate::mesh::config::testing::parse;
-use crate::mesh::member::MemberState;
+use crate::announce::Entry;
+use crate::config::testing::parse;
+use crate::member::MemberState;
 
 /// arson-1, whose peers are arson-2 (0) and arson-3 (1), carrying fdb (0)
 /// with both and spare (1) with arson-3.

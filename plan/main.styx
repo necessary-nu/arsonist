@@ -7461,12 +7461,20 @@ children (
                 id crates.mesh
                 title "Move the mesh's data plane into arsonist-mesh, leaving what reads and writes stack state to the host"
                 deps (crates.build)
+                sealed true
                 log (
                     {
                         at 2026-12-31T04:40:39.814513Z
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-31T04:55:25.304979Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }

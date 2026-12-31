@@ -55,7 +55,7 @@ pub(super) fn carrying(t0: Instant) -> State {
 /// What a peer that takes signals says: `proven` and `left`.
 pub(super) fn told(proven: Option<(u32, Instant)>, left: Option<Duration>) -> Told {
     Told {
-        liveness: crate::mesh::hello::LIVENESS,
+        liveness: crate::hello::LIVENESS,
         later: false,
         proven,
         left,

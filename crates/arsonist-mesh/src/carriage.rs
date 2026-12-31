@@ -261,8 +261,8 @@ mod tests {
     use anyhow::{Result, ensure};
 
     use super::refusal;
-    use crate::mesh::packet::PROTO_TCP;
-    use crate::mesh::packet::testing::{DST, tcp_packet, udp_packet};
+    use crate::packet::PROTO_TCP;
+    use crate::packet::testing::{DST, tcp_packet, udp_packet};
 
     /// What answered a packet: its protocol, its source and, for ICMP, its
     /// type and code, or for TCP its flags.

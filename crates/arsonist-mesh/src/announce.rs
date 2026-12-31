@@ -19,9 +19,9 @@ use arsonist_base::port::PortProto;
 use iroh::endpoint::{ReadExactError, RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
 
-use crate::mesh::member::MemberName;
-use crate::mesh::member::MemberState;
-use crate::mesh::member::check_member_address;
+use crate::member::MemberName;
+use crate::member::MemberState;
+use crate::member::check_member_address;
 
 /// The first line of every message. A message in another version is
 /// refused whole rather than misread.

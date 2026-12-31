@@ -12,10 +12,10 @@ use super::pair::{Current, Pair, Setup};
 use super::signals::signal;
 use super::state::{Action, Direct, State, Why};
 use super::{KEEPALIVE, RETRY, Switch};
-use crate::mesh::liveness::Signal;
-use crate::mesh::reverse_path;
-use crate::mesh::wireguard::netlink::PeerConfig;
-use crate::mesh::wireguard::route;
+use crate::liveness::Signal;
+use crate::reverse_path;
+use crate::wireguard::netlink::PeerConfig;
+use crate::wireguard::route;
 
 impl Switch {
     // [spec:ars:req:network.wireguard]

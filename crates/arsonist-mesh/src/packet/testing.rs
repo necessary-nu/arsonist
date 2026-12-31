@@ -3,7 +3,7 @@
 use std::net::Ipv4Addr;
 
 use super::{PROTO_TCP, PROTO_UDP, be16, ip_checksum, put16};
-use crate::mesh::offload::{fold, sum};
+use crate::offload::{fold, sum};
 
 pub const SRC: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 2);
 pub const DST: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 17);

@@ -772,7 +772,7 @@ assertions (
     {id windows-kvm.uvm-builder-fixes, kind @complete, author "brendan@necessary.nu", at 2026-12-08T22:21:36.13452374Z}
     {id crates.oci, kind @complete, author "brendan@necessary.nu", at 2026-12-31T04:27:39.613457Z}
     {id crates.build, kind @complete, author "brendan@necessary.nu", at 2026-12-31T04:36:29.16138Z}
-    {id crates.mesh, kind @doing, author "brendan@necessary.nu", at 2026-12-31T04:40:39.814513Z}
+    {id crates.mesh, kind @complete, author "brendan@necessary.nu", at 2026-12-31T04:55:25.304979Z}
 )
 
 impl_evidence (

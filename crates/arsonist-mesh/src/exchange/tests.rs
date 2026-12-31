@@ -6,12 +6,12 @@ use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 
 use super::*;
-use crate::mesh::announce::{Entry, MAX_MESSAGE};
-use crate::mesh::config::testing::{Tables, parse};
-use crate::mesh::directory::{Saved, remote_members};
-use crate::mesh::endpoint::{self, ALPN, Membership, Options};
-use crate::mesh::member::MemberState;
-use crate::mesh::transport;
+use crate::announce::{Entry, MAX_MESSAGE};
+use crate::config::testing::{Tables, parse};
+use crate::directory::{Saved, remote_members};
+use crate::endpoint::{self, ALPN, Membership, Options};
+use crate::member::MemberState;
+use crate::transport;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()

@@ -1,5 +1,5 @@
 use super::*;
-use crate::mesh::packet::testing::{tcp_packet, udp_packet, valid};
+use crate::packet::testing::{tcp_packet, udp_packet, valid};
 
 fn coalesce(packets: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let mut c = Coalescer::new(true);
@@ -81,7 +81,7 @@ fn narrower_paths_resegment_tcp_and_say_so() {
 
     let mut no_df = tcp_packet(3000, 5, TCP_ACK, false);
     no_df[6] = 0;
-    crate::mesh::packet::ip_checksum(&mut no_df, 20);
+    crate::packet::ip_checksum(&mut no_df, 20);
     assert_eq!(
         segments(&VnetHdr::default(), &mut no_df, 1200).0,
         Ok(Fit::AsSent)

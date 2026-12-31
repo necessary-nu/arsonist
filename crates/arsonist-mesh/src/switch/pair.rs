@@ -7,12 +7,12 @@ use std::time::Instant;
 
 use super::state::{Direct, Heard, State, Why};
 use super::{JUMBO, Switch};
-use crate::mesh::directory;
-use crate::mesh::hello::WireGuard;
-use crate::mesh::link::IrohLink;
-use crate::mesh::liveness::{Owed, Retell};
-use crate::mesh::wireguard::netlink;
-use crate::mesh::wireguard::{DEVICE, route_mtu};
+use crate::directory;
+use crate::hello::WireGuard;
+use crate::link::IrohLink;
+use crate::liveness::{Owed, Retell};
+use crate::wireguard::netlink;
+use crate::wireguard::{DEVICE, route_mtu};
 use arsonist_base::net::Subnet;
 use arsonist_base::{info, warn};
 

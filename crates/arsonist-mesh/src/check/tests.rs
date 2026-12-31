@@ -4,8 +4,8 @@ use iroh::{EndpointId, RelayMode, SecretKey};
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::mesh::endpoint::{self, Membership, Options};
-use crate::mesh::transport;
+use crate::endpoint::{self, Membership, Options};
+use crate::transport;
 
 fn loopback() -> SocketAddr {
     (Ipv4Addr::LOCALHOST, 0).into()

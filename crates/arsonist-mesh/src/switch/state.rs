@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use super::carrying::Carried;
 use super::{CONFIRM, RETRY, SILENCE, STAGGER, STALE};
-use crate::mesh::liveness::{MISSES, Probe};
-use crate::mesh::wireguard::DEVICE;
+use crate::liveness::{MISSES, Probe};
+use crate::wireguard::DEVICE;
 
 /// Why a pair is on the carriage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,7 +88,7 @@ pub struct Heard {
 /// last look.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Told {
-    /// The version of [`crate::mesh::liveness`]'s signals it takes: a peer of an
+    /// The version of [`crate::liveness`]'s signals it takes: a peer of an
     /// older version takes none (0), and is never asked.
     pub liveness: u32,
     /// Whether its WireGuard key is less than this host's, so that this
@@ -277,7 +277,7 @@ mod tests {
     use super::super::TICK;
     use super::super::testing::{OLDER, PEER, carrying, direct, heard};
     use super::*;
-    use crate::mesh::wireguard::KEEPALIVE_TIMEOUT;
+    use crate::wireguard::KEEPALIVE_TIMEOUT;
 
     // [spec:ars:req:network.wireguard/test]
     #[test]

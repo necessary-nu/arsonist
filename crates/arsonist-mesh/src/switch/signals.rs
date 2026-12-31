@@ -1,12 +1,12 @@
 //! The pair's signals over iroh: answering the peer's requests to prove
-//! the path, and telling it this host left (see [`crate::mesh::liveness`]).
+//! the path, and telling it this host left (see [`crate::liveness`]).
 
 use std::time::{Duration, Instant};
 
 use super::pair::{Current, Pair, sent_to};
 use super::state::{State, Told};
 use super::{KEEPALIVE, RETRY, Switch};
-use crate::mesh::liveness::{ANSWER_EVERY, Due, Owed, Signal};
+use crate::liveness::{ANSWER_EVERY, Due, Owed, Signal};
 
 impl Switch {
     /// Answers the requests to prove the path that came since the last
@@ -107,7 +107,7 @@ impl Switch {
 }
 
 /// Sends `signal` on the peer's connection, if it takes signals. A send
-/// that fails is a signal lost, which [`crate::mesh::liveness`] allows for.
+/// that fails is a signal lost, which [`crate::liveness`] allows for.
 pub(super) fn signal(current: &Current, signal: Signal) {
     if let Some((link, Some(offer))) = current
         && offer.liveness > 0
@@ -142,7 +142,7 @@ mod tests {
     use anyhow::{Result, ensure};
 
     use super::*;
-    use crate::mesh::switch::Why;
+    use crate::switch::Why;
 
     // [spec:ars:req:network.wireguard/test]
     #[test]

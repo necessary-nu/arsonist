@@ -8,7 +8,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use indexmap::IndexMap;
 
 use super::packet;
-use crate::mesh::config::{EndpointId, Mesh, NetworkDefinition, Transport};
+use crate::config::{EndpointId, Mesh, NetworkDefinition, Transport};
 use arsonist_base::net::Subnet;
 
 /// Another host of `[mesh.hosts]`.
