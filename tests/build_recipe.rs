@@ -135,7 +135,7 @@ fn recipes_build_alike_from_any_folder() -> Result<()> {
         let folder_above = plan(&checkout, Path::new("app/server.styx"))?;
         fs::remove_file(folder.join("app.log"))?;
         let without_ignored_file = plan(&folder, Path::new("server.styx"))?;
-        fs::remove_dir_all(&checkout)?;
+        let _ = fs::remove_dir_all(&checkout);
         Ok(Plans {
             elsewhere,
             own_folder,

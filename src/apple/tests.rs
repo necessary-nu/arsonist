@@ -92,18 +92,21 @@ env = {{ BUILDKITE_AGENT_TAGS = "queue=macos" }}
 // [spec:ars:req:crabapple.confinement.resources/test]
 #[test]
 fn slot_command_clears_env_and_extra_fds() {
-    use std::os::fd::AsRawFd;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     let uid = nix::unistd::getuid().as_raw();
     let user = SlotUser {
         user: User::from_uid(Uid::from_raw(uid)).unwrap().unwrap(),
         root: false,
     };
-    let leaked = fs::File::open("/dev/null").unwrap();
-    let fd = leaked.as_raw_fd();
-    assert!(fd > 2);
-    // SAFETY: clear FD_CLOEXEC on our own file to simulate a leaked descriptor.
-    assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }, 0);
+    let null = fs::File::open("/dev/null").unwrap();
+    // F_DUPFD leaves FD_CLOEXEC off, as on a leaked descriptor. From 100 up
+    // it is none the shell opens itself, as it does 10 for a redirection.
+    // SAFETY: fcntl only makes a copy of our own open file.
+    let fd = unsafe { libc::fcntl(null.as_raw_fd(), libc::F_DUPFD, 100) };
+    assert!(fd >= 100);
+    // SAFETY: `fd` was just made and nothing else owns it.
+    let leaked = unsafe { OwnedFd::from_raw_fd(fd) };
 
     let env_out = user.command(Path::new("/usr/bin/env")).output().unwrap();
     assert!(env_out.status.success());

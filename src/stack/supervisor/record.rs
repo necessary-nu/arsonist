@@ -238,12 +238,12 @@ mod tests {
             fs::create_dir_all(&dir)?;
             let boot = File::create(dir.join(RUN_LOCK))?;
             let children = thread::spawn(|| -> io::Result<()> {
-                for _ in 0..20 {
+                for _ in 0..300 {
                     let mut child = Command::new("true");
                     // SAFETY: `usleep` is safe between fork and exec.
                     unsafe {
                         child.pre_exec(|| {
-                            libc::usleep(5000);
+                            libc::usleep(1000);
                             Ok(())
                         })
                     };

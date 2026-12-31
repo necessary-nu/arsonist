@@ -6175,6 +6175,28 @@ children (
                     }
                 )
             }
+
+            {
+                id ci.stray-test-failures
+                title "Stop two tests failing for reasons of their own: a descriptor the shell also uses, and a folder Windows still holds open"
+                kind @test
+                sealed true
+                log (
+                    {
+                        at 2026-12-31T12:23:38.895527Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-31T12:29:38.956362Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 
