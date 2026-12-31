@@ -15,7 +15,7 @@ pub mod mesh;
 mod socket_group;
 mod uids;
 
-pub use crate::mesh::config::{EndpointId, Mesh, Named, NetworkDefinition, RelayUrl, Transport};
+pub use arsonist_mesh::config::{EndpointId, Mesh, Named, NetworkDefinition, RelayUrl, Transport};
 pub use socket_group::SocketGroup;
 
 pub(crate) use arsonist_base::names::{MAX_POOL_NAME, valid_pool_name};
@@ -903,7 +903,7 @@ impl Config {
             )?;
             taken.push(("stacks.subnet", stacks.subnet));
         }
-        crate::mesh::config::validate(self.mesh.as_ref(), &self.networks, &taken)?;
+        arsonist_mesh::config::validate(self.mesh.as_ref(), &self.networks, &taken)?;
         self.refuse_root_uid()
     }
 

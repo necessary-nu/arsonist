@@ -13,8 +13,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use super::file::{Stack, UnitKind};
 use super::port::{PortProto, Protocol};
 use crate::config::{Config, MAX_POOL_NAME, Named, NetworkDefinition, valid_pool_name};
-pub use crate::mesh::member::MemberName;
 use crate::net::Subnet;
+pub use arsonist_mesh::member::MemberName;
 
 /// A link's target as a stack file writes it: a member name, or a name
 /// from the network's `names` table, which has no dot and stands for the

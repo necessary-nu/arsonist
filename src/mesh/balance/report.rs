@@ -4,7 +4,7 @@ use super::Balance;
 use super::files::Files;
 use super::sight::Sight;
 use crate::info;
-use crate::mesh::status::{MemberReport, NameReport};
+use arsonist_mesh::status::{MemberReport, NameReport};
 
 impl Balance {
     // [spec:ars:req:network.balanced.status]

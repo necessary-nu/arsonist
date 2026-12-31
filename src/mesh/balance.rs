@@ -29,15 +29,15 @@ use self::files::{Files, Follow};
 use self::keeper::{Held, Keeper};
 use self::rules::NameRules;
 use self::sight::{Sight, reach};
-use super::announce::States;
-use super::directory::Directory;
-use super::link::Links;
-use super::status::{Reason, Reports};
-use super::table::Table;
 use crate::config::Config;
 use crate::stack::members::MemberName;
 use crate::stack::stacks_dir;
 use crate::warn;
+use arsonist_mesh::announce::States;
+use arsonist_mesh::directory::Directory;
+use arsonist_mesh::link::Links;
+use arsonist_mesh::status::{Reason, Reports};
+use arsonist_mesh::table::Table;
 
 const LOOK: Duration = Duration::from_millis(100);
 

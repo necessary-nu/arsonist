@@ -7,11 +7,11 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use arsonist_mesh::device::{MESH_DEVICES, MESH_SYSCTL, SYSCTL_DIR, WIREGUARD_DEVICE};
 
 use crate::cmd::Cmd;
 use crate::config::{Config, Mesh};
 use crate::info;
-use crate::mesh::device::{MESH_DEVICES, MESH_SYSCTL, SYSCTL_DIR, WIREGUARD_DEVICE};
 
 pub const UNIT_DIR: &str = "/etc/systemd/system";
 pub const WANTS_DIR: &str = "/etc/systemd/system/multi-user.target.wants";

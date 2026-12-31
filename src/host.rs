@@ -161,7 +161,7 @@ pub fn setup(config_path: &Path, init: Option<&Path>) -> Result<()> {
     if let Ok(config) = Config::load(config_path)
         && config.mesh.is_some()
     {
-        crate::mesh::wireguard::report_setup();
+        arsonist_mesh::wireguard::report_setup();
     }
     #[cfg(target_os = "macos")]
     if let Ok(config) = Config::load(config_path)

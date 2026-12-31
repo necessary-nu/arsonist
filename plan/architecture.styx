@@ -251,7 +251,7 @@ elements (
         name "Host mesh and stack networks"
         kind @subsystem
         lifecycle @provisional
-        exposes (src/mesh/)
+        exposes (crates/arsonist-mesh/ src/mesh/)
         owns (
             [spec:ars:req:mesh.key]
             [spec:ars:req:mesh.membership]

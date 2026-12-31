@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use super::address::{Slot, slot_unit_key};
 use super::boots::{RUN_LOCK, unit_dir};
 use super::supervisor::RUNNING_FILE;
-pub use crate::mesh::member::MemberState;
+pub use arsonist_mesh::member::MemberState;
 
 pub const LIVE_FILE: &str = "live";
 
@@ -93,9 +93,9 @@ pub(super) fn clear(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use anyhow::ensure;
+    use arsonist_mesh::member::STATES;
 
     use super::*;
-    use crate::mesh::member::STATES;
     use crate::stack::testing::temp_dir;
 
     // [spec:ars:def:network.balanced.live-member/test]

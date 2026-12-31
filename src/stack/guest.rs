@@ -346,7 +346,7 @@ mod tests {
         kernel: Version,
         files: ResolvedFiles,
         volumes: Vec<GuestVolume>,
-        dir: crate::stack::testing::TempDir,
+        dir: arsonist_base::testing::TempDir,
     }
 
     impl Host {

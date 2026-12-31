@@ -24,9 +24,9 @@ use super::network::{UnitRules, address_of, guarded_devices, one_or_set, port_ma
 use super::port::PortProto;
 use crate::cmd::Cmd;
 use crate::config::Config;
-pub use crate::mesh::member::RemoteMembers;
 use crate::net::Subnet;
 use crate::warn;
+pub use arsonist_mesh::member::RemoteMembers;
 
 /// One of the host's `[networks.<name>]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -734,7 +734,7 @@ pub fn mesh_routes(config: &Config) -> Vec<Subnet> {
 
 /// The metric of the routes [`mesh_routes_up`] adds. A pair of hosts
 /// that kernel WireGuard carries has its blocks routed to `arswg0` at
-/// [`crate::mesh::device::WIREGUARD_ROUTE_METRIC`] as well, which wins while it is there; taking
+/// [`arsonist_mesh::device::WIREGUARD_ROUTE_METRIC`] as well, which wins while it is there; taking
 /// it away leaves this one in use at once, and reloading the firewall,
 /// which calls [`mesh_routes_up`], never touches it.
 // [spec:ars:req:network.wireguard]

@@ -5,8 +5,8 @@
 use std::time::Duration;
 
 use anyhow::Result;
+use arsonist_mesh::directory::{Directory, Saved, directory_file, remote_members, save};
 
-use super::directory::{Directory, Saved, directory_file, remote_members, save};
 use crate::config::Config;
 use crate::stack::networks::{self, RemoteMembers};
 use crate::stack::{StacksLock, network};

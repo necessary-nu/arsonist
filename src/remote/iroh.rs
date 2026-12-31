@@ -11,14 +11,14 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use arsonist_client::{MIN_CLIENT_API_VERSION, remote::IROH_CONTROL_ALPN};
+use arsonist_mesh::endpoint::{relay_mode, relay_tls};
+use arsonist_mesh::key;
 use iroh::endpoint::{
     AfterHandshakeOutcome, Connection, EndpointHooks, PortmapperConfig, VarInt, presets,
 };
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 
 use crate::config::Mesh;
-use crate::mesh::endpoint::{relay_mode, relay_tls};
-use crate::mesh::key;
 use crate::remote::auth::{Authenticator, RemoteConfig};
 use crate::remote::https::{RemoteHandler, read_remote_request};
 use crate::sandbox::daemon::admission::{Admission, Limits};

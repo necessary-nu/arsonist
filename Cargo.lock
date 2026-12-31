@@ -177,6 +177,7 @@ dependencies = [
  "arsonist-boot",
  "arsonist-build",
  "arsonist-client",
+ "arsonist-mesh",
  "arsonist-oci",
  "bao-ssh-agent",
  "base64 0.23.1",
@@ -188,7 +189,6 @@ dependencies = [
  "iroh",
  "libc",
  "log",
- "n0-future",
  "nix",
  "rcgen",
  "rustls",
@@ -277,6 +277,26 @@ dependencies = [
  "nix",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "arsonist-mesh"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arsonist-base",
+ "bytes",
+ "indexmap",
+ "iroh",
+ "libc",
+ "n0-future",
+ "rcgen",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "toml",
 ]
 
 [[package]]

@@ -10,8 +10,8 @@ use super::address::Slot;
 use super::file::Stack;
 use super::members::Joined;
 use super::name_address::NameAddresses;
-pub use crate::mesh::member::{check_member_address, member_addresses};
 use crate::net::Subnet;
+pub use arsonist_mesh::member::{check_member_address, member_addresses};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

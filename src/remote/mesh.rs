@@ -121,9 +121,9 @@ fn fallback_endpoint_id(config: &Config) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
         let mesh = config.mesh.as_ref()?;
-        crate::mesh::key::load(&mesh.key_file)
+        arsonist_mesh::key::load(&mesh.key_file)
             .ok()
-            .map(|key| crate::mesh::key::endpoint_id(&key).to_string())
+            .map(|key| arsonist_mesh::key::endpoint_id(&key).to_string())
     }
     #[cfg(not(target_os = "linux"))]
     {

@@ -11,11 +11,11 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
+use arsonist_mesh::directory::{self, Saved, directory_file};
+use arsonist_mesh::status::status_file;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::directory::{self, Saved, directory_file};
-use super::status::status_file;
 use crate::stack::host::MESH_DEVICE;
 
 /// A status older than this was written by a mesh that has stopped
@@ -304,13 +304,13 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use anyhow::ensure;
+    use arsonist_mesh::announce::Entry;
+    use arsonist_mesh::directory::{PeerDirectory, Received};
+    use arsonist_mesh::hello::{Agreement, Disagreement};
+    use arsonist_mesh::status::{Connection, MemberReport, NameReport, PeerStatus, Reason, Status};
+    use arsonist_mesh::table::Refused;
 
     use super::*;
-    use crate::mesh::announce::Entry;
-    use crate::mesh::directory::{PeerDirectory, Received};
-    use crate::mesh::hello::{Agreement, Disagreement};
-    use crate::mesh::status::{Connection, MemberReport, NameReport, PeerStatus, Reason, Status};
-    use crate::mesh::table::Refused;
     use crate::stack::testing::temp_dir;
 
     fn peer(name: &str, id: &str) -> PeerStatus {

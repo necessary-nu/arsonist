@@ -4,12 +4,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use arsonist_mesh::link::{PathKind, PeerLink};
 
 use bytes::Bytes;
 
 use super::keeper::loses;
 use super::*;
-use crate::mesh::link::{PathKind, PeerLink};
 use crate::mesh::run::table_of;
 use crate::stack::Stack;
 use crate::stack::address::{ADDRESSES_FILE, Assignments};

@@ -6,14 +6,14 @@ use std::net::Ipv4Addr;
 
 use super::files::Files;
 use super::{Balance, Name};
-use crate::mesh::announce::States;
-use crate::mesh::link::{Links, usable};
-use crate::mesh::status::Reason;
-use crate::mesh::table::Table;
 use crate::net::Subnet;
 use crate::stack::live::{MemberState, observe};
 use crate::stack::member_address::check_member_address;
 use crate::stack::members::MemberName;
+use arsonist_mesh::announce::States;
+use arsonist_mesh::link::{Links, usable};
+use arsonist_mesh::status::Reason;
+use arsonist_mesh::table::Table;
 
 /// What becomes of the connections open to a member.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

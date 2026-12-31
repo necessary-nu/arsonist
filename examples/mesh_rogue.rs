@@ -31,11 +31,12 @@ mod rogue {
 
     use anyhow::{Context, Result, bail};
     use arsonist::config::Config;
-    use arsonist::mesh::announce::{self, Announcement, Entry};
-    use arsonist::mesh::endpoint::{self, ALPN, Membership, Options};
-    use arsonist::mesh::hello::{Hello, MAX_HELLO};
-    use arsonist::mesh::offload::{fold, sum};
-    use arsonist::mesh::{key, run::table_of, transport};
+    use arsonist::mesh::run::table_of;
+    use arsonist_mesh::announce::{self, Announcement, Entry};
+    use arsonist_mesh::endpoint::{self, ALPN, Membership, Options};
+    use arsonist_mesh::hello::{Hello, MAX_HELLO};
+    use arsonist_mesh::offload::{fold, sum};
+    use arsonist_mesh::{key, transport};
     use bytes::Bytes;
     use iroh::endpoint::Connection;
     use iroh::{EndpointAddr, EndpointId, RelayMode, SecretKey};

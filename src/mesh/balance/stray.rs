@@ -11,10 +11,10 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use anyhow::{Context, Result};
+use arsonist_mesh::packet::{PROTO_TCP, stray_ack};
+use arsonist_mesh::wireguard::netlink::{Msg, Socket, attrs};
 
 use super::rules::NameRules;
-use crate::mesh::packet::{PROTO_TCP, stray_ack};
-use crate::mesh::wireguard::netlink::{Msg, Socket, attrs};
 
 const NLM_F_DUMP: u16 = 0x300;
 /// `IPCTNL_MSG_CT_GET` of `NFNL_SUBSYS_CTNETLINK`.

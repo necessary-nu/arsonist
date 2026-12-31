@@ -21,10 +21,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use arsonist_mesh::announce::{Announcement, Entry};
+use arsonist_mesh::directory::Directory;
 use tokio::sync::watch;
 
-use super::announce::{Announcement, Entry};
-use super::directory::Directory;
 use crate::net::Subnet;
 use crate::stack::address::{ADDRESSES_FILE, Assignments};
 use crate::stack::member_address::check_member_address;
@@ -155,10 +155,10 @@ mod tests {
 
     use super::*;
     use crate::config::Config;
-    use crate::mesh::directory::Saved;
     use crate::mesh::run::table_of;
     use crate::stack::Stack;
     use crate::stack::testing::{DIGEST, network_host, temp_dir};
+    use arsonist_mesh::directory::Saved;
 
     fn stack() -> Stack {
         Stack::parse(

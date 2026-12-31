@@ -152,7 +152,7 @@ pub(crate) fn read_replaced<T: DeserializeOwned + Default>(path: &Path) -> Resul
 
 #[cfg(test)]
 pub(crate) mod testing {
-    pub use arsonist_base::testing::{Rng, TempDir, temp_dir};
+    pub use arsonist_base::testing::{Rng, temp_dir};
 
     /// The rules of the chain `name` in an nft ruleset, trimmed, without
     /// its type line.

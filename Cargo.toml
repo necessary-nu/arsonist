@@ -20,6 +20,7 @@ arsonist-base = { path = "crates/arsonist-base" }
 arsonist-client = { path = "crates/arsonist-client" }
 arsonist-boot = { path = "crates/arsonist-boot" }
 arsonist-build = { path = "crates/arsonist-build" }
+arsonist-mesh = { path = "crates/arsonist-mesh" }
 arsonist-oci = { path = "crates/arsonist-oci" }
 bao-ssh-agent = { path = "crates/bao-ssh-agent" }
 base64 = "0.23.1"
@@ -38,6 +39,7 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-pro
 
 [dev-dependencies]
 arsonist-base = { path = "crates/arsonist-base", features = ["testing"] }
+arsonist-mesh = { path = "crates/arsonist-mesh", features = ["testing"] }
 styx-embed = { git = "https://github.com/necessary-nu/styx", rev = "cd8a20d765ed2e81c9e6785d16d5d5bf1c22e881" }
 
 [target.'cfg(unix)'.dependencies]
@@ -46,14 +48,13 @@ nix = { version = "0.32.0", features = ["mount", "reboot", "signal", "process", 
 
 [target.'cfg(target_os = "linux")'.dependencies]
 bytes = "1.11"
-# The host mesh. As cicada builds it: aws-lc-rs as the only crypto provider,
-# no ring, and none of iroh's default lookups or relays.
+# As arsonist-mesh takes it.
 iroh = { version = "~1.6.0", default-features = false, features = ["tls-aws-lc-rs"] }
-n0-future = "0.3"
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "net", "signal"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-# Certificates for the mesh's relay TLS tests, made with aws-lc-rs, not ring.
+# Certificates for the remote listener's TLS tests, made with aws-lc-rs, not
+# ring.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
@@ -80,7 +81,7 @@ dead_code = "deny"
 unused_variables = "deny"
 
 [workspace]
-members = ["crates/arrowslit", "crates/arsonist-base", "crates/arsonist-boot", "crates/arsonist-build", "crates/arsonist-client", "crates/arsonist-init", "crates/arsonist-oci", "crates/bao-ssh-agent", "crates/crabapple"]
+members = ["crates/arrowslit", "crates/arsonist-base", "crates/arsonist-boot", "crates/arsonist-build", "crates/arsonist-client", "crates/arsonist-init", "crates/arsonist-mesh", "crates/arsonist-oci", "crates/bao-ssh-agent", "crates/crabapple"]
 # garage-setup is a workspace of its own (crates/garage-setup/Cargo.toml).
 exclude = ["crates/garage-setup"]
 

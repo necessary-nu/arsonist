@@ -33,8 +33,8 @@ mod loss {
     use std::time::{Duration, Instant};
 
     use anyhow::{Context, Result, bail};
-    use arsonist::mesh::endpoint::{self, ALPN, Membership, Options};
-    use arsonist::mesh::transport;
+    use arsonist_mesh::endpoint::{self, ALPN, Membership, Options};
+    use arsonist_mesh::transport;
     use bytes::Bytes;
     use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 

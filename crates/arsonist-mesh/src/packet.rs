@@ -254,7 +254,7 @@ pub fn fragment(pkt: &[u8], max: usize, arena: &mut BytesMut, out: &mut Vec<Byte
     true
 }
 
-#[cfg(test)]
-pub(crate) mod testing;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;

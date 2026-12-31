@@ -5,10 +5,11 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use arsonist_mesh::control::{self, Request};
+use arsonist_mesh::{check, key};
 use clap::Subcommand;
 
-use super::control::{self, Request};
-use super::{check, key, run, show};
+use super::{run, show};
 use crate::config::{Config, Mesh};
 
 #[derive(Debug, Subcommand)]

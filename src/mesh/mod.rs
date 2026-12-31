@@ -7,64 +7,14 @@
 //! on the connection to the host whose block holds its destination. Pairs of
 //! hosts on jumbo-frame direct paths move into kernel WireGuard on `arswg0`
 //! instead, with iroh as the control plane.
+//!
+//! `arsonist-mesh` holds that data plane. Here is what joins it to this
+//! host: its configuration, the stacks' registrations it announces, and the
+//! directory and balanced names it leaves for the stack firewall.
 
-#[cfg(target_os = "linux")]
-pub mod announce;
-#[cfg(target_os = "linux")]
 pub mod balance;
-#[cfg(target_os = "linux")]
-pub mod carriage;
-#[cfg(target_os = "linux")]
-pub mod cc;
-#[cfg(target_os = "linux")]
-pub mod check;
-#[cfg(target_os = "linux")]
 pub mod cli;
-pub mod config;
-#[cfg(target_os = "linux")]
-pub mod control;
-pub mod device;
-#[cfg(target_os = "linux")]
-pub mod directory;
-#[cfg(target_os = "linux")]
-pub mod endpoint;
-#[cfg(target_os = "linux")]
-pub mod exchange;
-#[cfg(target_os = "linux")]
-pub mod hello;
-#[cfg(target_os = "linux")]
-pub mod key;
-#[cfg(target_os = "linux")]
-pub mod link;
-#[cfg(target_os = "linux")]
-pub mod liveness;
-pub mod member;
-pub mod mtu;
-#[cfg(target_os = "linux")]
-pub mod offload;
-#[cfg(target_os = "linux")]
-pub mod packet;
-#[cfg(target_os = "linux")]
-pub mod peers;
-#[cfg(target_os = "linux")]
 pub mod publish;
-#[cfg(target_os = "linux")]
 pub mod registered;
-#[cfg(target_os = "linux")]
-pub mod reverse_path;
-#[cfg(target_os = "linux")]
 pub mod run;
-#[cfg(target_os = "linux")]
 pub mod show;
-#[cfg(target_os = "linux")]
-pub mod status;
-#[cfg(target_os = "linux")]
-pub mod switch;
-#[cfg(target_os = "linux")]
-pub mod table;
-#[cfg(target_os = "linux")]
-pub mod transport;
-#[cfg(target_os = "linux")]
-pub mod tun;
-#[cfg(target_os = "linux")]
-pub mod wireguard;

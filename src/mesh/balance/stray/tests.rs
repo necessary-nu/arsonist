@@ -1,7 +1,7 @@
 use anyhow::ensure;
+use arsonist_mesh::packet::testing::valid;
 
 use super::*;
-use crate::mesh::packet::testing::valid;
 
 /// A nested attribute holding `parts`.
 fn nest(msg: &mut Msg, ty: u16, parts: &mut dyn FnMut(&mut Msg) -> Result<()>) -> Result<()> {

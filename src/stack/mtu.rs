@@ -9,9 +9,9 @@ use anyhow::{Context, Result};
 
 use super::network::check_uplink;
 use crate::config::Config;
-pub use crate::mesh::mtu::{DATAGRAM_OVERHEAD, UDP_OVERHEAD, network_mtu};
 use crate::net;
 use crate::protocol::NetworkGuest;
+pub use arsonist_mesh::mtu::{DATAGRAM_OVERHEAD, UDP_OVERHEAD, network_mtu};
 
 /// Ethernet's MTU, which a tap and a guest's `eth0` have unless set
 /// otherwise: arsonist has Firecracker advertise no MTU to the guest.

@@ -8,8 +8,8 @@ use anyhow::{Result, bail};
 
 use super::address::TAP_PREFIX;
 use crate::cmd::Cmd;
-pub use crate::mesh::device::{MESH_DEVICE, MESH_DEVICES, WIREGUARD_DEVICE, is_mesh_device};
 use crate::net::Subnet;
+pub use arsonist_mesh::device::{MESH_DEVICE, MESH_DEVICES, WIREGUARD_DEVICE, is_mesh_device};
 
 /// An IPv4 address on one of the host's interfaces, from `ip -4 -o addr`.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -23,6 +23,7 @@ pub mod images;
 pub mod initramfs;
 #[cfg(target_os = "macos")]
 pub mod launchd;
+#[cfg(target_os = "linux")]
 pub mod mesh;
 pub mod net;
 pub mod protocol;
