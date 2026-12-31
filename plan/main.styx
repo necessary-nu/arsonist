@@ -7345,6 +7345,14 @@ children (
                 implements {
                     main ([spec:ars:req:proxmox.zfs.snapshots])
                 }
+                log (
+                    {
+                        at 2026-12-31T00:28:17.352281367Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

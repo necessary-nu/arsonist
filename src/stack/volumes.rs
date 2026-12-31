@@ -188,16 +188,22 @@ impl StackVolumes {
     }
 
     /// Writes a volume's raw image to `to`: sparse to a regular file, every
-    /// byte to anything else. Returns the image's length.
+    /// byte to anything else. When the volume resides on a ZFS dataset, reads
+    /// from an atomic read-only ZFS snapshot and destroys it on completion or
+    /// error. Returns the image's length.
     // [spec:ars:req:stack.volumes.transfer]
+    // [spec:ars:req:proxmox.zfs.snapshots]
     pub fn export(&self, name: &str, to: Endpoint<'_, dyn Write + '_>) -> Result<u64> {
         let lease = self.lock_existing(name)?;
-        let image =
-            File::open(&lease.path).with_context(|| format!("opening {}", lease.path.display()))?;
-        match to {
-            Endpoint::Path(path) => export_to_path(&image, path),
-            Endpoint::Stream(out) => copy_every_byte(&image, out),
-        }
+        let mut zfs = crate::proxmox::HostZfsCli;
+        crate::proxmox::with_volume_snapshot(&lease.path, &mut zfs, |src_path, _| {
+            let image =
+                File::open(src_path).with_context(|| format!("opening {}", src_path.display()))?;
+            match to {
+                Endpoint::Path(path) => export_to_path(&image, path),
+                Endpoint::Stream(out) => copy_every_byte(&image, out),
+            }
+        })
     }
 
     /// Makes or replaces a volume from a raw image read from `from`, which

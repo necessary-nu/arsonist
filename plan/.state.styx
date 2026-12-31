@@ -1781,6 +1781,13 @@ impl_evidence (
     ), rule_versions_seen (
         {id ars:req:proxmox.kvm.coexistence, version 0}
     )}
+    {id proxmox.zfs, covered_rules (
+        ars:req:proxmox.zfs.snapshots
+    ), covered_claims (
+        {impl_name main, rule ars:req:proxmox.zfs.snapshots}
+    ), rule_versions_seen (
+        {id ars:req:proxmox.zfs.snapshots, version 0}
+    )}
     {id remote.api, covered_rules (
         ars:def:remote.api
     ), covered_claims (
