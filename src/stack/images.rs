@@ -329,9 +329,11 @@ pub fn prune_store(config: &Config) -> Result<()> {
     let _store = StoreLock::acquire(&config.state_dir)?;
     let lock = StacksLock::acquire(&config.state_dir)?;
     let registered = registration::load_all(&lock)?;
+    let retained = super::releases::retained_release_images(&lock)?;
     let pinned = registered
         .iter()
-        .flat_map(|stack| stack.units().map(|(_, _, unit)| unit.image.as_str()));
+        .flat_map(|stack| stack.units().map(|(_, _, unit)| unit.image.as_str()))
+        .chain(retained.iter().map(String::as_str));
     keep_only(config, pinned)
 }
 

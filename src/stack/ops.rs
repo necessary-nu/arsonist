@@ -525,21 +525,35 @@ pub fn up(config_path: &Path, file: &Path, wait: bool, units: &[String]) -> Resu
     Backend::Firecracker.check_host()?;
     let config = Config::load(config_path)?;
     let stack = Stack::load(file)?;
-    let selected = plan::select(&stack, units)?;
-    let previous = register(&config, &stack)?;
+    up_stack(&config, &stack, wait, units)?;
+    Ok(())
+}
+
+/// Applies a resolved [`Stack`] through the normal deploy path and records an
+/// immutable numbered release on success.
+// [spec:ars:req:stack.cli.up]
+// [spec:ars:req:stack.release.history]
+pub fn up_stack(
+    config: &Config,
+    stack: &Stack,
+    wait: bool,
+    units: &[String],
+) -> Result<super::releases::StackRelease> {
+    let selected = plan::select(stack, units)?;
+    let previous = register(config, stack)?;
     let (sd, files) = (&mut HostSystemctl, UnitFiles::host());
     let installed = files.installed(&stack.name)?;
-    let removed = plan::removed_units(&stack, &installed, previous.as_ref());
+    let removed = plan::removed_units(stack, &installed, previous.as_ref());
     if !removed.is_empty() {
-        stop_present(sd, &files, previous.as_ref().unwrap_or(&stack), &removed)?;
+        stop_present(sd, &files, previous.as_ref().unwrap_or(stack), &removed)?;
         uninstall_units(sd, &files, &stack.name, &removed)?;
     }
     let mut active_slots = {
         let lock = StacksLock::acquire(&config.state_dir)?;
         let assignments = Assignments::load(&lock)?;
-        stack_active_slots(&stack, &assignments)
+        stack_active_slots(stack, &assignments)
     };
-    cleanup_inactive_slots(sd, &config, &stack, &active_slots)?;
+    cleanup_inactive_slots(sd, config, stack, &active_slots)?;
     let exe = std::env::current_exe()?;
     let config_file = fs::canonicalize(&config.path)?;
     install_units_for(
@@ -547,35 +561,35 @@ pub fn up(config_path: &Path, file: &Path, wait: bool, units: &[String]) -> Resu
         &files,
         &exe,
         &config_file,
-        &stack,
+        stack,
         &active_slots,
         &mut || {
-            pull_stack(&config, &stack)?;
-            prune_store(&config)
+            pull_stack(config, stack)?;
+            prune_store(config)
         },
     )?;
     reconcile_publish(sd, &files.dir, &exe, &config_file, &config.state_dir)?;
-    let states = stack_unit_states(sd, &stack, &unit_names(&stack))?;
+    let states = stack_unit_states(sd, stack, &unit_names(stack))?;
     let plan = {
         let live: BTreeMap<String, String> = {
             let lock = StacksLock::acquire(&config.state_dir)?;
             let assignments = Assignments::load(&lock)?;
-            live_records(&lock, &stack, &assignments)?
+            live_records(&lock, stack, &assignments)?
                 .into_iter()
                 .map(|(unit, record)| (unit, record.definition))
                 .collect()
         };
-        plan::plan_up_slots(&stack, units, &active_slots, &states, &live)?
+        plan::plan_up_slots(stack, units, &active_slots, &states, &live)?
     };
     let (replace_restart, overlap_restart) =
-        partition_overlap_restarts(&stack, &plan, &states, &active_slots);
+        partition_overlap_restarts(stack, &plan, &states, &active_slots);
     let in_place_plan = UpPlan {
         start: plan.start.clone(),
         restart: replace_restart,
         leave: plan.leave.clone(),
     };
     report(&stack.name, &plan);
-    execute_up_slots(sd, &stack, &in_place_plan, &active_slots)?;
+    execute_up_slots(sd, stack, &in_place_plan, &active_slots)?;
     if !overlap_restart.is_empty() {
         let mut apply_fw = |lock: &StacksLock, cfg: &Config| network::apply(lock, cfg);
         let mut reconcile = |sd: &mut dyn Systemctl| {
@@ -586,8 +600,8 @@ pub fn up(config_path: &Path, file: &Path, wait: bool, units: &[String]) -> Resu
             &files,
             &exe,
             &config_file,
-            &config,
-            &stack,
+            config,
+            stack,
             previous.as_ref(),
             &overlap_restart,
             &mut active_slots,
@@ -597,10 +611,62 @@ pub fn up(config_path: &Path, file: &Path, wait: bool, units: &[String]) -> Resu
         )?;
     }
     if wait {
-        wait_until_up_slots(sd, &stack, &selected, &active_slots, WAIT_POLL)?;
+        wait_until_up_slots(sd, stack, &selected, &active_slots, WAIT_POLL)?;
         info!("stack {}: every unit is ready or done", stack.name);
     }
-    Ok(())
+    let lock = StacksLock::acquire(&config.state_dir)?;
+    super::releases::record_release(&lock, stack, config.stacks()?.release_history)
+}
+
+/// Rolls `name` back to `target` (or the previous retained release when `None`),
+/// re-checking current host grants and image digest availability first.
+// [spec:ars:req:stack.release.rollback]
+pub fn rollback(
+    config_path: &Path,
+    name: &str,
+    target: Option<u64>,
+    wait: bool,
+) -> Result<super::releases::StackRelease> {
+    Backend::Firecracker.check_host()?;
+    check_stack_name(name)?;
+    let config = Config::load(config_path)?;
+    let target_release = {
+        let lock = StacksLock::acquire(&config.state_dir)?;
+        super::releases::prepare_rollback(&config, &lock, name, target, |image| {
+            let probe = super::file::Unit {
+                image: image.to_owned(),
+                address: None,
+                command: None,
+                args: None,
+                env: Default::default(),
+                env_files: Default::default(),
+                files: Vec::new(),
+                volumes: Vec::new(),
+                network: Default::default(),
+                links: Default::default(),
+                networks: Default::default(),
+                after: Vec::new(),
+                vcpus: 1,
+                memory: crate::config::Size(1 << 28),
+                scratch: crate::config::Size(1 << 28),
+                publish: None,
+                ready: None,
+                stop_timeout_secs: None,
+                deploy: None,
+            };
+            ensure!(
+                super::unit_image(&config, &probe)?.is_some(),
+                "image digest {image} is not present in the local stack store"
+            );
+            Ok(())
+        })?
+    };
+    let applied = up_stack(&config, &target_release.stack, wait, &[])?;
+    info!(
+        "stack {name}: rolled back to release {} (recorded as release {})",
+        target_release.release, applied.release
+    );
+    Ok(applied)
 }
 
 /// Forgets the stack's addresses, registration, running records and

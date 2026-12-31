@@ -31,8 +31,16 @@ pub struct Stacks {
     /// The unit in block n runs as uid and gid `uid_base + n`.
     #[serde(default = "default_stacks_uid_base")]
     pub uid_base: u32,
+    /// Number of immutable releases retained per stack (default 10).
+    // [spec:ars:req:stack.release.history]
+    #[serde(default = "default_release_history")]
+    pub release_history: usize,
     #[serde(default)]
     pub grants: IndexMap<String, StackGrant>,
+}
+
+fn default_release_history() -> usize {
+    super::releases::DEFAULT_RELEASE_HISTORY
 }
 
 fn default_stacks_subnet() -> Subnet {
@@ -200,6 +208,9 @@ impl Stacks {
                 bail!("stacks.grants.{name}.networks: the host has no [networks.{net}]");
             }
             grant.check_reach(name, &self.given_out(network, networks))?;
+        }
+        if self.release_history == 0 {
+            bail!("stacks.release_history: must retain at least 1 release");
         }
         self.validate_server_names()
     }

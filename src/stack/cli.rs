@@ -77,6 +77,21 @@ pub enum StackCommand {
         #[arg(short, long, default_value = DEFAULT_STACK_FILE)]
         file: PathBuf,
     },
+    /// List retained immutable releases of a stack.
+    // [spec:ars:req:stack.release.history]
+    Releases { stack: String },
+    /// Show the unified diff between two retained releases of a stack.
+    // [spec:ars:req:stack.release.history]
+    Diff { stack: String, from: u64, to: u64 },
+    /// Roll a stack back to a retained release (defaults to the previous one).
+    // [spec:ars:req:stack.release.rollback]
+    #[cfg(target_os = "linux")]
+    Rollback {
+        stack: String,
+        release: Option<u64>,
+        #[arg(long)]
+        wait: bool,
+    },
     /// The stack firewall, which every unit needs before it boots.
     #[command(subcommand)]
     Network(StackNetworkCommand),
@@ -175,7 +190,10 @@ impl StackCommand {
         }
         matches!(
             self,
-            StackCommand::Config { .. } | StackCommand::Volume(StackVolumeCommand::Ls { .. })
+            StackCommand::Config { .. }
+                | StackCommand::Releases { .. }
+                | StackCommand::Diff { .. }
+                | StackCommand::Volume(StackVolumeCommand::Ls { .. })
         )
     }
 }
@@ -264,6 +282,51 @@ pub fn run(config_path: &Path, command: StackCommand) -> Result<ExitCode> {
         StackCommand::Pull { file } => crate::apple::stacks::pull(config_path, &file),
         StackCommand::Config { file } => {
             print!("{}", toml::to_string(&Stack::load(&file)?)?);
+            Ok(())
+        }
+        // [spec:ars:req:stack.release.history]
+        StackCommand::Releases { stack } => {
+            let cfg = Config::load(config_path)?;
+            let lock = super::StacksLock::acquire(&cfg.state_dir)?;
+            let active = super::releases::active_release(&lock, &stack)?;
+            let releases = super::releases::list_releases(&lock, &stack)?;
+            println!("{:<8} {:<22} {:<8} DIGEST", "RELEASE", "CREATED", "DEPLOY");
+            for rel in releases {
+                let mark = if Some(rel.release) == active {
+                    "*"
+                } else {
+                    " "
+                };
+                let deploy = match rel.deploy {
+                    super::DeployMode::Replace => "replace",
+                    super::DeployMode::Overlap => "overlap",
+                };
+                println!(
+                    "{mark}{:<7} {:<22} {:<8} {}",
+                    rel.release,
+                    rel.created_at,
+                    deploy,
+                    &rel.definition_sha256[..12.min(rel.definition_sha256.len())]
+                );
+            }
+            Ok(())
+        }
+        // [spec:ars:req:stack.release.history]
+        StackCommand::Diff { stack, from, to } => {
+            let cfg = Config::load(config_path)?;
+            let lock = super::StacksLock::acquire(&cfg.state_dir)?;
+            let diff = super::releases::diff_releases(&lock, &stack, from, to)?;
+            print!("{diff}");
+            Ok(())
+        }
+        // [spec:ars:req:stack.release.rollback]
+        #[cfg(target_os = "linux")]
+        StackCommand::Rollback {
+            stack,
+            release,
+            wait,
+        } => {
+            ops::rollback(config_path, &stack, release, wait)?;
             Ok(())
         }
         StackCommand::Network(StackNetworkCommand::Up) => network::up(&Config::load(config_path)?),

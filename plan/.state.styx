@@ -2207,6 +2207,19 @@ impl_evidence (
     ), rule_versions_seen (
         {id ars:req:stack.ready.attempt, version 0}
     )}
+    {id stacks.releases, covered_rules (
+        ars:def:stack.release
+        ars:req:stack.release.history
+        ars:req:stack.release.rollback
+    ), covered_claims (
+        {impl_name main, rule ars:def:stack.release}
+        {impl_name main, rule ars:req:stack.release.history}
+        {impl_name main, rule ars:req:stack.release.rollback}
+    ), rule_versions_seen (
+        {id ars:def:stack.release, version 0}
+        {id ars:req:stack.release.history, version 0}
+        {id ars:req:stack.release.rollback, version 0}
+    )}
     {id stacks.supervisor, covered_rules (
         ars:req:stack.file.command
         ars:req:stack.files.at-rest

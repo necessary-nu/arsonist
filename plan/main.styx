@@ -4266,6 +4266,14 @@ children (
                 implements {
                     main ([spec:ars:def:stack.release] [spec:ars:req:stack.release.history] [spec:ars:req:stack.release.rollback])
                 }
+                log (
+                    {
+                        at 2026-12-30T23:55:08.789207932Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {
