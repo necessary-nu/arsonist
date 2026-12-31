@@ -13,57 +13,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use super::file::{Stack, UnitKind};
 use super::port::{PortProto, Protocol};
 use crate::config::{Config, MAX_POOL_NAME, Named, NetworkDefinition, valid_pool_name};
+pub use crate::mesh::member::MemberName;
 use crate::net::Subnet;
-
-/// A member's name on a network, `<member>.<host>`: the member part is
-/// unique on its host for that network, and the host part is the host's
-/// mesh name, so no host can name another's members.
-// [spec:ars:def:network.names]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct MemberName {
-    pub member: String,
-    pub host: String,
-}
-
-// [spec:ars:def:network.names]
-impl FromStr for MemberName {
-    type Err = anyhow::Error;
-
-    fn from_str(text: &str) -> Result<MemberName> {
-        let parts = text.split_once('.');
-        match parts {
-            Some((member, host)) if valid_pool_name(member) && valid_pool_name(host) => {
-                Ok(MemberName {
-                    member: member.to_string(),
-                    host: host.to_string(),
-                })
-            }
-            _ => bail!(
-                "{text:?} is not a member name like fdb.arson-1: a member and a host, each up to {MAX_POOL_NAME} lowercase letters, digits and single hyphens"
-            ),
-        }
-    }
-}
-
-impl fmt::Display for MemberName {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}.{}", self.member, self.host)
-    }
-}
-
-impl Serialize for MemberName {
-    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        s.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for MemberName {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        let text = String::deserialize(d)?;
-        text.parse()
-            .map_err(|e: anyhow::Error| de::Error::custom(format!("{e:#}")))
-    }
-}
 
 /// A link's target as a stack file writes it: a member name, or a name
 /// from the network's `names` table, which has no dot and stands for the

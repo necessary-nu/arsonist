@@ -1,8 +1,6 @@
-use std::path::Path;
-
 use super::*;
+use crate::mesh::config::testing::parse;
 use crate::mesh::packet::testing::{tcp_between, udp_between};
-use crate::stack::testing::DIGEST;
 
 pub(crate) const ARSON_2: &str = "b21a4c9e0f6d3a7b8c1e2d4f5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d69d";
 pub(crate) const ARSON_3: &str = "c4e1d2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f90a1b202";
@@ -11,9 +9,7 @@ pub(crate) const ARSON_3: &str = "c4e1d2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0d1e2f3a
 /// arson-3 only, and a network "other" that does not list it.
 pub(crate) fn design() -> Table {
     let text = format!(
-        r#"[stacks]
-kernel = "k@{DIGEST}"
-[mesh]
+        r#"[mesh]
 name = "arson-1"
 [mesh.hosts]
 arson-2 = "{ARSON_2}"
@@ -34,7 +30,8 @@ transport = "any"
 hosts = {{ arson-2 = "10.80.0.0/29" }}
 "#
     );
-    Table::new(&Config::parse(&text, Path::new("c.toml"), 16).unwrap()).unwrap()
+    let tables = parse(&text).unwrap();
+    Table::new(&tables.mesh, &tables.networks)
 }
 
 fn ip(text: &str) -> Ipv4Addr {

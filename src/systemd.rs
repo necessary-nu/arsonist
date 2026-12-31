@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use crate::cmd::Cmd;
 use crate::config::{Config, Mesh};
 use crate::info;
-use crate::stack::host::{MESH_DEVICES, WIREGUARD_DEVICE};
+use crate::mesh::device::{MESH_DEVICES, MESH_SYSCTL, SYSCTL_DIR, WIREGUARD_DEVICE};
 
 pub const UNIT_DIR: &str = "/etc/systemd/system";
 pub const WANTS_DIR: &str = "/etc/systemd/system/multi-user.target.wants";
@@ -25,12 +25,6 @@ pub const PUBLISH_UNIT: &str = "arsonist-publish.service";
 /// stacks' state directory, which it may not enter.
 pub const PUBLISH_ROUTES: &str = "/run/arsonist-publish";
 const MESH_UNIT: &str = "arsonist-mesh.service";
-/// Where `arsonist install` keeps the mesh devices' kernel settings. A
-/// file in /etc replaces one of the same name under /run or /usr/lib, and
-/// among files that set the same key the one whose name sorts last wins:
-/// 90 sorts after the vendors' files, 50-default.conf among them.
-pub const SYSCTL_DIR: &str = "/etc/sysctl.d";
-pub const MESH_SYSCTL: &str = "90-arsonist-mesh.conf";
 /// What systemd's ProtectHome= and PrivateTmp= hide.
 const HOMES: [&str; 3] = ["/home", "/root", "/run/user"];
 const TMPS: [&str; 2] = ["/tmp", "/var/tmp"];

@@ -35,7 +35,7 @@ mod rogue {
     use arsonist::mesh::endpoint::{self, ALPN, Membership, Options};
     use arsonist::mesh::hello::{Hello, MAX_HELLO};
     use arsonist::mesh::offload::{fold, sum};
-    use arsonist::mesh::{key, table::Table, transport};
+    use arsonist::mesh::{key, run::table_of, transport};
     use bytes::Bytes;
     use iroh::endpoint::Connection;
     use iroh::{EndpointAddr, EndpointId, RelayMode, SecretKey};
@@ -146,7 +146,7 @@ mod rogue {
             bail!("usage: mesh_rogue CONFIG PEER ADDRESS (stranger | send ...)");
         };
         let config = Config::load(Path::new(config))?;
-        let table = Table::new(&config)?;
+        let table = table_of(&config)?;
         let index = table
             .peers
             .iter()

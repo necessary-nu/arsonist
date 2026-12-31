@@ -5,11 +5,11 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 
-use anyhow::{Context, Result};
+use indexmap::IndexMap;
 
 use super::packet;
-use crate::config::{Config, EndpointId, Transport};
-use crate::net::Subnet;
+use crate::mesh::config::{EndpointId, Mesh, NetworkDefinition, Transport};
+use arsonist_base::net::Subnet;
 
 /// Another host of `[mesh.hosts]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,13 +75,8 @@ impl Refused {
 }
 
 impl Table {
-    /// The mesh of `config`, which must have `[mesh]`.
     // [spec:ars:def:mesh.addresses]
-    pub fn new(config: &Config) -> Result<Table> {
-        let mesh = config
-            .mesh
-            .as_ref()
-            .context("the host has no [mesh] to name it")?;
+    pub fn new(mesh: &Mesh, networks: &IndexMap<String, NetworkDefinition>) -> Table {
         let peers: Vec<Peer> = mesh
             .hosts
             .iter()
@@ -92,8 +87,7 @@ impl Table {
             })
             .collect();
         let index = |host: &str| peers.iter().position(|p| p.name == host);
-        let networks = config
-            .networks
+        let networks = networks
             .iter()
             .filter_map(|(name, definition)| {
                 let own = definition.block(&mesh.name)?;
@@ -112,11 +106,11 @@ impl Table {
                 })
             })
             .collect();
-        Ok(Table {
+        Table {
             host: mesh.name.clone(),
             peers,
             networks,
-        })
+        }
     }
 
     /// The other hosts this one shares a network with: the only ones it

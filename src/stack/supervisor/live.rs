@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
-use crate::stack::live::{MemberState, clear};
+use crate::stack::live::{MemberState, clear, write};
 use crate::stack::members::MemberName;
 use crate::stack::{Ready, ReadyCheck, Stack, UnitKind};
 use crate::{info, warn};
@@ -100,7 +100,7 @@ impl Following {
         if self.written == Some(state) {
             return;
         }
-        match state.write(&self.path) {
+        match write(state, &self.path) {
             Ok(()) => {
                 self.written = Some(state);
                 self.failed = false;

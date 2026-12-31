@@ -27,13 +27,12 @@ use tokio::sync::watch;
 
 use self::files::{Files, Follow};
 use self::keeper::{Held, Keeper};
-pub use self::report::{MemberReport, NameReport, Reports};
 use self::rules::NameRules;
 use self::sight::{Sight, reach};
 use super::announce::States;
 use super::directory::Directory;
 use super::link::Links;
-use super::status::Reason;
+use super::status::{Reason, Reports};
 use super::table::Table;
 use crate::config::Config;
 use crate::stack::members::MemberName;

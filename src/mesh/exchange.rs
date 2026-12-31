@@ -8,14 +8,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Result;
+use arsonist_base::net::Subnet;
+use arsonist_base::{info, warn};
 use iroh::endpoint::{Connection, VarInt};
 use tokio::sync::watch;
 
 use super::announce::{self, Accepted, Announcement, Announcer, States};
 use super::directory::{Directory, blocks};
 use super::table::Table;
-use crate::net::Subnet;
-use crate::{info, warn};
 
 /// What a stream is stopped with when what arrives on it is not a
 /// directory this host reads.

@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 use super::*;
-use crate::stack::testing::temp_dir;
+use arsonist_base::testing::temp_dir;
 
 fn uid() -> u32 {
     // SAFETY: geteuid cannot fail.

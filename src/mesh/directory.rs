@@ -1,9 +1,7 @@
 //! The directory: what each peer host last announced of its members, as
 //! this host accepted it. The mesh keeps it in
 //! `state_dir/mesh/directory.json` across restarts, so that a unit can
-//! boot while a peer is unreachable, and hands it to the stack firewall
-//! and the links gate as [`RemoteMembers`] in the stacks' own
-//! `directory.json`, reloading the firewall whenever that changes.
+//! boot while a peer is unreachable.
 
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder};
@@ -14,22 +12,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use arsonist_base::files::write_private_file;
+use arsonist_base::net::Subnet;
 use serde::{Deserialize, Serialize};
 
 use super::announce::{Announcement, Announcer, Members, States};
 use super::table::Table;
-use crate::config::Config;
-use crate::net::Subnet;
-use crate::stack::networks::{self, RemoteMembers};
-use crate::stack::{StacksLock, network, write_private_file};
-use crate::{info, warn};
-
-/// How long a failed write or firewall reload waits to be tried again.
-const RETRY: Duration = Duration::from_secs(10);
-
-/// The least time between two reloads of the firewall, however often
-/// peers announce.
-const SETTLE: Duration = Duration::from_millis(500);
+use crate::mesh::member::RemoteMembers;
 
 pub fn directory_file(state_dir: &Path) -> PathBuf {
     state_dir.join("mesh").join("directory.json")
@@ -182,13 +171,13 @@ struct State {
     /// table's peers; nothing once its connection is lost.
     // [spec:ars:req:network.balanced.live]
     states: Vec<States>,
-    /// Changed since [`publish`] last looked.
+    /// Changed since [`Directory::next`] last returned it.
     dirty: bool,
     stopping: bool,
 }
 
 /// The directory as the mesh runs: what peers announce replaces what they
-/// announced before, and [`publish`] writes it out.
+/// announced before.
 pub struct Directory {
     table: Arc<Table>,
     state: Mutex<State>,
@@ -310,8 +299,8 @@ impl Directory {
         self.lock().saved.clone()
     }
 
-    /// Ends [`publish`], once it has written out what changed,
-    /// [`super::registered::follow`] and [`super::balance::Balance::follow`].
+    /// Ends what follows the directory: [`Self::next`] has nothing more to
+    /// return once what changed has been taken.
     pub fn stop(&self) {
         self.lock().stopping = true;
         self.changed.notify_all();
@@ -329,7 +318,7 @@ impl Directory {
 
     /// The directory once it changes, or after `wait` in any case; none
     /// once stopping with nothing left to write out.
-    fn next(&self, wait: Duration) -> Option<Saved> {
+    pub fn next(&self, wait: Duration) -> Option<Saved> {
         let state = self.lock();
         let (mut state, _) = self
             .changed
@@ -340,49 +329,6 @@ impl Directory {
         }
         state.dirty = false;
         Some(state.saved.clone())
-    }
-}
-
-/// Writes `remote` where the firewall and the links gate read it, and
-/// reloads the firewall, which makes its rules from it.
-fn hand_over(config: &Config, remote: &RemoteMembers) -> Result<()> {
-    let lock = StacksLock::acquire(&config.state_dir)?;
-    networks::save_remote_members(&lock, remote)?;
-    let count: usize = remote.values().map(|m| m.len()).sum();
-    info!("mesh: the directory resolves {count} member(s) of other hosts");
-    network::apply(&lock, config)
-}
-
-/// Keeps the directory's file, and what the stack firewall and the links
-/// gate read, up to date with `directory` until it is stopped.
-// [spec:ars:req:network.directory]
-pub fn publish(config: &Config, directory: &Directory) {
-    let path = directory_file(&config.state_dir);
-    let mut written: Option<Saved> = None;
-    let mut handed: Option<RemoteMembers> = None;
-    let mut failed = String::new();
-    while let Some(saved) = directory.next(RETRY) {
-        let mut errors = vec![];
-        if written.as_ref() != Some(&saved) {
-            match save(&path, &saved) {
-                Ok(()) => written = Some(saved.clone()),
-                Err(e) => errors.push(format!("{e:#}")),
-            }
-        }
-        let remote = remote_members(&saved);
-        if handed.as_ref() != Some(&remote) {
-            match hand_over(config, &remote) {
-                Ok(()) => handed = Some(remote),
-                Err(e) => errors.push(format!("handing it to the stack firewall: {e:#}")),
-            }
-        }
-        // A retry that fails the same way is not logged again.
-        let error = errors.join("; ");
-        if !error.is_empty() && error != failed {
-            warn!("mesh: the directory: {error}");
-        }
-        failed = error;
-        directory.stopped_within(SETTLE);
     }
 }
 

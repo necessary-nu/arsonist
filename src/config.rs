@@ -15,8 +15,10 @@ pub mod mesh;
 mod socket_group;
 mod uids;
 
-pub use mesh::{EndpointId, Mesh, Named, NetworkDefinition, RelayUrl, Transport};
+pub use crate::mesh::config::{EndpointId, Mesh, Named, NetworkDefinition, RelayUrl, Transport};
 pub use socket_group::SocketGroup;
+
+pub(crate) use arsonist_base::names::{MAX_POOL_NAME, valid_pool_name};
 
 #[cfg(unix)]
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/arsonist/config.toml";
@@ -24,7 +26,6 @@ pub const DEFAULT_CONFIG_PATH: &str = "/etc/arsonist/config.toml";
 pub const DEFAULT_CONFIG_PATH: &str = r"C:\ProgramData\arsonist\config.toml";
 pub const KERNEL_IMAGE: &str = "ghcr.io/necessary-nu/arsonist-kernel:latest";
 
-pub(crate) const MAX_POOL_NAME: usize = 32;
 const MAX_VCPUS: u32 = 32;
 
 // [spec:ars:req:host.config+1]
@@ -566,18 +567,6 @@ pub fn default_vcpus(host_cpus: u32) -> u32 {
     if n <= 1 { 1 } else { n - n % 2 }
 }
 
-// [spec:ars:syn:host.config.pool-table+3]
-pub(crate) fn valid_pool_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_POOL_NAME
-        && name.split('-').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        })
-}
-
 // [spec:ars:syn:host.config.guest-path]
 // [spec:ars:req:windows-kvm.host.platform]
 // [spec:ars:req:macos-linux.platform.validation]
@@ -914,7 +903,7 @@ impl Config {
             )?;
             taken.push(("stacks.subnet", stacks.subnet));
         }
-        mesh::validate(self.mesh.as_ref(), &self.networks, &taken)?;
+        crate::mesh::config::validate(self.mesh.as_ref(), &self.networks, &taken)?;
         self.refuse_root_uid()
     }
 

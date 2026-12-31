@@ -1,16 +1,36 @@
 use std::os::unix::fs::PermissionsExt;
 
 use anyhow::ensure;
+use arsonist_base::testing::temp_dir;
 
 use super::*;
 use crate::mesh::announce::Entry;
-use crate::stack::live::MemberState;
-use crate::stack::testing::{network_host, temp_dir};
+use crate::mesh::config::testing::parse;
+use crate::mesh::member::MemberState;
 
 /// arson-1, whose peers are arson-2 (0) and arson-3 (1), carrying fdb (0)
 /// with both and spare (1) with arson-3.
 fn table() -> Arc<Table> {
-    Arc::new(Table::new(&network_host("")).unwrap())
+    let tables = parse(&format!(
+        r#"[mesh]
+name = "arson-1"
+[mesh.hosts]
+arson-2 = "{}"
+arson-3 = "{}"
+[networks.fdb]
+subnet = "10.77.0.0/24"
+transport = "direct"
+hosts = {{ arson-1 = "10.77.0.0/28", arson-2 = "10.77.0.16/28", arson-3 = "10.77.0.32/28" }}
+[networks.spare]
+subnet = "10.79.0.0/24"
+transport = "any"
+hosts = {{ arson-1 = "10.79.0.0/29", arson-3 = "10.79.0.8/29" }}
+"#,
+        "b2".repeat(32),
+        "c4".repeat(32)
+    ))
+    .unwrap();
+    Arc::new(Table::new(&tables.mesh, &tables.networks))
 }
 
 fn members(entries: &[(&str, &str)]) -> Members {

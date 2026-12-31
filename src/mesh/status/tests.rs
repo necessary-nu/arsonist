@@ -1,6 +1,6 @@
 use super::*;
 use crate::mesh::hello::Disagreement;
-use crate::stack::testing::temp_dir;
+use arsonist_base::testing::temp_dir;
 
 fn status() -> Status {
     Status {

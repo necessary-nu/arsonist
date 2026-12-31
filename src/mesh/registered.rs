@@ -156,7 +156,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::mesh::directory::Saved;
-    use crate::mesh::table::Table;
+    use crate::mesh::run::table_of;
     use crate::stack::Stack;
     use crate::stack::testing::{DIGEST, network_host, temp_dir};
 
@@ -287,7 +287,7 @@ mod tests {
         let state = temp_dir("mesh-follow");
         let config = network_host("");
         let blocks = config.network_blocks();
-        let table = Arc::new(Table::new(&config).unwrap());
+        let table = Arc::new(table_of(&config).unwrap());
         let directory = Directory::new(table, Saved::new());
         let (local, mut rx) = watch::channel(None);
         std::thread::scope(|s| {

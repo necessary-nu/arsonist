@@ -10,6 +10,7 @@ use bytes::Bytes;
 use super::keeper::loses;
 use super::*;
 use crate::mesh::link::{PathKind, PeerLink};
+use crate::mesh::run::table_of;
 use crate::stack::Stack;
 use crate::stack::address::{ADDRESSES_FILE, Assignments};
 use crate::stack::boots::{RUN_LOCK, unit_dir};
@@ -39,7 +40,7 @@ fn stack() -> Result<Stack> {
 /// are at [`TWO`] and [`THREE`]; nothing runs anywhere.
 fn host() -> Result<(Balance, Files)> {
     let config = network_host(LISTS);
-    let table = Arc::new(Table::new(&config)?);
+    let table = Arc::new(table_of(&config)?);
     let stack = stack()?;
     let mut assignments = Assignments::default();
     assignments.register(&stack, config.stacks()?.subnet)?;
@@ -487,7 +488,7 @@ fn only_lists_on_this_hosts_networks_balance() -> Result<()> {
         // network_host's far lists arson-2 alone.
         let far = "[networks.far.names]\ngone = [\"x.arson-2\"]\n";
         let config = network_host(&format!("{LISTS}{far}"));
-        let table = Arc::new(Table::new(&config).expect("a table"));
+        let table = Arc::new(table_of(&config).expect("a table"));
         let names = Balance::new(&config, table).names.into_iter();
         Names {
             found: names

@@ -13,8 +13,8 @@ use crate::mesh::link::IrohLink;
 use crate::mesh::liveness::{Owed, Retell};
 use crate::mesh::wireguard::netlink;
 use crate::mesh::wireguard::{DEVICE, route_mtu};
-use crate::net::Subnet;
-use crate::{info, warn};
+use arsonist_base::net::Subnet;
+use arsonist_base::{info, warn};
 
 /// What the device holds for a pair.
 pub(super) struct Setup {

@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
+use arsonist_base::{info, warn};
 use iroh::endpoint::{
     ConnectError, ConnectWithOptsError, ConnectingError, Connection, ConnectionError,
     TransportErrorCode, VarInt,
@@ -32,8 +33,7 @@ use super::endpoint::{CHECK_ALPN, CLOSE_CHECKED, CLOSE_NOT_A_MEMBER};
 use super::hello::{Hello, agree};
 use super::link::PathKind;
 use super::peers::{Peers, exchange, selected};
-use crate::config::Transport;
-use crate::{info, warn};
+use crate::mesh::config::Transport;
 
 /// How long a probe waits to connect, for the peer's hello and for the
 /// peer to acknowledge this host's, and for a direct path once connected

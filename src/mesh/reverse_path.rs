@@ -23,10 +23,10 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use arsonist_base::{info, warn};
 
-use crate::stack::host::{MESH_DEVICE, WIREGUARD_DEVICE};
-use crate::systemd::{MESH_SYSCTL, SYSCTL_DIR};
-use crate::{info, warn};
+use crate::mesh::device::{MESH_DEVICE, WIREGUARD_DEVICE};
+use crate::mesh::device::{MESH_SYSCTL, SYSCTL_DIR};
 
 /// Where the kernel keeps each device's IPv4 settings, and `all`'s.
 const CONF: &str = "/proc/sys/net/ipv4/conf";
@@ -149,10 +149,10 @@ fn put_back(path: &Path) -> io::Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stack::testing::temp_dir;
+    use arsonist_base::testing::temp_dir;
 
     /// A stand-in for /proc/sys/net/ipv4/conf with `all` and `devices`.
-    fn conf(name: &str, all: &str, devices: &[(&str, &str)]) -> crate::stack::testing::TempDir {
+    fn conf(name: &str, all: &str, devices: &[(&str, &str)]) -> arsonist_base::testing::TempDir {
         let dir = temp_dir(name);
         for (device, value) in [("all", all)].iter().chain(devices) {
             fs::create_dir_all(dir.join(device)).unwrap();

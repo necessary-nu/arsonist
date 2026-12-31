@@ -1,7 +1,7 @@
 use std::os::unix::fs::MetadataExt;
 
 use super::*;
-use crate::stack::testing::temp_dir;
+use arsonist_base::testing::temp_dir;
 
 fn report() -> Report {
     Report {

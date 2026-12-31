@@ -903,8 +903,8 @@ mod tests {
         let mut rng = Rng::new(5);
         for _ in 0..500 {
             let owner = FileOwner {
-                uid: (rng.next() as u32).min(u32::MAX - 1),
-                gid: (rng.next() as u32).min(u32::MAX - 1),
+                uid: (rng.draw() as u32).min(u32::MAX - 1),
+                gid: (rng.draw() as u32).min(u32::MAX - 1),
             };
             let s = parse(&file(&owner.to_string())).unwrap();
             assert_eq!(s.services["a"].files[0].owner, owner);

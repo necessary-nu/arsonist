@@ -4,24 +4,9 @@ use std::fmt;
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
+use arsonist_base::port::parse_port;
+pub use arsonist_base::port::{PortProto, Protocol};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-
-/// A transport protocol, as links, networks and the firewall name it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Protocol {
-    Tcp,
-    Udp,
-}
-
-impl fmt::Display for Protocol {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(match self {
-            Protocol::Tcp => "tcp",
-            Protocol::Udp => "udp",
-        })
-    }
-}
 
 /// What a host port is published as: TCP or UDP forwarded to one service,
 /// or TCP passed to the service a TLS ClientHello's server name picks.
@@ -53,56 +38,12 @@ impl fmt::Display for PublishProto {
     }
 }
 
-fn parse_port(text: &str, whole: &str) -> Result<u16> {
-    let port = if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
-        text.parse::<u16>().ok().filter(|&p| p > 0)
-    } else {
-        None
-    };
-    port.with_context(|| format!("{whole:?}: {text:?} is not a port from 1 through 65535"))
-}
-
-fn parse_proto(text: &str, whole: &str) -> Result<Protocol> {
-    match text {
-        "tcp" => Ok(Protocol::Tcp),
-        "udp" => Ok(Protocol::Udp),
-        _ => bail!("{whole:?}: the protocol must be tcp or udp"),
-    }
-}
-
 fn parse_publish_proto(text: &str, whole: &str) -> Result<PublishProto> {
     match text {
         "tcp" => Ok(PublishProto::Tcp),
         "udp" => Ok(PublishProto::Udp),
         "tls" => Ok(PublishProto::Tls),
         _ => bail!("{whole:?}: the protocol must be tcp, udp or tls"),
-    }
-}
-
-/// `PORT/PROTO`, such as `4500/tcp`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PortProto {
-    pub port: u16,
-    pub proto: Protocol,
-}
-
-impl FromStr for PortProto {
-    type Err = anyhow::Error;
-
-    fn from_str(text: &str) -> Result<PortProto> {
-        let (port, proto) = text
-            .split_once('/')
-            .with_context(|| format!("{text:?} is not a port like 4500/tcp"))?;
-        Ok(PortProto {
-            port: parse_port(port, text)?,
-            proto: parse_proto(proto, text)?,
-        })
-    }
-}
-
-impl fmt::Display for PortProto {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}/{}", self.port, self.proto)
     }
 }
 
@@ -227,7 +168,7 @@ macro_rules! serde_via_str {
     )*};
 }
 
-serde_via_str!(PortProto, HostPort, Publish);
+serde_via_str!(HostPort, Publish);
 
 #[cfg(test)]
 mod tests {

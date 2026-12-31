@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use arsonist_base::{info, warn};
 use iroh::endpoint::{Connection, SendStream, VarInt};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl};
 use n0_future::StreamExt;
@@ -22,7 +23,6 @@ use super::offload::Coalescer;
 use super::status::{Status, describe};
 use super::table::Table;
 use super::tun::Tun;
-use crate::{info, warn};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);

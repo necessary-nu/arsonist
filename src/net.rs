@@ -1,13 +1,10 @@
 //! Host networking: a tap and a /30 per slot, NAT out of the host, and a
 //! firewall keeping guests off each other and off the host.
 
-use std::fmt;
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Deserializer};
 
 use crate::cmd::Cmd;
 use crate::info;
@@ -15,119 +12,9 @@ use crate::sandbox::network::Ipv4Cidr;
 use crate::stack::address::TAP_PREFIX as STACK_TAP_PREFIX;
 use crate::stack::host::{MESH_DEVICES, is_mesh_device};
 
-/// Every slot's tap is this plus the slot index; the firewall matches on it.
-pub const TAP_PREFIX: &str = "arsonist";
+pub use arsonist_base::net::{SlotAddress, Subnet, TAP_PREFIX};
+
 pub const NFT_TABLE: &str = "arsonist";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Subnet {
-    base: u32,
-    prefix: u8,
-}
-
-// [spec:ars:def:host.network.slot-link]
-impl FromStr for Subnet {
-    type Err = anyhow::Error;
-
-    fn from_str(cidr: &str) -> Result<Subnet> {
-        let (ip, bits) = cidr
-            .split_once('/')
-            .with_context(|| format!("{cidr:?} is not a CIDR like 172.30.0.0/16"))?;
-        let ip: Ipv4Addr = ip.parse().with_context(|| format!("{cidr:?}"))?;
-        let prefix: u8 = bits.parse().with_context(|| format!("{cidr:?}"))?;
-        if !(8..=30).contains(&prefix) {
-            bail!("{cidr}: the prefix must be /8 to /30");
-        }
-        let base = u32::from(ip);
-        if base & !(u32::MAX << (32 - prefix)) != 0 {
-            bail!("{cidr} is not aligned to its prefix");
-        }
-        Ok(Subnet { base, prefix })
-    }
-}
-
-impl fmt::Display for Subnet {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}/{}", Ipv4Addr::from(self.base), self.prefix)
-    }
-}
-
-impl<'de> Deserialize<'de> for Subnet {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(d)?;
-        text.parse()
-            .map_err(|e: anyhow::Error| serde::de::Error::custom(format!("{e:#}")))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SlotAddress {
-    pub tap: String,
-    pub host_ip: Ipv4Addr,
-    pub guest_ip: Ipv4Addr,
-    pub netmask: Ipv4Addr,
-    pub guest_mac: String,
-}
-
-impl Subnet {
-    pub fn contains(&self, address: Ipv4Addr) -> bool {
-        u32::from(address) & (u32::MAX << (32 - self.prefix)) == self.base
-    }
-
-    pub fn base(&self) -> Ipv4Addr {
-        Ipv4Addr::from(self.base)
-    }
-
-    pub fn prefix(&self) -> u8 {
-        self.prefix
-    }
-
-    pub fn blocks(&self) -> u32 {
-        1 << (30 - self.prefix)
-    }
-
-    /// Whether it shares any address with `base/prefix`, for a prefix
-    /// length from 0 through 32.
-    pub fn overlaps_prefix(&self, base: Ipv4Addr, prefix: u8) -> bool {
-        let shorter = self.prefix.min(prefix);
-        let mask = u32::MAX.checked_shl(32 - u32::from(shorter)).unwrap_or(0);
-        self.base & mask == u32::from(base) & mask
-    }
-
-    pub fn overlaps(&self, other: &Subnet) -> bool {
-        self.overlaps_prefix(other.base(), other.prefix)
-    }
-
-    /// The `index`th /30: host side .1, guest .2, and the tap `tap_prefix`
-    /// followed by the index. Point-to-point links keep the guests off each
-    /// other's segment.
-    pub fn link(&self, index: u32, tap_prefix: &str) -> Option<SlotAddress> {
-        if index >= self.blocks() {
-            return None;
-        }
-        let block = self.base + index * 4;
-        let guest = Ipv4Addr::from(block + 2);
-        let [a, b, c, d] = guest.octets();
-        Some(SlotAddress {
-            tap: format!("{tap_prefix}{index}"),
-            host_ip: Ipv4Addr::from(block + 1),
-            guest_ip: guest,
-            netmask: Ipv4Addr::new(255, 255, 255, 252),
-            guest_mac: format!("06:00:{a:02x}:{b:02x}:{c:02x}:{d:02x}"),
-        })
-    }
-
-    // [spec:ars:def:host.network.slot-link]
-    pub fn slot(&self, index: u32) -> Result<SlotAddress> {
-        self.link(index, TAP_PREFIX).with_context(|| {
-            format!(
-                "{self} has room for {} slots, not {}",
-                self.blocks(),
-                u64::from(index) + 1
-            )
-        })
-    }
-}
 
 /// Guests reach the internet through the uplink alone, masqueraded: not
 /// each other, not the host, and not other networks the host is on, such as
@@ -701,7 +588,7 @@ mod tests {
 
         for subnet in ["172.30.0.0/16", "10.0.0.0/8", "192.168.7.0/30"] {
             let subnet: Subnet = subnet.parse().unwrap();
-            let last = (1u32 << (32 - subnet.prefix)) / 4 - 1;
+            let last = (1u32 << (32 - subnet.prefix())) / 4 - 1;
             for index in [0, last / 2, last] {
                 let slot = subnet.slot(index).unwrap();
                 assert_eq!(u32::from(slot.guest_ip) & 3, 2, "{slot:?}");

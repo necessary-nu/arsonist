@@ -8,11 +8,11 @@ use std::ffi::CString;
 use std::io;
 
 use anyhow::{Context, Result};
+use arsonist_base::net::Subnet;
 
 use super::DEVICE;
 use super::netlink::{Msg, Socket};
-use crate::net::Subnet;
-use crate::stack::networks::WIREGUARD_ROUTE_METRIC;
+use crate::mesh::device::WIREGUARD_ROUTE_METRIC;
 
 const RTM_NEWROUTE: u16 = 24;
 const RTM_DELROUTE: u16 = 25;

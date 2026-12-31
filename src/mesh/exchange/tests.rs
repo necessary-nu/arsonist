@@ -1,5 +1,4 @@
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::Path;
 use std::time::Duration;
 
 use anyhow::ensure;
@@ -7,24 +6,21 @@ use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 
 use super::*;
-use crate::config::Config;
 use crate::mesh::announce::{Entry, MAX_MESSAGE};
+use crate::mesh::config::testing::{Tables, parse};
 use crate::mesh::directory::{Saved, remote_members};
 use crate::mesh::endpoint::{self, ALPN, Membership, Options};
+use crate::mesh::member::MemberState;
 use crate::mesh::transport;
-use crate::stack::live::MemberState;
-use crate::stack::testing::DIGEST;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Host `name` of a mesh with `other`: both are in fdb and spare.
-fn config(name: &str, other: &str, other_key: &SecretKey) -> Config {
+fn config(name: &str, other: &str, other_key: &SecretKey) -> Tables {
     let text = format!(
-        r#"[stacks]
-kernel = "k@{DIGEST}"
-[mesh]
+        r#"[mesh]
 name = "{name}"
 [mesh.hosts]
 {other} = "{}"
@@ -39,7 +35,7 @@ hosts = {{ arson-1 = "10.79.0.0/28", arson-2 = "10.79.0.16/28" }}
 "#,
         hex(other_key.public().as_bytes())
     );
-    Config::parse(&text, Path::new("c.toml"), 16).unwrap()
+    parse(&text).unwrap()
 }
 
 struct Host {
@@ -51,7 +47,8 @@ struct Host {
 }
 
 async fn host(name: &str, key: &SecretKey, other: &str, other_key: &SecretKey) -> Host {
-    let table = Arc::new(Table::new(&config(name, other, other_key)).unwrap());
+    let tables = config(name, other, other_key);
+    let table = Arc::new(Table::new(&tables.mesh, &tables.networks));
     let endpoint = endpoint::bind(Options {
         key: key.clone(),
         bind: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))],

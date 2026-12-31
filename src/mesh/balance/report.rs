@@ -1,35 +1,10 @@
 //! What the log and `mesh status` say of balanced names.
 
-use std::net::Ipv4Addr;
-use std::sync::{Arc, Mutex};
-
-use serde::Serialize;
-
 use super::Balance;
 use super::files::Files;
 use super::sight::Sight;
 use crate::info;
-
-/// One balanced name, for the status file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct NameReport {
-    pub network: String,
-    pub name: String,
-    /// The address this host gives it; none if no unit here links to it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub address: Option<Ipv4Addr>,
-    pub members: Vec<MemberReport>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct MemberReport {
-    pub name: String,
-    pub live: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub why: Option<String>,
-}
-
-pub type Reports = Arc<Mutex<Vec<NameReport>>>;
+use crate::mesh::status::{MemberReport, NameReport};
 
 impl Balance {
     // [spec:ars:req:network.balanced.status]

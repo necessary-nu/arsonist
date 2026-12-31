@@ -12,13 +12,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use arsonist_base::warn;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
 use super::check::{self, Report};
 use super::peers::Peers;
-use crate::warn;
 
 const MAX_REQUEST: u64 = 64 << 10;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);

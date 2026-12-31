@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Result;
+use arsonist_base::{info, warn};
 
 use super::pair::{Current, Pair, Setup};
 use super::signals::signal;
@@ -15,7 +16,6 @@ use crate::mesh::liveness::Signal;
 use crate::mesh::reverse_path;
 use crate::mesh::wireguard::netlink::PeerConfig;
 use crate::mesh::wireguard::route;
-use crate::{info, warn};
 
 impl Switch {
     // [spec:ars:req:network.wireguard]

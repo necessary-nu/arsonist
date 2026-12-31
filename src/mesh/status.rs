@@ -4,6 +4,7 @@
 
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::Write;
+use std::net::Ipv4Addr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -13,7 +14,6 @@ use anyhow::{Context, Result};
 use iroh::TransportAddr;
 use serde::Serialize;
 
-use super::balance::{NameReport, Reports};
 use super::hello::Agreement;
 use super::table::Refused;
 
@@ -204,6 +204,27 @@ pub struct WireGuardStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
 }
+
+/// One balanced name, for the status file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NameReport {
+    pub network: String,
+    pub name: String,
+    /// The address this host gives it; none if no unit here links to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<Ipv4Addr>,
+    pub members: Vec<MemberReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MemberReport {
+    pub name: String,
+    pub live: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+pub type Reports = Arc<Mutex<Vec<NameReport>>>;
 
 #[derive(Serialize)]
 struct Report<'a> {

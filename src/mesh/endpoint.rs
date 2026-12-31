@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use arsonist_base::warn;
 use iroh::endpoint::{
     AfterHandshakeOutcome, BeforeConnectOutcome, Connection, EndpointHooks, PortmapperConfig,
     QuicTransportConfig, VarInt, presets,
@@ -17,8 +18,7 @@ use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, Se
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
 
-use crate::config;
-use crate::warn;
+use crate::mesh::config;
 
 /// The protocol the mesh speaks on its connections.
 pub const ALPN: &[u8] = b"arsonist/mesh/1";

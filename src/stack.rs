@@ -54,10 +54,11 @@ pub mod volumes;
 
 use std::fs;
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+pub(crate) use arsonist_base::files::{create_private_dir, write_private_file};
 use serde::de::DeserializeOwned;
 
 pub use address::{
@@ -137,46 +138,6 @@ fn lock_file(dir: &Path, name: &str) -> Result<HeldLock> {
     Ok(HeldLock(file))
 }
 
-fn create_private_dir(dir: &Path) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    builder.mode(0o700);
-    builder
-        .create(dir)
-        .with_context(|| format!("creating {}", dir.display()))?;
-    #[cfg(unix)]
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-        .with_context(|| format!("{}", dir.display()))?;
-    Ok(())
-}
-
-/// Replaces `path` whole, so that a reader sees the old contents or the new,
-/// never a mix, with mode 0600.
-pub(crate) fn write_private_file(path: &Path, contents: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("new");
-    let mut open = fs::OpenOptions::new();
-    open.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    open.mode(0o600);
-    let mut out = open
-        .open(&tmp)
-        .with_context(|| format!("{}", tmp.display()))?;
-    // A leftover from an interrupted write keeps its old mode through open.
-    #[cfg(unix)]
-    out.set_permissions(fs::Permissions::from_mode(0o600))?;
-    std::io::Write::write_all(&mut out, contents)
-        .and_then(|()| out.sync_all())
-        .with_context(|| format!("writing {}", tmp.display()))?;
-    drop(out);
-    fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        fs::File::open(dir).and_then(|d| d.sync_all())?;
-    }
-    Ok(())
-}
-
 /// What the JSON file at `path` holds, or the default if there is none.
 /// [`write_private_file`] replaces a file whole, so this never reads half a
 /// change, with or without the lock its writers hold; without it, what it
@@ -191,38 +152,7 @@ pub(crate) fn read_replaced<T: DeserializeOwned + Default>(path: &Path) -> Resul
 
 #[cfg(test)]
 pub(crate) mod testing {
-    use std::path::PathBuf;
-
-    /// xorshift64*: deterministic, so a failing case reproduces.
-    pub struct Rng(u64);
-
-    impl Rng {
-        pub fn new(seed: u64) -> Rng {
-            Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
-        }
-
-        pub fn next(&mut self) -> u64 {
-            self.0 ^= self.0 >> 12;
-            self.0 ^= self.0 << 25;
-            self.0 ^= self.0 >> 27;
-            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
-        }
-
-        pub fn below(&mut self, n: u64) -> u64 {
-            self.next() % n
-        }
-
-        pub fn chance(&mut self, percent: u64) -> bool {
-            self.below(100) < percent
-        }
-
-        pub fn string(&mut self, alphabet: &[u8], max_len: u64) -> String {
-            let len = self.below(max_len + 1);
-            (0..len)
-                .map(|_| alphabet[self.below(alphabet.len() as u64) as usize] as char)
-                .collect()
-        }
-    }
+    pub use arsonist_base::testing::{Rng, TempDir, temp_dir};
 
     /// The rules of the chain `name` in an nft ruleset, trimmed, without
     /// its type line.
@@ -324,38 +254,6 @@ hosts = {{ arson-2 = "10.78.0.0/25" }}
             "c4".repeat(32)
         );
         crate::config::Config::parse(&text, std::path::Path::new("c.toml"), 16).unwrap()
-    }
-
-    pub struct TempDir(PathBuf);
-
-    impl std::ops::Deref for TempDir {
-        type Target = std::path::Path;
-        fn deref(&self) -> &std::path::Path {
-            &self.0
-        }
-    }
-
-    impl AsRef<std::path::Path> for TempDir {
-        fn as_ref(&self) -> &std::path::Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    pub fn temp_dir(name: &str) -> TempDir {
-        let dir = std::env::temp_dir().join(format!(
-            "arsonist-stack-{name}-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        TempDir(dir)
     }
 }
 

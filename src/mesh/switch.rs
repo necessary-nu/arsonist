@@ -33,7 +33,7 @@ pub use self::state::{Action, Direct, Heard, State, Told, Why, next};
 use super::liveness::Signal;
 use super::peers::Peers;
 use super::wireguard::{Device, KEEPALIVE_TIMEOUT, REKEY_AFTER_TIME, REKEY_TIMEOUT};
-use crate::warn;
+use arsonist_base::warn;
 
 /// The largest UDP payload a 1500-byte IPv4 path carries. A path must
 /// carry more for WireGuard to carry the pair.

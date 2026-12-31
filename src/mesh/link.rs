@@ -16,7 +16,7 @@ use iroh::endpoint::{Connection, SendDatagramError};
 use super::liveness::Inbox;
 use super::status::{Reason, Tally};
 use super::transport::SEND_BUFFER;
-use crate::config::Transport;
+use crate::mesh::config::Transport;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathKind {

@@ -8,6 +8,7 @@ use anyhow::{Result, bail};
 
 use super::address::TAP_PREFIX;
 use crate::cmd::Cmd;
+pub use crate::mesh::device::{MESH_DEVICE, MESH_DEVICES, WIREGUARD_DEVICE, is_mesh_device};
 use crate::net::Subnet;
 
 /// An IPv4 address on one of the host's interfaces, from `ip -4 -o addr`.
@@ -139,22 +140,6 @@ fn conflicts_outside(
 // [spec:ars:req:stack.host+1]
 pub fn conflicts(subnet: Subnet, addresses: &[HostAddress], routes: &[HostRoute]) -> Vec<String> {
     conflicts_outside(subnet, addresses, routes, is_stack_tap)
-}
-
-/// The mesh's TUN device. Routes to other hosts' blocks go through it, as
-/// routes to this host's members go to their stack taps.
-pub const MESH_DEVICE: &str = "arsmesh0";
-
-/// The mesh's kernel WireGuard device, which carries the pairs of hosts
-/// on jumbo-frame direct paths. Everything that confines the mesh's device
-/// confines it alike.
-pub const WIREGUARD_DEVICE: &str = "arswg0";
-
-/// The devices that carry networks between hosts.
-pub const MESH_DEVICES: [&str; 2] = [MESH_DEVICE, WIREGUARD_DEVICE];
-
-pub fn is_mesh_device(dev: &str) -> bool {
-    MESH_DEVICES.contains(&dev)
 }
 
 /// What the host has, outside stack taps and the mesh's devices, that

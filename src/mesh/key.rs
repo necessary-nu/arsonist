@@ -10,7 +10,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use iroh::SecretKey;
 
-use crate::config::EndpointId;
+use crate::mesh::config::EndpointId;
 
 /// The EndpointId of `key`, as `[mesh.hosts]` spells it.
 pub fn endpoint_id(key: &SecretKey) -> EndpointId {

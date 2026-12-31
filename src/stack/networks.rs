@@ -24,6 +24,7 @@ use super::network::{UnitRules, address_of, guarded_devices, one_or_set, port_ma
 use super::port::PortProto;
 use crate::cmd::Cmd;
 use crate::config::Config;
+pub use crate::mesh::member::RemoteMembers;
 use crate::net::Subnet;
 use crate::warn;
 
@@ -68,12 +69,6 @@ pub struct NetworkLink {
     pub tap: Option<String>,
     pub ports: Vec<PortProto>,
 }
-
-/// Other hosts' members, by network and member name, with the address
-/// each was announced at: what the directory resolves. The firewall
-/// checks every entry against the host's configuration again before using
-/// it.
-pub type RemoteMembers = BTreeMap<String, BTreeMap<MemberName, Ipv4Addr>>;
 
 /// Where the directory leaves [`RemoteMembers`] for the firewall, in the
 /// stacks' state directory.
@@ -739,12 +734,11 @@ pub fn mesh_routes(config: &Config) -> Vec<Subnet> {
 
 /// The metric of the routes [`mesh_routes_up`] adds. A pair of hosts
 /// that kernel WireGuard carries has its blocks routed to `arswg0` at
-/// [`WIREGUARD_ROUTE_METRIC`] as well, which wins while it is there; taking
+/// [`crate::mesh::device::WIREGUARD_ROUTE_METRIC`] as well, which wins while it is there; taking
 /// it away leaves this one in use at once, and reloading the firewall,
 /// which calls [`mesh_routes_up`], never touches it.
 // [spec:ars:req:network.wireguard]
 pub const MESH_ROUTE_METRIC: u32 = 20;
-pub const WIREGUARD_ROUTE_METRIC: u32 = 10;
 
 /// Routes [`mesh_routes`] to the mesh's device, if it exists; the mesh
 /// calls it once it has brought the device up, and `stack network up`

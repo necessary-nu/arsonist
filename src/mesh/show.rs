@@ -307,10 +307,9 @@ mod tests {
 
     use super::*;
     use crate::mesh::announce::Entry;
-    use crate::mesh::balance::{MemberReport, NameReport};
     use crate::mesh::directory::{PeerDirectory, Received};
     use crate::mesh::hello::{Agreement, Disagreement};
-    use crate::mesh::status::{Connection, PeerStatus, Reason, Status};
+    use crate::mesh::status::{Connection, MemberReport, NameReport, PeerStatus, Reason, Status};
     use crate::mesh::table::Refused;
     use crate::stack::testing::temp_dir;
 

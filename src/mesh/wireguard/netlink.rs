@@ -20,9 +20,9 @@ use std::sync::atomic::{Ordering, compiler_fence};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use arsonist_base::net::Subnet;
 
 use self::ack::{explanation, refused};
-use crate::net::Subnet;
 
 const NLMSG_HDRLEN: usize = 16;
 const GENL_HDRLEN: usize = 4;

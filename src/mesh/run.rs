@@ -14,7 +14,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
 use super::announce::States;
-use super::balance::{Balance, Reports};
+use super::balance::Balance;
 use super::carriage::Carriage;
 use super::control::{self, socket_file};
 use super::directory::{self, Directory, directory_file};
@@ -23,9 +23,10 @@ use super::exchange::Exchange;
 use super::hello::{LIVENESS, WireGuard};
 use super::key;
 use super::peers::Peers;
+use super::publish::publish;
 use super::registered;
 use super::reverse_path::Hold;
-use super::status::{PeerStatus, Status, WireGuardStatus, status_file};
+use super::status::{PeerStatus, Reports, Status, WireGuardStatus, status_file};
 use super::switch::Switch;
 use super::table::Table;
 use super::transport;
@@ -37,6 +38,16 @@ use crate::stack::{StacksLock, mtu, network, networks};
 use crate::{info, net, warn};
 
 const STATUS_INTERVAL: Duration = Duration::from_secs(1);
+
+/// What the mesh of `config`, which must have `[mesh]`, carries.
+// [spec:ars:def:mesh.addresses]
+pub fn table_of(config: &Config) -> Result<Table> {
+    let mesh = config
+        .mesh
+        .as_ref()
+        .context("the host has no [mesh] to name it")?;
+    Ok(Table::new(mesh, &config.networks))
+}
 
 /// The mesh's kernel WireGuard device, or why it has none.
 pub type WireGuardDevice = Result<Arc<Device>, String>;
@@ -186,7 +197,7 @@ impl Drop for StopDirectory<'_> {
 // [spec:ars:req:mesh.key]
 pub fn run(config: &Config) -> Result<()> {
     let mesh = config.mesh.as_ref().context("the host has no [mesh]")?;
-    let table = Arc::new(Table::new(config)?);
+    let table = Arc::new(table_of(config)?);
     let key = key::load(&mesh.key_file)?;
     let ids = peer_ids(&table)?;
     let uplink = net::uplink(config.network.uplink.as_deref())?;
@@ -223,7 +234,7 @@ pub fn run(config: &Config) -> Result<()> {
         let _stop = StopDirectory(&directory);
         std::thread::Builder::new()
             .name("mesh-directory".into())
-            .spawn_scoped(s, || directory::publish(config, &directory))?;
+            .spawn_scoped(s, || publish(config, &directory))?;
         std::thread::Builder::new()
             .name("mesh-members".into())
             .spawn_scoped(s, || {

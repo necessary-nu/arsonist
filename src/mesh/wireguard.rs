@@ -16,13 +16,13 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use arsonist_base::cmd::Cmd;
 
 use self::netlink::{PeerConfig, Socket, wipe};
 use super::transport;
 use super::tun;
-use crate::cmd::Cmd;
-pub use crate::stack::host::WIREGUARD_DEVICE as DEVICE;
-use crate::{info, warn};
+pub use crate::mesh::device::WIREGUARD_DEVICE as DEVICE;
+use arsonist_base::{info, warn};
 
 /// WireGuard's retransmission time for a handshake that got no answer
 /// (drivers/net/wireguard/messages.h).
@@ -47,7 +47,7 @@ pub const DATA_OVERHEAD: u32 = 16 + 16;
 /// [`DATA_OVERHEAD`]. That is the uplink's MTU less 60 (IPv4, UDP and
 /// WireGuard), or less 80 with IPv6 bound, whose header is 20 bytes
 /// longer: 8920 on a 9000-byte uplink. Members' routes, at
-/// [`crate::stack::mtu::network_mtu`] (the uplink's MTU less 86), stay
+/// [`crate::mesh::mtu::network_mtu`] (the uplink's MTU less 86), stay
 /// under it, so that what they send crosses whole on a path as wide as
 /// the uplink.
 // [spec:ars:req:network.mtu]
@@ -246,7 +246,7 @@ mod tests {
         assert_eq!(device_mtu(9000, &[v4, v6]), 8920);
         assert_eq!(device_mtu(1500, &[v4, v6]), 1420);
         for uplink in [1500, 9000, 65_536] {
-            let members = crate::stack::mtu::network_mtu(uplink);
+            let members = crate::mesh::mtu::network_mtu(uplink);
             assert!(members < device_mtu(uplink, &[v4, v6]), "{uplink}");
         }
         // A path as wide as the uplink carries the device's whole MTU; a

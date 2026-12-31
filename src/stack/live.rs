@@ -4,87 +4,32 @@
 //! the unit's run lock is held, so nothing a killed supervisor left behind
 //! keeps a member live.
 
-use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::str::FromStr;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
 use super::address::{Slot, slot_unit_key};
 use super::boots::{RUN_LOCK, unit_dir};
 use super::supervisor::RUNNING_FILE;
+pub use crate::mesh::member::MemberState;
 
 pub const LIVE_FILE: &str = "live";
 
-/// What a member's own host knows of it.
-// [spec:ars:def:network.balanced.live-member]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemberState {
-    /// It has no VM.
-    Stopped,
-    /// Its VM booted when no balanced name listed it, so nothing follows
-    /// its ready check.
-    Unfollowed,
-    /// Its VM runs, and it has not become ready.
-    Starting,
-    Live,
-    /// Its ready check has failed three times in a row since it last
-    /// passed.
-    Failing,
-    /// It has been asked to stop, and its VM still runs.
-    Stopping,
-}
-
-const WORDS: [(MemberState, &str); 6] = [
-    (MemberState::Stopped, "stopped"),
-    (MemberState::Unfollowed, "unfollowed"),
-    (MemberState::Starting, "starting"),
-    (MemberState::Live, "live"),
-    (MemberState::Failing, "failing"),
-    (MemberState::Stopping, "stopping"),
-];
-
-impl MemberState {
-    /// Whether the VM that a member's open connections lead to still runs.
-    /// One that is starting has a new VM, which knows none of them.
-    // [spec:ars:req:network.balanced.lost]
-    pub fn keeps_connections(self) -> bool {
-        !matches!(self, MemberState::Stopped | MemberState::Starting)
-    }
-
-    /// Replaces the file at `path`. It is not synced: it says nothing once
-    /// the host has gone down, and a slow disk must not hold a stop back.
-    // [spec:ars:req:network.balanced.live]
-    pub(super) fn write(self, path: &Path) -> Result<()> {
-        let tmp = path.with_extension("new");
-        let mut file = OpenOptions::new();
-        file.write(true).create(true).truncate(true).mode(0o600);
-        file.open(&tmp)
-            .and_then(|mut file| writeln!(file, "{self}"))
-            .and_then(|()| fs::rename(&tmp, path))
-            .with_context(|| format!("writing {}", path.display()))
-    }
-}
-
-impl fmt::Display for MemberState {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let word = WORDS.iter().find(|(state, _)| state == self);
-        f.write_str(word.map_or("", |(_, word)| word))
-    }
-}
-
-impl FromStr for MemberState {
-    type Err = anyhow::Error;
-
-    fn from_str(text: &str) -> Result<MemberState> {
-        match WORDS.iter().find(|(_, word)| *word == text) {
-            Some((state, _)) => Ok(*state),
-            None => bail!("{text:?} is not a member's state"),
-        }
-    }
+/// Replaces the file at `path` with `state`. It is not synced: it says
+/// nothing once the host has gone down, and a slow disk must not hold a
+/// stop back.
+// [spec:ars:req:network.balanced.live]
+pub(super) fn write(state: MemberState, path: &Path) -> Result<()> {
+    let tmp = path.with_extension("new");
+    let mut file = OpenOptions::new();
+    file.write(true).create(true).truncate(true).mode(0o600);
+    file.open(&tmp)
+        .and_then(|mut file| writeln!(file, "{state}"))
+        .and_then(|()| fs::rename(&tmp, path))
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 fn observe_key(stacks_dir: &Path, stack: &str, key: &str) -> MemberState {
@@ -150,6 +95,7 @@ mod tests {
     use anyhow::ensure;
 
     use super::*;
+    use crate::mesh::member::STATES;
     use crate::stack::testing::temp_dir;
 
     // [spec:ars:def:network.balanced.live-member/test]
@@ -176,13 +122,13 @@ mod tests {
                 fs::write(dir.join(RUNNING_FILE), "{}")?;
                 let unlisted = see();
                 let mut written = vec![];
-                for (state, _) in WORDS {
-                    state.write(&dir.join(LIVE_FILE))?;
+                for (state, _) in STATES {
+                    write(state, &dir.join(LIVE_FILE))?;
                     written.push((state, see()));
                 }
                 fs::write(dir.join(LIVE_FILE), "lively\n")?;
                 let garbage = see();
-                MemberState::Live.write(&dir.join(LIVE_FILE))?;
+                write(MemberState::Live, &dir.join(LIVE_FILE))?;
                 lock.unlock()?;
                 Ok(Seen {
                     never_ran,

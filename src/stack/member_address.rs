@@ -10,34 +10,8 @@ use super::address::Slot;
 use super::file::Stack;
 use super::members::Joined;
 use super::name_address::NameAddresses;
+pub use crate::mesh::member::{check_member_address, member_addresses};
 use crate::net::Subnet;
-
-/// The first and last addresses of `block`, which no member holds, so
-/// that a block reads as a subnet and neither the network's own first nor
-/// its last address is ever a member's.
-fn bounds(block: Subnet) -> (u32, u32) {
-    let first = u32::from(block.base());
-    (first, first + ((1u32 << (32 - block.prefix())) - 1))
-}
-
-/// The addresses a member may hold in `block`, lowest first.
-// [spec:ars:req:network.addressing]
-pub fn member_addresses(block: Subnet) -> impl DoubleEndedIterator<Item = Ipv4Addr> {
-    let (first, last) = bounds(block);
-    (first + 1..last).map(Ipv4Addr::from)
-}
-
-// [spec:ars:req:network.addressing]
-pub fn check_member_address(block: Subnet, address: Ipv4Addr) -> Result<()> {
-    if !block.contains(address) {
-        bail!("{address} is not in this host's block {block}");
-    }
-    let (first, last) = bounds(block);
-    if u32::from(address) == first || u32::from(address) == last {
-        bail!("{address} is the first or last address of the block {block}, which no member holds");
-    }
-    Ok(())
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -345,7 +319,7 @@ mod tests {
         for _ in 0..300 {
             let prefix = 18 + rng.below(13) as u32;
             let size = 1u64 << (32 - prefix);
-            let base = (rng.next() as u32) & (u32::MAX << (32 - prefix));
+            let base = (rng.draw() as u32) & (u32::MAX << (32 - prefix));
             let block: Subnet = format!("{}/{prefix}", Ipv4Addr::from(base))
                 .parse()
                 .unwrap();

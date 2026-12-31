@@ -8,9 +8,9 @@ use std::os::fd::AsRawFd;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use arsonist_base::cmd::Cmd;
 
 use super::reverse_path;
-use crate::cmd::Cmd;
 
 const IFF_TUN: libc::c_short = 0x0001;
 const IFF_NO_PI: libc::c_short = 0x1000;
