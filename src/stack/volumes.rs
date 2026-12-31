@@ -246,11 +246,21 @@ impl StackVolumes {
         lease.delete()
     }
 
-    fn lock_existing(&self, name: &str) -> Result<VolumeLease> {
+    pub(crate) fn lock_existing(&self, name: &str) -> Result<VolumeLease> {
         check_volume_name(name)?;
         if !exists(&self.store.image_path(name))? {
             bail!("stack {} has no volume {name}", self.stack);
         }
+        let lease = self.store.lock(name)?;
+        self.refuse_if_written(&lease, None)?;
+        Ok(lease)
+    }
+
+    /// Acquires an exclusive write lock for `name` (creating directories if
+    /// needed) and refuses if a running stack unit or earlier boot VM holds it.
+    pub(crate) fn lock_for_write(&self, name: &str) -> Result<VolumeLease> {
+        check_volume_name(name)?;
+        self.create_dirs()?;
         let lease = self.store.lock(name)?;
         self.refuse_if_written(&lease, None)?;
         Ok(lease)

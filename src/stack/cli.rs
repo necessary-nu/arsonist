@@ -188,6 +188,29 @@ pub enum StackVolumeCommand {
     },
     /// Delete a volume. Refused while a boot holds it.
     Rm { stack: String, volume: String },
+    /// Back up a stack volume to Proxmox Backup Server via proxmox-backup-client.
+    // [spec:ars:req:proxmox.pbs.backup]
+    Backup {
+        stack: String,
+        volume: String,
+        #[arg(long)]
+        repository: Option<String>,
+        #[arg(long)]
+        namespace: Option<String>,
+        #[arg(long)]
+        backup_id: Option<String>,
+    },
+    /// Restore a stack volume atomically from a Proxmox Backup Server snapshot.
+    // [spec:ars:req:proxmox.pbs.restore]
+    Restore {
+        stack: String,
+        volume: String,
+        snapshot: String,
+        #[arg(long)]
+        repository: Option<String>,
+        #[arg(long)]
+        namespace: Option<String>,
+    },
 }
 
 impl StackCommand {
@@ -441,6 +464,47 @@ fn run_volume(config_path: &Path, command: StackVolumeCommand) -> Result<()> {
             if !StackVolumes::new(&state_dir, &stack)?.remove(&volume)? {
                 bail!("stack {stack} has no volume {volume}");
             }
+            Ok(())
+        }
+        // [spec:ars:req:proxmox.pbs.backup]
+        StackVolumeCommand::Backup {
+            stack,
+            volume,
+            repository,
+            namespace,
+            backup_id,
+        } => {
+            let cfg = Config::load(config_path)?;
+            let req = arsonist_client::remote::VolumeBackupRequest {
+                repository: repository.unwrap_or_default(),
+                namespace,
+                backup_id,
+            };
+            let mut zfs = crate::proxmox::HostZfsCli;
+            let mut pbs = crate::proxmox::HostPbsClient;
+            let res = crate::proxmox::backup_stack_volume(
+                &cfg, &stack, &volume, &req, &mut zfs, &mut pbs,
+            )?;
+            println!("{} ({} bytes)", res.snapshot, res.bytes_uploaded);
+            Ok(())
+        }
+        // [spec:ars:req:proxmox.pbs.restore]
+        StackVolumeCommand::Restore {
+            stack,
+            volume,
+            snapshot,
+            repository,
+            namespace,
+        } => {
+            let cfg = Config::load(config_path)?;
+            let req = arsonist_client::remote::VolumeRestoreRequest {
+                repository: repository.unwrap_or_default(),
+                namespace,
+                snapshot,
+            };
+            let mut pbs = crate::proxmox::HostPbsClient;
+            let len = crate::proxmox::restore_stack_volume(&cfg, &stack, &volume, &req, &mut pbs)?;
+            println!("restored {stack}:{volume} ({len} bytes)");
             Ok(())
         }
     }

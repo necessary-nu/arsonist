@@ -482,7 +482,88 @@ pub(crate) fn handle_stacks_request(
         ("POST", "exec") => handle_stack_exec(
             config, principal, name, request, writer, admission, admitted,
         ),
+        // [spec:ars:req:proxmox.pbs.backup]
+        // [spec:ars:req:proxmox.pbs.restore]
+        ("POST", sub) if sub.starts_with("volumes/") => {
+            handle_stack_volume_pbs(config, name, sub, request, writer)
+        }
         _ => write_error(&mut writer, 404, "Not Found", "unknown stack endpoint"),
+    }
+}
+
+fn handle_stack_volume_pbs(
+    config: &Config,
+    stack: &str,
+    sub: &str,
+    request: &RemoteRequest,
+    mut writer: &mut dyn Write,
+) -> Result<()> {
+    let rest = &sub["volumes/".len()..];
+    let Some((volume, action)) = rest.split_once('/') else {
+        return write_error(&mut writer, 404, "Not Found", "unknown volume endpoint");
+    };
+    if validate_segment("volume", volume).is_err() {
+        return write_error(&mut writer, 400, "Bad Request", "invalid volume name");
+    }
+    #[cfg(unix)]
+    match action {
+        "backup" => {
+            let parsed: arsonist_client::remote::VolumeBackupRequest =
+                match serde_json::from_slice(&request.body) {
+                    Ok(req) => req,
+                    Err(err) => {
+                        return write_error(
+                            &mut writer,
+                            400,
+                            "Bad Request",
+                            &format!("invalid volume backup request: {err}"),
+                        );
+                    }
+                };
+            let mut zfs = crate::proxmox::HostZfsCli;
+            let mut pbs = crate::proxmox::HostPbsClient;
+            match crate::proxmox::backup_stack_volume(
+                config, stack, volume, &parsed, &mut zfs, &mut pbs,
+            ) {
+                Ok(res) => write_json(&mut writer, 200, "OK", &res),
+                Err(err) => write_error(&mut writer, 409, "Conflict", &format!("{err:#}")),
+            }
+        }
+        "restore" => {
+            let parsed: arsonist_client::remote::VolumeRestoreRequest =
+                match serde_json::from_slice(&request.body) {
+                    Ok(req) => req,
+                    Err(err) => {
+                        return write_error(
+                            &mut writer,
+                            400,
+                            "Bad Request",
+                            &format!("invalid volume restore request: {err}"),
+                        );
+                    }
+                };
+            let mut pbs = crate::proxmox::HostPbsClient;
+            match crate::proxmox::restore_stack_volume(config, stack, volume, &parsed, &mut pbs) {
+                Ok(bytes) => write_json(
+                    &mut writer,
+                    200,
+                    "OK",
+                    &serde_json::json!({ "ok": true, "bytes_restored": bytes }),
+                ),
+                Err(err) => write_error(&mut writer, 409, "Conflict", &format!("{err:#}")),
+            }
+        }
+        _ => write_error(&mut writer, 404, "Not Found", "unknown volume endpoint"),
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (config, stack, action, request);
+        write_error(
+            &mut writer,
+            501,
+            "Not Implemented",
+            "PBS volume backup and restore are supported on Unix hosts only",
+        )
     }
 }
 

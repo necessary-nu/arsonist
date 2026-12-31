@@ -77,6 +77,8 @@ pub struct Config {
     #[serde(default)]
     pub remote: Option<crate::remote::RemoteConfig>,
     #[serde(default)]
+    pub proxmox: Option<crate::proxmox::ProxmoxConfig>,
+    #[serde(default)]
     pub stacks: Option<crate::stack::Stacks>,
     /// Unset: the host is on no mesh and carries no stack networks.
     #[serde(default)]
@@ -758,6 +760,9 @@ impl Config {
         }
         if let Some(remote) = &self.remote {
             remote.validate().context("remote")?;
+        }
+        if let Some(proxmox) = &self.proxmox {
+            proxmox.validate().context("proxmox")?;
         }
 
         for (name, pool) in self.pools.iter_mut() {

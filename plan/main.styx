@@ -7379,6 +7379,14 @@ children (
                     main ([spec:ars:req:proxmox.pbs.backup] [spec:ars:req:proxmox.pbs.restore])
                 }
                 deps (proxmox.zfs)
+                log (
+                    {
+                        at 2026-12-31T00:31:08.709839549Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
         )
     }

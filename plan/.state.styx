@@ -1781,6 +1781,16 @@ impl_evidence (
     ), rule_versions_seen (
         {id ars:req:proxmox.kvm.coexistence, version 0}
     )}
+    {id proxmox.pbs, covered_rules (
+        ars:req:proxmox.pbs.backup
+        ars:req:proxmox.pbs.restore
+    ), covered_claims (
+        {impl_name main, rule ars:req:proxmox.pbs.backup}
+        {impl_name main, rule ars:req:proxmox.pbs.restore}
+    ), rule_versions_seen (
+        {id ars:req:proxmox.pbs.backup, version 0}
+        {id ars:req:proxmox.pbs.restore, version 0}
+    )}
     {id proxmox.zfs, covered_rules (
         ars:req:proxmox.zfs.snapshots
     ), covered_claims (
