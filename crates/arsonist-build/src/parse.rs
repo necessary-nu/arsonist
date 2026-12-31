@@ -19,7 +19,7 @@ use super::model::{
     SourceFiles, SourceLoc, Spanned, StepCommon, SystemPart,
 };
 use super::schema;
-use crate::registry::Reference;
+use arsonist_oci::registry::Reference;
 
 /// One parsed recipe or included file before includes are merged.
 #[derive(Debug)]

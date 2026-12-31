@@ -28,7 +28,7 @@ A `@system` part is a change to one particular system and stays on top of it.
 Most of a Dockerfile's steps are of the first kinds and do not say so.
 
 [`docs/examples/build`](../examples/build) has three recipes that validate
-against the [schema](../../src/build/recipe.schema.styx): a CI image with tools
+against the [schema](../../crates/arsonist-build/src/recipe.schema.styx): a CI image with tools
 that change often (`ci.styx`, with its lock file), a compiled server on a small
 runtime (`server.styx`) and arsonist's own kernel, cross-compiled for two
 processors, as `kernel/Dockerfile` builds it (`kernel.styx`).
@@ -271,13 +271,15 @@ examples through both.
 
 | Where | What |
 |---|---|
-| `src/build/recipe.rs`, `lock.rs` | reading, checking and writing the two files |
-| `src/build/files.rs`, `fetch.rs` | patterns, the recipe's folder, downloads and archives |
-| `src/build/layer.rs` | writing layers, path lists, conflicts |
-| `src/build/key.rs`, `store.rs` | keys, records here and in the registry |
-| `src/build/step.rs` | steps through the daemon and in place |
-| `src/build/image.rs`, `cli.rs` | configuration, manifests, output, the command |
-| `src/build/import.rs` | converting Dockerfiles |
+| `crates/arsonist-build/src/parse.rs`, `lock.rs` | reading, checking and writing the two files |
+| `crates/arsonist-build/src/files.rs`, `fetch.rs` | patterns, the recipe's folder, downloads and archives |
+| `crates/arsonist-build/src/layer.rs` | writing layers, path lists, conflicts |
+| `crates/arsonist-build/src/key.rs`, `store.rs` | keys, records here and in the registry |
+| `crates/arsonist-build/src/step.rs` | what a step sees, and steps in place |
+| `crates/arsonist-build/src/image.rs` | configuration, manifests and output |
+| `crates/arsonist-build/src/import.rs` | converting Dockerfiles |
+| `crates/arsonist-build/src/host.rs` | what a build asks of the machine it runs on |
+| `src/build/` | the command, steps in microVMs and the local image store |
 | `crates/arsonist-oci/src/registry/` | gains uploads, which it has none of, and credentials for them |
 | `crates/arsonist-oci/src/layers.rs` | reads layers and knows their marks for deleted files already |
 | `crates/arsonist-init` | sends a step's changes, and gives guests a folder for steps in place |

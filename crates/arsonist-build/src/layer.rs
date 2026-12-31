@@ -8,13 +8,12 @@ use std::io::{self, Cursor, Read, Write};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
+use arsonist_oci::tarball::{self, Header, TarWriter};
 use flate2::Compression as GzLevel;
 use flate2::GzBuilder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tar::EntryType;
-
-use crate::tarball::{self, Header, TarWriter};
 
 /// Build date ceiling (`2000-01-01T00:00:00Z`) for reproducible layer timestamps.
 // [spec:ars:req:build.layer+1]
@@ -742,7 +741,7 @@ impl PathManifest {
     pub fn from_layer_files(paths: &[PathBuf]) -> Result<Self> {
         let mut layers = Vec::with_capacity(paths.len());
         for path in paths {
-            let reader = crate::layers::open_layer(path)?;
+            let reader = arsonist_oci::layers::open_layer(path)?;
             layers.push(Self::from_tar(reader)?);
         }
         Ok(Self::flatten_base(&layers))

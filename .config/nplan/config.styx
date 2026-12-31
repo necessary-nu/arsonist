@@ -6,7 +6,9 @@ platforms (
             crates/arrowslit/src/**/*.rs crates/arsonist-base/Cargo.toml
             crates/arsonist-base/src/**/*.rs crates/arsonist-base/src/os_log.c
             crates/arsonist-boot/Cargo.toml
-            crates/arsonist-boot/src/**/*.rs crates/arsonist-client/Cargo.toml
+            crates/arsonist-boot/src/**/*.rs crates/arsonist-build/Cargo.toml
+            crates/arsonist-build/src/**/*.rs crates/arsonist-build/src/*.styx
+            crates/arsonist-client/Cargo.toml
             crates/arsonist-client/src/**/*.rs crates/arsonist-client/tests/**/*.rs
             crates/arsonist-init/Cargo.toml
             crates/arsonist-init/src/**/*.rs crates/arsonist-init/tests/**/*.rs

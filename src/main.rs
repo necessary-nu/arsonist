@@ -17,7 +17,10 @@ use arsonist::{error, host, images, info, log, net, slot};
 use indexmap::IndexMap;
 
 // [spec:ars:req:build.recipe.schema]
-styx_embed_macros::embed_files!("src/build/recipe.schema.styx", "src/build/lock.schema.styx",);
+styx_embed_macros::embed_files!(
+    "crates/arsonist-build/src/recipe.schema.styx",
+    "crates/arsonist-build/src/lock.schema.styx",
+);
 
 /// Single-use VMs, booted from OCI images.
 #[derive(Parser)]

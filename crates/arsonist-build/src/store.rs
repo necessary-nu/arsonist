@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
+use arsonist_oci::registry::{BlobSource, Client, Descriptor, PushBlob, Reference, sha256_hex};
 use serde::{Deserialize, Serialize};
 
 use super::args::{ResolvedImage, ResolvedPart, ResolvedPartKind};
@@ -16,7 +17,6 @@ use super::key::{
 use super::layer::{PathManifest, WrittenLayer};
 use super::lock::LockFile;
 use super::model::{BuildPlatform, Compression, Recipe};
-use crate::registry::{BlobSource, Client, Descriptor, PushBlob, Reference, sha256_hex};
 
 /// OCI `artifactType` and config media type for stored part records.
 // [spec:ars:req:build.store]
@@ -653,12 +653,12 @@ mod tests {
     use std::thread;
 
     use anyhow::ensure;
+    use arsonist_oci::registry::{Credentials, Platform};
 
     use super::*;
-    use crate::build::args::BuildContext;
-    use crate::build::layer::{Tree, TreeEntry, write_layer_gzip};
-    use crate::build::parse_recipe_str;
-    use crate::registry::{Credentials, Platform};
+    use crate::args::BuildContext;
+    use crate::layer::{Tree, TreeEntry, write_layer_gzip};
+    use crate::parse_recipe_str;
 
     struct TestDir(PathBuf);
     impl TestDir {
@@ -883,7 +883,7 @@ images {
             let mut lock = LockFile::default();
             lock.images.insert(
                 "ubuntu:24.04".into(),
-                crate::build::lock::LockedImage {
+                crate::lock::LockedImage {
                     digest:
                         "sha256:1111111111111111111111111111111111111111111111111111111111111111"
                             .into(),

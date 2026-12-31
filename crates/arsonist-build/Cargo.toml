@@ -1,0 +1,38 @@
+[package]
+name = "arsonist-build"
+version = "0.1.0"
+edition = "2024"
+description = "Builds OCI images from Styx recipes"
+license = "EUPL-1.2"
+publish = false
+
+[dependencies]
+anyhow = "1.0.104"
+arsonist-base = { path = "../arsonist-base" }
+arsonist-boot = { path = "../arsonist-boot" }
+arsonist-client = { path = "../arsonist-client" }
+arsonist-oci = { path = "../arsonist-oci" }
+bzip2-rs = "0.1.2"
+clap = { version = "4.6.8", features = ["derive"] }
+flate2 = "1.1.11"
+indexmap = { version = "2.14.2", features = ["serde"] }
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+ruzstd = "0.9.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+styx-parse = { git = "https://github.com/necessary-nu/styx", rev = "cd8a20d765ed2e81c9e6785d16d5d5bf1c22e881" }
+styx-tree = { git = "https://github.com/necessary-nu/styx", rev = "cd8a20d765ed2e81c9e6785d16d5d5bf1c22e881" }
+tar = "0.4.46"
+ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+
+[dev-dependencies]
+facet-styx = { git = "https://github.com/necessary-nu/styx", rev = "cd8a20d765ed2e81c9e6785d16d5d5bf1c22e881" }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32.0", features = ["fs", "process", "user"] }
+
+[lints.rust]
+dead_code = "deny"
+unused_variables = "deny"

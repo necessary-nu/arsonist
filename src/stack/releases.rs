@@ -10,6 +10,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail, ensure};
+use arsonist_base::time::utc_now;
 use arsonist_client::remote::{DeployStrategy, StackReleaseInfo};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,6 @@ use super::{
     StacksLock, check_grant, check_member_names, check_network_grant, create_private_dir,
     write_private_file,
 };
-use crate::build::lock::utc_now;
 use crate::config::Config;
 
 pub const DEFAULT_RELEASE_HISTORY: usize = 10;

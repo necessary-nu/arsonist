@@ -4,7 +4,7 @@ elements (
         name "Image builds from recipes"
         kind @subsystem
         lifecycle @provisional
-        exposes (src/build/)
+        exposes (crates/arsonist-build/ src/build/)
         owns (
             [spec:ars:def:build.recipe]
             [spec:ars:req:build.recipe.schema]
@@ -46,7 +46,7 @@ elements (
         name "Linux slot networking"
         kind @boundary
         lifecycle @active
-        exposes (src/net.rs)
+        exposes (src/net.rs crates/arsonist-base/src/net.rs)
         owns ([spec:ars:req:host.network] [spec:ars:req:host.network.destination-isolation])
     }
     {

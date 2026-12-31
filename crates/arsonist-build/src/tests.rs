@@ -17,7 +17,7 @@ use super::schema::{self, LOCK_SCHEMA, RECIPE_SCHEMA};
 use super::{check_recipe, load_recipe, parse_recipe_str};
 
 fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 fn example_path(name: &str) -> PathBuf {

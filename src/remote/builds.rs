@@ -10,17 +10,19 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
+use arsonist_base::time::utc_now;
+use arsonist_build::image::{
+    BuildProgressEvent, BuildRequest as EngineBuildRequest, run_build_observed,
+};
+use arsonist_build::lock::UpdateMode;
+use arsonist_build::model::BuildPlatform;
+use arsonist_build::validate::load_recipe;
 use arsonist_client::remote::{
     BuildDetail, BuildEvent, BuildRequest as RemoteBuildRequest, BuildState, BuildStepStatus,
     BuildSummary, validate_segment,
 };
 
-use crate::build::image::{
-    BuildProgressEvent, BuildRequest as EngineBuildRequest, run_build_observed,
-};
-use crate::build::lock::{UpdateMode, utc_now};
-use crate::build::model::BuildPlatform;
-use crate::build::validate::load_recipe;
+use crate::build::host::ConfiguredHost;
 use crate::config::Config;
 use crate::registry::Credentials;
 use crate::sandbox::daemon::admission::{Admission, Permit};
@@ -227,7 +229,8 @@ impl BuildRegistry {
         self.set_state(id, BuildState::Running);
         let creds = Self::load_credentials(&config);
         let on_event = |ev: BuildProgressEvent| self.record_progress(id, ev);
-        match run_build_observed(&engine_req, Some(&config), creds, None, Some(&on_event)) {
+        let host = ConfiguredHost(Some(&config));
+        match run_build_observed(&engine_req, &host, creds, None, Some(&on_event)) {
             Ok(outcome) => {
                 let digest = outcome
                     .image_digests

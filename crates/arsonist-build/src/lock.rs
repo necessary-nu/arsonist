@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
+use arsonist_oci::registry::valid_digest;
 use serde::{Deserialize, Serialize};
 use styx_tree::{Document, Payload, Value};
 
@@ -16,7 +16,6 @@ use super::args::{
 };
 use super::model::BuildPlatform;
 use super::parse::{is_valid_sha256, normalize_path};
-use crate::registry::valid_digest;
 
 /// Return `NAME.lock.styx` beside `NAME.styx`.
 // [spec:ars:req:build.lock]
@@ -27,35 +26,6 @@ pub fn lock_path_for(recipe_path: &Path) -> PathBuf {
         .and_then(|s| s.to_str())
         .unwrap_or("image");
     normalize_path(&dir.join(format!("{stem}.lock.styx")))
-}
-
-/// Format current UTC time as `YYYY-MM-DDTHH:MM:SSZ`.
-pub fn utc_now() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    format_utc(secs)
-}
-
-pub fn format_utc(secs: u64) -> String {
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    let hour = rem / 3_600;
-    let min = (rem % 3_600) / 60;
-    let sec = rem % 60;
-    // Civil date from Unix epoch days (Howard Hinnant algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(m <= 2);
-    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
 /// One locked image tag -> digest entry.
@@ -793,9 +763,9 @@ mod tests {
     use anyhow::ensure;
 
     use super::*;
-    use crate::build::args::BuildContext;
-    use crate::build::parse_recipe_str;
-    use crate::build::schema::LOCK_SCHEMA;
+    use crate::args::BuildContext;
+    use crate::parse_recipe_str;
+    use crate::schema::LOCK_SCHEMA;
 
     struct FakeLookup {
         image_calls: Vec<String>,
@@ -866,8 +836,8 @@ mod tests {
             let lp = lock_path_for(Path::new("/tmp/dir/ci.styx"));
             let lock_path_is_beside_recipe = lp == Path::new("/tmp/dir/ci.lock.styx");
 
-            let ex_path =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/examples/build/ci.lock.styx");
+            let ex_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../docs/examples/build/ci.lock.styx");
             let parsed_ex = LockFile::load(&ex_path).unwrap();
             let rendered_ex = parsed_ex.render();
             let reparsed_ex = LockFile::parse(&rendered_ex).unwrap();

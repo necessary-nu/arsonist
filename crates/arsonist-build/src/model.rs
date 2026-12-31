@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 use indexmap::IndexMap;
 
-use crate::registry::Platform;
+use arsonist_oci::registry::Platform;
 
 /// Default recipe filename when the command line does not name one.
 // [spec:ars:syn:build.recipe.syntax]

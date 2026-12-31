@@ -1,116 +1,15 @@
 //! Per-run network modes for on-demand sandboxes: `none`, `egress`, and
 //! `allowlist` (IPv4 CIDRs and host-resolved hostnames).
 
-use std::{
-    fmt,
-    net::{IpAddr, Ipv4Addr, ToSocketAddrs},
-    str::FromStr,
-};
+use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, Deserializer};
 
 use crate::cmd::Cmd;
 use crate::net::ALLOWED_MARK;
 
+pub use arsonist_base::net::Ipv4Cidr;
 pub use arsonist_client::NetworkMode;
-
-// [spec:ars:req:sandbox.network]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Ipv4Cidr {
-    network: u32,
-    mask: u32,
-    prefix: u8,
-}
-
-impl Ipv4Cidr {
-    pub const fn new(ip: Ipv4Addr, prefix: u8) -> Self {
-        let mask = if prefix == 0 {
-            0
-        } else {
-            u32::MAX << (32 - prefix)
-        };
-        Self {
-            network: ip.to_bits() & mask,
-            mask,
-            prefix,
-        }
-    }
-
-    pub fn from_netmask(ip: Ipv4Addr, netmask: Ipv4Addr) -> Option<Self> {
-        let bits = netmask.to_bits();
-        let prefix = bits.leading_ones();
-        if prefix == 0 || prefix + bits.trailing_zeros() != 32 {
-            return None;
-        }
-        Some(Self::new(ip, prefix as u8))
-    }
-
-    pub fn host(ip: Ipv4Addr) -> Self {
-        Self::new(ip, 32)
-    }
-
-    pub fn contains(&self, ip: Ipv4Addr) -> bool {
-        (u32::from(ip) & self.mask) == self.network
-    }
-
-    pub fn prefix(&self) -> u8 {
-        self.prefix
-    }
-
-    pub fn covers(&self, other: &Ipv4Cidr) -> bool {
-        self.prefix <= other.prefix && self.contains(Ipv4Addr::from(other.network))
-    }
-
-    pub fn overlaps(&self, other: &Ipv4Cidr) -> bool {
-        self.covers(other) || other.covers(self)
-    }
-}
-
-impl FromStr for Ipv4Cidr {
-    type Err = anyhow::Error;
-
-    fn from_str(text: &str) -> Result<Self> {
-        let text = text.trim();
-        let (ip_str, prefix) = match text.split_once('/') {
-            Some((ip, bits)) => {
-                let prefix: u8 = bits
-                    .parse()
-                    .with_context(|| format!("invalid CIDR prefix in {text:?}"))?;
-                ensure!(prefix <= 32, "CIDR prefix must be 0..=32 in {text:?}");
-                (ip, prefix)
-            }
-            None => (text, 32),
-        };
-        let ip: Ipv4Addr = ip_str
-            .parse()
-            .with_context(|| format!("invalid IPv4 address in {text:?}"))?;
-        let mask = if prefix == 0 {
-            0
-        } else {
-            u32::MAX << (32 - prefix)
-        };
-        Ok(Self {
-            network: u32::from(ip) & mask,
-            mask,
-            prefix,
-        })
-    }
-}
-
-impl<'de> Deserialize<'de> for Ipv4Cidr {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(d)?;
-        text.parse()
-            .map_err(|e: anyhow::Error| serde::de::Error::custom(format!("{e:#}")))
-    }
-}
-
-impl fmt::Display for Ipv4Cidr {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", Ipv4Addr::from(self.network), self.prefix)
-    }
-}
 
 // [spec:ars:req:sandbox.network]
 #[derive(Debug, Clone, PartialEq, Eq)]

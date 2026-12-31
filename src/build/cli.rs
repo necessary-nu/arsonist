@@ -7,16 +7,17 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
+use arsonist_build::args::{BuildContext, parse_arg_override};
+use arsonist_build::image::{BuildRequest, ShellRequest, run_build, run_build_shell};
+use arsonist_build::import::import_dockerfile_path;
+use arsonist_build::lock::UpdateMode;
+use arsonist_build::model::{BuildPlatform, DEFAULT_RECIPE_FILE};
+use arsonist_build::schema::{SchemaKind, schema_text};
+use arsonist_build::step::{load_secret_values, parse_secret_flag};
+use arsonist_build::validate::check_recipe;
 use clap::{Args, Subcommand};
 
-use super::args::{BuildContext, parse_arg_override};
-use super::image::{BuildRequest, ShellRequest, run_build, run_build_shell};
-use super::import::import_dockerfile_path;
-use super::lock::UpdateMode;
-use super::model::{BuildPlatform, DEFAULT_RECIPE_FILE};
-use super::schema::{SchemaKind, schema_text};
-use super::step::{load_secret_values, parse_secret_flag};
-use super::validate::check_recipe;
+use super::host::ConfiguredHost;
 use crate::config::{Config, Images};
 use crate::registry::Credentials;
 
@@ -277,7 +278,7 @@ pub fn run(config_path: &Path, args: BuildArgs) -> Result<ExitCode> {
                     in_place,
                     local_store_dir: None,
                 };
-                let code = run_build_shell(&req, loaded_config.as_ref(), creds)?;
+                let code = run_build_shell(&req, &ConfiguredHost(loaded_config.as_ref()), creds)?;
                 Ok(ExitCode::from(code.clamp(0, 255) as u8))
             }
             BuildSubcommand::Import {
@@ -340,7 +341,7 @@ pub fn run(config_path: &Path, args: BuildArgs) -> Result<ExitCode> {
         local_store_dir: None,
     };
 
-    let outcome = run_build(&req, loaded_config.as_ref(), creds)?;
+    let outcome = run_build(&req, &ConfiguredHost(loaded_config.as_ref()), creds)?;
     for change in &outcome.lock_changes {
         eprintln!("lock: {change}");
     }
@@ -348,15 +349,11 @@ pub fn run(config_path: &Path, args: BuildArgs) -> Result<ExitCode> {
         println!("{line}");
     }
     for loaded in &outcome.loaded {
-        let name = loaded
-            .meta
-            .reference
-            .as_deref()
-            .unwrap_or(&loaded.meta.image);
-        if let Some((_, hex)) = loaded.meta.image.rsplit_once("@import:") {
+        let name = &loaded.name;
+        if let Some((_, hex)) = loaded.image.rsplit_once("@import:") {
             println!("loaded {name} ({name}@sha256:{hex})");
         } else {
-            println!("loaded {name} ({})", loaded.meta.image);
+            println!("loaded {name} ({})", loaded.image);
         }
     }
     Ok(ExitCode::SUCCESS)

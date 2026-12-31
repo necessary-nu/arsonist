@@ -12,6 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use arsonist_oci::registry::{Client, Reference, sha256_hex};
 use flate2::read::{DeflateDecoder, MultiGzDecoder};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -24,7 +25,6 @@ use super::files::{
 use super::layer::{BUILD_EPOCH, FileContent, Tree, canonical_path};
 use super::lock::{LockLookup, LockedFetch};
 use super::model::BuildPlatform;
-use crate::registry::{Client, Reference, sha256_hex};
 
 const MAX_REDIRECTS: usize = 10;
 
@@ -763,7 +763,7 @@ pub fn fetch_git_tree(url: &str, commit: &str, submodules: bool) -> Result<Sourc
 pub fn extract_image_layers(layer_paths: &[std::path::PathBuf]) -> Result<SourceTree> {
     let mut live: BTreeMap<String, SourceEntry> = BTreeMap::new();
     for path in layer_paths {
-        let reader = crate::layers::open_layer(path)?;
+        let reader = arsonist_oci::layers::open_layer(path)?;
         let mut archive = tar::Archive::new(reader);
         let mut layer_entries = Vec::new();
         let mut opaque_dirs = Vec::new();
@@ -1005,12 +1005,12 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use anyhow::ensure;
+    use arsonist_oci::tarball::{self, Header, TarWriter};
     use flate2::Compression;
     use flate2::write::GzEncoder;
 
     use super::*;
-    use crate::build::layer::EntryKind;
-    use crate::tarball::{self, Header, TarWriter};
+    use crate::layer::EntryKind;
 
     fn make_tar_bytes(entries: &[(&str, u8, u32, &[u8], &str)]) -> Vec<u8> {
         let mut out = Vec::new();

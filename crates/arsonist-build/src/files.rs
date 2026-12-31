@@ -928,7 +928,7 @@ mod tests {
     use anyhow::ensure;
 
     use super::*;
-    use crate::build::layer::write_layer_tar;
+    use crate::layer::write_layer_tar;
 
     fn tmp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

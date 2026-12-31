@@ -11,9 +11,17 @@ use std::io::{self, BufWriter, Read, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
+use arsonist_base::time::utc_now;
+use arsonist_client::NetworkMode;
+use arsonist_oci::layers;
+use arsonist_oci::registry::{
+    BlobSource, Client, Credentials, IndexPayload, Platform, PlatformImage, PushBlob, PushReport,
+    Reference, push_image, sha256_hex,
+};
+use arsonist_oci::tarball::{self, Header, TarWriter};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -25,11 +33,12 @@ use super::fetch::{
     FetchOptions, LiveLockLookup, RetryPolicy, build_fetch_tree_from_locked, extract_image_layers,
 };
 use super::files::{build_root_files_part, collect_step_source};
+use super::host::{BuildHost, LoadedImage};
 use super::key::{DagNode, default_jobs, execute_dag};
 use super::layer::{
     BUILD_EPOCH, PartPaths, PathManifest, check_conflicts, format_conflicts, write_layer_compressed,
 };
-use super::lock::{LockFile, UpdateMode, lock_path_for, sync_lock, utc_now};
+use super::lock::{LockFile, UpdateMode, lock_path_for, sync_lock};
 use super::model::{BuildPlatform, Compression, Recipe};
 use super::step::{
     CacheKey, CachePool, InPlaceRunner, StepKind, StepMode, StepRunner, StepSpec, WithPart,
@@ -41,15 +50,6 @@ use super::store::{
     PartAction, PartRecord, ReuseSource, default_local_store_dir, ensure_local_layer,
     part_dependencies, plan_parts, push_remote_record, resolve_store_repo,
 };
-use super::vm_runner::VmStepRunner;
-use crate::config::Config;
-use crate::images::{Local, Meta, Version, publish_built_local};
-use crate::layers;
-use crate::registry::{
-    BlobSource, Client, Credentials, IndexPayload, Platform, PlatformImage, PushBlob, PushReport,
-    Reference, push_image, sha256_hex,
-};
-use crate::tarball::{self, Header, TarWriter};
 
 /// Docker's `maxLayerDepth`; images exceeding this layer count are refused.
 // [spec:ars:req:build.image.order]
@@ -551,7 +551,7 @@ pub fn build_image_check_spec(
         env,
         user,
         workdir,
-        network: crate::sandbox::network::NetworkMode::None,
+        network: NetworkMode::None,
         caches: Vec::new(),
         secrets: Vec::new(),
         ssh_agent: false,
@@ -1082,7 +1082,8 @@ fn extract_tar_stream<R: Read>(reader: R, stage: &Path) -> Result<()> {
                 io::copy(&mut entry, &mut out)?;
                 #[cfg(not(unix))]
                 if let Some(secs) = mtime {
-                    let _ = out.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs));
+                    let _ = out
+                        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs));
                 }
                 drop(out);
                 #[cfg(unix)]
@@ -1148,62 +1149,6 @@ fn temp_sibling(path: &Path, suffix: &str) -> PathBuf {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "out".into());
     parent.join(format!(".{name}.{suffix}.{}.{seq}", std::process::id()))
-}
-
-/// Publish a built platform image as `local/<image>` into arsonist's local
-/// image store ([spec:ars:req:build.load]).
-// [spec:ars:req:build.load]
-pub fn load_local_image(
-    config: &Config,
-    image_name: &str,
-    assembled: &AssembledPlatformImage,
-    layer_blobs: &[PathBuf],
-    source_path: &Path,
-) -> Result<Version> {
-    let platform = build_platform_to_registry(assembled.platform);
-    let env: Vec<(String, String)> = assembled
-        .config
-        .config
-        .env
-        .as_deref()
-        .unwrap_or(&[])
-        .iter()
-        .filter_map(|e| e.split_once('='))
-        .map(|(k, v)| (k.to_owned(), v.to_owned()))
-        .collect();
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let meta = Meta {
-        image: String::new(),
-        reference: None,
-        platform: Some(platform),
-        env,
-        entrypoint: assembled
-            .config
-            .config
-            .entrypoint
-            .clone()
-            .unwrap_or_default(),
-        cmd: assembled.config.config.cmd.clone().unwrap_or_default(),
-        user: assembled.config.config.user.clone(),
-        working_dir: assembled.config.config.working_dir.clone(),
-        macos: None,
-        windows: None,
-        local: Some(Local {
-            source: source_path.to_path_buf(),
-            imported_at: now,
-        }),
-    };
-    publish_built_local(
-        config,
-        image_name,
-        platform,
-        &assembled.manifest_digest,
-        layer_blobs,
-        meta,
-    )
 }
 
 pub fn build_platform_to_registry(p: BuildPlatform) -> Platform {
@@ -1275,67 +1220,36 @@ pub struct BuildOutcome {
     pub plan_lines: Vec<String>,
     pub lock_changes: Vec<String>,
     pub pushed: Vec<PushReport>,
-    pub loaded: Vec<Version>,
+    pub loaded: Vec<LoadedImage>,
     pub steps: Vec<BuildStepTiming>,
     pub image_digests: IndexMap<String, String>,
     pub lock_styx: Option<String>,
 }
 
-enum ChosenRunner {
-    Vm(Box<VmStepRunner>),
-    InPlace(InPlaceRunner),
-}
-
-impl ChosenRunner {
-    fn as_dyn(&self) -> &dyn StepRunner {
-        match self {
-            Self::Vm(v) => v.as_ref(),
-            Self::InPlace(i) => i,
-        }
-    }
-}
-
 fn choose_default_runner(
-    config: Option<&Config>,
+    host: &dyn BuildHost,
     in_place: bool,
     step_names: &[String],
     store_key: &str,
     cache_root: &Path,
-) -> Result<ChosenRunner> {
-    let mut vm =
-        VmStepRunner::try_from_config(config, store_key.to_owned(), cache_root.to_path_buf());
-    let mut kernel_pull_err: Option<anyhow::Error> = None;
-    if vm.is_none()
-        && !in_place
-        && !in_arsonist_guest()
-        && let Some(cfg) = config
-        && VmStepRunner::can_pull_kernel(cfg)
+) -> Result<Box<dyn StepRunner>> {
+    let in_guest = in_arsonist_guest();
+    let (vm, kernel_pull_err) = match host.vm_runner(store_key, cache_root, !in_place && !in_guest)
     {
-        let reg_platform = build_platform_to_registry(host_build_platform());
-        match crate::images::ensure_kernel(cfg, reg_platform) {
-            Ok(_) => {
-                vm = VmStepRunner::try_from_config(
-                    Some(cfg),
-                    store_key.to_owned(),
-                    cache_root.to_path_buf(),
-                );
-            }
-            Err(err) => kernel_pull_err = Some(err),
-        }
-    }
-    let mode = select_step_mode(vm.is_some(), in_place, in_arsonist_guest(), step_names).map_err(
-        |err| match kernel_pull_err {
+        Ok(vm) => (vm, None),
+        Err(err) => (None, Some(err)),
+    };
+    let mode = select_step_mode(vm.is_some(), in_place, in_guest, step_names).map_err(|err| {
+        match kernel_pull_err {
             Some(pull_err) => err.context(format!(
                 "pulling Linux kernel for build VM failed: {pull_err:#}"
             )),
             None => err,
-        },
-    )?;
+        }
+    })?;
     match mode {
-        StepMode::Vm => Ok(ChosenRunner::Vm(Box::new(
-            vm.expect("select_step_mode returned Vm only when vm.is_some()"),
-        ))),
-        StepMode::InPlace => Ok(ChosenRunner::InPlace(InPlaceRunner::with_context(
+        StepMode::Vm => Ok(vm.expect("select_step_mode returned Vm only when vm.is_some()")),
+        StepMode::InPlace => Ok(Box::new(InPlaceRunner::with_context(
             cache_root.to_path_buf(),
             store_key.to_owned(),
         ))),
@@ -1360,7 +1274,7 @@ pub struct ShellRequest {
 /// ([spec:ars:req:build.step.failure]).
 pub fn run_build_shell(
     req: &ShellRequest,
-    config: Option<&Config>,
+    host: &dyn BuildHost,
     creds: Credentials,
 ) -> Result<i32> {
     let report = super::validate::load_recipe(&req.recipe_path).map_err(|diags| {
@@ -1460,13 +1374,13 @@ pub fn run_build_shell(
         .unwrap_or_else(|| "local".to_owned());
 
     let chosen = choose_default_runner(
-        config,
+        host,
         req.in_place,
         std::slice::from_ref(&req.part),
         &store_key,
         local.root(),
     )?;
-    let step_runner = chosen.as_dyn();
+    let step_runner = chosen.as_ref();
     check_step_platforms(
         std::slice::from_ref(&target_rp),
         host_plat,
@@ -1816,28 +1730,28 @@ pub fn run_build_shell(
 /// requested images.
 pub fn run_build(
     req: &BuildRequest,
-    config: Option<&Config>,
+    host: &dyn BuildHost,
     creds: Credentials,
 ) -> Result<BuildOutcome> {
-    run_build_with_runner(req, config, creds, None)
+    run_build_with_runner(req, host, creds, None)
 }
 
 /// Execute a full recipe build using an explicit [`StepRunner`] for `@run` and
 /// `@system` steps.
 pub fn run_build_with_runner(
     req: &BuildRequest,
-    config: Option<&Config>,
+    host: &dyn BuildHost,
     creds: Credentials,
     runner: Option<&dyn StepRunner>,
 ) -> Result<BuildOutcome> {
-    run_build_observed(req, config, creds, runner, None)
+    run_build_observed(req, host, creds, runner, None)
 }
 
 /// Execute a full recipe build while forwarding live per-step progress events.
 // [spec:ars:req:remote.builds]
 pub fn run_build_observed(
     req: &BuildRequest,
-    config: Option<&Config>,
+    host: &dyn BuildHost,
     creds: Credentials,
     runner: Option<&dyn StepRunner>,
     on_event: Option<&(dyn Fn(BuildProgressEvent) + Send + Sync)>,
@@ -2055,7 +1969,7 @@ pub fn run_build_observed(
             .as_ref()
             .map(ToString::to_string)
             .unwrap_or_else(|| "local".to_owned());
-        let owned_runner: Option<ChosenRunner>;
+        let owned_runner: Option<Box<dyn StepRunner>>;
         let active_runner: Option<&dyn StepRunner> = if !step_parts_to_make.is_empty() {
             check_required_secrets(&step_parts_to_make, &req.secrets)?;
             let step_names: Vec<String> =
@@ -2064,13 +1978,13 @@ pub fn run_build_observed(
                 Some(r) => r,
                 None => {
                     owned_runner = Some(choose_default_runner(
-                        config,
+                        host,
                         req.in_place,
                         &step_names,
                         &store_key,
                         local.root(),
                     )?);
-                    owned_runner.as_ref().unwrap().as_dyn()
+                    owned_runner.as_ref().unwrap().as_ref()
                 }
             };
             check_step_platforms(&step_parts_to_make, host_plat, &chosen.runnable_platforms())?;
@@ -2482,18 +2396,18 @@ pub fn run_build_observed(
             .as_ref()
             .map(ToString::to_string)
             .unwrap_or_else(|| "local".to_owned());
-        let owned_check: Option<ChosenRunner>;
+        let owned_check: Option<Box<dyn StepRunner>>;
         let check_runner: &dyn StepRunner = match runner {
             Some(r) => r,
             None => {
                 owned_check = Some(choose_default_runner(
-                    config,
+                    host,
                     req.in_place,
                     &check_names,
                     &check_store_key,
                     local.root(),
                 )?);
-                owned_check.as_ref().unwrap().as_dyn()
+                owned_check.as_ref().unwrap().as_ref()
             }
         };
         for prep in &mut prepared_images {
@@ -2572,7 +2486,6 @@ pub fn run_build_observed(
         }
 
         if req.load {
-            let cfg = config.context("--load requires an arsonist config file")?;
             let host_assembled = assembled_platforms
                 .iter()
                 .find(|p| p.platform == host_plat)
@@ -2582,9 +2495,12 @@ pub fn run_build_observed(
             let (base_paths, added_paths) = &local_blobs_by_plat[&host_plat];
             let mut all_blobs = base_paths.clone();
             all_blobs.extend(added_paths.iter().cloned());
-            let ver =
-                load_local_image(cfg, &img_name, host_assembled, &all_blobs, &req.recipe_path)?;
-            loaded.push(ver);
+            loaded.push(host.load_image(
+                &img_name,
+                host_assembled,
+                &all_blobs,
+                &req.recipe_path,
+            )?);
         }
 
         if req.push {
@@ -2975,13 +2891,15 @@ fn detect_blob_media_type(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::UNIX_EPOCH;
 
     use anyhow::ensure;
 
     use super::*;
-    use crate::build::key::{KEY_FORMAT_VERSION, KeyInputs};
-    use crate::build::layer::{Tree, TreeEntry, write_layer_gzip, write_layer_zstd};
-    use crate::build::parse_recipe_str;
+    use crate::host::BareHost;
+    use crate::key::{KEY_FORMAT_VERSION, KeyInputs};
+    use crate::layer::{Tree, TreeEntry, write_layer_gzip, write_layer_zstd};
+    use crate::parse_recipe_str;
 
     struct TestDir(PathBuf);
     impl TestDir {
@@ -3570,118 +3488,6 @@ images {
         check(produce())
     }
 
-    // [spec:ars:req:build.load/test]
-    #[test]
-    fn load_publishes_local_image_generation_with_retention() -> Result<()> {
-        struct Facts {
-            published_under_local_name: bool,
-            current_points_to_newest_generation: bool,
-            config_metadata_preserved: bool,
-        }
-
-        fn produce() -> Facts {
-            let td = TestDir::new("load");
-            let state_dir = td.path().join("state");
-            let backend_cfg = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-                "backend = \"crabapple\"\nplatform = \"linux/arm64\"\n"
-            } else {
-                ""
-            };
-            let config = Config::parse(
-                &format!(
-                    "{backend_cfg}state_dir = '{}'\n[pools.a]\nimage = \"x\"\ncount = 0\nmemory = \"1G\"\n",
-                    state_dir.display()
-                ),
-                Path::new("config.toml"),
-                8,
-            )
-            .unwrap();
-
-            let recipe = parse_recipe_str(
-                &td.path().join("build.styx"),
-                r#"
-parts {
-  p @files{ files { "/opt/app" @text{ content "v1" } } }
-}
-images {
-  myapp {
-    platforms (linux/amd64 linux/arm64)
-    base @none
-    add (p)
-    env { APP_MODE "prod" }
-    workdir "/opt"
-  }
-}
-"#,
-            )
-            .unwrap()
-            .recipe;
-            let host_plat = host_build_platform();
-            let ctx = BuildContext::for_host(host_plat);
-            let img = recipe
-                .resolve_image("myapp", &ctx, &BTreeMap::new())
-                .unwrap();
-
-            let mut a1 = assemble_platform_image(
-                &img,
-                None,
-                &PathManifest::default(),
-                Vec::new(),
-                vec![make_added("p", "/opt/app", b"v1", Compression::Gzip)],
-            )
-            .unwrap();
-            a1.platform = host_plat;
-
-            // Publish generation 1 (no layer blobs on non-Linux CI where mkfs.erofs is absent).
-            let v1 = load_local_image(&config, "myapp", &a1, &[], &td.path().join("build.styx"))
-                .unwrap();
-
-            let mut a2 = assemble_platform_image(
-                &img,
-                None,
-                &PathManifest::default(),
-                Vec::new(),
-                vec![make_added("p", "/opt/app", b"v2", Compression::Gzip)],
-            )
-            .unwrap();
-            a2.platform = host_plat;
-            let v2 = load_local_image(&config, "myapp", &a2, &[], &td.path().join("build.styx"))
-                .unwrap();
-
-            let reg_plat = build_platform_to_registry(host_plat);
-            let cur = crate::images::current_image(&config, "local/myapp", reg_plat)
-                .unwrap()
-                .unwrap();
-
-            Facts {
-                published_under_local_name: v1.meta.reference.as_deref() == Some("local/myapp")
-                    && v2.meta.reference.as_deref() == Some("local/myapp"),
-                current_points_to_newest_generation: cur.meta.image == v2.meta.image
-                    && v1.meta.image != v2.meta.image,
-                config_metadata_preserved: cur.meta.working_dir.as_deref() == Some("/opt")
-                    && cur
-                        .meta
-                        .env
-                        .contains(&("APP_MODE".to_owned(), "prod".to_owned())),
-            }
-        }
-
-        fn check(
-            Facts {
-                published_under_local_name,
-                current_points_to_newest_generation,
-                config_metadata_preserved,
-            }: Facts,
-        ) -> Result<()> {
-            ensure!(published_under_local_name);
-            ensure!(current_points_to_newest_generation);
-            ensure!(config_metadata_preserved);
-            Ok(())
-        }
-
-        check(produce())
-    }
-
     // [spec:ars:req:build.image.check/test]
     #[test]
     fn image_check_runs_before_outputs_and_aborts_on_failure() -> Result<()> {
@@ -3700,10 +3506,10 @@ images {
             fn runnable_platforms(&self) -> Vec<BuildPlatform> {
                 vec![BuildPlatform::LinuxAmd64, BuildPlatform::LinuxArm64]
             }
-            fn run_step(&self, spec: &StepSpec) -> Result<super::super::step::StepRunResult> {
+            fn run_step(&self, spec: &StepSpec) -> Result<crate::step::StepRunResult> {
                 self.seen.lock().unwrap().push(spec.clone());
                 let fail = self.fail_arm64 && spec.platform == BuildPlatform::LinuxArm64;
-                Ok(super::super::step::StepRunResult {
+                Ok(crate::step::StepRunResult {
                     exit_code: if fail { 1 } else { 0 },
                     timed_out: false,
                     output: if fail {
@@ -3768,14 +3574,18 @@ images {
                 files_out: Some(files_fail.clone()),
                 local_store_dir: Some(td.path().join("store")),
             };
-            let err =
-                run_build_with_runner(&req_fail, None, Credentials::default(), Some(&fail_runner));
+            let err = run_build_with_runner(
+                &req_fail,
+                &BareHost,
+                Credentials::default(),
+                Some(&fail_runner),
+            );
             let seen = fail_runner.seen.lock().unwrap().clone();
             let check_uses_image_user_env_workdir_and_no_network = !seen.is_empty()
                 && seen.iter().all(|s| {
                     s.user == "1000:1000"
                         && s.workdir == "/app"
-                        && s.network == crate::sandbox::network::NetworkMode::None
+                        && s.network == NetworkMode::None
                         && s.env.contains(&("APP_CHECK".to_owned(), "1".to_owned()))
                 });
             let failed_platform_aborts_all_outputs =
@@ -3792,8 +3602,12 @@ images {
                 files_out: Some(files_ok.clone()),
                 ..req_fail
             };
-            let ok =
-                run_build_with_runner(&req_ok, None, Credentials::default(), Some(&pass_runner));
+            let ok = run_build_with_runner(
+                &req_ok,
+                &BareHost,
+                Credentials::default(),
+                Some(&pass_runner),
+            );
             let passing_checks_write_outputs = ok.is_ok()
                 && oci_ok.exists()
                 && files_ok.join("app/ok").exists()

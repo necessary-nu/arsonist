@@ -8,14 +8,14 @@ use std::io::Read;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
+use arsonist_oci::layers;
+use arsonist_oci::registry::sha256_hex;
 use indexmap::IndexMap;
 use tar::EntryType;
 
 use super::args::is_builtin_arg;
 use super::image::{OciContainerConfig, OciImageConfig};
 use super::layer::canonical_path;
-use crate::layers;
-use crate::registry::sha256_hex;
 
 /// Convert a Dockerfile on disk into a Styx recipe string
 /// ([spec:ars:req:build.import]).
@@ -2386,15 +2386,16 @@ mod tests {
     use std::path::PathBuf;
 
     use anyhow::ensure;
+    use arsonist_oci::registry::Credentials;
 
     use super::*;
-    use crate::build::image::{BuildRequest, run_build};
-    use crate::build::lock::UpdateMode;
-    use crate::build::parse_recipe_str;
-    use crate::registry::Credentials;
+    use crate::host::BareHost;
+    use crate::image::{BuildRequest, run_build};
+    use crate::lock::UpdateMode;
+    use crate::parse_recipe_str;
 
     fn repo_root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
     // [spec:ars:req:build.import/test]
@@ -2599,7 +2600,7 @@ CMD ["--serve"]
                 files_out: None,
                 local_store_dir: Some(td.join("store")),
             };
-            let built = run_build(&req, None, Credentials::default());
+            let built = run_build(&req, &BareHost, Credentials::default());
             let all_instructions_convert_and_build = built.is_ok() && oci_out.exists();
 
             let actual = ImageSnapshot::from_oci_tar(&oci_out).unwrap();
@@ -2746,7 +2747,7 @@ ENTRYPOINT ["/usr/local/bin/app"]
         let parsed = parse_recipe_str(&recipe_path, &styx)
             .map_err(|d| anyhow::anyhow!("parse failed: {d:?}"))?;
         ensure!(parsed.recipe.args.contains_key("BASE"));
-        let check = crate::build::validate::check_recipe(
+        let check = crate::validate::check_recipe(
             &recipe_path,
             &BTreeMap::new(),
             &[],
@@ -2824,7 +2825,7 @@ ENTRYPOINT ["/usr/local/bin/app"]
         fs::create_dir_all(&td)?;
         let recipe_path = td.join("image.styx");
         fs::write(&recipe_path, &styx)?;
-        let report = crate::build::validate::check_recipe(
+        let report = crate::validate::check_recipe(
             &recipe_path,
             &BTreeMap::new(),
             &[],

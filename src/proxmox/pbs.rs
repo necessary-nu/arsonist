@@ -12,11 +12,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
+use arsonist_base::time::utc_now;
 use arsonist_client::remote::{VolumeBackupRequest, VolumeBackupResult, VolumeRestoreRequest};
 use serde::Deserialize;
 
 use super::zfs::{ZfsCli, with_volume_snapshot};
-use crate::build::lock::utc_now;
 use crate::config::Config;
 #[cfg(unix)]
 use crate::stack::StackVolumes;

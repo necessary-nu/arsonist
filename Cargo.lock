@@ -175,34 +175,29 @@ dependencies = [
  "arrowslit",
  "arsonist-base",
  "arsonist-boot",
+ "arsonist-build",
  "arsonist-client",
  "arsonist-oci",
  "bao-ssh-agent",
  "base64 0.23.1",
  "bytes",
- "bzip2-rs",
  "clap",
  "crabapple",
- "facet-styx",
  "flate2",
  "indexmap",
  "iroh",
  "libc",
  "log",
- "lzma-rust2",
  "n0-future",
  "nix",
  "rcgen",
  "rustls",
- "ruzstd",
  "serde",
  "serde_json",
  "sha2",
  "smoltcp",
  "styx-embed",
  "styx-embed-macros",
- "styx-parse",
- "styx-tree",
  "tar",
  "tokio",
  "toml",
@@ -219,6 +214,7 @@ dependencies = [
  "libc",
  "log",
  "nix",
+ "serde",
  "windows-sys 0.61.2",
 ]
 
@@ -228,6 +224,33 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "arsonist-build"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arsonist-base",
+ "arsonist-boot",
+ "arsonist-client",
+ "arsonist-oci",
+ "bzip2-rs",
+ "clap",
+ "facet-styx",
+ "flate2",
+ "indexmap",
+ "lzma-rust2",
+ "nix",
+ "rustls",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "sha2",
+ "styx-parse",
+ "styx-tree",
+ "tar",
+ "ureq",
 ]
 
 [[package]]

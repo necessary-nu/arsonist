@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
+use arsonist_oci::registry::Reference;
 
 use super::model::{
     ArgDefault, BuildPlatform, Command, Compression, Diagnostic, FetchPart, FetchSource,
@@ -13,7 +14,6 @@ use super::model::{
     On, Part, PartKind, PerPlatform, Recipe, RunPart, RunsOn, Secret, SourceFiles, SourceLoc,
     Spanned, StepCommon, SystemPart,
 };
-use crate::registry::Reference;
 
 /// Built-in BuildKit platform args available to any part or image that lists
 /// them.

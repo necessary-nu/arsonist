@@ -8,6 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use anyhow::{Context, Result, bail};
+use arsonist_oci::registry::{Reference, sha256_hex};
 use serde::{Deserialize, Serialize};
 
 use super::args::{
@@ -18,7 +19,6 @@ use super::files::{build_root_files_part, collect_step_source, read_file_content
 use super::layer::{EntryKind, Tree};
 use super::lock::{LockFile, LockedFetch};
 use super::model::{RunsOn, Secret};
-use crate::registry::{Reference, sha256_hex};
 
 /// Current version of the part key hash format.
 // [spec:ars:def:build.key]
@@ -982,10 +982,10 @@ mod tests {
     use anyhow::ensure;
 
     use super::*;
-    use crate::build::args::BuildContext;
-    use crate::build::lock::LockedImage;
-    use crate::build::model::BuildPlatform;
-    use crate::build::parse_recipe_str;
+    use crate::args::BuildContext;
+    use crate::lock::LockedImage;
+    use crate::model::BuildPlatform;
+    use crate::parse_recipe_str;
 
     struct TestDir(std::path::PathBuf);
     impl TestDir {

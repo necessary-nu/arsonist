@@ -13,9 +13,9 @@ use std::sync::{
 };
 
 use anyhow::Result;
+use arsonist_build::model::BuildPlatform;
+use arsonist_build::step::{StepRunResult, StepRunner, StepSpec};
 
-use super::model::BuildPlatform;
-use super::step::{StepRunResult, StepRunner, StepSpec};
 use crate::config::Config;
 
 /// Executes `@run` and `@system` build steps inside ephemeral Firecracker or
@@ -77,8 +77,8 @@ impl VmStepRunner {
             if !linux_local_prereqs(cfg) {
                 return None;
             }
-            let host_platform = super::image::host_build_platform();
-            let reg_platform = super::image::build_platform_to_registry(host_platform);
+            let host_platform = arsonist_build::image::host_build_platform();
+            let reg_platform = arsonist_build::image::build_platform_to_registry(host_platform);
             let (kernel_path, kernel_image) = resolve_linux_kernel(cfg, reg_platform)?;
             let init_bytes = crate::elf::load_init(cfg.linux_init_path(), reg_platform).ok()?;
             let sandbox = cfg.sandbox.clone().unwrap_or_default();
@@ -125,8 +125,9 @@ impl VmStepRunner {
     pub(crate) fn can_pull_kernel(config: &Config) -> bool {
         #[cfg(target_os = "linux")]
         {
-            let reg_platform =
-                super::image::build_platform_to_registry(super::image::host_build_platform());
+            let reg_platform = arsonist_build::image::build_platform_to_registry(
+                arsonist_build::image::host_build_platform(),
+            );
             linux_local_prereqs(config)
                 && crate::elf::load_init(config.linux_init_path(), reg_platform).is_ok()
         }
@@ -251,10 +252,7 @@ impl VmStepRunner {
             SSH_AGENT_PORT, SSH_AUTH_SOCK, STDIO_VSOCK_PORT, StepCapture, VmInfo,
         };
 
-        use super::layer::write_layer_tar;
-        use super::step::{
-            CacheKey, CachePool, StepKind, authorize_build_step, resolve_builder_ssh_agent,
-        };
+        use super::limits::authorize_build_step;
         use crate::config::IoEngine;
         use crate::sandbox::io::{StdioFrame, read_frame, write_frame};
         use crate::sandbox::network::{
@@ -263,6 +261,8 @@ impl VmStepRunner {
         use crate::sandbox::runtime::{CancelToken, StopAction, StopController};
         use crate::sandbox::trust::Peer;
         use crate::{console, firecracker, images, initramfs, layers, net, signals, slot, vm};
+        use arsonist_build::layer::write_layer_tar;
+        use arsonist_build::step::{CacheKey, CachePool, StepKind, resolve_builder_ssh_agent};
 
         let limits = authorize_build_step(
             &Peer::in_process(),
@@ -418,7 +418,7 @@ impl VmStepRunner {
             let src_tar_path = work_dir.join("source.tar");
             let mut f = File::create(&src_tar_path)?;
             write_layer_tar(src_tree, &mut f)?;
-            super::image::write_files_dir(&src_dir, &[src_tar_path])?;
+            arsonist_build::image::write_files_dir(&src_dir, &[src_tar_path])?;
             let mut gf = GuestFile::from("/src".to_owned());
             gf.read_only = true;
             guest_files.push(gf);

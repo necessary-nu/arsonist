@@ -40,13 +40,13 @@ come later.
 
 > [spec:ars:req:build.recipe.schema]
 > What a recipe and its lock file may hold MUST be written down as Styx
-> schemas, `src/build/recipe.schema.styx` and `src/build/lock.schema.styx`,
-> which say of every field what it is for. Each schema and its parser MUST know
-> the same fields and tags, and a schema MUST NOT refuse a file the parser
-> accepts. `arsonist build schema` MUST print them, and the binary MUST carry
-> the recipe's where Styx's own tools find it without running anything. The
-> parser alone decides whether a file is accepted: an editor's check of the
-> schema may see less.
+> schemas, `recipe.schema.styx` and `lock.schema.styx` in
+> `crates/arsonist-build/src/`, which say of every field what it is for. Each
+> schema and its parser MUST know the same fields and tags, and a schema MUST
+> NOT refuse a file the parser accepts. `arsonist build schema` MUST print
+> them, and the binary MUST carry the recipe's where Styx's own tools find it
+> without running anything. The parser alone decides whether a file is
+> accepted: an editor's check of the schema may see less.
 
 > [spec:ars:sem:build.recipe.include]
 > `include` names other files, seen from the file that names them. Their

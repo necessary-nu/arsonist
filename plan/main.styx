@@ -7439,6 +7439,22 @@ children (
                 id crates.build
                 title "Move image builds into arsonist-build, leaving the step VMs, the daemon's limits and the local image store to the host"
                 deps (crates.oci)
+                sealed true
+                log (
+                    {
+                        at 2026-12-31T04:34:54.160984Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-31T04:36:29.16138Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
             }
 
             {

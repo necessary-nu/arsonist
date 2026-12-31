@@ -26,6 +26,12 @@ use arsonist_boot::{
     BUILD_OUTPUT_VSOCK_PORT, GuestConfig, GuestFile, GuestVolume, SCRATCH_LABEL, SSH_AUTH_SOCK,
     StepCapture, VmInfo,
 };
+use arsonist_build::{
+    image::{host_build_platform, write_files_dir},
+    layer::write_layer_tar,
+    model::BuildPlatform,
+    step::{CacheKey, CachePool, StepKind, StepRunResult, StepSpec, resolve_builder_ssh_agent},
+};
 
 use super::{
     STOP, SlotUser, link,
@@ -37,15 +43,7 @@ use super::{
 };
 use crate::{
     backend::Backend,
-    build::{
-        image::{host_build_platform, write_files_dir},
-        layer::write_layer_tar,
-        model::BuildPlatform,
-        step::{
-            CacheKey, CachePool, StepKind, StepRunResult, StepSpec, authorize_build_step,
-            resolve_builder_ssh_agent,
-        },
-    },
+    build::limits::authorize_build_step,
     config::{Config, Network, Sandbox, Tools},
     console, elf,
     images::{

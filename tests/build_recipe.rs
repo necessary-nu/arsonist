@@ -6,8 +6,8 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Result, ensure};
-use arsonist::build::model::DEFAULT_RECIPE_FILE;
-use arsonist::build::schema::{LOCK_SCHEMA, RECIPE_SCHEMA, SchemaKind, schema_text};
+use arsonist_build::model::DEFAULT_RECIPE_FILE;
+use arsonist_build::schema::{LOCK_SCHEMA, RECIPE_SCHEMA, SchemaKind, schema_text};
 
 // [spec:ars:req:build.recipe.schema/test]
 // [spec:ars:syn:build.recipe.syntax/test]
