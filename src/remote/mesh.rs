@@ -295,7 +295,7 @@ mod tests {
 
             let toml_body = |state: &Path| {
                 format!(
-                    r#"state_dir = "{state}"
+                    r#"state_dir = '{state}'
 [sandbox]
 [mesh]
 name = "alpha"

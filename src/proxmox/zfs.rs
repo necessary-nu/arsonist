@@ -198,7 +198,7 @@ pub fn with_volume_snapshot<T, C: ZfsCli>(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::collections::BTreeSet;
 

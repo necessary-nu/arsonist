@@ -1070,14 +1070,14 @@ mod tests {
 
             let cfg_toml = format!(
                 r#"
-state_dir = "{state}"
+state_dir = '{state}'
 [sandbox]
 [stacks]
 kernel = "ghcr.io/example/kernel@{DIGEST}"
 [stacks.grants.web]
 vcpus = 4
 memory = "4G"
-paths = ["{secrets}"]
+paths = ['{secrets}']
 "#,
                 state = state.display(),
                 secrets = secret_dir.display(),
@@ -1097,7 +1097,7 @@ deploy = "overlap"
 APP_TOKEN = "{inline_val}"
 VAULT_REF = "openbao://secret/data/web#api_key"
 [services.api.env_files]
-DB_PASSWORD = "{secret}"
+DB_PASSWORD = '{secret}'
 [services.api.ready]
 tcp = 8080
 "#,

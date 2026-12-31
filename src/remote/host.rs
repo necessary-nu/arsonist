@@ -221,7 +221,7 @@ mod tests {
             let secret_marker = "TOP-SECRET-BEARER-VALUE-999";
             let toml = format!(
                 r#"
-state_dir = "{}"
+state_dir = '{}'
 [network]
 uplink = "vmbr0"
 [runner]

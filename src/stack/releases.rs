@@ -418,14 +418,14 @@ mod tests {
     ) -> Config {
         let text = format!(
             r#"
-state_dir = "{state}"
+state_dir = '{state}'
 [stacks]
 kernel = "ghcr.io/example/kernel@{DIGEST}"
 release_history = {history}
 [stacks.grants.app]
 vcpus = {max_vcpus}
 memory = "4G"
-paths = ["{secrets}"]
+paths = ['{secrets}']
 "#,
             state = state_dir.display(),
             secrets = secret_dir.display(),
@@ -452,7 +452,7 @@ image = "ghcr.io/example/web@sha256:{image_hex}"
 vcpus = {vcpus}
 memory = "512M"{deploy}
 [services.web.env_files]
-API_SECRET = "{secret}"{ready}
+API_SECRET = '{secret}'{ready}
 "#,
             secret = secret_file.display(),
         );

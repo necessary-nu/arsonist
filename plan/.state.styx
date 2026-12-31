@@ -418,6 +418,7 @@ derived_priorities (
     {id ci.musl-ioctl, priority 0, derived_at 2026-12-17T07:56:33.715493998Z}
     {id ci.stale-rule-sites, priority 0, derived_at 2026-12-19T02:20:22.851575673Z}
     {id ci.windows-checks, priority 0, derived_at 2026-12-31T11:38:52.928318Z}
+    {id ci.windows-test-paths, priority 0, derived_at 2026-12-31T12:05:52.682665Z}
     {id ci.windows-tests, priority 0, derived_at 2026-12-17T07:56:33.715493998Z}
     {id crabapple.acceptance, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
     {id crabapple.confinement, priority 3, derived_at 2026-12-01T17:03:01.207257Z}
@@ -695,6 +696,7 @@ assertions (
     {id ci.musl-ioctl, kind @complete, author "brendan@necessary.nu", at 2026-12-17T07:58:46.422249952Z}
     {id ci.stale-rule-sites, kind @complete, author "brendan@necessary.nu", at 2026-12-19T02:20:01.081285822Z}
     {id ci.windows-checks, kind @complete, author "brendan@necessary.nu", at 2026-12-31T11:45:24.417848Z}
+    {id ci.windows-test-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-31T12:04:41.73101Z}
     {id ci.windows-tests, kind @complete, author "brendan@necessary.nu", at 2026-12-17T07:59:57.621813732Z}
     {id crabapple.confinement-design, kind @complete, author "brendan@necessary.nu", at 2026-12-01T21:52:43.214672Z}
     {id crabapple.prepare-posix-guest-paths, kind @complete, author "brendan@necessary.nu", at 2026-12-09T15:07:46.902032932Z}

@@ -287,7 +287,7 @@ tailscale = [{{ unit = "web", local_port = 8080, route = "no-leading-slash" }}]
 
             let cfg_toml = format!(
                 r#"
-state_dir = "{state}"
+state_dir = '{state}'
 [stacks]
 kernel = "ghcr.io/example/kernel@{DIGEST}"
 [stacks.grants.app]

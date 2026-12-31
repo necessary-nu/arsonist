@@ -6131,6 +6131,28 @@ children (
                     }
                 )
             }
+
+            {
+                id ci.windows-test-paths
+                title "Pass the tests added since Windows last compiled them: backslashes in TOML strings, ZFS paths and a host with no Linux backend"
+                kind @test
+                sealed true
+                log (
+                    {
+                        at 2026-12-31T11:53:47.51854Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-31T12:04:41.73101Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 

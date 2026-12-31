@@ -448,7 +448,7 @@ images {
                 std::env::temp_dir().join(format!("arsonist-remote-builds-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
-            let cfg_toml = format!("state_dir = \"{}\"\n[sandbox]\n", dir.display());
+            let cfg_toml = format!("state_dir = '{}'\n[sandbox]\n", dir.display());
             let config = Arc::new(Config::parse(&cfg_toml, Path::new("c.toml"), 4).unwrap());
             let registry = Arc::new(BuildRegistry::new());
 
