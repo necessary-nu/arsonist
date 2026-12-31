@@ -177,6 +177,7 @@ dependencies = [
  "arsonist-boot",
  "arsonist-build",
  "arsonist-client",
+ "arsonist-config",
  "arsonist-mesh",
  "arsonist-oci",
  "bao-ssh-agent",
@@ -265,6 +266,24 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "arsonist-config"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arrowslit",
+ "arsonist-base",
+ "arsonist-mesh",
+ "arsonist-oci",
+ "bao-ssh-agent",
+ "indexmap",
+ "libc",
+ "nix",
+ "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]

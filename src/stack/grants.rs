@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use super::config::{StackGrant, Stacks};
 use super::file::{NetworkMode, Stack};
 use super::port::Publish;
+use crate::config::{StackGrant, Stacks};
 
 /// Refuses a stack the host has not granted, or one that asks for more than
 /// its grant: unpublished host ports, egress, vCPUs, memory, volume space,

@@ -5,14 +5,14 @@
 pub use arsonist_base::{cmd, error, info, log, signals, warn};
 pub use arsonist_boot;
 pub use arsonist_client;
+pub use arsonist_config as config;
+pub use arsonist_config::backend;
 pub use arsonist_oci::{image_name, layers, registry, tarball};
 pub use bao_ssh_agent;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod apple;
-pub mod backend;
 pub mod build;
-pub mod config;
 #[cfg(unix)]
 pub mod console;
 pub mod elf;

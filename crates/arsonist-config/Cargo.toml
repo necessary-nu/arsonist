@@ -1,0 +1,32 @@
+[package]
+name = "arsonist-config"
+version = "0.1.0"
+edition = "2024"
+description = "The configuration of an arsonist host: its backend, slots, sandboxes, stacks, networks and who may reach them"
+license = "EUPL-1.2"
+publish = false
+
+[dependencies]
+anyhow = "1.0.104"
+arsonist-base = { path = "../arsonist-base" }
+arsonist-mesh = { path = "../arsonist-mesh" }
+arsonist-oci = { path = "../arsonist-oci" }
+bao-ssh-agent = { path = "../bao-ssh-agent" }
+indexmap = { version = "2.14.2", features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+nix = { version = "0.32.0", features = ["user"] }
+
+[target.'cfg(windows)'.dependencies]
+arrowslit = { path = "../arrowslit" }
+
+[dev-dependencies]
+arsonist-base = { path = "../arsonist-base", features = ["testing"] }
+serde_json = "1.0.154"
+
+[lints.rust]
+dead_code = "deny"
+unused_variables = "deny"

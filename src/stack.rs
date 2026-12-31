@@ -7,7 +7,6 @@ pub mod boots;
 #[cfg(unix)]
 pub mod cli;
 pub mod client_hello;
-pub mod config;
 pub mod exec;
 pub mod file;
 pub mod grants;
@@ -28,7 +27,6 @@ pub mod networks;
 pub mod ops;
 #[cfg(target_os = "linux")]
 pub mod plan;
-pub mod port;
 #[cfg(target_os = "linux")]
 pub mod proxy;
 #[cfg(target_os = "linux")]
@@ -38,7 +36,6 @@ pub mod proxy_rules;
 pub mod proxy_wire;
 pub mod registration;
 pub mod releases;
-pub mod server_name;
 #[cfg(test)]
 mod shipped_garage;
 #[cfg(target_os = "linux")]
@@ -59,12 +56,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 pub(crate) use arsonist_base::files::{create_private_dir, write_private_file};
+pub use arsonist_config::{port, server_name};
 use serde::de::DeserializeOwned;
 
 pub use address::{
     Assignments, OverlapSlotState, Slot, TAP_PREFIX, UnitAddress, slot_unit_key, unit_address,
 };
-pub use config::{StackGrant, Stacks};
 pub use file::{
     DeployMode, Link, NetworkMode, Ready, ReadyCheck, Stack, Unit, UnitFile, UnitKind, Volume,
 };

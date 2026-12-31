@@ -37,7 +37,7 @@ mod tests {
     use arsonist_base::testing::DIGEST;
 
     use super::*;
-    use crate::config::{EndpointId, Transport};
+    use crate::{EndpointId, Transport};
 
     const ARSON_2: &str = "b21a4c9e0f6d3a7b8c1e2d4f5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d69d";
     const ARSON_3: &str = "c4e1d2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f90a1b202";
@@ -124,7 +124,7 @@ mod tests {
     // [spec:ars:req:network.aliases/test]
     #[test]
     fn the_example_mesh_section_parses_uncommented() {
-        let example = include_str!("../../config.example.toml");
+        let example = include_str!("../../../config.example.toml");
         let section: String = example
             .lines()
             .skip_while(|l| *l != "# [mesh]")

@@ -769,9 +769,9 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::config::Stacks;
     use crate::net::DeniedDestinations;
     use crate::stack::address::unit_address;
-    use crate::stack::config::Stacks;
     use crate::stack::network::{stack_ruleset, unit_rules};
     use crate::stack::testing::{DIGEST, Rng, chain, cicada, network_host};
     use anyhow::ensure;

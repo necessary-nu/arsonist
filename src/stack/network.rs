@@ -16,7 +16,6 @@ use std::net::Ipv4Addr;
 use anyhow::{Context, Result, bail};
 
 use super::address::{Assignments, Slot, TAP_PREFIX, unit_address};
-use super::config::Stacks;
 use super::file::{NetworkMode, Stack, UnitKind};
 use super::host::{MESH_DEVICE, MESH_DEVICES, WIREGUARD_DEVICE, is_mesh_device};
 use super::networks::{
@@ -33,6 +32,7 @@ use super::tls_routes::{Routes, routes_dir};
 use super::{StacksLock, registration};
 use crate::cmd::Cmd;
 use crate::config::Config;
+use crate::config::Stacks;
 use crate::net::{self, DeniedDestinations, Subnet};
 use crate::sandbox::network::Ipv4Cidr;
 use crate::{info, warn};

@@ -10,10 +10,10 @@ use arsonist_oci::image_name::check_pinned;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use super::port::{HostPort, PublishProto};
-use super::server_name::ServerName;
 use crate::backend::Backend;
-use crate::config::{MAX_POOL_NAME, NetworkDefinition, Size, valid_pool_name};
+use crate::port::{HostPort, PublishProto};
+use crate::server_name::ServerName;
+use crate::{MAX_POOL_NAME, NetworkDefinition, Size, valid_pool_name};
 
 /// Long-lived service VMs from stack files.
 // [spec:ars:req:stack.host+1]
@@ -355,7 +355,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::config::Config;
+    use crate::Config;
     use anyhow::ensure;
     use arsonist_base::testing::Rng;
 

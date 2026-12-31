@@ -20,6 +20,7 @@ arsonist-base = { path = "crates/arsonist-base" }
 arsonist-client = { path = "crates/arsonist-client" }
 arsonist-boot = { path = "crates/arsonist-boot" }
 arsonist-build = { path = "crates/arsonist-build" }
+arsonist-config = { path = "crates/arsonist-config" }
 arsonist-mesh = { path = "crates/arsonist-mesh" }
 arsonist-oci = { path = "crates/arsonist-oci" }
 bao-ssh-agent = { path = "crates/bao-ssh-agent" }
@@ -81,7 +82,7 @@ dead_code = "deny"
 unused_variables = "deny"
 
 [workspace]
-members = ["crates/arrowslit", "crates/arsonist-base", "crates/arsonist-boot", "crates/arsonist-build", "crates/arsonist-client", "crates/arsonist-init", "crates/arsonist-mesh", "crates/arsonist-oci", "crates/bao-ssh-agent", "crates/crabapple"]
+members = ["crates/arrowslit", "crates/arsonist-base", "crates/arsonist-boot", "crates/arsonist-build", "crates/arsonist-client", "crates/arsonist-config", "crates/arsonist-init", "crates/arsonist-mesh", "crates/arsonist-oci", "crates/bao-ssh-agent", "crates/crabapple"]
 # garage-setup is a workspace of its own (crates/garage-setup/Cargo.toml).
 exclude = ["crates/garage-setup"]
 

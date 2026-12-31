@@ -10,6 +10,7 @@ platforms (
             crates/arsonist-build/src/**/*.rs crates/arsonist-build/src/*.styx
             crates/arsonist-client/Cargo.toml
             crates/arsonist-client/src/**/*.rs crates/arsonist-client/tests/**/*.rs
+            crates/arsonist-config/Cargo.toml crates/arsonist-config/src/**/*.rs
             crates/arsonist-init/Cargo.toml
             crates/arsonist-init/src/**/*.rs crates/arsonist-init/tests/**/*.rs
             crates/arsonist-mesh/Cargo.toml crates/arsonist-mesh/src/**/*.rs

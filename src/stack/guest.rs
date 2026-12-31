@@ -12,11 +12,11 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use super::address::{Assignments, Slot, unit_address};
-use super::config::{StackGrant, Stacks};
 use super::file::{NetworkMode, ReadyCheck, Stack, Unit, UnitFile};
 use super::grants::granted_path;
 use super::mtu::link_mtu;
 use crate::config::{Config, IoEngine};
+use crate::config::{StackGrant, Stacks};
 use crate::images::{Meta, Version};
 use crate::initramfs::ResolvedFiles;
 use crate::net;

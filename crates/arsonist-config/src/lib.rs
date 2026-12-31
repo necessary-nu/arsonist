@@ -11,12 +11,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::{Arrowslit, Backend, WindowsKvm};
 
+pub mod backend;
 mod bridge;
 mod host_dirs;
 pub mod mesh;
+pub mod port;
 mod proxmox;
 mod remote;
+pub mod server_name;
 mod socket_group;
+pub mod stacks;
 mod uids;
 
 pub use arsonist_base::names::{MAX_POOL_NAME, valid_pool_name};
@@ -28,6 +32,7 @@ pub use host_dirs::{default_config_dir, is_default_config_dir};
 pub use proxmox::{PbsConfig, ProxmoxConfig};
 pub use remote::{RemoteConfig, RemoteHttpsConfig, RemoteIrohConfig};
 pub use socket_group::SocketGroup;
+pub use stacks::{StackGrant, Stacks};
 
 #[cfg(unix)]
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/arsonist/config.toml";
@@ -89,7 +94,7 @@ pub struct Config {
     #[serde(default)]
     pub proxmox: Option<ProxmoxConfig>,
     #[serde(default)]
-    pub stacks: Option<crate::stack::Stacks>,
+    pub stacks: Option<Stacks>,
     /// Unset: the host is on no mesh and carries no stack networks.
     #[serde(default)]
     pub mesh: Option<Mesh>,
@@ -930,7 +935,7 @@ impl Config {
     }
 
     // [spec:ars:req:stack.host+1]
-    pub fn stacks(&self) -> Result<&crate::stack::Stacks> {
+    pub fn stacks(&self) -> Result<&Stacks> {
         self.stacks.as_ref().with_context(|| {
             format!(
                 "{} has no [stacks] table, so this host runs no stacks",
@@ -1132,7 +1137,7 @@ cache = "500G"
     #[test]
     fn the_example_config_is_valid() {
         let c = Config::parse(
-            include_str!("../config.example.toml"),
+            include_str!("../../../config.example.toml"),
             Path::new("example.toml"),
             16,
         )
@@ -1264,7 +1269,7 @@ memory = "4G"
         assert!(parse(&missing_cmd).is_err());
 
         let example = Config::parse(
-            include_str!("../config.windows-kvm.example.toml"),
+            include_str!("../../../config.windows-kvm.example.toml"),
             Path::new("/etc/arsonist/config.toml"),
             8,
         )

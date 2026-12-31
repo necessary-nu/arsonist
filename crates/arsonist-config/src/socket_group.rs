@@ -63,7 +63,7 @@ mod tests {
         let text = format!(
             "[pools.linux]\nimage = \"ghcr.io/example/runner:latest\"\ncount = 1\nmemory = \"2G\"\n\n[sandbox]\n{line}\n"
         );
-        let config = crate::config::Config::parse(&text, std::path::Path::new("c.toml"), 4)?;
+        let config = crate::Config::parse(&text, std::path::Path::new("c.toml"), 4)?;
         Ok(config.sandbox.unwrap().socket_group)
     }
 

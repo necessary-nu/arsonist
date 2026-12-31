@@ -777,7 +777,7 @@ assertions (
     {id crates.oci, kind @complete, author "brendan@necessary.nu", at 2026-12-31T04:27:39.613457Z}
     {id crates.build, kind @complete, author "brendan@necessary.nu", at 2026-12-31T04:36:29.16138Z}
     {id crates.mesh, kind @complete, author "brendan@necessary.nu", at 2026-12-31T04:55:25.304979Z}
-    {id crates.config, kind @doing, author "brendan@necessary.nu", at 2026-12-31T11:59:47.977868Z}
+    {id crates.config, kind @complete, author "brendan@necessary.nu", at 2026-12-31T12:07:10.121632Z}
 )
 
 impl_evidence (

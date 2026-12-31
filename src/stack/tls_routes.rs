@@ -15,9 +15,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::config::Stacks;
 use super::network::UnitRules;
 use super::server_name::candidates;
+use crate::config::Stacks;
 
 /// The routes file's directory under the stacks directory. It and the file
 /// are world-readable, so that the proxy can read them without root: they

@@ -7,11 +7,11 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::StacksLock;
-use super::config::Stacks;
 use super::file::Stack;
 use super::member_address::MemberAddresses;
 use super::name_address::NameAddresses;
 use crate::config::Config;
+use crate::config::Stacks;
 use crate::net::{SlotAddress, Subnet};
 
 /// Every unit's tap is this plus its block; the stack firewall matches on it.

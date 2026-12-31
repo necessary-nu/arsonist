@@ -13,9 +13,9 @@ use std::net::Ipv4Addr;
 use anyhow::{Result, bail};
 
 use super::address::{Assignments, unit_address};
-use super::config::Stacks;
 use super::network::{UnitRules, one_or_set, port_matches, quoted};
 use super::tls_routes::Routes;
+use crate::config::Stacks;
 
 /// The connection mark bit the proxy's connections carry, and the packet
 /// mark bit their answers get. Bit 28 is the slot table's allowlist mark.

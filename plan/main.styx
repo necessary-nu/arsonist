@@ -7483,12 +7483,20 @@ children (
                 id crates.config
                 title "Move the host configuration into arsonist-config, with the sections of the features it configures"
                 deps (crates.mesh)
+                sealed true
                 log (
                     {
                         at 2026-12-31T11:59:47.977868Z
                         author "brendan@necessary.nu"
                         kind @status
                         text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-31T12:07:10.121632Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
                     }
                 )
             }
