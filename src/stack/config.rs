@@ -90,6 +90,11 @@ pub struct StackGrant {
     // [spec:ars:req:network.grant]
     #[serde(default)]
     pub networks: Vec<String>,
+    /// Permits interactive host-mediated PTY exec into running units of this
+    /// stack. Denied by default.
+    // [spec:ars:req:stack.exec.grant+1]
+    #[serde(default)]
+    pub allow_exec: bool,
 }
 
 impl StackGrant {

@@ -8,6 +8,7 @@ pub mod boots;
 pub mod cli;
 pub mod client_hello;
 pub mod config;
+pub mod exec;
 pub mod file;
 pub mod grants;
 #[cfg(unix)]

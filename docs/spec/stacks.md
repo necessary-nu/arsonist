@@ -437,9 +437,9 @@ The check of a service that a balanced name lists goes on after that
 
 ## Interactive guest exec
 
-> [spec:ars:req:stack.exec.grant]
+> [spec:ars:req:stack.exec.grant+1]
 > Interactive command execution inside a running stack unit MUST be denied by
-> default and permitted ONLY when the host's `[stacks.allow.<name>]` grant
+> default and permitted ONLY when the host's `[stacks.grants.<name>]` grant
 > sets `allow_exec = true`. Every exec session MUST emit start and end audit
 > records to the host journal carrying caller identity, stack, unit, and
 > command.

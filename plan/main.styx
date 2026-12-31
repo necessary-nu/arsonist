@@ -4282,6 +4282,14 @@ children (
                 implements {
                     main ([spec:ars:req:stack.exec.grant] [spec:ars:req:stack.exec.pty] [spec:ars:req:stack.exec.lifecycle])
                 }
+                log (
+                    {
+                        at 2026-12-31T00:04:19.305353089Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

@@ -92,6 +92,15 @@ pub enum StackCommand {
         #[arg(long)]
         wait: bool,
     },
+    /// Open an interactive PTY session inside a running stack unit.
+    // [spec:ars:req:stack.exec.pty]
+    #[cfg(target_os = "linux")]
+    Exec {
+        stack: String,
+        unit: String,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
     /// The stack firewall, which every unit needs before it boots.
     #[command(subcommand)]
     Network(StackNetworkCommand),
@@ -328,6 +337,16 @@ pub fn run(config_path: &Path, command: StackCommand) -> Result<ExitCode> {
         } => {
             ops::rollback(config_path, &stack, release, wait)?;
             Ok(())
+        }
+        // [spec:ars:req:stack.exec.pty]
+        #[cfg(target_os = "linux")]
+        StackCommand::Exec {
+            stack,
+            unit,
+            command,
+        } => {
+            let code = super::exec::run_cli(config_path, &stack, &unit, command)?;
+            return Ok(ExitCode::from(code.clamp(0, 255) as u8));
         }
         StackCommand::Network(StackNetworkCommand::Up) => network::up(&Config::load(config_path)?),
         StackCommand::Network(StackNetworkCommand::Down) => {

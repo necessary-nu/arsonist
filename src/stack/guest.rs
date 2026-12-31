@@ -194,6 +194,10 @@ pub fn unit_guest_for_slot(
             }),
             ReadyCheck::Tcp(_) => None,
         });
+    let allow_exec = stacks
+        .grants
+        .get(&stack.name)
+        .is_some_and(|grant| grant.allow_exec);
     Ok(UnitGuest {
         stack: stack.name.clone(),
         unit: unit.to_string(),
@@ -202,6 +206,7 @@ pub fn unit_guest_for_slot(
         ready,
         networks: networks.to_vec(),
         mtu: link_mtu(networks),
+        allow_exec,
     })
 }
 
@@ -458,6 +463,7 @@ mod tests {
                 ready: None,
                 networks: vec![],
                 mtu: None,
+                allow_exec: false,
             })
         );
         assert_eq!(

@@ -97,6 +97,11 @@ pub struct UnitGuest {
     // [spec:ars:req:network.guest+1]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mtu: Option<u32>,
+    /// Whether the host's stack grant permits interactive PTY exec over
+    /// [`EXEC_VSOCK_PORT`](crate::EXEC_VSOCK_PORT).
+    // [spec:ars:req:stack.exec.grant+1]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_exec: bool,
 }
 
 /// One network a unit joins: a second address on `eth0`, a route for the
@@ -203,6 +208,7 @@ mod tests {
                 ready: None,
                 networks: vec![],
                 mtu: None,
+                allow_exec: false,
             }),
             ..slot
         };
@@ -233,6 +239,7 @@ mod tests {
                 }],
             }],
             mtu: None,
+            allow_exec: false,
         };
         let json = serde_json::to_string(&member).unwrap();
         assert!(

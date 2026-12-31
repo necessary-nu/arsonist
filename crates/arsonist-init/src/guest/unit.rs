@@ -331,6 +331,7 @@ pub(super) fn supervise(
     mut child: Child,
     stdio: File,
     ready: Option<ReadyRun>,
+    exec_registry: Option<Arc<super::exec::ExecRegistry>>,
 ) -> Result<ExitStatus> {
     let main = Pid::from_raw(child.id() as i32);
     let stdout = child
@@ -358,6 +359,10 @@ pub(super) fn supervise(
             if pid == main {
                 status = Some(wait);
                 exited_at = Some(now);
+            } else if exec_registry
+                .as_ref()
+                .is_some_and(|reg| reg.deliver_reap(pid, wait))
+            {
             } else if let Some(attempts) = &mut ready {
                 results.extend(attempts.reaped(pid, wait));
             }
@@ -382,9 +387,15 @@ pub(super) fn supervise(
             && exited_at.is_none()
         {
             info!("asked to stop; sending the process SIGTERM");
+            if let Some(reg) = &exec_registry {
+                reg.close_all();
+            }
             let _ = kill(main, Signal::SIGTERM);
             signalled = true;
         }
+    }
+    if let Some(reg) = &exec_registry {
+        reg.close_all();
     }
     let status = exit_status(status.context("the unit's process left no status")?);
     finish(&sink, status_code(status));

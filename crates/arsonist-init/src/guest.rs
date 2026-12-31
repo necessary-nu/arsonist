@@ -48,6 +48,7 @@ use vsock::{bridge_ssh_agent, connect_vsock, start_vsock_bridges, start_vsock_dr
 
 mod capture;
 mod clock;
+mod exec;
 mod network;
 mod unit;
 mod unstarted;
@@ -1065,6 +1066,18 @@ fn run(on_failure: &mut OnFailure) -> Result<()> {
         cmd.stdin(Stdio::null());
     }
     let ready = unit::ready_run(&config, &env, workdir, identity.clone());
+    let exec_registry = if config.unit.as_ref().is_some_and(|u| u.allow_exec) {
+        let reg = exec::ExecRegistry::new();
+        exec::start_vsock_exec(
+            env.clone(),
+            workdir.to_owned(),
+            identity.clone(),
+            reg.clone(),
+        )?;
+        Some(reg)
+    } else {
+        None
+    };
     if let Some(id) = identity {
         run_as(&mut cmd, id);
     }
@@ -1077,7 +1090,7 @@ fn run(on_failure: &mut OnFailure) -> Result<()> {
     let status = if config.unit.is_some() {
         children.agent = None;
         let stdio = stdio.context("a unit has no stdio channel")?;
-        unit::supervise(&signals, agent_child, stdio, ready)?
+        unit::supervise(&signals, agent_child, stdio, ready, exec_registry)?
     } else if let Some(stdio) = stdio {
         let from_host = stdio.try_clone()?;
         let relay = thread::spawn(move || relay_child_stdio(&mut agent_child, from_host, stdio));
@@ -1207,6 +1220,7 @@ mod tests {
                 ready: None,
                 networks: vec![],
                 mtu: None,
+                allow_exec: false,
             }),
             ..slot_config()
         }

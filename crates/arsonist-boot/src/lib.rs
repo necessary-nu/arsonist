@@ -9,6 +9,7 @@
 
 mod clock;
 mod config;
+mod exec;
 mod note;
 mod owner;
 mod relay;
@@ -19,6 +20,7 @@ pub use config::{
     GuestConfig, GuestEndpoint, GuestVolume, HostsEntry, NetworkGuest, ReadyCommand, StepCapture,
     UnitGuest, VmInfo, cache_subdir,
 };
+pub use exec::{EXEC_VSOCK_PORT, ExecStart, ExecWireFrame, read_exec_frame, write_exec_frame};
 pub use note::{BootNote, NT_BOOT_PROTOCOL, boot_protocol_of};
 pub use owner::{FileOwner, GuestFile, OwnerError, VolumeOwner, VolumeRoot};
 pub use relay::{relay_child_stdio, status_code};
@@ -33,8 +35,8 @@ pub use stdio::{MAX_FRAME, StdioFrame, read_frame, write_frame};
 /// MTU; 4 `power_off` and `DRAIN_VSOCK_PORT` for non-Firecracker VMMs; 5 a
 /// ready command that keeps running and [`FAILED_MESSAGE`]; 6
 /// [`CLOCK_VSOCK_PORT`]; 7 [`StepCapture`], [`BUILD_OUTPUT_VSOCK_PORT`], and
-/// [`BUILD_SCRATCH_DIR`].
-pub const BOOT_PROTOCOL_VERSION: u32 = 7;
+/// [`BUILD_SCRATCH_DIR`]; 8 [`EXEC_VSOCK_PORT`] and interactive PTY exec.
+pub const BOOT_PROTOCOL_VERSION: u32 = 8;
 
 /// Where the initramfs holds the config and the shared files.
 pub const INITRAMFS_DIR: &str = "arsonist";

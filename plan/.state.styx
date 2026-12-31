@@ -272,7 +272,7 @@ rule_versions (
     {id ars:req:stack.clock, version 0}
     {id ars:req:stack.deploy.cutover, version 0}
     {id ars:req:stack.deploy.slots, version 0}
-    {id ars:req:stack.exec.grant, version 0}
+    {id ars:req:stack.exec.grant, version 1}
     {id ars:req:stack.exec.lifecycle, version 0}
     {id ars:req:stack.exec.pty, version 0}
     {id ars:req:stack.file.command, version 0}
@@ -2115,6 +2115,19 @@ impl_evidence (
         {impl_name main, rule ars:req:stack.clock}
     ), rule_versions_seen (
         {id ars:req:stack.clock, version 0}
+    )}
+    {id stacks.exec, covered_rules (
+        ars:req:stack.exec.grant
+        ars:req:stack.exec.lifecycle
+        ars:req:stack.exec.pty
+    ), covered_claims (
+        {impl_name main, rule ars:req:stack.exec.grant}
+        {impl_name main, rule ars:req:stack.exec.lifecycle}
+        {impl_name main, rule ars:req:stack.exec.pty}
+    ), rule_versions_seen (
+        {id ars:req:stack.exec.grant, version 1}
+        {id ars:req:stack.exec.lifecycle, version 0}
+        {id ars:req:stack.exec.pty, version 0}
     )}
     {id stacks.file, covered_rules (
         ars:def:stack.file
