@@ -6109,6 +6109,12 @@ children (
                     }
                 )
             }
+
+            {
+                id ci.windows-checks
+                title "Compile and lint the tests on Windows again: build_peers in the pipe test, and code only Unix or Linux calls"
+                kind @fix
+            }
         )
     }
 
@@ -7185,6 +7191,28 @@ children (
 
                     {
                         at 2026-12-31T00:48:35.177232Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
+
+            {
+                id build.recipe-folder
+                title "Build a recipe named without a folder: its root was the empty path, and git's ignores above a relative root were missed"
+                kind @fix
+                sealed true
+                log (
+                    {
+                        at 2026-12-31T11:32:20.336359Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-31T11:36:03.003751Z
                         author "brendan@necessary.nu"
                         kind @status
                         text "Doing → Done (nplan complete)"

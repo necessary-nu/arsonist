@@ -12,6 +12,7 @@ use indexmap::IndexMap;
 use super::args::{
     BuildContext, ResolvedImage, ResolvedPart, is_builtin_arg, validate_placeholders,
 };
+use super::files::dir_of;
 use super::model::{
     ArgDefault, BuildPlatform, Command, Diagnostic, FetchPart, FetchSource, FileSource, FilesPart,
     Image, ImageBase, ImageHealthcheck, LoadReport, Network, On, Part, PartKind, PerPlatform,
@@ -40,7 +41,7 @@ pub fn load_recipe(path: &Path) -> Result<LoadReport, Vec<Diagnostic>> {
     let mut visited = HashSet::new();
     visited.insert(main_canon);
 
-    let main_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let main_dir = dir_of(path);
     let parsed_main = parse_file(path, main_dir, &source, &mut diagnostics);
     let root = normalize_path(
         &main_dir.join(
@@ -86,7 +87,7 @@ pub fn load_recipe(path: &Path) -> Result<LoadReport, Vec<Diagnostic>> {
 /// Parse and validate an in-memory recipe string (with no filesystem includes).
 pub fn parse_recipe_str(path: &Path, source: &str) -> Result<LoadReport, Vec<Diagnostic>> {
     let mut diagnostics = Vec::new();
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let dir = dir_of(path);
     let parsed = parse_file(path, dir, source, &mut diagnostics);
     for inc in &parsed.include {
         diagnostics.push(Diagnostic::new(
@@ -260,7 +261,7 @@ fn load_includes(
                 continue;
             }
         };
-        let inc_dir = inc_path.parent().unwrap_or_else(|| Path::new("."));
+        let inc_dir = dir_of(&inc_path);
         let parsed = parse_file(&inc_path, inc_dir, &source, diagnostics);
         if let Some(images_loc) = parsed.images_loc {
             diagnostics.push(Diagnostic::new(

@@ -7,7 +7,7 @@ use std::fs;
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -89,7 +89,7 @@ fn scan_root_with_literals(root: &Path, literal_patterns: Option<&[String]>) -> 
         "recipe root {} is not a directory",
         root.display()
     );
-    let is_git = is_git_checkout(root);
+    let is_git = is_git_checkout(root)?;
     let mut tree = SourceTree::new(SourceOrigin::HostRoot);
     walk_dir(root, root, is_git, literal_patterns, &mut tree)?;
 
@@ -264,15 +264,10 @@ fn normalize_host_file_mode(meta: &fs::Metadata) -> u32 {
     }
 }
 
-fn is_git_checkout(root: &Path) -> bool {
-    let mut cur: Option<&Path> = Some(root);
-    while let Some(dir) = cur {
-        if dir.join(".git").exists() {
-            return true;
-        }
-        cur = dir.parent();
-    }
-    false
+fn is_git_checkout(root: &Path) -> Result<bool> {
+    // A relative root names none of the folders above the current one.
+    let root = fs::canonicalize(root).with_context(|| format!("resolving {}", root.display()))?;
+    Ok(root.ancestors().any(|dir| dir.join(".git").exists()))
 }
 
 fn git_ignored_paths(root: &Path, rel_paths: &[String]) -> Result<HashSet<String>> {
@@ -912,18 +907,20 @@ pub fn read_file_content(content: &FileContent) -> Result<Vec<u8>> {
     }
 }
 
-/// Return the parent directory path of `p`, or `Path::new(".")`.
-pub fn parent_or_dot(p: &Path) -> PathBuf {
-    p.parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf()
+/// The folder `path` is in: `.` for a bare file name, whose parent is the
+/// empty path, which nothing can open.
+pub(crate) fn dir_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::PathBuf;
 
     use anyhow::ensure;
 
@@ -1252,6 +1249,50 @@ mod tests {
             ensure!(literal_includes_ignored);
             ensure!(exclude_removes_matched);
             ensure!(mtime_does_not_change_digest);
+            Ok(())
+        }
+        check(produce())
+    }
+
+    // [spec:ars:req:build.source/test]
+    #[cfg(unix)]
+    #[test]
+    fn ignores_hold_where_the_path_hides_the_checkout() -> Result<()> {
+        struct Scan {
+            files: Vec<String>,
+            ignored: Vec<String>,
+        }
+        fn produce() -> Result<Scan> {
+            let base = tmp("hidden-checkout");
+            let folder = base.join("checkout/app");
+            fs::create_dir_all(&folder)?;
+            let init = Command::new("git")
+                .args(["init", "-q"])
+                .arg(base.join("checkout"))
+                .status()?;
+            ensure!(init.success(), "git init failed");
+            fs::write(base.join("checkout/.gitignore"), "*.log\n")?;
+            fs::write(folder.join("app.conf"), "conf")?;
+            fs::write(folder.join("app.log"), "log")?;
+            symlink(&folder, base.join("root"))?;
+            let tree = scan_root(&base.join("root"))?;
+            fs::remove_dir_all(&base)?;
+            let names = |ignored: bool| {
+                let entries = tree.entries.iter();
+                entries
+                    .filter(|(_, e)| e.git_ignored == ignored)
+                    .map(|(name, _)| name.clone())
+                    .collect()
+            };
+            Ok(Scan {
+                files: names(false),
+                ignored: names(true),
+            })
+        }
+        fn check(scan: Result<Scan>) -> Result<()> {
+            let Scan { files, ignored } = scan?;
+            ensure!(files == ["app.conf"], "{files:?}");
+            ensure!(ignored == ["app.log"], "{ignored:?}");
             Ok(())
         }
         check(produce())

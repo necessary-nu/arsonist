@@ -14,13 +14,14 @@ use super::args::{
     ResolvedFetchSource, ResolvedImage, ResolvedImageBase, ResolvedOn, ResolvedPart,
     ResolvedPartKind,
 };
+use super::files::dir_of;
 use super::model::BuildPlatform;
 use super::parse::{is_valid_sha256, normalize_path};
 
 /// Return `NAME.lock.styx` beside `NAME.styx`.
 // [spec:ars:req:build.lock]
 pub fn lock_path_for(recipe_path: &Path) -> PathBuf {
-    let dir = recipe_path.parent().unwrap_or_else(|| Path::new("."));
+    let dir = dir_of(recipe_path);
     let stem = recipe_path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -240,7 +241,7 @@ impl LockFile {
     /// Write the lock file atomically (temp file beside target, then rename).
     pub fn write(&self, path: &Path) -> Result<()> {
         let rendered = self.render();
-        let dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let dir = dir_of(path);
         let file_name = path
             .file_name()
             .and_then(|n| n.to_str())

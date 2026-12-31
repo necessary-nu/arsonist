@@ -8,6 +8,7 @@ use super::args::{
     BuildContext, ResolvedCommand, ResolvedFetchSource, ResolvedImageBase, ResolvedPartKind,
     expand_image_env, expand_placeholders, parse_arg_override,
 };
+use super::lock::lock_path_for;
 use super::model::{BuildPlatform, Compression, DEFAULT_RECIPE_FILE};
 use super::parse::{
     is_valid_absolute_path, is_valid_duration, is_valid_expose, is_valid_mode, is_valid_name,
@@ -785,6 +786,37 @@ images {
         ensure!(diamond_and_cycle_deduped);
         ensure!(included_images_refused);
         ensure!(duplicate_across_files_refused);
+        Ok(())
+    }
+    check(produce())
+}
+
+// [spec:ars:req:build.lock/test]
+#[test]
+fn bare_recipe_names_take_the_current_folder() -> Result<()> {
+    struct Folders {
+        recipe: PathBuf,
+        part: PathBuf,
+        lock: PathBuf,
+    }
+    fn produce() -> Folders {
+        let path = Path::new("server.styx");
+        let recipe = parse_recipe_str(
+            path,
+            "parts { a @files{ files { /x x } } }\nimages { i { platforms (linux/amd64), base @none, add (a) } }\n",
+        )
+        .unwrap()
+        .recipe;
+        Folders {
+            part: recipe.parts["a"].value.root.clone(),
+            recipe: recipe.root,
+            lock: lock_path_for(path),
+        }
+    }
+    fn check(Folders { recipe, part, lock }: Folders) -> Result<()> {
+        ensure!(recipe == Path::new("."), "{recipe:?}");
+        ensure!(part == Path::new("."), "{part:?}");
+        ensure!(lock == Path::new("server.lock.styx"), "{lock:?}");
         Ok(())
     }
     check(produce())

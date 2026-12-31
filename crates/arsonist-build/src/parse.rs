@@ -12,6 +12,7 @@ use styx_parse::{EventKind, ParseErrorKind};
 use styx_tree::{BuildError, Entry, Object, Payload, Span, TreeBuilder, Value};
 
 use super::args::{is_valid_arg_name, is_valid_github_repo};
+use super::files::dir_of;
 use super::model::{
     ArgDefault, BuildPlatform, Command, Compression, Diagnostic, FetchPart, FetchSource,
     FileSource, FilesPart, GitSource, GithubSource, Healthcheck, Image, ImageBase,
@@ -73,8 +74,7 @@ pub(crate) fn parse_file(
         .find(|e| untagged_scalar(&e.key) == Some("root"))
         && let Some(raw_root) = untagged_scalar(&root_entry.value)
     {
-        let base_dir = file.parent().unwrap_or_else(|| Path::new("."));
-        ctx.part_root = normalize_path(&base_dir.join(raw_root));
+        ctx.part_root = normalize_path(&dir_of(file).join(raw_root));
     }
 
     let mut seen = HashSet::new();

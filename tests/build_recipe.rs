@@ -80,3 +80,81 @@ fn binary_checks_default_recipe_and_embeds_schemas() -> Result<()> {
     }
     check(produce())
 }
+
+// [spec:ars:req:build.source/test]
+// [spec:ars:sem:build.recipe.include/test]
+#[test]
+fn recipes_build_alike_from_any_folder() -> Result<()> {
+    struct Plans {
+        elsewhere: String,
+        own_folder: String,
+        folder_above: String,
+        without_ignored_file: String,
+    }
+    fn produce() -> Result<Plans> {
+        let checkout = std::env::temp_dir().join(format!(
+            "arsonist-build-folder-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&checkout);
+        let folder = checkout.join("app");
+        fs::create_dir_all(&folder)?;
+        let init = Command::new("git")
+            .args(["init", "-q"])
+            .arg(&checkout)
+            .status()?;
+        ensure!(init.success());
+        fs::write(checkout.join(".gitignore"), "*.log\n")?;
+        fs::write(folder.join("app.conf"), "conf\n")?;
+        fs::write(folder.join("app.log"), "log\n")?;
+        fs::write(
+            folder.join("parts.styx"),
+            "parts { shared @files{ files { /shared/ (app.*) } } }\n",
+        )?;
+        fs::write(
+            folder.join("server.styx"),
+            "include (parts.styx)\nparts { app @files{ files { /app/ (app.*) } } }\nimages { i { platforms (linux/amd64), base @none, add (app shared) } }\n",
+        )?;
+        let plan = |dir: &Path, recipe: &Path| -> Result<String> {
+            let out = Command::new(env!("CARGO_BIN_EXE_arsonist"))
+                .current_dir(dir)
+                .env("XDG_CACHE_HOME", checkout.join("cache"))
+                .args(["build", "--plan"])
+                .arg(recipe)
+                .output()?;
+            ensure!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            Ok(String::from_utf8(out.stdout)?)
+        };
+        let elsewhere = plan(&std::env::temp_dir(), &folder.join("server.styx"))?;
+        let own_folder = plan(&folder, Path::new("server.styx"))?;
+        let folder_above = plan(&checkout, Path::new("app/server.styx"))?;
+        fs::remove_file(folder.join("app.log"))?;
+        let without_ignored_file = plan(&folder, Path::new("server.styx"))?;
+        fs::remove_dir_all(&checkout)?;
+        Ok(Plans {
+            elsewhere,
+            own_folder,
+            folder_above,
+            without_ignored_file,
+        })
+    }
+    fn check(plans: Result<Plans>) -> Result<()> {
+        let Plans {
+            elsewhere,
+            own_folder,
+            folder_above,
+            without_ignored_file,
+        } = plans?;
+        ensure!(elsewhere.contains("app (linux/amd64)"), "{elsewhere}");
+        ensure!(own_folder == elsewhere, "{own_folder}");
+        ensure!(folder_above == elsewhere, "{folder_above}");
+        ensure!(without_ignored_file == elsewhere, "{without_ignored_file}");
+        Ok(())
+    }
+    check(produce())
+}
