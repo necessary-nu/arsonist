@@ -63,7 +63,7 @@ pub(crate) struct BackendRemoteHandler<B> {
 impl<B: SandboxBackend> RemoteHandler for BackendRemoteHandler<B> {
     fn handle(
         &self,
-        _principal: &RemotePrincipal,
+        principal: &RemotePrincipal,
         request: &RemoteRequest,
         mut writer: &mut dyn Write,
         admission: &Admission,
@@ -84,6 +84,18 @@ impl<B: SandboxBackend> RemoteHandler for BackendRemoteHandler<B> {
             ("GET", "/v1/mesh") => {
                 let snapshot = crate::remote::mesh::build_mesh_snapshot(&self.config);
                 write_json(&mut writer, 200, "OK", &snapshot)
+            }
+            // [spec:ars:req:remote.stacks]
+            // [spec:ars:req:remote.stacks.secrets-redaction]
+            (_, path) if path == "/v1/stacks" || path.starts_with("/v1/stacks/") => {
+                crate::remote::stacks::handle_stacks_request(
+                    &self.config,
+                    principal,
+                    request,
+                    writer,
+                    admission,
+                    admitted,
+                )
             }
             // [spec:ars:req:remote.builds]
             ("POST", "/v1/builds") => {

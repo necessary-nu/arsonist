@@ -132,6 +132,17 @@ pub enum RemotePrincipal {
     IrohEndpoint(String),
 }
 
+impl RemotePrincipal {
+    pub fn audit_label(&self) -> String {
+        match self {
+            Self::ClientCert { subject } => format!("mtls:{subject}"),
+            Self::BearerToken => "bearer".into(),
+            Self::TailscaleUser(user) => format!("tailscale:{user}"),
+            Self::IrohEndpoint(id) => format!("iroh:{id}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthRejection {
     Unauthorized,

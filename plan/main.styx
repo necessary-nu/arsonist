@@ -7264,6 +7264,14 @@ children (
                     main ([spec:ars:req:remote.stacks] [spec:ars:req:remote.stacks.secrets-redaction])
                 }
                 deps (remote.https stacks.releases stacks.exec)
+                log (
+                    {
+                        at 2026-12-31T00:10:35.133228549Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

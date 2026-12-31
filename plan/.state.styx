@@ -1816,6 +1816,16 @@ impl_evidence (
     ), rule_versions_seen (
         {id ars:req:remote.mesh, version 0}
     )}
+    {id remote.stacks, covered_rules (
+        ars:req:remote.stacks
+        ars:req:remote.stacks.secrets-redaction
+    ), covered_claims (
+        {impl_name main, rule ars:req:remote.stacks}
+        {impl_name main, rule ars:req:remote.stacks.secrets-redaction}
+    ), rule_versions_seen (
+        {id ars:req:remote.stacks, version 0}
+        {id ars:req:remote.stacks.secrets-redaction, version 0}
+    )}
     {id runner.oci-guest, covered_rules (
         ars:req:runtime.guest.oci-config
     ), covered_claims (

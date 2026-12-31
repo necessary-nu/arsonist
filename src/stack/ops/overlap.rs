@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Result, bail, ensure};
+use arsonist_client::remote::OverlapPhase;
 
 use super::{Act, Systemctl, instance_states, on_instances, stop_units};
 use crate::config::{Config, valid_pool_name};
@@ -348,6 +349,48 @@ pub fn run_overlap_cutovers(
     apply_firewall: &mut dyn FnMut(&StacksLock, &Config) -> Result<()>,
     reconcile: &mut dyn FnMut(&mut dyn Systemctl) -> Result<()>,
 ) -> Result<()> {
+    let mut noop = |_: &str, _: Slot, _: OverlapPhase, _: Option<&str>| {};
+    run_overlap_cutovers_observed(
+        sd,
+        files,
+        exe,
+        config_file,
+        config,
+        stack,
+        previous,
+        overlap_units,
+        active_slots,
+        poll,
+        apply_firewall,
+        reconcile,
+        &mut noop,
+    )
+}
+
+/// Callback invoked as each `deploy = "overlap"` unit advances through phases.
+pub type OverlapObserver<'a> = &'a mut dyn FnMut(&str, Slot, OverlapPhase, Option<&str>);
+
+/// Same as [`run_overlap_cutovers`], emitting structured [`OverlapPhase`]
+/// transitions (`Booting`, `Ready`, `Cutover`, `Draining`, `Complete`,
+/// `Failed`) as each unit progresses.
+// [spec:ars:req:stack.deploy.cutover]
+// [spec:ars:req:remote.stacks]
+#[allow(clippy::too_many_arguments)]
+pub fn run_overlap_cutovers_observed(
+    sd: &mut dyn Systemctl,
+    files: &UnitFiles,
+    exe: &Path,
+    config_file: &Path,
+    config: &Config,
+    stack: &Stack,
+    previous: Option<&Stack>,
+    overlap_units: &[String],
+    active_slots: &mut BTreeMap<String, Slot>,
+    poll: Duration,
+    apply_firewall: &mut dyn FnMut(&StacksLock, &Config) -> Result<()>,
+    reconcile: &mut dyn FnMut(&mut dyn Systemctl) -> Result<()>,
+    on_phase: OverlapObserver<'_>,
+) -> Result<()> {
     for unit in overlap_units {
         let old_slot = active_slots.get(unit).copied().unwrap_or(Slot::A);
         let new_slot = old_slot.other();
@@ -359,6 +402,7 @@ pub fn run_overlap_cutovers(
             new_slot.as_str(),
             old_slot.as_str()
         );
+        on_phase(unit, new_slot, OverlapPhase::Booting, None);
 
         {
             let lock = StacksLock::acquire(&config.state_dir)?;
@@ -377,6 +421,8 @@ pub fn run_overlap_cutovers(
         )
         .and_then(|()| wait_for_slot_ready(sd, &stack.name, unit, new_slot, poll))
         {
+            let detail = format!("{e:#}");
+            on_phase(unit, new_slot, OverlapPhase::Failed, Some(&detail));
             let _ = rollback_staging(
                 sd,
                 files,
@@ -393,6 +439,7 @@ pub fn run_overlap_cutovers(
             );
             return Err(e);
         }
+        on_phase(unit, new_slot, OverlapPhase::Ready, None);
 
         info!(
             "stack {}: cutting {unit} over from {} to {}",
@@ -400,6 +447,7 @@ pub fn run_overlap_cutovers(
             old_slot.as_str(),
             new_slot.as_str()
         );
+        on_phase(unit, new_slot, OverlapPhase::Cutover, None);
         {
             let lock = StacksLock::acquire(&config.state_dir)?;
             let mut assignments = Assignments::load(&lock)?;
@@ -422,7 +470,9 @@ pub fn run_overlap_cutovers(
             stack.name,
             old_slot.as_str()
         );
+        on_phase(unit, old_slot, OverlapPhase::Draining, None);
         on_instances(sd, &["stop"], std::slice::from_ref(&old_inst))?;
+        on_phase(unit, new_slot, OverlapPhase::Complete, None);
     }
     Ok(())
 }

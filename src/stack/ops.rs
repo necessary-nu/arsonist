@@ -37,7 +37,7 @@ mod overlap;
 
 pub use overlap::{
     act_on_slots, cleanup_inactive_slots, logs_args_for, partition_overlap_restarts,
-    run_overlap_cutovers,
+    run_overlap_cutovers, run_overlap_cutovers_observed,
 };
 use overlap::{
     active_instance, stack_active_slots, stack_staging_slots, stack_unit_states, start_units_slots,
@@ -539,6 +539,22 @@ pub fn up_stack(
     wait: bool,
     units: &[String],
 ) -> Result<super::releases::StackRelease> {
+    let mut noop = |_: arsonist_client::remote::StackUpEvent| {};
+    up_stack_observed(config, stack, wait, units, &mut noop)
+}
+
+/// Same as [`up_stack`], streaming structured [`StackUpEvent`] progress
+/// (including every [`OverlapPhase`] transition) to `on_event`.
+// [spec:ars:req:stack.cli.up]
+// [spec:ars:req:stack.release.history]
+// [spec:ars:req:remote.stacks]
+pub fn up_stack_observed(
+    config: &Config,
+    stack: &Stack,
+    wait: bool,
+    units: &[String],
+    on_event: &mut dyn FnMut(arsonist_client::remote::StackUpEvent),
+) -> Result<super::releases::StackRelease> {
     let selected = plan::select(stack, units)?;
     let previous = register(config, stack)?;
     let (sd, files) = (&mut HostSystemctl, UnitFiles::host());
@@ -595,7 +611,18 @@ pub fn up_stack(
         let mut reconcile = |sd: &mut dyn Systemctl| {
             reconcile_publish(sd, &files.dir, &exe, &config_file, &config.state_dir)
         };
-        run_overlap_cutovers(
+        let mut emit_phase = |unit: &str,
+                              slot: Slot,
+                              phase: arsonist_client::remote::OverlapPhase,
+                              detail: Option<&str>| {
+            on_event(arsonist_client::remote::StackUpEvent::Overlap {
+                unit: unit.to_owned(),
+                slot: slot.as_str().to_owned(),
+                phase,
+                detail: detail.map(str::to_owned),
+            });
+        };
+        run_overlap_cutovers_observed(
             sd,
             &files,
             &exe,
@@ -608,14 +635,29 @@ pub fn up_stack(
             WAIT_POLL,
             &mut apply_fw,
             &mut reconcile,
+            &mut emit_phase,
         )?;
     }
     if wait {
         wait_until_up_slots(sd, stack, &selected, &active_slots, WAIT_POLL)?;
         info!("stack {}: every unit is ready or done", stack.name);
     }
+    let final_states = stack_unit_states(sd, stack, &unit_names(stack)).unwrap_or_default();
+    for unit in unit_names(stack) {
+        let inst = active_instance(stack, &unit, &active_slots);
+        let state = final_states
+            .get(&inst)
+            .map(|s| s.active.clone())
+            .unwrap_or_else(|| "unknown".into());
+        let ready = state == "active";
+        on_event(arsonist_client::remote::StackUpEvent::UnitState { unit, state, ready });
+    }
     let lock = StacksLock::acquire(&config.state_dir)?;
-    super::releases::record_release(&lock, stack, config.stacks()?.release_history)
+    let rel = super::releases::record_release(&lock, stack, config.stacks()?.release_history)?;
+    on_event(arsonist_client::remote::StackUpEvent::Release {
+        release: rel.release,
+    });
+    Ok(rel)
 }
 
 /// Rolls `name` back to `target` (or the previous retained release when `None`),
