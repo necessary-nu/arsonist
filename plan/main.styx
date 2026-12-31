@@ -7354,6 +7354,14 @@ children (
                     main ([spec:ars:req:proxmox.kvm.coexistence])
                 }
                 deps (proxmox.firewall)
+                log (
+                    {
+                        at 2026-12-31T00:24:41.412419159Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
             }
 
             {

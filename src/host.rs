@@ -59,8 +59,36 @@ pub fn install(config: &Config, print: bool) -> Result<()> {
             }
             Ok(())
         }
-        (_, false) => systemd::install(config),
+        (_, false) => {
+            #[cfg(target_os = "linux")]
+            {
+                let report = crate::proxmox::detect_proxmox_host();
+                if report.is_proxmox_ve {
+                    info!(
+                        "Proxmox VE host detected: bridges=[{}], kvm={}, headroom={} vCPUs / {} MiB free RAM (/etc/pve untouched)",
+                        report.vmbr_bridges.join(", "),
+                        report.kvm_available,
+                        report.host_cpus,
+                        report.available_memory_mib
+                    );
+                }
+            }
+            systemd::install(config)
+        }
     }
+}
+
+/// Prints read-only host readiness diagnostics including Proxmox VE coexistence,
+/// `vmbr*` uplink bridges, `/dev/kvm`, and memory/vCPU headroom.
+// [spec:ars:req:proxmox.kvm.coexistence]
+pub fn doctor(config_path: &Path) -> Result<()> {
+    let loaded = Config::load(config_path).ok();
+    let report = crate::proxmox::detect_proxmox_host();
+    print!(
+        "{}",
+        crate::proxmox::format_doctor_report(&report, loaded.as_ref())
+    );
+    Ok(())
 }
 
 /// Install what a host needs, and an example config if there is none.

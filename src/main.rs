@@ -62,6 +62,9 @@ enum Command {
     },
     /// The converted images, and each slot's state.
     Status,
+    /// Inspect host readiness, KVM/vmbr bridges, and Proxmox VE coexistence.
+    // [spec:ars:req:proxmox.kvm.coexistence]
+    Doctor,
     #[command(subcommand)]
     Images(ImagesCommand),
     /// Build OCI images from Styx recipes, check recipes, or print schemas.
@@ -546,6 +549,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             die_on_broken_pipe();
             host::status(&Config::load(&cli.config)?)
         }
+        Command::Doctor => host::doctor(&cli.config),
         #[cfg(windows)]
         Command::Images(ImagesCommand::Update) if service => {
             update_images_until_stopped(&cli.config)
