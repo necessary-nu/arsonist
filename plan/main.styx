@@ -4307,6 +4307,24 @@ children (
                     }
                 )
             }
+
+            {
+                id stacks.local-images
+                title "Allow stacks to boot locally loaded images from arsonist build --load"
+                kind @feat
+                implements {
+                    main ([spec:ars:req:stack.images.local])
+                }
+                deps (stacks.images build.images)
+                log (
+                    {
+                        at 2026-12-31T01:05:51.170022Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+                )
+            }
         )
     }
 

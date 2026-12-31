@@ -11,7 +11,9 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, ensure};
+#[cfg(target_os = "linux")]
+use anyhow::ensure;
+use anyhow::{Context, Result};
 use arsonist_client::remote::{
     DeployStrategy, SecretRef, SecretSource, StackActionRequest, StackDetail, StackDiff,
     StackLogEvent, StackReleaseInfo, StackRollbackRequest, StackSummary, StackUnitInfo,
@@ -21,6 +23,7 @@ use arsonist_client::remote::{
 use arsonist_client::remote::{ExecFrame, StackExecRequest, StackUpEvent};
 #[cfg(target_os = "linux")]
 use base64::{Engine, engine::general_purpose::STANDARD};
+#[cfg(target_os = "linux")]
 use serde::Serialize;
 use serde_json::Value;
 
@@ -34,9 +37,11 @@ use crate::stack::address::{ADDRESSES_FILE, Assignments};
 use crate::stack::file::{DeployMode, Stack, UnitKind};
 use crate::stack::{StacksLock, registration, releases, unit_address};
 
+#[cfg(target_os = "linux")]
 const NDJSON_HEAD: &str =
     "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n";
 
+#[cfg(target_os = "linux")]
 fn write_ndjson_line(writer: &mut dyn Write, item: &impl Serialize) -> bool {
     let Ok(mut line) = serde_json::to_vec(item) else {
         return false;
@@ -1033,6 +1038,7 @@ fn handle_stack_exec(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
     use std::time::Duration;
 
     use arsonist_client::remote::OverlapPhase;

@@ -2,19 +2,27 @@
 //! boot-private vsock transport, gated by `[stacks.grants.<stack>] allow_exec`
 //! and audited to the host journal.
 
-use std::io::{self, BufRead, BufReader, Read, Write};
+#[cfg(target_os = "linux")]
+use std::io::{self, Read};
+use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+#[cfg(any(target_os = "linux", test))]
 use std::thread;
 
-use anyhow::{Context, Result, bail, ensure};
+#[cfg(target_os = "linux")]
+use anyhow::bail;
+use anyhow::{Context, Result, ensure};
 
 use crate::config::Config;
 use crate::info;
-use crate::protocol::{
-    EXEC_VSOCK_PORT, ExecStart, ExecWireFrame, read_exec_frame, write_exec_frame,
-};
+#[cfg(any(target_os = "linux", test))]
+use crate::protocol::EXEC_VSOCK_PORT;
+#[cfg(target_os = "linux")]
+use crate::protocol::{ExecStart, ExecWireFrame, read_exec_frame, write_exec_frame};
 #[cfg(target_os = "linux")]
 use crate::slot;
 #[cfg(target_os = "linux")]
@@ -127,7 +135,7 @@ pub fn resolve_unit_vsock_path(config: &Config, stack: &str, unit: &str) -> Resu
     Ok(jail_paths.root.join(jail::VSOCK))
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn current_caller_identity() -> String {
     let uid = unsafe { libc::geteuid() };
     let user = std::env::var("SUDO_USER")
@@ -136,7 +144,7 @@ fn current_caller_identity() -> String {
     format!("cli:{user}(uid={uid})")
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn terminal_size() -> (u16, u16) {
     let mut ws = libc::winsize {
         ws_row: 24,

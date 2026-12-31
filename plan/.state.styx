@@ -1,6 +1,6 @@
 schema_version 8
 
-last_sync_at 2026-12-31T00:48:39.168081Z
+last_sync_at 2026-12-31T01:14:16.146675Z
 
 rule_versions (
     {id ars:def:build.key, version 0}
@@ -282,6 +282,7 @@ rule_versions (
     {id ars:req:stack.guest, version 0}
     {id ars:req:stack.host, version 1}
     {id ars:req:stack.images, version 0}
+    {id ars:req:stack.images.local, version 0}
     {id ars:req:stack.lifecycle, version 0}
     {id ars:req:stack.logs, version 0}
     {id ars:req:stack.network.isolation, version 1}
@@ -599,6 +600,7 @@ derived_priorities (
     {id stacks.files, priority 1, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.guest, priority 3, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.images, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
+    {id stacks.local-images, priority 6, derived_at 2026-12-31T01:11:22.681559Z}
     {id stacks.lock-release, priority 3, derived_at 2026-12-10T09:13:38.48583557Z}
     {id stacks.netns-test-cleanup, priority 1, derived_at 2026-12-10T12:35:38.701478651Z}
     {id stacks.network, priority 2, derived_at 2026-12-10T08:01:07.567393634Z}
@@ -740,6 +742,7 @@ assertions (
     {id stacks.acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-10T12:19:17.001886426Z}
     {id stacks.acceptance-rerun, kind @complete, author "brendan@necessary.nu", at 2026-12-10T14:04:53.573798191Z}
     {id stacks.down-unloaded, kind @complete, author "brendan@necessary.nu", at 2026-12-10T18:05:00.553495672Z}
+    {id stacks.local-images, kind @doing, author "brendan@necessary.nu", at 2026-12-31T01:05:51.170022Z}
     {id stacks.lock-release, kind @complete, author "brendan@necessary.nu", at 2026-12-10T09:16:00.593121927Z}
     {id stacks.netns-test-cleanup, kind @complete, author "brendan@necessary.nu", at 2026-12-10T12:56:04.412003596Z}
     {id stacks.overlap-acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-27T23:09:02.289551672Z}
