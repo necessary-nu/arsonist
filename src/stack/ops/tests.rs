@@ -9,7 +9,7 @@ use crate::stack::registration::REGISTRATION_FILE;
 use crate::stack::supervisor::{RUNNING_FILE, unit_dir};
 use crate::stack::testing::{DIGEST, cicada, temp_dir};
 use crate::stack::units::parse_instance;
-use crate::stack::{StoreLock, stacks_dir};
+use crate::stack::{HeldLock, StoreLock, stacks_dir};
 
 const SHOW_ALL: &str =
     "show -p Id,LoadState,ActiveState,SubState,Result,Job @fdb @garage @garage-layout @server @ui";
@@ -128,7 +128,7 @@ fn registered(config: &Config) -> Vec<String> {
 
 /// Holds the unit's run lock with a record beside it, as the supervisor
 /// of a running VM does.
-fn supervise(config: &Config, unit: &str) -> fs::File {
+fn supervise(config: &Config, unit: &str) -> HeldLock {
     let lock = StacksLock::acquire(&config.state_dir).unwrap();
     let dir = unit_dir(lock.dir(), "cicada", unit);
     fs::create_dir_all(&dir).unwrap();
@@ -141,7 +141,7 @@ fn supervise(config: &Config, unit: &str) -> fs::File {
         booted_at_unix: 0,
     };
     fs::write(dir.join(RUNNING_FILE), serde_json::to_vec(&record).unwrap()).unwrap();
-    run_lock
+    HeldLock(run_lock)
 }
 
 // [spec:ars:req:stack.cli.up/test]

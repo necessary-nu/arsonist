@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::registry::sha256_hex;
 pub use crate::stack::boots::unit_dir;
-use crate::stack::boots::{BOOT_ID, BootRef, RUN_LOCK};
+use crate::stack::boots::{BOOT_ID, BootRef, RUN_LOCK, held};
 use crate::stack::live::{LIVE_FILE, clear};
 use crate::stack::{HeldLock, StacksLock, Unit, UnitKind, create_private_dir, write_private_file};
 
@@ -57,12 +57,7 @@ impl RunningRecord {
     /// meanwhile.
     pub fn load_live(lock: &StacksLock, stack: &str, unit: &str) -> Result<Option<RunningRecord>> {
         let dir = unit_dir(lock.dir(), stack, unit);
-        let file = match fs::File::open(dir.join(RUN_LOCK)) {
-            Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e).with_context(|| format!("opening {}", dir.display())),
-        };
-        if file.try_lock_shared().is_ok() {
+        if !held(&dir.join(RUN_LOCK))? {
             return Ok(None);
         }
         let path = dir.join(RUNNING_FILE);
@@ -173,6 +168,9 @@ impl UnitLock {
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+    use std::{io, thread};
 
     use super::*;
     use crate::stack::Stack;
@@ -226,6 +224,52 @@ mod tests {
         assert!(RunningRecord::load_live(&lock, "cicada", "server").is_err());
         drop((again, lock));
         fs::remove_dir_all(&state).unwrap();
+    }
+
+    // [spec:ars:req:stack.lifecycle/test]
+    #[test]
+    fn looking_at_a_record_leaves_no_lock() -> Result<()> {
+        /// How often a boot found the lock held after a look at the record,
+        /// while another thread's children were slow to exec.
+        fn produce() -> Result<usize> {
+            let state = temp_dir("record-look");
+            let lock = StacksLock::acquire(&state)?;
+            let dir = unit_dir(lock.dir(), "cicada", "server");
+            fs::create_dir_all(&dir)?;
+            let boot = File::create(dir.join(RUN_LOCK))?;
+            let children = thread::spawn(|| -> io::Result<()> {
+                for _ in 0..20 {
+                    let mut child = Command::new("true");
+                    // SAFETY: `usleep` is safe between fork and exec.
+                    unsafe {
+                        child.pre_exec(|| {
+                            libc::usleep(5000);
+                            Ok(())
+                        })
+                    };
+                    child.status()?;
+                }
+                Ok(())
+            });
+            let mut refused = 0;
+            while !children.is_finished() {
+                RunningRecord::load_live(&lock, "cicada", "server")?;
+                match boot.try_lock() {
+                    Ok(()) => boot.unlock()?,
+                    Err(_) => refused += 1,
+                }
+            }
+            children.join().expect("the children's thread")?;
+            drop(lock);
+            fs::remove_dir_all(&state)?;
+            Ok(refused)
+        }
+        fn check(refused: Result<usize>) -> Result<()> {
+            let refused = refused?;
+            anyhow::ensure!(refused == 0, "{refused} boots were refused");
+            Ok(())
+        }
+        check(produce())
     }
 
     // [spec:ars:req:stack.lifecycle/test]

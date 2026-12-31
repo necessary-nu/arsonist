@@ -518,8 +518,8 @@ fn data_region(file: &File, offset: u64, len: u64) -> io::Result<Option<(u64, u6
 mod tests {
     use super::*;
     use crate::protocol::FileOwner;
-    use crate::stack::Stack;
     use crate::stack::testing::{DIGEST, temp_dir};
+    use crate::stack::{HeldLock, Stack};
 
     fn unit(volumes: &str) -> Unit {
         let text =
@@ -658,13 +658,13 @@ mod tests {
     /// Stands in for a boot whose supervisor has died while its
     /// Firecracker runs: the Firecracker holds the unit's run lock, and
     /// `boot.id` names the boot.
-    fn vm_of(state: &Path, unit: &str, id: &str) -> File {
+    fn vm_of(state: &Path, unit: &str, id: &str) -> HeldLock {
         let dir = boots::unit_dir(&stacks_dir(state), "accx", unit);
         fs::create_dir_all(&dir).unwrap();
         let lock = File::create(dir.join(boots::RUN_LOCK)).unwrap();
         lock.try_lock().unwrap();
         fs::write(dir.join(boots::BOOT_ID), format!("{id}\n")).unwrap();
-        lock
+        HeldLock(lock)
     }
 
     fn still_written<T>(result: Result<T>) -> StillWritten {
@@ -716,7 +716,7 @@ mod tests {
         assert_eq!(still_written(volumes.remove("shared")), written);
         assert!(volumes.list().unwrap()[0].locked, "ls shows it in use");
 
-        // The VM exits; the lock goes with its last descriptor.
+        // The VM exits, and the lock goes with it.
         drop(vm);
         assert!(!volumes.list().unwrap()[0].locked);
         let second = volumes.attach_with(&shared, &taker, fake_ext4).unwrap();

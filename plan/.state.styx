@@ -623,6 +623,7 @@ derived_priorities (
     {id stacks.prune-lock-wait, priority 0, derived_at 2026-12-22T00:10:17.354013216Z}
     {id stacks.ready-attempt, priority 5, derived_at 2026-12-10T11:14:10.359806027Z}
     {id stacks.releases, priority 0, derived_at 2026-12-30T21:29:27.561756726Z}
+    {id stacks.run-lock-looks, priority 0, derived_at 2026-12-31T12:23:21.680528Z}
     {id stacks.spec, priority 0, derived_at 2026-12-10T08:01:07.567393634Z}
     {id stacks.store-name, priority 3, derived_at 2026-12-10T09:55:02.043264712Z}
     {id stacks.supervisor, priority 4, derived_at 2026-12-10T08:01:07.567393634Z}
@@ -764,6 +765,7 @@ assertions (
     {id stacks.overlap-acceptance, kind @complete, author "brendan@necessary.nu", at 2026-12-27T23:09:02.289551672Z}
     {id stacks.overlap-spec, kind @complete, author "brendan@necessary.nu", at 2026-12-27T22:06:57.191080817Z}
     {id stacks.prune-lock-wait, kind @complete, author "brendan@necessary.nu", at 2026-12-23T20:32:17.208071028Z}
+    {id stacks.run-lock-looks, kind @complete, author "brendan@necessary.nu", at 2026-12-31T12:22:58.838308Z}
     {id stacks.spec, kind @complete, author "brendan@necessary.nu", at 2026-12-10T08:00:53.162743817Z}
     {id stacks.store-name, kind @complete, author "brendan@necessary.nu", at 2026-12-10T09:58:42.888900708Z}
     {id stacks.tls-wire-host-netns, kind @complete, author "brendan@necessary.nu", at 2026-12-19T10:09:48.45420256Z}

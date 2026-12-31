@@ -57,6 +57,23 @@ impl BootRef {
     }
 }
 
+/// Whether anything holds the run lock at `path`. A lock file that is not
+/// there is held by nothing.
+pub(super) fn held(path: &Path) -> Result<bool> {
+    let lock = match File::open(path) {
+        Ok(lock) => lock,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
+    };
+    if lock.try_lock_shared().is_err() {
+        return Ok(true);
+    }
+    // Before the descriptor closes: a child another thread forked meanwhile
+    // has a copy until it execs, and would keep a boot from taking the lock.
+    let _ = lock.unlock();
+    Ok(false)
+}
+
 /// Whether `boot`'s supervisor or Firecracker may still be running: its
 /// unit's run lock is held, and `boot.id` names it. A lock held under
 /// another id belongs to a later boot, which could take it only once
@@ -66,16 +83,7 @@ impl BootRef {
 // [spec:ars:req:stack.volumes.lock-lifetime]
 pub fn running(stacks_dir: &Path, stack: &str, boot: &BootRef) -> Result<bool> {
     let dir = unit_dir(stacks_dir, stack, &boot.unit);
-    let path = dir.join(RUN_LOCK);
-    let lock = match File::open(&path) {
-        Ok(lock) => lock,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
-    };
-    if lock.try_lock_shared().is_ok() {
-        // Before the descriptor closes, in case a child forked meanwhile
-        // holds a copy of it.
-        let _ = lock.unlock();
+    if !held(&dir.join(RUN_LOCK))? {
         return Ok(false);
     }
     match fs::read_to_string(dir.join(BOOT_ID)) {
@@ -87,6 +95,7 @@ pub fn running(stacks_dir: &Path, stack: &str, boot: &BootRef) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stack::HeldLock;
     use crate::stack::testing::temp_dir;
 
     fn boot(unit: &str, id: &str) -> BootRef {
@@ -134,6 +143,7 @@ mod tests {
         );
 
         lock.try_lock().unwrap();
+        let lock = HeldLock(lock);
         assert!(
             running(&stacks, "accx", &earlier).unwrap(),
             "held, and the id is not written yet"

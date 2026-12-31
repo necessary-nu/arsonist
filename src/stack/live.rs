@@ -4,7 +4,7 @@
 //! the unit's run lock is held, so nothing a killed supervisor left behind
 //! keeps a member live.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -12,7 +12,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use super::address::{Slot, slot_unit_key};
-use super::boots::{RUN_LOCK, unit_dir};
+use super::boots::{RUN_LOCK, held, unit_dir};
 use super::supervisor::RUNNING_FILE;
 pub use arsonist_mesh::member::MemberState;
 
@@ -34,13 +34,7 @@ pub(super) fn write(state: MemberState, path: &Path) -> Result<()> {
 
 fn observe_key(stacks_dir: &Path, stack: &str, key: &str) -> MemberState {
     let dir = unit_dir(stacks_dir, stack, key);
-    let Ok(lock) = File::open(dir.join(RUN_LOCK)) else {
-        return MemberState::Stopped;
-    };
-    if lock.try_lock_shared().is_ok() {
-        // Before the descriptor closes, in case a child forked meanwhile
-        // holds a copy of it.
-        let _ = lock.unlock();
+    if !held(&dir.join(RUN_LOCK)).unwrap_or(false) {
         return MemberState::Stopped;
     }
     let left = fs::read_to_string(dir.join(LIVE_FILE)).ok();
@@ -92,6 +86,8 @@ pub(super) fn clear(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+
     use anyhow::ensure;
     use arsonist_mesh::member::STATES;
 

@@ -4325,6 +4325,28 @@ children (
                     }
                 )
             }
+
+            {
+                id stacks.run-lock-looks
+                title "Free a run lock after looking at it, whatever children other threads are spawning, in the running record and the tests"
+                kind @fix
+                sealed true
+                log (
+                    {
+                        at 2026-12-31T12:09:19.549572Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2026-12-31T12:22:58.838308Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 
