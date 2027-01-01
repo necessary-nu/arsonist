@@ -6219,6 +6219,28 @@ children (
                     }
                 )
             }
+
+            {
+                id ci.macos-26
+                title "Test and release on GitHub's macOS 26 runner instead of macOS 15"
+                kind @ci
+                sealed true
+                log (
+                    {
+                        at 2027-01-01T20:25:22.281083Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Todo → Doing (nplan start)"
+                    }
+
+                    {
+                        at 2027-01-01T20:25:25.92575Z
+                        author "brendan@necessary.nu"
+                        kind @status
+                        text "Doing → Done (nplan complete)"
+                    }
+                )
+            }
         )
     }
 

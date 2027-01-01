@@ -410,6 +410,7 @@ derived_priorities (
     {id build.step-inputs, priority 7, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.steps, priority 6, derived_at 2026-12-25T11:55:41.711359518Z}
     {id build.vm-runner, priority 8, derived_at 2026-12-26T15:41:09.392350163Z}
+    {id ci.macos-26, priority 0, derived_at 2027-01-01T20:25:52.634598Z}
     {id ci.macos-client-closed, priority 0, derived_at 2026-12-17T07:56:33.715493998Z}
     {id ci.macos-linux-builds, priority 0, derived_at 2026-12-19T01:15:30.04527335Z}
     {id ci.macos-tests, priority 0, derived_at 2026-12-17T07:56:33.715493998Z}
@@ -793,6 +794,7 @@ assertions (
     {id crates.images, kind @complete, author "brendan@necessary.nu", at 2026-12-31T12:51:10.888925Z}
     {id crates.stack, kind @complete, author "brendan@necessary.nu", at 2026-12-31T12:59:12.699357Z}
     {id sandbox.volume-lock-looks, kind @complete, author "brendan@necessary.nu", at 2026-12-31T13:31:16.50722Z}
+    {id ci.macos-26, kind @complete, author "brendan@necessary.nu", at 2027-01-01T20:25:25.92575Z}
 )
 
 impl_evidence (
